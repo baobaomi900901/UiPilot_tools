@@ -56,6 +56,9 @@ mod macos_plugin_management;
 #[cfg(target_os = "macos")]
 pub use macos_host::run;
 
+#[cfg(all(target_os = "macos", feature = "macos-g0-validator"))]
+mod macos_g0;
+
 // The schema generator uses the same Rust model without loading a plugin service.
 #[cfg(target_os = "macos")]
 #[path = "public_plugins/manifest.rs"]

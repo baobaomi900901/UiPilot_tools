@@ -1,4 +1,5 @@
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_MACOS_G0_VALIDATOR").is_some() { g0_contracts(); }
     let helper_build = std::env::var_os("CARGO_FEATURE_INSTALLER_HELPER_BUILD").is_some();
     #[cfg(target_os = "windows")]
     {
@@ -186,4 +187,27 @@ fn main() {
         ]),
     ))
     .expect("failed to build Tauri application");
+}
+
+fn g0_contracts() {
+    use sha2::{Digest, Sha256};
+    use std::{env, fs, path::{Path, Component}};
+    println!("cargo:rerun-if-env-changed=UIPILOT_G0_PROVIDER_PACKAGE");
+    let root = std::path::PathBuf::from(env::var_os("UIPILOT_G0_PROVIDER_PACKAGE").expect("G0 requires explicit reviewed Provider package"));
+    let bytes = fs::read(root.join("manifest.json")).expect("G0 manifest missing");
+    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), "bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1", "unreviewed Provider manifest");
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    for (name, hash) in manifest["files"].as_object().unwrap() {
+        assert!(Path::new(name).components().all(|c| matches!(c, Component::Normal(_))));
+        let path = root.join(name);
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), hash.as_str().unwrap(), "{name}");
+        assert_eq!(bytes.len() as u64, manifest["file_sizes"][name].as_u64().unwrap());
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    for name in ["screenshot.schema.json", "examples.json", "negative-examples.json"] {
+        fs::copy(root.join("contracts/g0-candidate-1").join(name), out.join(name)).unwrap();
+    }
 }
