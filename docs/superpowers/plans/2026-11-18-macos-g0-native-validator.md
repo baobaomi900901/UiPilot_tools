@@ -38,10 +38,10 @@
 
 **Dependencies:** Tasks 1–2。
 
-- [ ] 显式按钮依次触发被动 handshake、冻结/遮罩；无自动申请权限。使用 ScreenCaptureKit 采集，布局和完整 CG 目录在前后校验。
-- [ ] 每屏原生不透明输入拦截窗口，冻结帧仅在内存供受信任本地页面读取；遮罩不隐藏、不穿透、不激活目标。
-- [ ] 使用 apps.list → tree.open → screenshot.windows → screenshot.probe，只读几何，不调用标签/正文/旧指认/高亮接口；发布前再次验证实际遮罩状态、CG 域、遮挡与序号。
-- [ ] 可观察被动权限、合同、阶段、身份/ref/revision、匹配决定、几何/耗时、降级、关闭结果；无目标正文或截图日志。
+- [x] 显式按钮依次触发被动 handshake、冻结/遮罩；无自动申请权限。使用 ScreenCaptureKit 采集，布局和完整 CG 目录在前后校验。
+- [x] 每屏原生不透明输入拦截窗口，冻结帧仅在内存供受信任本地页面读取；遮罩不隐藏、不穿透、不激活目标。
+- [x] 使用 apps.list → tree.open → screenshot.windows → screenshot.probe，只读几何，不调用标签/正文/旧指认/高亮接口；发布前再次验证实际遮罩状态、CG 域、遮挡与序号。
+- [x] 可观察被动权限、合同、阶段、身份/ref/revision、匹配决定、几何/耗时、降级、关闭结果；无目标正文或截图日志。
 
 **Distinct test coverage:** 非 G0/远程页面拒绝；失败和旧序号没有候选；布局坐标负原点/混合比例；界面起始不执行原生测试；Esc 结束并后台回收。
 

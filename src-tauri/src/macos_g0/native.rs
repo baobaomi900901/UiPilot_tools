@@ -1,0 +1,449 @@
+//! Real capture/CG operations are reachable only from explicit G0 UI commands.
+use super::{
+    dto::Rect,
+    model::{CgWindow, Display, Snapshot},
+};
+use block2::RcBlock;
+use core_foundation::{
+    array::{CFArray, CFArrayRef},
+    base::{CFType, CFTypeRef, TCFType},
+    boolean::CFBoolean,
+    dictionary::{CFDictionary, CFDictionaryRef},
+    number::CFNumber,
+    string::{CFString, CFStringRef},
+};
+use objc2::AnyThread;
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSWindow,
+    NSWindowCollectionBehavior as Behavior,
+};
+use objc2_core_graphics::CGImage;
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSPoint, NSRect, NSSize};
+use objc2_screen_capture_kit::{
+    SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+    sync::{Arc, Mutex},
+};
+use tauri::WebviewWindow;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> CFArrayRef;
+    fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut NSRect) -> bool;
+    fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayBounds(display: u32) -> NSRect;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayRotation(display: u32) -> f64;
+    fn CGDisplayCopyDisplayMode(display: u32) -> CFTypeRef;
+    fn CGDisplayModeGetPixelWidth(mode: CFTypeRef) -> usize;
+    fn CGDisplayModeGetPixelHeight(mode: CFTypeRef) -> usize;
+    static kCGWindowNumber: CFStringRef;
+    static kCGWindowOwnerPID: CFStringRef;
+    static kCGWindowBounds: CFStringRef;
+    static kCGWindowLayer: CFStringRef;
+    static kCGWindowAlpha: CFStringRef;
+    static kCGWindowIsOnscreen: CFStringRef;
+}
+pub fn launch_id(pid: u32) -> Option<String> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
+    let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
+    let size = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            mem::size_of_val(&info) as i32,
+        )
+    };
+    if size as usize != mem::size_of_val(&info) || info.pbi_pid != pid || info.pbi_start_tvsec == 0
+    {
+        return None;
+    }
+    Some(format!(
+        "p{pid}-{}-{}",
+        info.pbi_start_tvsec, info.pbi_start_tvusec
+    ))
+}
+pub fn preflight() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+fn rect(r: NSRect) -> Rect {
+    Rect {
+        x: r.origin.x,
+        y: r.origin.y,
+        width: r.size.width,
+        height: r.size.height,
+    }
+}
+pub fn layout() -> Result<Vec<Display>, String> {
+    unsafe {
+        let mut ids = [0; 16];
+        let mut count = 0;
+        if CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut count) != 0
+            || count == 0
+            || count >= 16
+        {
+            return Err("display directory incomplete".into());
+        }
+        let mut result = Vec::new();
+        let mut total = 0usize;
+        for id in &ids[..count as usize] {
+            let raw = CGDisplayCopyDisplayMode(*id);
+            if raw.is_null() {
+                return Err("display mode unavailable".into());
+            }
+            let mode = CFType::wrap_under_create_rule(raw);
+            let bounds = rect(CGDisplayBounds(*id));
+            let w = CGDisplayModeGetPixelWidth(mode.as_CFTypeRef());
+            let h = CGDisplayModeGetPixelHeight(mode.as_CFTypeRef());
+            let rotation = CGDisplayRotation(*id);
+            if !bounds.valid()
+                || w == 0
+                || h == 0
+                || w > 16384
+                || h > 16384
+                || !rotation.is_finite()
+            {
+                return Err("display geometry unsupported".into());
+            }
+            total = total
+                .checked_add(w.checked_mul(h).ok_or("pixel budget")?)
+                .ok_or("pixel budget")?;
+            if total > 64_000_000 {
+                return Err("capture pixel budget exceeded".into());
+            }
+            result.push(Display {
+                id: *id,
+                bounds,
+                pixel_width: w,
+                pixel_height: h,
+                rotation,
+            });
+        }
+        result.sort_by_key(|d| d.id);
+        Ok(result)
+    }
+}
+pub fn snapshot() -> Result<Snapshot, String> {
+    unsafe {
+        let displays = layout()?;
+        let raw = CGWindowListCopyWindowInfo(0, 0);
+        if raw.is_null() {
+            return Err("CG window directory unavailable".into());
+        }
+        let list = CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(raw);
+        if list.len() > 4096 {
+            return Err("CG window directory limit".into());
+        }
+        let mut windows = Vec::new();
+        let mut ids = HashSet::new();
+        let mut identities = HashMap::new();
+        let mut complete = true;
+        for d in list.iter() {
+            let get = |k| d.find(&CFString::wrap_under_get_rule(k)).map(|v| v.clone());
+            let int = |k| {
+                get(k)
+                    .and_then(|v| v.downcast::<CFNumber>())
+                    .and_then(|v| v.to_i64())
+            };
+            let Some(pid) = int(kCGWindowOwnerPID).filter(|v| *v > 0 && *v <= i32::MAX as i64)
+            else {
+                complete = false;
+                continue;
+            };
+            let pid = pid as u32;
+            if pid == std::process::id() {
+                continue;
+            }
+            let Some(id) = int(kCGWindowNumber).filter(|v| *v > 0 && *v <= u32::MAX as i64) else {
+                complete = false;
+                continue;
+            };
+            if !ids.insert(id) {
+                complete = false;
+                continue;
+            }
+            let Some(layer) = int(kCGWindowLayer).and_then(|v| i32::try_from(v).ok()) else {
+                complete = false;
+                continue;
+            };
+            let Some(alpha) = get(kCGWindowAlpha)
+                .and_then(|v| v.downcast::<CFNumber>())
+                .and_then(|v| v.to_f64())
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            else {
+                complete = false;
+                continue;
+            };
+            let Some(bounds) = get(kCGWindowBounds).and_then(|v| v.downcast::<CFDictionary>())
+            else {
+                complete = false;
+                continue;
+            };
+            let mut r = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
+            if !CGRectMakeWithDictionaryRepresentation(bounds.as_concrete_TypeRef(), &mut r)
+                || !rect(r).valid()
+            {
+                complete = false;
+                continue;
+            }
+            // The public CG header explicitly defines an absent IsOnscreen key as false.
+            let onscreen = match get(kCGWindowIsOnscreen) {
+                None => false,
+                Some(v) => match v.downcast::<CFBoolean>() {
+                    Some(b) => b.into(),
+                    None => {
+                        complete = false;
+                        continue;
+                    }
+                },
+            };
+            let identity = identities
+                .entry(pid)
+                .or_insert_with(|| launch_id(pid))
+                .clone();
+            windows.push(CgWindow {
+                id: id as u32,
+                pid,
+                launch_id: identity,
+                bounds: rect(r),
+                layer,
+                onscreen,
+                alpha,
+            });
+        }
+        Ok(Snapshot {
+            complete,
+            displays,
+            windows,
+        })
+    }
+}
+
+static CAPTURE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct CaptureLease;
+impl Drop for CaptureLease {
+    fn drop(&mut self) {
+        CAPTURE_PENDING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+pub async fn capture(displays: Vec<Display>) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    if !preflight() {
+        return Err("screen recording not granted; enable it manually in System Settings".into());
+    }
+    if CAPTURE_PENDING
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return Err("previous native capture callback pending; no automatic retry".into());
+    }
+    let lease = Arc::new(CaptureLease);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let sender = Arc::new(Mutex::new(Some(tx)));
+        let done = RcBlock::new(
+            move |content: *mut SCShareableContent, error: *mut NSError| {
+                let fail = |message: &str| {
+                    if let Some(tx) = sender.lock().unwrap().take() {
+                        let _ = tx.send(Err(message.into()));
+                    }
+                };
+                if !error.is_null() || content.is_null() {
+                    fail("ScreenCaptureKit content unavailable");
+                    return;
+                }
+                // Callback pointers are borrowed only during this invocation. No target titles
+                // or SCWindow properties are read; only SCDisplay IDs are used.
+                let available = unsafe { (&*content).displays() };
+                let aggregate = Arc::new(Mutex::new((displays.len(), Vec::new(), 0usize)));
+                for d in &displays {
+                    let Some(display) = available.iter().find(|v| unsafe { v.displayID() } == d.id)
+                    else {
+                        fail("capture display missing");
+                        return;
+                    };
+                    let filter = unsafe {
+                        SCContentFilter::initWithDisplay_excludingWindows(
+                            SCContentFilter::alloc(),
+                            &display,
+                            &NSArray::<SCWindow>::new(),
+                        )
+                    };
+                    let config = unsafe { SCStreamConfiguration::new() };
+                    unsafe {
+                        config.setWidth(d.pixel_width);
+                        config.setHeight(d.pixel_height);
+                        config.setShowsCursor(false);
+                        config.setCapturesAudio(false);
+                        config.setScalesToFit(true);
+                    }
+                    let sender = sender.clone();
+                    let aggregate = aggregate.clone();
+                    let descriptor = d.clone();
+                    let held_filter = filter.clone();
+                    let held_config = config.clone();
+                    let pending = lease.clone();
+                    let callback = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
+                        let _keep_alive = (&held_filter, &held_config, &pending);
+                        let result = (|| {
+                            if !error.is_null() || image.is_null() {
+                                return Err("capture image unavailable".to_string());
+                            }
+                            let bitmap = NSBitmapImageRep::initWithCGImage(
+                                NSBitmapImageRep::alloc(),
+                                unsafe { &*image },
+                            );
+                            if bitmap.pixelsWide() as usize != descriptor.pixel_width
+                                || bitmap.pixelsHigh() as usize != descriptor.pixel_height
+                            {
+                                return Err("capture pixel layout mismatch".into());
+                            }
+                            // Empty typed properties, no file URL: encode one captured frame in memory.
+                            let data = unsafe {
+                                bitmap.representationUsingType_properties(
+                                    NSBitmapImageFileType::PNG,
+                                    &NSDictionary::new(),
+                                )
+                            }
+                            .ok_or("PNG encode failed")?;
+                            if data.len() > 64 * 1024 * 1024 {
+                                return Err("frame byte limit".into());
+                            }
+                            Ok((descriptor.id, data.to_vec()))
+                        })();
+                        match result {
+                            Err(e) => {
+                                if let Some(tx) = sender.lock().unwrap().take() {
+                                    let _ = tx.send(Err(e));
+                                }
+                            }
+                            Ok(frame) => {
+                                let mut a = aggregate.lock().unwrap();
+                                a.2 += frame.1.len();
+                                if a.2 > 128 * 1024 * 1024 {
+                                    if let Some(tx) = sender.lock().unwrap().take() {
+                                        let _ = tx.send(Err("total frame byte limit".into()));
+                                    }
+                                    return;
+                                }
+                                a.1.push(frame);
+                                a.0 -= 1;
+                                if a.0 == 0 {
+                                    if let Some(tx) = sender.lock().unwrap().take() {
+                                        let _ = tx.send(Ok(mem::take(&mut a.1)));
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    unsafe {
+                        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+                            &filter,
+                            &config,
+                            Some(&callback),
+                        );
+                    }
+                }
+            },
+        );
+        unsafe {
+            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false,false,&done);
+        }
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+        .await
+        .map_err(|_| "capture deadline")?
+        .map_err(|_| "capture callback closed".to_string())?
+}
+
+pub fn configure_overlay(window: &WebviewWindow, d: &Display) -> Result<(), String> {
+    let _main = objc2::MainThreadMarker::new().ok_or("overlay requires main thread")?;
+    let raw = window
+        .ns_window()
+        .map_err(|_| "overlay window missing")?
+        .cast::<NSWindow>();
+    let native = unsafe { raw.as_ref() }.ok_or("overlay native pointer")?;
+    native.setOpaque(true);
+    native.setBackgroundColor(Some(&NSColor::blackColor()));
+    native.setAlphaValue(1.);
+    native.setHasShadow(false);
+    native.setIgnoresMouseEvents(false);
+    native.setAcceptsMouseMovedEvents(true);
+    native.setCollectionBehavior(
+        Behavior::CanJoinAllSpaces
+            | Behavior::CanJoinAllApplications
+            | Behavior::FullScreenAuxiliary,
+    );
+    native.setLevel(1000);
+    let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    let b = d.bounds;
+    native.setFrame_display(
+        NSRect::new(
+            NSPoint::new(b.x, primary.size.height - b.y - b.height),
+            NSSize::new(b.width, b.height),
+        ),
+        true,
+    );
+    Ok(())
+}
+pub fn overlay_verified(window: &WebviewWindow, d: &Display) -> bool {
+    if objc2::MainThreadMarker::new().is_none() {
+        return false;
+    }
+    let Ok(raw) = window.ns_window() else {
+        return false;
+    };
+    let Some(native) = (unsafe { raw.cast::<NSWindow>().as_ref() }) else {
+        return false;
+    };
+    let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    let f = native.frame();
+    let expected = Rect {
+        x: d.bounds.x,
+        y: primary.size.height - d.bounds.y - d.bounds.height,
+        width: d.bounds.width,
+        height: d.bounds.height,
+    };
+    native.isVisible()
+        && native.isOnActiveSpace()
+        && native.isOpaque()
+        && !native.ignoresMouseEvents()
+        && native.alphaValue() == 1.
+        && native.level() >= 1000
+        && rect(f) == expected
+}
+pub fn token() -> Result<String, String> {
+    let mut bytes = [0u8; 24];
+    if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+        return Err("session entropy unavailable".into());
+    }
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn configure_dashboard(window: &WebviewWindow) -> Result<(), String> {
+    let _main = objc2::MainThreadMarker::new().ok_or("dashboard requires main thread")?;
+    let p = window
+        .ns_window()
+        .map_err(|_| "dashboard window missing")?
+        .cast::<NSWindow>();
+    let w = unsafe { p.as_ref() }.ok_or("dashboard native pointer")?;
+    w.setCollectionBehavior(
+        Behavior::CanJoinAllSpaces
+            | Behavior::CanJoinAllApplications
+            | Behavior::FullScreenAuxiliary,
+    );
+    w.setLevel(3);
+    Ok(())
+}

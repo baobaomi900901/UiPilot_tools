@@ -53,8 +53,10 @@ mod macos_command_tap;
 mod macos_host;
 #[cfg(target_os = "macos")]
 mod macos_plugin_management;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "macos-g0-validator")))]
 pub use macos_host::run;
+#[cfg(all(target_os = "macos", feature = "macos-g0-validator"))]
+pub use macos_g0::host::run;
 
 #[cfg(all(target_os = "macos", feature = "macos-g0-validator"))]
 mod macos_g0;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-g0-begin"
+description = "Enables the g0_begin command without any pre-configured scope."
+commands.allow = ["g0_begin"]
+
+[[permission]]
+identifier = "deny-g0-begin"
+description = "Denies the g0_begin command without any pre-configured scope."
+commands.deny = ["g0_begin"]

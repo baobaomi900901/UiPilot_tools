@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-g0-passive"
+description = "Enables the g0_passive command without any pre-configured scope."
+commands.allow = ["g0_passive"]
+
+[[permission]]
+identifier = "deny-g0-passive"
+description = "Denies the g0_passive command without any pre-configured scope."
+commands.deny = ["g0_passive"]

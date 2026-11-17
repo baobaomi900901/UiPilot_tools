@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-g0-overlay-ready"
+description = "Enables the g0_overlay_ready command without any pre-configured scope."
+commands.allow = ["g0_overlay_ready"]
+
+[[permission]]
+identifier = "deny-g0-overlay-ready"
+description = "Denies the g0_overlay_ready command without any pre-configured scope."
+commands.deny = ["g0_overlay_ready"]

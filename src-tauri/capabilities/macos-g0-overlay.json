@@ -1,0 +1,1 @@
+{"identifier":"macos-g0-overlay","description":"Opaque G0 overlay input only; no generic Provider RPC","platforms":["macOS"],"webviews":["g0-overlay-*"],"permissions":["core:event:allow-listen","core:event:allow-unlisten","allow-g0-overlay-info","allow-g0-overlay-ready","allow-g0-pointer","allow-g0-end"]}

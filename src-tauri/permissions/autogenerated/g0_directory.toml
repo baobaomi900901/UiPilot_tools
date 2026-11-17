@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-g0-directory"
+description = "Enables the g0_directory command without any pre-configured scope."
+commands.allow = ["g0_directory"]
+
+[[permission]]
+identifier = "deny-g0-directory"
+description = "Denies the g0_directory command without any pre-configured scope."
+commands.deny = ["g0_directory"]

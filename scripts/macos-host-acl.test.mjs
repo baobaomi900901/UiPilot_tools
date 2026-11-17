@@ -87,3 +87,22 @@ test('Mac builtin management checks the main caller before settings access and i
     }
   }
 });
+
+test('G0 is an explicit local build with separate dashboard and input-only overlay permissions', () => {
+  const config = read('tauri.g0.conf.json');
+  assert.deepEqual(config.app.security.capabilities, ['macos-g0', 'macos-g0-overlay']);
+  assert.equal(config.app.windows[0].url, 'g0.html');
+  const dashboard = read('capabilities/macos-g0.json');
+  const overlay = read('capabilities/macos-g0-overlay.json');
+  for (const acl of [dashboard, overlay]) {
+    assert.deepEqual(acl.platforms, ['macOS']);
+    assert.equal(acl.remote, undefined);
+  }
+  assert.deepEqual(dashboard.webviews, ['main']);
+  assert.deepEqual(overlay.webviews, ['g0-overlay-*']);
+  assert.deepEqual(dashboard.permissions.toSorted(), ['allow-g0-status', 'allow-g0-passive', 'allow-g0-begin', 'allow-g0-end', 'allow-g0-directory'].toSorted());
+  assert.deepEqual(overlay.permissions.toSorted(), ['core:event:allow-listen', 'core:event:allow-unlisten', 'allow-g0-overlay-info', 'allow-g0-overlay-ready', 'allow-g0-pointer', 'allow-g0-end'].toSorted());
+  for (const permission of [...dashboard.permissions, ...overlay.permissions].filter(p => p.startsWith('allow-g0-'))) {
+    assert.ok(!read('capabilities/macos-main.json').permissions.includes(permission));
+  }
+});
