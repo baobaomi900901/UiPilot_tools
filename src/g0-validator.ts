@@ -67,8 +67,9 @@ if (!overlay) {
     const input={x:e.clientX,y:e.clientY,event,timestamp_ms:Date.now()}
     queue.push(input)
   }
-  let last=0
-  root.addEventListener('pointermove',e=>{const t=performance.now();if(t-last>=80||e.buttons){last=t;pointer(e,'move')}})
+  // The bounded queue replaces hover samples; a leading-edge throttle would
+  // drop the final point when the cursor stops between throttle intervals.
+  root.addEventListener('pointermove',e=>pointer(e,'move'))
   root.addEventListener('pointerdown',e=>{e.preventDefault();if(e.button===0){root.setPointerCapture(e.pointerId);pointer(e,'down')}})
   root.addEventListener('pointerup',e=>{e.preventDefault();if(e.button===0)pointer(e,'up')})
   document.addEventListener('contextmenu',e=>e.preventDefault())

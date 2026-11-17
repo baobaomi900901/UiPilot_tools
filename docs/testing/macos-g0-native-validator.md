@@ -4,7 +4,7 @@
 
 ## 构建与启动
 
-原生 Apple Silicon Mac，macOS 15.7.4+，Node 22+，Rust 1.96.1，Xcode CLI tools。先安装仓库 npm 依赖。构建要求宿主源码已提交且工作区干净；使用包内完整 Schema、55 个完整样例和原始负例，不接受旧 Issue 字段。
+原生 Apple Silicon Mac，macOS 15.7.4+，Node 22+，Python 3.11+，Rust 1.96.1，Xcode CLI tools。先安装仓库 npm 依赖。构建要求宿主源码已提交且工作区干净；使用包内完整 Schema、55 个完整样例和原始负例，不接受旧 Issue 字段。
 
 ```sh
 python3 scripts/build-macos-g0-validator.py \
