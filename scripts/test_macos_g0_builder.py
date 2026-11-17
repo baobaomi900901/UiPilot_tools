@@ -1,0 +1,61 @@
+import importlib.util
+import json
+import tempfile
+import unittest
+from unittest import mock
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location('g0_builder', Path(__file__).with_name('build-macos-g0-validator.py'))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+class BuilderBoundaryTests(unittest.TestCase):
+    def package(self, root):
+        for name, content in [('bin/mac-acc-provider', b'fake-not-executable'), ('contracts/schema.json', b'{}')]:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        names = ['bin/mac-acc-provider', 'contracts/schema.json']
+        manifest = {'redistribution': 'uipilot_internal_only', 'candidate_contract': 'g0-candidate-1',
+                    'features': {'screenshot_probe_v1': {'validation_stage': 'g0_pending'}},
+                    'files': {n: module.sha(root / n) for n in names},
+                    'file_sizes': {n: (root / n).stat().st_size for n in names}}
+        (root / 'manifest.json').write_text(json.dumps(manifest))
+        (root / 'SHA256SUMS').write_text(''.join(module.sha(root / n) + '  ' + n + '\n' for n in names + ['manifest.json']))
+        return module.sha(root / 'manifest.json')
+
+    def test_full_inventory_validates_without_any_process(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            digest = self.package(root)
+            with mock.patch.object(module, 'MANIFEST_SHA256', digest), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
+                self.assertEqual(module.validate_package(root)['candidate_contract'], 'g0-candidate-1')
+
+    def test_modified_missing_extra_symlink_and_checksum_files_are_rejected(self):
+        for mutation in ['modified', 'missing', 'extra', 'symlink', 'checksum']:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                digest = self.package(root)
+                target = root / 'bin/mac-acc-provider'
+                if mutation == 'modified': target.write_bytes(b'corrupt')
+                if mutation == 'missing': target.unlink()
+                if mutation == 'extra': (root / 'extra').write_bytes(b'')
+                if mutation == 'symlink':
+                    target.unlink()
+                    target.symlink_to(root / 'contracts/schema.json')
+                if mutation == 'checksum': (root / 'SHA256SUMS').write_text('')
+                with mock.patch.object(module, 'MANIFEST_SHA256', digest), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
+                    with self.assertRaises(ValueError): module.validate_package(root)
+
+    def test_wrong_manifest_fails_before_any_process_or_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'manifest.json').write_text('{}')
+            with mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
+                with self.assertRaisesRegex(ValueError, 'Unreviewed'):
+                    module.validate_package(root)
+
+    def test_missing_package_is_a_hard_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(FileNotFoundError):
+                module.validate_package(Path(temp) / 'missing')

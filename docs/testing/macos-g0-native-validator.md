@@ -1,0 +1,68 @@
+# UiPilot G0 原生验证器（内部）
+
+此构建只验证 mac_acc 在始终存在的不透明遮罩下的 geometry-only 探测及普通嵌入 CLI 的实际 TCC 行为。使用现有 Mac 分支、`com.uipilot.launcher` 和 `macos-g0-validator` feature；不合并 Windows main，不开放普通截图入口或编辑器。合同、真实遮罩、消费 DTO、嵌入 TCC 与联合冻结仍为 `g0_pending`。
+
+## 构建与启动
+
+原生 Apple Silicon Mac，macOS 15.7.4+，Node 22+，Rust 1.96.1，Xcode CLI tools。先安装仓库 npm 依赖。构建要求宿主源码已提交且工作区干净；使用包内完整 Schema、55 个完整样例和原始负例，不接受旧 Issue 字段。
+
+```sh
+python3 scripts/build-macos-g0-validator.py \
+  --provider-package /Users/mobytang/Documents/RengarTang/code/mac_acc/dist/mac-acc-provider-0.1.0-g0.3.1-internal-reviewed \
+  --output /Users/mobytang/Documents/UiPilot-G0-Native-internal
+```
+
+输出目录必须不存在，且在仓库外。脚本校验固定 manifest 与每个文件的哈希、大小、路径、完整文件清单及 SHA256SUMS，然后执行下列编译命令，最后组装并签名内部交付目录。它不会执行 Provider 或 `.app`。
+
+```sh
+export UIPILOT_G0_PROVIDER_PACKAGE=/Users/mobytang/Documents/RengarTang/code/mac_acc/dist/mac-acc-provider-0.1.0-g0.3.1-internal-reviewed
+npm run tauri -- build --features macos-g0-validator --bundles app --config src-tauri/tauri.g0.conf.json
+```
+
+只运行第一条构建脚本产生的完整 `.app`；Tauri 原始中间制品尚未嵌入 Provider。用户可从 Finder 打开最终 `.app`，或自行运行：
+
+```sh
+open -n /Users/mobytang/Documents/UiPilot-G0-Native-internal/UiPilot_tools.app
+```
+
+无需替换 Applications 中的日常版本。先退出其他 UiPilot 实例，避免混淆同一 bundle ID 的权限记录。首次打开直接进入 G0 页面；不会自动启动 Provider、检查目标 AX 或截图。无需修改 JSON。
+
+## 首项人工节点
+
+第一次只点击一次 **「1. 被动握手」**，然后回报页面中的 `passive_observed`、`child_exit.actual`，以及是否出现额外 GUI 或授权提示。此步骤只从该 `.app` 启动 `Contents/Helpers/mac-acc-provider --stdio`，依次执行 `system.ping`、`permission.status`，取得响应后关闭 stdin 并回收 Child。
+
+页面同时显示实际宿主可执行文件路径、SHA-256、PID、嵌入哈希及签名元数据。`trusted=false` 是可观察的被动状态，不是需要立即触发授权的错误。`trusted=true` 也不能独立证明 TCC 的 responsible identity 或合同已冻结。Terminal 权限及终端直接运行 Provider 的结果不能替代这一步。系统设置中的授权主体和撤权行为需要后续单步观察。
+
+## 后续遮罩节点（首项通过后才安排）
+
+后续由用户明确点击「2. 冻结屏幕并显示遮罩」。录屏权限仅预检，缺失即停止并提示用户手动处理；不调用任何自动请求权限接口。AX 未授权时保留窗口选择和自由拖框。G0 页面在冻结前隐藏，随后每屏创建始终存在、全屏不透明、拦截输入的原生遮罩。移动鼠标探测；单击锁定当时选择；拖动自由框选；**Esc 原生退出遮罩**，回到状态页查看日志和实际退出方式。
+
+每屏帧通过 ScreenCaptureKit 一次采集，仅留在内存；录制音频、光标均关闭。不隐藏遮罩、不设置输入穿透、不激活目标应用、不点击目标控件来制造命中。原生本地事件监视器在鼠标按下/拖动/抬起时立即撤销在途 AX 发布，并在渲染进程失效时仍能处理 Esc；不安装全局输入监视器。
+
+「查看完整 CG 目录」显示本次完整、有序的公开 CG 几何目录及显示器布局，包含窗口 ID、PID/启动身份、layer、onscreen、alpha、bounds，不读取标题。CGWindowID 只供宿主比较候选域与可观察记录，绝不传给 Provider 或作为 AX 对应捷径。数据不完整时标记 incomplete 并拒绝 AX。所有坐标统一为全局左上原点 point，精确比较，不做容差、取整、nearest 或 fuzzy 匹配。
+
+每个私有 Child 按 `apps.list → tree.open(app) → screenshot.windows → screenshot.probe` 建立同一进程启动身份的证据。AX 目录必须完整，CG↔AX 归一化几何必须双向唯一；携带真实 window_ref、generation、directory_revision 和 expected_window_bounds。发布前复核完整 CG 候选域/顺序、遮挡、显示布局、进程启动身份、真实遮罩状态、录屏预检及请求序号。每次新点先撤销旧候选；窗口移动、目录变化、歧义、超时、撤权、按下/拖动、迟到结果均不可恢复旧 AX 候选。失败保留窗口/自由框选；不自动重启 Provider。
+
+状态日志提供 `AX_directory`、`probe_result`、`publication`、`fallback`、`child_exit` 和跟踪回收状态。Provider 仅证明 AX 窗口归属；不证明 CGWindowID、完整树中的最小控件、像素可见性或冻结帧原子一致性。候选字段遵守 `association=ax_window`、`completeness=api_hit_test/tree_complete=false`。不调用 element.read、probe.confirm、旧指认、标签搬运或高亮接口。日志不含目标正文或截图。
+
+## 进程与制品证据
+
+每会话只有一个私有 Child/stdio；一条执行请求加一个最新悬停点，离散输入队列有界。stderr 持续排空，最多保留 8192 字节，仅向 UI 报告计数。所有读写和等待均为后台异步。收到所需响应后 EOF，先等 3 秒，仍存活则仅终止自有未回收 Child，再等 1 秒，必要时强杀；100ms 回收宽限后仍未完成则后台跟踪 wait，阻止新 Child。记录真实退出码/信号及 terminate/kill 请求，跟踪完成后记录最终退出方式。不按名称结束进程，不使用 killall。
+
+交付目录中的 `delivery.json` 和 `.app/Contents/Resources/mac-acc-provider/embedding.json` 记录宿主 commit/dirty、上游 source/dirty、固定 manifest SHA、嵌入前后 helper SHA、helper/host 签名标识和 entitlements。`delivery.json` 另含主程序 SHA、完整制品清单、工具链和构建系统版本。普通 helper 内到外 ad-hoc 重签，无额外授权 entitlement；签名成功不等于 Developer ID/公证或稳定 TCC 身份验收。
+
+上游 manifest SHA-256：`bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1`。上游 helper SHA-256：`9124e10cd88464f129a4aecf3173023d3f3261ed12290d383978212d31b3d071`。包仅授权 UiPilot 内部集成与验证；二进制、原合同/Schema/文档仅进入内部 `.app` 的 Helpers/Resources，不进入 Git，不公开再分发。
+
+## 自动验证边界
+
+```sh
+export UIPILOT_G0_PROVIDER_PACKAGE=/Users/mobytang/Documents/RengarTang/code/mac_acc/dist/mac-acc-provider-0.1.0-g0.3.1-internal-reviewed
+cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-g0-validator macos_g0::
+cargo check --locked --offline --manifest-path src-tauri/Cargo.toml --all-targets --features macos-g0-validator
+cargo check --locked --offline --manifest-path src-tauri/Cargo.toml --all-targets
+npm test -- src/g0-input.test.ts
+node --test scripts/macos-host-acl.test.mjs scripts/verify-macos-bundle.test.mjs
+python3 -m unittest discover -s scripts -p test_macos_g0_builder.py
+```
+
+测试使用离线 Schema、合成几何、fake 子进程和前端队列；不运行真实 Provider，不操作真实 AX、屏幕、遮罩或权限。真实 UI/输入、混合显示器、嵌入式 TCC、撤权、超时与联合冻结均等待用户单步验收，禁止 computer use。正常 Mac 构建的 screenshot capability 保持关闭。
