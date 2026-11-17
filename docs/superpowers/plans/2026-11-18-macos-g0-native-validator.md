@@ -53,10 +53,12 @@
 
 **Dependencies:** Tasks 1–3 自动验证通过。
 
-- [ ] Helpers 普通 CLI + Resources 文档/schema/manifest，核对上游 hash，内到外 ad-hoc 重签并记录嵌入后 hash、签名 identifier/entitlements、源码 commit/dirty。
-- [ ] 检查最终 .app 签名/架构/资源/哈希，不启动它。交付绝对路径、构建/启动命令和入口。
+- [x] Helpers 普通 CLI + Resources 文档/schema/manifest，核对上游 hash，内到外 ad-hoc 重签并记录嵌入后 hash、签名 identifier/entitlements、源码 commit/dirty。
+- [x] 检查最终 .app 签名/架构/资源/哈希，不启动它。交付绝对路径、构建/启动命令和入口。
 - [ ] 第一人工步骤仅为用户从该 .app 启动私有 Provider，观察被动状态/握手和退出；后续一次一个动作，保持 g0_pending。
 
 **Distinct test coverage:** 错 manifest/缺文件/错 hash/旧制品/非普通 CLI 拒绝；无额外 entitlement；本地内部包不公开再分发。
 
 **Verify:** 构建脚本离线检查及 `codesign`/`lipo`/`otool`，不进行终端真实 Provider smoke。
+
+自动验证：16 项 Rust G0 测试、2 项前端队列测试、11 项 Mac ACL/打包边界测试、4 项构建器测试通过；G0 与默认 Mac all-targets 检查和 G0 TypeScript/Vite 构建通过。实际 .app 内被动握手、遮罩、AX 与 TCC 仍未运行，按首个人工节点验收。

@@ -631,8 +631,9 @@ fn request_quit(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         stop(&app).await;
-        let start = Instant::now();
-        while state(&app).lock().unwrap().busy && start.elapsed() < Duration::from_secs(15) {
+        // Keep the async owner alive until all Children are actually reaped.
+        // A delayed kernel wait never authorizes abandoning the tracked Child.
+        while state(&app).lock().unwrap().busy || process::reaps().iter().any(|r| !r.finished) {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         state(&app).lock().unwrap().allow_exit = true;
