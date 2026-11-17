@@ -1,0 +1,52 @@
+# G0 内部原生验证器交付记录 — 2026-11-18
+
+已生成可供用户启动的内部验证器。构建过程没有启动真实 Provider 或 `.app`，没有执行真实 AX、截图、遮罩、TCC 或 GUI 操作。所有原生验收及联合合同冻结保持 **g0_pending**。
+
+- 最终 `.app`：`/Users/mobytang/Documents/UiPilot-G0-Native-final-internal/UiPilot_tools.app`
+- 完整制品元数据/哈希清单：`/Users/mobytang/Documents/UiPilot-G0-Native-final-internal/delivery.json`
+- 构建日志：`/Users/mobytang/Documents/UiPilot-G0-Native-final-internal/build.log`
+- 宿主源码 commit：`64da80c27ccbe7447ced7e70acb8d44a8af4b8f9`；构建时 dirty：`false`。本记录是制品生成后的文档提交，不改变该源码标识。
+- 分支：`codex/macos-port-plan`。本地 main 仍为 `bccecb134ed06e9692a8322be9d8a9b39e03c4a3`，未合入 Mac 分支。
+- 宿主：arm64，最低 macOS 15.7.4；构建机 macOS 15.7.4 / 24G517 / Apple M1 Pro。
+
+## 签名与哈希
+
+| 项目 | 实际值 |
+| --- | --- |
+| 宿主 identifier / 签名 / Team | `com.uipilot.launcher` / `adhoc` / 未设置 |
+| Helper identifier / 签名 / Team | `dev.macacc.provider` / `adhoc` / 未设置 |
+| 宿主、Helper entitlements | 均为空，无额外授权 |
+| 上游 manifest SHA-256 | `bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1` |
+| 上游 helper SHA-256 | `9124e10cd88464f129a4aecf3173023d3f3261ed12290d383978212d31b3d071` |
+| 嵌入重签后 helper SHA-256 | `9124e10cd88464f129a4aecf3173023d3f3261ed12290d383978212d31b3d071` |
+| 最终宿主可执行文件 SHA-256 | `40104225ffb307e57d015ae3d025bd0471766250862365108ac74f76069784df` |
+
+上游包逐文件/大小/完整 inventory/SHA256SUMS 校验通过。普通 CLI 位于 `Contents/Helpers/mac-acc-provider`；原文档、schema、样例、manifest、许可说明位于 `Contents/Resources/mac-acc-provider`，不另造 helper.app。内到外重签、最终 codesign deep/strict、arm64/minOS/资源和动态依赖检查通过；交付后再次逐文件复核全部 26 个文件哈希，与 delivery.json 相符。相同 identifier 的确定性 ad-hoc 重签没有改变 helper 字节，两个阶段仍分别核验并记录，不能据此推断 TCC 已通过。
+
+上游审核包来源：commit `b561e804e00b3306e144383fb9baf7cdfdc79719`、dirty `true`、input SHA-256 `3a9ec9008cd13ced1c307afdc9bdb04a0dd74ae8cd3db326a29c2220297bcd4a`。按用户指定的审核内部制品固定 manifest 消费，不把上游 dirty 制品写成 clean。只允许 UiPilot 内部集成与验证，未向 Git 或公共分发渠道上传受限包内容。
+
+## 自动检查与未验收项
+
+- 16 项 Rust G0 测试通过：完整合同正/负例、词法/UTF-8/未知字段/非有限数、DTO 语义与失败无几何、精确双向唯一关联、迟到/拖动/关闭撤销、私有 Child 的坏帧/错误 ID/超限/慢写/stderr 洪泛/超时/3 秒退出边界/强杀回收，以及仅 ping + status 的 fake 被动握手。
+- 2 项前端有界输入队列测试通过；TypeScript / G0 Vite 构建通过。
+- 11 项 Mac ACL/打包边界测试、4 项构建器测试通过；G0 和默认 Mac all-targets 检查通过。
+- 普通产品 screenshot capability 未开放，完整截图编辑器未扩展；主分支合并仍暂停。
+- 真实 `.app` 被动握手、实际 TCC responsible identity、遮罩不透明/拦截输入/全屏空间、屏幕布局/混合比例、真实 AX 命中及撤权均未运行。自动测试不替代这些验收。
+
+## 构建、启动与首项人工节点
+
+详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
+
+```sh
+python3 scripts/build-macos-g0-validator.py \
+  --provider-package /Users/mobytang/Documents/RengarTang/code/mac_acc/dist/mac-acc-provider-0.1.0-g0.3.1-internal-reviewed \
+  --output /Users/mobytang/Documents/UiPilot-G0-Native-final-internal
+```
+
+输出目录已存在，重建应指定新的内部目录。用户可自行从 Finder 打开最终 `.app`，或运行：
+
+```sh
+open -n "/Users/mobytang/Documents/UiPilot-G0-Native-final-internal/UiPilot_tools.app"
+```
+
+**第一次只点击「1. 被动握手」一次。** 观察 `passive_observed` 的 trusted/合同结果与 `child_exit.actual` 的 code/signal/mode，并回报是否出现额外 GUI 或授权提示。此时不安排冻结/遮罩或修改系统权限。页面已显示实际宿主路径/哈希/PID、嵌入 Provider 路径/PID、签名元数据和回收状态。后续真实测试在收到本步结果后，一次一个动作安排；不使用 computer use，不用终端直接运行 Provider 充当嵌入式验收。
