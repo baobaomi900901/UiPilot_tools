@@ -77,6 +77,8 @@ macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入
 
 授权后进入遮罩，用户看到「冻结时窗口目录变化或不完整，可拖动框选」。左键单击后提示进入自由框选或锁定选择。日志确认 `cg_geometry_block=cg_directory_incomplete`，冻结前后 `cg_complete` 均为 `false`，保留窗口数分别为 374 和 376。此次没有启动探测 Child。两块屏幕的 CSS 视口均通过尺寸检查，分别为 2560×1080、DPR 1 和 1800×1169、DPR 2。第二块坐标 x=-1800 的布局被识别。真实 AX 命中仍待验证。
 
+目录修订版为 `/Users/mobytang/Documents/UiPilot-G0-Validator-7bd28df-internal/UiPilot G0 Validator.app`，源码 `7bd28df5d7d83079fed8eabc5d61beb94e4b5fdb`，dirty `false`。该版保留合法的零面积 CG 条目，以屏上目录核对遮挡顺序，并在冻结前后及探测前后核对查询点和目标进程的完整候选域。`frame_frozen` 新增 `cg_before_diagnostics` 和 `cg_after_diagnostics`，用于区分缺失、格式异常、顺序不一致及合法零面积条目。19 项 G0 测试、严格签名和 26 个文件的哈希校验通过。新版宿主 CDHash 为 `e5c3edd39a4cbd7950d6450af4e1d07531977d7c`，实际授权、目录完整性及原生命中在新版复测。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
