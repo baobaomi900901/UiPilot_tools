@@ -63,6 +63,10 @@
 
 复测请使用 `/Users/mobytang/Documents/UiPilot-G0-Validator-0eff13e-internal/UiPilot G0 Validator.app`。文件名和 macOS 显示名均改为 `UiPilot G0 Validator`，G0 继续使用 `com.uipilot.launcher` 验证宿主身份。输出目录的 `delivery.json` 记录源码 `0eff13ee4419c387cf1b7a7295fcd638f8ae53c0`、dirty `false`、宿主 SHA-256 `595fd936d3ca833e90ea5b5f42d5257d25c9590090206ba452b04a062168f169` 及制品签名和哈希。名称、签名和全量文件哈希校验通过。新版实际录屏权限从运行时观察。
 
+用户为改名后的验证器添加录屏权限，系统设置列表显示 `UiPilot_tools`。新版被动握手报告 `AX trusted=false`。第一次显式冻结时，用户看到冻结画面，可以按住左键拖出矩形。按 Esc 后看到 macOS 的直接屏幕和音频访问提示，标签为 `UiPilot_tools`。已确认本次采集和自由框选可用，尚未确认 Esc 返回状态页或输入拦截效果。
+
+这条提示记在显式采集流程，单独区别于首轮无提示的被动握手。实现使用 ScreenCaptureKit 直接采集每屏单帧，配置关闭音频。Esc 路径结束遮罩，没有发起采集或授权请求。当前证据只说明用户在按 Esc 后看到提示，无法定位系统触发提示的确切时刻。用户未报告选择「允许」，AX 归属及原生验收保留 `g0_pending`。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
