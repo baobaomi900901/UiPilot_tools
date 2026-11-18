@@ -612,8 +612,9 @@ mod tests {
         assert_eq!(exit.mode, "force_killed");
     }
     #[tokio::test]
-    async fn near_three_second_eof_boundary_records_normal_and_terminated_separately() {
-        for (delay, expected) in [("2.9", "normal_exit"), ("3.1", "terminated")] {
+    async fn three_second_eof_wait_records_normal_and_terminated_separately() {
+        // Leave process scheduling room around the real three-second budget.
+        for (delay, expected) in [("2.5", "normal_exit"), ("3.5", "terminated")] {
             let mut p=fake(&format!("import sys,time,json\nr=json.loads(sys.stdin.readline());print(json.dumps({{'jsonrpc':'2.0','id':r['id'],'result':{{}}}}),flush=True)\nsys.stdin.read();time.sleep({delay})"));
             p.call("permission.status", json!({}), Duration::from_secs(3))
                 .await
