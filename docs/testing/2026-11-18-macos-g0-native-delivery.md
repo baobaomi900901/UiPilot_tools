@@ -55,6 +55,8 @@
 
 用户打开 `dist/Mac ACC Fixture.app` 后，点击 G0 的「2. 冻结屏幕并显示遮罩」。界面报告 `screen recording unavailable; enable manually in System Settings, then reopen this app`。宿主在录屏预检处停止，尚未采集冻结帧或创建遮罩。后续先由用户在系统设置中为本次 G0 宿主启用录屏权限，再安排重开和复测。
 
+用户添加录屏权限并重新打开同一 G0 宿主。重开的被动握手仍报告 `AX trusted=false`，随后用户观察到屏幕冻结。已记录录屏授权后的冻结画面观察。遮罩输入拦截、自由框选和 AX 探测结果仍待验证。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
