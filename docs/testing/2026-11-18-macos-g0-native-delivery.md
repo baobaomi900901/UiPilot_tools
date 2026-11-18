@@ -49,7 +49,11 @@
 | 原生本地输入 guard | `true`，不代表遮罩拦截输入已验收 |
 | 额外窗口 / 系统授权提示 | 用户确认本次均未看到 |
 
-首轮验收通过。实际宿主启动嵌入 CLI，取得 `trusted=false`，随后正常回收 Child，用户未观察到额外窗口或授权提示。下一项人工操作是打开 `dist/Mac ACC Fixture.app`，准备受控目标窗口。TCC 归属、遮罩、真实 AX 和合同冻结保留 `g0_pending`。
+首轮验收通过。实际宿主启动嵌入 CLI，取得 `trusted=false`，随后正常回收 Child，用户未观察到额外窗口或授权提示。TCC 归属、遮罩、真实 AX 和合同冻结保留 `g0_pending`。
+
+## 首次遮罩入口：录屏权限预检拒绝
+
+用户打开 `dist/Mac ACC Fixture.app` 后，点击 G0 的「2. 冻结屏幕并显示遮罩」。界面报告 `screen recording unavailable; enable manually in System Settings, then reopen this app`。宿主在录屏预检处停止，尚未采集冻结帧或创建遮罩。后续先由用户在系统设置中为本次 G0 宿主启用录屏权限，再安排重开和复测。
 
 ## 构建、启动与首项人工节点
 
