@@ -79,6 +79,8 @@ macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入
 
 目录修订版为 `/Users/mobytang/Documents/UiPilot-G0-Validator-7bd28df-internal/UiPilot G0 Validator.app`，源码 `7bd28df5d7d83079fed8eabc5d61beb94e4b5fdb`，dirty `false`。该版保留合法的零面积 CG 条目，以屏上目录核对遮挡顺序，并在冻结前后及探测前后核对查询点和目标进程的完整候选域。`frame_frozen` 新增 `cg_before_diagnostics` 和 `cg_after_diagnostics`，用于区分缺失、格式异常、顺序不一致及合法零面积条目。19 项 G0 测试、严格签名和 26 个文件的哈希校验通过。新版宿主 CDHash 为 `e5c3edd39a4cbd7950d6450af4e1d07531977d7c`，实际授权、目录完整性及原生命中在新版复测。
 
+用户为目录修订版完成授权，嵌入式握手显示 `AX trusted=true`。冻结时用户观察到短暂黑屏，随后显示冻结的桌面和「遮罩已就绪」提示。此提示表示冻结前后目录通过完整性检查、显示器布局一致且各遮罩视口就绪。用户尚未点击或拖动，具体命中和输入拦截待验证。后续换包时，用户自行对新 `.app` 授予辅助功能和录屏权限。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
