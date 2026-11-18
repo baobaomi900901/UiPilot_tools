@@ -31,7 +31,7 @@
 - 2 项前端有界输入队列测试通过；TypeScript / G0 Vite 构建通过。
 - 11 项 Mac ACL/打包边界测试、4 项构建器测试通过；G0 和默认 Mac all-targets 检查通过。
 - 普通产品 screenshot capability 未开放，完整截图编辑器未扩展；主分支合并仍暂停。
-- 真实 `.app` 首轮被动握手日志已收到；额外 GUI/授权提示仍待用户确认。实际 TCC responsible identity、遮罩不透明/拦截输入/全屏空间、屏幕布局/混合比例、真实 AX 命中及撤权均待验收。自动测试不替代这些验收。
+- 真实 `.app` 首轮被动握手通过。实际 TCC 归属、遮罩不透明与输入拦截、全屏空间、混合缩放、真实 AX 命中及撤权均待验收。
 
 ## 首轮用户实测：嵌入式被动握手
 
@@ -47,9 +47,9 @@
 | 终止/强杀 | `terminate_requested=false`、`force_kill_requested=false` |
 | stderr / 回收 | `0` 字节；`reaps=[]`；`active=false`、`busy=false` |
 | 原生本地输入 guard | `true`，不代表遮罩拦截输入已验收 |
-| 额外 GUI / 授权提示 | 用户尚未明确回报，保持 pending |
+| 额外窗口 / 系统授权提示 | 用户确认本次均未看到 |
 
-已证明此次实际宿主可启动嵌入 CLI、完成被动握手并正常回收。`trusted=false` 只记录当前未受信任状态，不能据此确定 TCC 的授权主体，更不能将真实 AX、遮罩或合同冻结记为通过。下一步只询问本次是否出现额外窗口或系统授权提示，不自动申请权限。
+首轮验收通过。实际宿主启动嵌入 CLI，取得 `trusted=false`，随后正常回收 Child，用户未观察到额外窗口或授权提示。下一项人工操作是打开 `dist/Mac ACC Fixture.app`，准备受控目标窗口。TCC 归属、遮罩、真实 AX 和合同冻结保留 `g0_pending`。
 
 ## 构建、启动与首项人工节点
 
