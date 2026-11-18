@@ -189,6 +189,7 @@ pub struct Sequence {
     pub closed: bool,
     pub selected: bool,
     pub ax: Option<Rect>,
+    show_window: bool,
 }
 impl Sequence {
     pub fn invalidate(&mut self) {
@@ -197,7 +198,8 @@ impl Sequence {
         } else {
             self.closed = true
         }
-        self.ax = None
+        self.ax = None;
+        self.show_window = false;
     }
     pub fn start_hover(&mut self) -> Option<u64> {
         if self.dragging || self.closed || self.selected {
@@ -206,12 +208,33 @@ impl Sequence {
         self.invalidate();
         (!self.closed).then_some(self.current)
     }
+    pub fn is_current_hover(&self, id: u64) -> bool {
+        id == self.current && !self.dragging && !self.closed && !self.selected
+    }
     pub fn publish(&mut self, id: u64, rect: Rect) -> bool {
-        if id != self.current || self.dragging || self.closed || self.selected {
+        if !self.is_current_hover(id) {
             return false;
         }
         self.ax = Some(rect);
+        self.show_window = false;
         true
+    }
+    pub fn settle_window(&mut self, id: u64) -> bool {
+        if !self.is_current_hover(id) {
+            return false;
+        }
+        self.ax = None;
+        self.show_window = true;
+        true
+    }
+    pub fn hover_outline(&self, window: Option<Rect>) -> (Option<Rect>, &'static str) {
+        if let Some(ax) = self.ax {
+            (Some(ax), "ax_candidate")
+        } else if self.show_window {
+            (window, "window")
+        } else {
+            (None, "none")
+        }
     }
 }
 #[cfg(test)]
@@ -332,6 +355,36 @@ mod tests {
         assert!(s.publish(s.current, r));
         s.invalidate();
         assert!(s.ax.is_none());
+    }
+    #[test]
+    fn pending_hover_does_not_flash_window_and_stale_results_cannot_restore_it() {
+        let mut sequence = Sequence::default();
+        let window = setup().0.windows[0].bounds;
+        let element = Rect {
+            width: 20.,
+            height: 20.,
+            ..window
+        };
+        let first = sequence.start_hover().unwrap();
+        assert_eq!(sequence.hover_outline(Some(window)), (None, "none"));
+        assert!(sequence.publish(first, element));
+        assert_eq!(
+            sequence.hover_outline(Some(window)),
+            (Some(element), "ax_candidate")
+        );
+
+        let second = sequence.start_hover().unwrap();
+        assert!(!sequence.settle_window(first));
+        assert_eq!(sequence.hover_outline(Some(window)), (None, "none"));
+        assert!(sequence.settle_window(second));
+        assert_eq!(
+            sequence.hover_outline(Some(window)),
+            (Some(window), "window")
+        );
+        sequence.invalidate();
+        sequence.dragging = true;
+        assert!(!sequence.settle_window(second));
+        assert_eq!(sequence.hover_outline(Some(window)), (None, "none"));
     }
     #[test]
     fn changed_layout_and_candidate_domain_are_observable() {

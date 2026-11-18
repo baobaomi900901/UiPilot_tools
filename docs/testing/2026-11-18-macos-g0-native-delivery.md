@@ -111,6 +111,8 @@ macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入
 
 首次按下修订版为 `/Users/mobytang/Documents/UiPilot-G0-Validator-fc62e0a-internal/UiPilot G0 Validator.app`。制品源码 `fc62e0aaab60bb02c7b8719b6ab6d354dc935847`，dirty `false`。宿主可执行文件 SHA-256 为 `c8c740b2753e84f32004ad48b49db44c05236d2298f493cf856b02eefa757a96`。Release 编译、严格签名和 26 个文件的哈希校验通过，首次拖动待实机复测。
 
+用户还观察到悬停时先出现白色窗口框，随后切换为绿色元素框。原实现会在探测发出时立即绘制窗口框。修订版把显示推迟到当前悬停得到结论：AX 通过显示绿色，确认降级才显示白色。过期结果无法改变当前选框。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：

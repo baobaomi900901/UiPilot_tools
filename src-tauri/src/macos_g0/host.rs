@@ -36,6 +36,24 @@ struct Active {
     hover_samples: u64,
     pending_down: Option<Rect>,
 }
+impl Active {
+    fn hover_matches_cursor(&self, sample: &Sample) -> bool {
+        self.sequence.is_current_hover(sample.sequence)
+            && self.ready.len() == self.frozen.displays.len()
+            && self.last_point == Some(sample.point)
+            && native::pointer_location() == sample.point
+            && objc2_app_kit::NSEvent::pressedMouseButtons() == 0
+    }
+
+    fn outline_view(&self, status: &str) -> Value {
+        let (rect, kind) = if self.sequence.dragging || self.sequence.selected {
+            (self.selection, "free_selection")
+        } else {
+            self.sequence.hover_outline(self.fallback)
+        };
+        json!({"rect":rect,"kind":kind,"status":status,"point":self.last_point})
+    }
+}
 struct State {
     generation: u64,
     busy: bool,
@@ -146,9 +164,8 @@ fn finish(app: &AppHandle, exit: Option<process::Exit>, error: Option<String>) {
     }
     if let Some(e) = error {
         if let Some(active) = s.active.as_mut() {
-            active.sequence.ax = None;
-            let fallback = active.selection.or(active.fallback);
-            s.view = json!({"status":format!("AX 不可用：{e}；窗口/自由框选保留"),"rect":fallback,"kind":"window"});
+            active.sequence.settle_window(active.sequence.current);
+            s.view = active.outline_view(&format!("AX 不可用：{e}，可继续框选"));
         } else {
             s.view = json!({"status":format!("测试失败：{e}"),"rect":null,"kind":"none"});
         }
@@ -513,6 +530,7 @@ async fn sample_overlay_pointer(app: AppHandle, token: String) {
                 active.fallback = model::stable_window_at(&active.frozen, &active.captured, point)
                     .map(|window| window.bounds);
                 if sender.is_closed() {
+                    active.sequence.settle_window(sequence);
                     "AX 探测已结束，可继续选择窗口或拖动框选"
                 } else {
                     sender.send_replace(Some(Sample { sequence, point }));
@@ -522,7 +540,7 @@ async fn sample_overlay_pointer(app: AppHandle, token: String) {
                 active.fallback = None;
                 "鼠标位置未由遮罩拦截，可继续框选"
             };
-            s.view = json!({"rect":active.fallback,"kind":"window","status":status,"point":point});
+            s.view = active.outline_view(status);
             if first {
                 s.log(json!({"event":"first_hover_sample","source":"appkit","sequence":sequence,"point":point,"overlay_intercepts":intercepted}));
             }
@@ -586,22 +604,31 @@ pub async fn g0_end(window: WebviewWindow) -> Result<(), String> {
     stop(window.app_handle()).await;
     Ok(())
 }
-fn failure(app: &AppHandle, token: &str, sequence: u64, reason: &str) {
-    let s = state(app);
-    let mut s = s.lock().unwrap();
-    if let Some(active) = s.active.as_mut() {
-        if active.token == token
-            && active.sequence.current == sequence
-            && !active.sequence.dragging
-            && !active.sequence.selected
+async fn failure(
+    app: &AppHandle,
+    token: &str,
+    sample: &Sample,
+    reason: &str,
+) -> Result<(), String> {
+    let (token, sample, reason) = (token.to_owned(), sample.clone(), reason.to_owned());
+    main_thread(app, move |a| {
+        let state = state(&a);
+        let mut state = state.lock().unwrap();
+        let Some(active) = state.active.as_mut().filter(|active| active.token == token) else {
+            return;
+        };
+        if !active.hover_matches_cursor(&sample)
+            || !intercepts_point(&a, &active.frozen.displays, sample.point)
+            || !active.sequence.settle_window(sample.sequence)
         {
-            active.sequence.ax = None;
-            s.view["status"] = json!(format!("AX 候选已清除：{reason}；窗口/自由框选可用"));
-            s.log(json!({"event":"fallback","sequence":sequence,"reason":reason}));
+            return;
         }
-    }
-    drop(s);
-    render(app);
+        state.view = active.outline_view(&format!("AX 无候选：{reason}，可继续框选"));
+        state.log(json!({"event":"fallback","sequence":sample.sequence,"reason":reason}));
+        drop(state);
+        render(&a);
+    })
+    .await
 }
 fn running(app: &AppHandle, token: &str) -> bool {
     state(app)
@@ -671,35 +698,40 @@ async fn run_session(
         }))
       });
       if active.token==token0 && (!trusted || !opaque || !native::preflight() || !geometry_valid) {
+       let may_show_window = opaque && active.last_point.is_some_and(|point| {
+        active.hover_matches_cursor(&Sample { sequence: active.sequence.current, point })
+         && intercepts_point(&a, &baseline.displays, point)
+       });
        active.sequence.invalidate();
-       let rect = active.selection.or(active.fallback);
-       let kind = if active.selection.is_some() { "free_selection" } else { "window" };
-       s.view=json!({"status":"遮罩、权限或窗口状态已变化，可继续框选","rect":rect,"kind":kind});
+       if may_show_window {
+        active.sequence.settle_window(active.sequence.current);
+       }
+       s.view = active.outline_view("遮罩、权限或窗口状态已变化，可继续框选");
       }
      }
      drop(s);render(&a);
     }).await?;continue
    }
    let Some(sample)=receiver.borrow_and_update().clone() else{break};if !running(&app,&token){break}
-   if !trusted{failure(&app,&token,sample.sequence,"权限不可用；不请求授权");continue}
+   if !trusted{failure(&app, &token, &sample, "权限不可用；不请求授权").await?;continue}
    let current=tokio::task::spawn_blocking(native::snapshot).await.map_err(|_|"CG task")??;
    if !current.complete {
     let reasons = current.cg_diagnostics.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
-    failure(&app, &token, sample.sequence, &format!("CG 目录不完整 ({reasons})"));
+    failure(&app, &token, &sample, &format!("CG 目录不完整 ({reasons})")).await?;
     continue;
    }
    if model::stable_window_at(&frozen, &captured, sample.point).is_none() {
-    failure(&app, &token, sample.sequence, "冻结时目标窗口、候选域或遮挡不稳定");
+    failure(&app, &token, &sample, "冻结时目标窗口、候选域或遮挡不稳定").await?;
     continue;
    }
    let Some(cg)=model::stable_window_at(&frozen,&current,sample.point)else{
-    failure(&app,&token,sample.sequence,"当前窗口、候选域、遮挡或布局变化");continue
+    failure(&app, &token, &sample, "当前窗口、候选域、遮挡或布局变化").await?;continue
    };
-   let Some(target)=apps.get(&cg.pid).filter(|a|cg.launch_id.as_deref()==Some(a.launch_id.as_str())).cloned()else{failure(&app,&token,sample.sequence,"进程启动身份不可确认");continue};
+   let Some(target)=apps.get(&cg.pid).filter(|a|cg.launch_id.as_deref()==Some(a.launch_id.as_str())).cloned()else{failure(&app, &token, &sample, "进程启动身份不可确认").await?;continue};
    if cache.as_ref().is_some_and(|(app,_,_)|app!=&target){if let Some((_,root,_))=cache.take(){let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;}}
    if cache.is_none(){
     let open=provider.call("tree.open",json!({"app":target}),Duration::from_secs(3)).await;
-    let raw=match open{Ok(v)=>v,Err(e)=>{failure(&app,&token,sample.sequence,&e);if e=="rpc:permission_denied"{trusted=false;}continue}};
+    let raw=match open{Ok(v)=>v,Err(e)=>{failure(&app, &token, &sample, &e).await?;if e=="rpc:permission_denied"{trusted=false;}continue}};
     let open=contract::parse(&raw)?;process::exact(&open["result"],&["session_id","generation","root_ref"])?;
     let reference=contract::validate("ref",&serde_json::to_vec(&open["result"]["root_ref"]).unwrap())?;let root:Reference=serde_json::from_value(reference).map_err(|_|"root DTO")?;
     if open["result"]["session_id"]!=root.session_id||open["result"]["generation"].as_u64()!=Some(root.generation){return Err("root identity mismatch".into())}
@@ -707,29 +739,27 @@ async fn run_session(
     let directory=raw.and_then(|v|dto::directory(&v,&target,&root));
     match directory{Ok(d)if d.directory_complete=>{state(&app).lock().unwrap().log(json!({"event":"AX_directory","app":d.app,"session_id":d.session_id,"generation":d.generation,"directory_revision":d.directory_revision,"complete":true,"count":d.windows.len()}));cache=Some((target.clone(),root,d));},other=>{
      let message=match other{Ok(d)=>format!("AX directory {} / {}",d.status,d.reason.unwrap_or_default()),Err(e)=>e};
-     failure(&app,&token,sample.sequence,&message);let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;continue
+     failure(&app, &token, &sample, &message).await?;let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;continue
     }}
    }
-   let(_,_,directory)=cache.as_ref().unwrap();let window=match model::associate(directory,&frozen,sample.point){Ok(w)=>w.clone(),Err(e)=>{failure(&app,&token,sample.sequence,&e);continue}};
+   let(_,_,directory)=cache.as_ref().unwrap();let window=match model::associate(directory,&frozen,sample.point){Ok(w)=>w.clone(),Err(e)=>{failure(&app, &token, &sample, &e).await?;continue}};
    let (token_at_probe, sample_at_probe) = (token.clone(), sample.clone());
    let still_current = main_thread(&app, move |a| {
     let s = state(&a);
     let s = s.lock().unwrap();
     s.active.as_ref().is_some_and(|active| {
-     active.token == token_at_probe && active.sequence.current == sample_at_probe.sequence
-      && !active.sequence.dragging && !active.sequence.selected && !active.sequence.closed
-      && native::pointer_location() == sample_at_probe.point
-      && objc2_app_kit::NSEvent::pressedMouseButtons() == 0
+     active.token == token_at_probe
+      && active.hover_matches_cursor(&sample_at_probe)
       && intercepts_point(&a, &active.frozen.displays, sample_at_probe.point)
     })
    }).await?;
-   if !still_current { failure(&app,&token,sample.sequence,"悬停已变化或遮罩不再拦截"); continue; }
+   if !still_current { failure(&app, &token, &sample, "悬停已变化或遮罩不再拦截").await?; continue; }
    let tag=format!("g0/{}/{}/layout-1",&token[..12],sample.sequence);let request=dto::request(&tag,&target,&window,directory.directory_revision.unwrap(),sample.point,vec![std::process::id(),provider.pid()]);
    let started=Instant::now();let raw=provider.call("screenshot.probe",request["params"].clone(),Duration::from_millis(650)).await;
    let probe=raw.and_then(|v|dto::probe(&v,&request));
-   let evidence=match probe{Ok(p)=>p,Err(e)=>{failure(&app,&token,sample.sequence,&e);if e=="rpc:permission_denied"{trusted=false;}if !e.starts_with("rpc:"){return Err(e)}continue}};
+   let evidence=match probe{Ok(p)=>p,Err(e)=>{failure(&app, &token, &sample, &e).await?;if e=="rpc:permission_denied"{trusted=false;}if !e.starts_with("rpc:"){return Err(e)}continue}};
    state(&app).lock().unwrap().log(json!({"event":"probe_result","request_sequence":sample.sequence,"point":sample.point,"geometry":evidence}));
-   if evidence.status!="candidate"{failure(&app,&token,sample.sequence,evidence.reason.as_deref().unwrap_or("no_candidate"));
+   if evidence.status!="candidate"{failure(&app, &token, &sample, evidence.reason.as_deref().unwrap_or("no_candidate")).await?;
     if matches!(evidence.reason.as_deref(),Some("directory_changed"|"directory_unreadable"|"directory_baseline_missing"|"directory_revision_mismatch")){if let Some((_,root,_))=cache.take(){let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;}}continue
    }
    let directory=directory.clone();let token0=token.clone();let baseline=frozen.clone();let target0=target.clone();let a=app.clone();
@@ -740,11 +770,8 @@ async fn run_session(
     }) && intercepts_point(&a, &baseline.displays, sample.point);
     let mut accepted=false;let reason;
     {let s=state(&a);let mut s=s.lock().unwrap();if let Some(active)=s.active.as_mut(){
-     let valid = active.token == token0
-      && active.ready.len() == baseline.displays.len()
-      && opaque && native::preflight()
-      && native::pointer_location() == sample.point
-      && objc2_app_kit::NSEvent::pressedMouseButtons() == 0
+     let can_show_outline = active.token == token0 && opaque && active.hover_matches_cursor(&sample);
+     let valid = can_show_outline && native::preflight()
       && started.elapsed() <= Duration::from_millis(650)
       && current.as_ref().is_ok_and(|now| {
        model::stable_window_at(&baseline, now, sample.point).is_some()
@@ -753,7 +780,12 @@ async fn run_session(
       && native::launch_id(target0.pid).as_deref() == Some(target0.launch_id.as_str());
      reason=if valid{"unique_geometry; AX window membership only"}else{"publication recheck failed"};
      if valid{accepted=active.sequence.publish(sample.sequence,evidence.clipped_bounds.unwrap());}
-     if accepted{s.view=json!({"status":"AX 候选：仅 API 命中/窗口归属；g0_pending","kind":"ax_candidate","rect":evidence.clipped_bounds,"request_sequence":sample.sequence});}
+     if accepted {
+      s.view = active.outline_view("AX 候选：仅 API 命中及窗口归属，g0_pending");
+      s.view["request_sequence"] = json!(sample.sequence);
+     } else if can_show_outline && active.sequence.settle_window(sample.sequence) {
+      s.view = active.outline_view("AX 候选未通过复核，可继续框选");
+     }
      s.log(json!({"event":"publication","sequence":sample.sequence,"accepted":accepted,"opaque_intercepting":opaque,"decision":reason,"association":if accepted{"unique_geometry"}else{"unverified"},"frozen_frame_atomic":false}));
     }}render(&a);
    }).await?;
