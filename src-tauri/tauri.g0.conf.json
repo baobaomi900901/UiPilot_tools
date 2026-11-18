@@ -1,4 +1,5 @@
 {
+ "productName":"UiPilot G0 Validator",
  "build":{"beforeBuildCommand":"npm run build -- --mode g0-validator"},
  "app":{"windows":[{"label":"main","title":"UiPilot · G0 内部验证","url":"g0.html","width":920,"height":700,"minWidth":720,"minHeight":500,"visible":true,"decorations":true,"resizable":true,"maximizable":false,"fullscreen":false}],"security":{"capabilities":["macos-g0","macos-g0-overlay"],"csp":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' g0-frame: http://g0-frame.localhost; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'"}},
  "bundle":{"macOS":{"signingIdentity":"-"}}

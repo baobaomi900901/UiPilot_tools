@@ -22,10 +22,10 @@ npm run tauri -- build --features macos-g0-validator --bundles app --config src-
 只运行第一条构建脚本产生的完整 `.app`；Tauri 原始中间制品尚未嵌入 Provider。用户可从 Finder 打开最终 `.app`，或自行运行：
 
 ```sh
-open -n /Users/mobytang/Documents/UiPilot-G0-Native-internal/UiPilot_tools.app
+open -n "/Users/mobytang/Documents/UiPilot-G0-Native-internal/UiPilot G0 Validator.app"
 ```
 
-无需替换 Applications 中的日常版本。先退出其他 UiPilot 实例，避免混淆同一 bundle ID 的权限记录。首次打开直接进入 G0 页面；不会自动启动 Provider、检查目标 AX 或截图。无需修改 JSON。
+在输出目录中按完整路径打开 `UiPilot G0 Validator.app`。日常版本可留在 Applications 中。两个版本在系统中仍使用同一个 bundle ID，验收前先退出其他 UiPilot 实例，以便区分权限记录。首次打开直接进入 G0 页面，等待用户启动测试。无需修改 JSON。
 
 ## 首项人工节点
 

@@ -5,6 +5,7 @@ import argparse, hashlib, json, os, platform, plistlib, shutil, stat, subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+G0_CONFIG = ROOT / 'src-tauri/tauri.g0.conf.json'
 MANIFEST_SHA256 = 'bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1'
 
 def sha(path: Path) -> str:
@@ -81,18 +82,20 @@ def build(provider: Path, output: Path) -> dict:
         raise ValueError('Native arm64 Rust toolchain required')
     if int(run(['node', '-p', 'process.versions.node.split(".")[0]'], env=env)) < 22:
         raise ValueError('Node 22+ required')
+    product_name = json.loads(G0_CONFIG.read_text())['productName']
+    bundle_name = product_name + '.app'
     command = ['npm', 'run', 'tauri', '--', 'build', '--features', 'macos-g0-validator',
-               '--bundles', 'app', '--config', str(ROOT / 'src-tauri/tauri.g0.conf.json')]
+               '--bundles', 'app', '--config', str(G0_CONFIG)]
     output.parent.mkdir(parents=True, exist_ok=True)
     log = run(command, env=env)
     if run(['git', 'rev-parse', 'HEAD']) != commit or run(['git', 'status', '--porcelain']):
         raise ValueError('Host source changed during build')
     validate_package(provider)
-    app_source = Path(env['CARGO_TARGET_DIR']) / 'aarch64-apple-darwin/release/bundle/macos/UiPilot_tools.app'
+    app_source = Path(env['CARGO_TARGET_DIR']) / 'aarch64-apple-darwin/release/bundle/macos' / bundle_name
     with tempfile.TemporaryDirectory(prefix='uipilot-g0-internal-', dir=output.parent) as temp:
         stage = Path(temp) / 'delivery'
         stage.mkdir()
-        app = stage / 'UiPilot_tools.app'
+        app = stage / bundle_name
         run(['ditto', app_source, app], env=env)
         contents = app / 'Contents'
         resources = contents / 'Resources/mac-acc-provider'
@@ -137,6 +140,8 @@ def build(provider: Path, output: Path) -> dict:
         executable = contents / 'MacOS' / info['CFBundleExecutable']
         if info['CFBundleIdentifier'] != 'com.uipilot.launcher' or info['LSMinimumSystemVersion'] != '15.7.4':
             raise ValueError('Unexpected app identity/deployment target')
+        if info.get('CFBundleName') != product_name or info.get('CFBundleDisplayName') != product_name:
+            raise ValueError('Unexpected G0 bundle display name')
         binaries = [executable, helper]
         for binary in binaries:
             if run(['lipo', '-archs', binary], env=env) != 'arm64':
@@ -154,7 +159,7 @@ def build(provider: Path, output: Path) -> dict:
         (stage / 'build.log').write_text(log + '\n')
         (stage / 'README.txt').write_text(
             'UiPilot G0 internal native validator — INTERNAL ONLY; no public redistribution\n\n'
-            'Open UiPilot_tools.app from Finder. It opens the dedicated G0 page; nothing runs automatically.\n'
+            f'Open {bundle_name} from Finder. It opens the dedicated G0 page.\n'
             'First human test: click “1. 被动握手” once. Observe trusted, child_exit and whether any extra GUI/prompt appears.\n'
             'Do not click the capture button until this first observation is confirmed.\n'
             'Only after explicit capture: opaque per-screen overlays intercept input; move probes, drag selects freely, Esc ends.\n'
