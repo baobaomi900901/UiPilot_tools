@@ -1,5 +1,5 @@
 export type G0Input = { x:number; y:number; event:string; timestamp_ms:number }
-// One active IPC, one replaceable hover sample, and at most four discrete
+// One active IPC, one replaceable drag sample, and at most four discrete
 // transitions. No growing chain of pointer-move promises.
 export class G0InputQueue {
   private active=false

@@ -1,7 +1,7 @@
 use super::{
     contract,
     dto::{self, App, Point, Rect, Reference},
-    model::{self, Sequence, Snapshot},
+    model::{self, Display, Sequence, Snapshot},
     native,
     process::{self, Provider},
 };
@@ -33,6 +33,7 @@ struct Active {
     selection: Option<Rect>,
     last_event_ms: f64,
     last_point: Option<Point>,
+    hover_samples: u64,
     pending_down: Option<Rect>,
 }
 struct State {
@@ -152,6 +153,8 @@ fn finish(app: &AppHandle, exit: Option<process::Exit>, error: Option<String>) {
             s.view = json!({"status":format!("测试失败：{e}"),"rect":null,"kind":"none"});
         }
         s.log(json!({"event":"failure","reason":e}));
+        drop(s);
+        render(app);
     }
 }
 #[tauri::command]
@@ -260,6 +263,7 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
                 selection: None,
                 last_event_ms: 0.,
                 last_point: None,
+                hover_samples: 0,
                 pending_down: None,
             });
             s.view = json!({"status":"遮罩准备中，AX 尚未启动","rect":null,"kind":"none"});
@@ -300,6 +304,11 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
         if geometry_block.is_some() {
             finish(&app, None, None);
         } else {
+            let sampler = app.clone();
+            let sample_token = token.clone();
+            tauri::async_runtime::spawn(async move {
+                sample_overlay_pointer(sampler, sample_token).await;
+            });
             let worker = app.clone();
             tauri::async_runtime::spawn(async move {
                 run_session(worker, token, before, after, receiver).await;
@@ -351,6 +360,7 @@ pub async fn g0_overlay_ready(
  if !valid{active.ready.remove(&id);active.sequence.invalidate();s.view=json!({"status":"遮罩 CSS/原生坐标不一致；AX 已撤销，Esc 结束","kind":"none","rect":null});return false}
  let newly_ready = active.ready.insert(id);
  if newly_ready && active.ready.len() == active.frozen.displays.len() {
+     active.last_point = Some(native::pointer_location());
      let status = if active.sender.is_some() {
          "遮罩已就绪，移动鼠标探测或拖动框选"
      } else {
@@ -412,30 +422,22 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
         {
             return Err("stale/outside pointer".into());
         }
+        if input.event == "move" && active.anchor.is_none() {
+            return Ok(());
+        }
         active.last_event_ms = input.timestamp_ms;
-        active.last_point = Some(p);
-        let previous = if input.event == "down" {
-            active
-                .pending_down
-                .take()
-                .or(active.sequence.ax)
-                .or(active.fallback)
-        } else {
-            active.sequence.ax.or(active.fallback)
-        };
         active.sequence.invalidate();
-        let fallback = active
-            .sender
-            .as_ref()
-            .and_then(|_| model::stable_window_at(&active.frozen, &active.captured, p))
-            .map(|w| w.bounds);
-        active.fallback = fallback;
         match input.event.as_str() {
             "down" => {
+                let fallback = active
+                    .sender
+                    .as_ref()
+                    .and_then(|_| model::stable_window_at(&active.frozen, &active.captured, p))
+                    .map(|w| w.bounds);
                 active.sequence.dragging = true;
                 active.sequence.selected = false;
                 active.anchor = Some(p);
-                active.selection = previous.or(fallback);
+                active.selection = active.pending_down.take().or(fallback);
             }
             "up" => {
                 if let Some(start) = active.anchor.take() {
@@ -449,31 +451,81 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
             _ => {
                 if let Some(start) = active.anchor {
                     active.selection = Some(drag_rect(start, p));
-                } else if !active.sequence.selected && !active.sequence.dragging {
-                    if let Some(sender) = &active.sender {
-                        sender.send_replace(Some(Sample {
-                            sequence: active.sequence.current,
-                            point: p,
-                        }));
-                    }
                 }
             }
         }
-        let (r, kind, status) = if active.sequence.dragging || active.sequence.selected {
-            (
-                active.selection,
-                "free_selection",
-                "自由框选/锁定选择；AX 发布已撤销",
-            )
-        } else if active.sender.is_some() {
-            (fallback, "window", "窗口候选；等待 AX 或自由拖框")
-        } else {
-            (None, "none", "冻结时窗口目录变化或不完整，可拖动框选")
-        };
-        s.view = json!({"rect":r,"kind":kind,"status":status,"point":p});
+        s.view = json!({"rect":active.selection,"kind":"free_selection","status":"自由框选/锁定选择","point":p});
     }
     render(app);
     Ok(())
+}
+
+fn intercepts_point(app: &AppHandle, displays: &[Display], point: Point) -> bool {
+    displays
+        .iter()
+        .find(|display| display.bounds.contains(point))
+        .is_some_and(|display| {
+            app.get_webview_window(&format!("g0-overlay-{}", display.id))
+                .is_some_and(|window| native::overlay_receives_point(&window, display, point))
+        })
+}
+
+/// Sampler has one main-thread operation at a time. Keep the latest hover
+/// position even when the target-directory RPC is still in progress.
+async fn sample_overlay_pointer(app: AppHandle, token: String) {
+    let mut timer = tokio::time::interval(Duration::from_millis(75));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let token = Arc::new(token);
+    while running(&app, &token) {
+        timer.tick().await;
+        let token = token.clone();
+        let next = main_thread(&app, move |a| {
+            let s = state(&a);
+            let mut s = s.lock().unwrap();
+            let Some(active) = s.active.as_mut().filter(|active| active.token == *token) else { return false; };
+            if active.sequence.closed {
+                return false;
+            }
+            let Some(sender) = active.sender.as_ref() else { return false; };
+            if active.ready.len() != active.frozen.displays.len()
+                || objc2_app_kit::NSEvent::pressedMouseButtons() != 0
+            {
+                return true;
+            }
+            let point = native::pointer_location();
+            if active.last_point == Some(point) || !point.x.is_finite() || !point.y.is_finite() {
+                return true;
+            }
+            let Some(sequence) = active.sequence.start_hover() else { return true; };
+            active.last_point = Some(point);
+            active.hover_samples += 1;
+            let first = active.hover_samples == 1;
+            let intercepted = intercepts_point(&a, &active.frozen.displays, point);
+            let status = if intercepted {
+                active.fallback = model::stable_window_at(&active.frozen, &active.captured, point)
+                    .map(|window| window.bounds);
+                if sender.is_closed() {
+                    "AX 探测已结束，可继续选择窗口或拖动框选"
+                } else {
+                    sender.send_replace(Some(Sample { sequence, point }));
+                    "已接收悬停位置，正在检查 AX 候选"
+                }
+            } else {
+                active.fallback = None;
+                "鼠标位置未由遮罩拦截，可继续框选"
+            };
+            s.view = json!({"rect":active.fallback,"kind":"window","status":status,"point":point});
+            if first {
+                s.log(json!({"event":"first_hover_sample","source":"appkit","sequence":sequence,"point":point,"overlay_intercepts":intercepted}));
+            }
+            drop(s);
+            render(&a);
+            true
+        }).await;
+        if next != Ok(true) {
+            break;
+        }
+    }
 }
 fn drag_rect(a: Point, b: Point) -> Rect {
     Rect {
@@ -494,6 +546,7 @@ async fn stop(app: &AppHandle) {
             if let Some(sender) = &active.sender {
                 sender.send_replace(None);
             }
+            s.log(json!({"event":"hover_summary","appkit_samples":active.hover_samples}));
         }
         s.frames.clear();
         let status = if s.busy {
@@ -606,6 +659,7 @@ async fn run_session(
        snapshot.complete && snapshot.displays == baseline.displays
         && (active.sequence.ax.is_none() || active.last_point.is_some_and(|point| {
          model::stable_window_at(&baseline, snapshot, point).is_some()
+          && intercepts_point(&a, &baseline.displays, point)
         }))
       });
       if active.token==token0 && (!trusted || !opaque || !native::preflight() || !geometry_valid) {
@@ -649,7 +703,19 @@ async fn run_session(
     }}
    }
    let(_,_,directory)=cache.as_ref().unwrap();let window=match model::associate(directory,&frozen,sample.point){Ok(w)=>w.clone(),Err(e)=>{failure(&app,&token,sample.sequence,&e);continue}};
-   let still_current={let s=state(&app);let s=s.lock().unwrap();s.active.as_ref().is_some_and(|a|a.token==token&&a.sequence.current==sample.sequence&&!a.sequence.dragging&&!a.sequence.selected)};if !still_current{continue}
+   let (token_at_probe, sample_at_probe) = (token.clone(), sample.clone());
+   let still_current = main_thread(&app, move |a| {
+    let s = state(&a);
+    let s = s.lock().unwrap();
+    s.active.as_ref().is_some_and(|active| {
+     active.token == token_at_probe && active.sequence.current == sample_at_probe.sequence
+      && !active.sequence.dragging && !active.sequence.selected && !active.sequence.closed
+      && native::pointer_location() == sample_at_probe.point
+      && objc2_app_kit::NSEvent::pressedMouseButtons() == 0
+      && intercepts_point(&a, &active.frozen.displays, sample_at_probe.point)
+    })
+   }).await?;
+   if !still_current { failure(&app,&token,sample.sequence,"悬停已变化或遮罩不再拦截"); continue; }
    let tag=format!("g0/{}/{}/layout-1",&token[..12],sample.sequence);let request=dto::request(&tag,&target,&window,directory.directory_revision.unwrap(),sample.point,vec![std::process::id(),provider.pid()]);
    let started=Instant::now();let raw=provider.call("screenshot.probe",request["params"].clone(),Duration::from_millis(650)).await;
    let probe=raw.and_then(|v|dto::probe(&v,&request));
@@ -660,12 +726,16 @@ async fn run_session(
    }
    let directory=directory.clone();let token0=token.clone();let baseline=frozen.clone();let target0=target.clone();let a=app.clone();
    main_thread(&app,move|_|{
-    let opaque=baseline.displays.iter().all(|d|a.get_webview_window(&format!("g0-overlay-{}",d.id)).is_some_and(|w|native::overlay_verified(&w,d)));
-    let current=native::snapshot();let mut accepted=false;let reason;
+    let current = native::snapshot();
+    let opaque = baseline.displays.iter().all(|d| {
+     a.get_webview_window(&format!("g0-overlay-{}", d.id)).is_some_and(|w| native::overlay_verified(&w, d))
+    }) && intercepts_point(&a, &baseline.displays, sample.point);
+    let mut accepted=false;let reason;
     {let s=state(&a);let mut s=s.lock().unwrap();if let Some(active)=s.active.as_mut(){
      let valid = active.token == token0
       && active.ready.len() == baseline.displays.len()
       && opaque && native::preflight()
+      && native::pointer_location() == sample.point
       && objc2_app_kit::NSEvent::pressedMouseButtons() == 0
       && started.elapsed() <= Duration::from_millis(650)
       && current.as_ref().is_ok_and(|now| {
@@ -706,7 +776,11 @@ fn install_escape(app: &AppHandle) -> bool {
                     }
                     cancel = true;
                 } else if kind == NSEventType::LeftMouseDown {
-                    active.pending_down = active.sequence.ax.or(active.fallback);
+                    active.pending_down = if active.last_point == Some(native::pointer_location()) {
+                        active.sequence.ax.or(active.fallback)
+                    } else {
+                        None
+                    };
                     active.sequence.invalidate();
                     active.sequence.dragging = true;
                     active.sequence.selected = false;

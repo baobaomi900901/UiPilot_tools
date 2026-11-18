@@ -39,6 +39,8 @@ open -n "/Users/mobytang/Documents/UiPilot-G0-Native-internal/UiPilot G0 Validat
 
 每屏帧通过 ScreenCaptureKit 一次采集，仅留在内存；录制音频、光标均关闭。不隐藏遮罩、不设置输入穿透、不激活目标应用、不点击目标控件来制造命中。原生本地事件监视器在鼠标按下/拖动/抬起时立即撤销在途 AX 发布，并在渲染进程失效时仍能处理 Esc；不安装全局输入监视器。
 
+遮罩就绪后，AppKit 按固定间隔读取鼠标点，只提交发生变化的新位置。WebView 负责拖框与按键交互。宿主在提交悬停、开始探测和发布时用 AppKit 检查遮罩是否会接收该点的输入，并在发布时确认鼠标仍停在原点。诊断包含 `first_hover_sample` 和退出时的 `hover_summary`。
+
 「查看完整 CG 目录」显示公开 CG 几何目录及显示器布局。`optionAll` 提供全目录，`optionOnScreenOnly` 提供屏上窗口从前到后的顺序。两边的屏上窗口需一致。目录包含窗口 ID、PID/启动身份、layer、onscreen、alpha、bounds，无标题。宿主用 CGWindowID 核对两份 CG 清单和候选变化，传给 Provider 的仍是 AX 引用与几何。零面积 CG 项保留在目录中，几何模型确认它们无法命中或遮挡任何点。坐标统一为全局左上原点 point，几何匹配采用精确比较。
 
 冻结前后布局一致、目录不完整时，遮罩保留冻结画面和自由框选，本会话停用窗口和 AX 候选。`frame_frozen` 记录两次的目录大小、完整状态、`cg_geometry_block` 及 CG 条目诊断计数。显示器布局变化会使冻结画面的坐标映射失效，此时结束本次冻结。

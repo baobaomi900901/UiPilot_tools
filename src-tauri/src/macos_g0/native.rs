@@ -1,6 +1,6 @@
 //! Real capture/CG operations are reachable only from explicit G0 UI commands.
 use super::{
-    dto::Rect,
+    dto::{Point, Rect},
     model::{self, CgWindow, Display, Snapshot},
 };
 use block2::RcBlock;
@@ -14,7 +14,7 @@ use core_foundation::{
 };
 use objc2::AnyThread;
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSWindow,
+    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSEvent, NSWindow,
     NSWindowCollectionBehavior as Behavior,
 };
 use objc2_core_graphics::CGImage;
@@ -449,6 +449,38 @@ pub fn overlay_verified(window: &WebviewWindow, d: &Display) -> bool {
         && native.alphaValue() == 1.
         && native.level() >= 1000
         && rect(f) == expected
+}
+
+pub fn pointer_location() -> Point {
+    let pointer = NSEvent::mouseLocation();
+    let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    Point {
+        x: pointer.x,
+        y: primary.size.height - pointer.y,
+    }
+}
+
+/// Ask AppKit which window would get a click at this point. This checks only
+/// our overlay; the underlying target is still matched by CG/AX geometry.
+pub fn overlay_receives_point(window: &WebviewWindow, display: &Display, point: Point) -> bool {
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    if !display.bounds.contains(point) || !overlay_verified(window, display) {
+        return false;
+    }
+    let Ok(raw) = window.ns_window() else {
+        return false;
+    };
+    let Some(native) = (unsafe { raw.cast::<NSWindow>().as_ref() }) else {
+        return false;
+    };
+    let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    let screen_point = NSPoint::new(point.x, primary.size.height - point.y);
+    let own_window = native.windowNumber();
+    own_window > 0
+        && NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(screen_point, 0, main)
+            == own_window
 }
 pub fn token() -> Result<String, String> {
     let mut bytes = [0u8; 24];

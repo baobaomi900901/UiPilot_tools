@@ -199,6 +199,13 @@ impl Sequence {
         }
         self.ax = None
     }
+    pub fn start_hover(&mut self) -> Option<u64> {
+        if self.dragging || self.closed || self.selected {
+            return None;
+        }
+        self.invalidate();
+        (!self.closed).then_some(self.current)
+    }
     pub fn publish(&mut self, id: u64, rect: Rect) -> bool {
         if id != self.current || self.dragging || self.closed || self.selected {
             return false;
@@ -306,17 +313,20 @@ mod tests {
     fn down_drag_new_request_close_and_selection_retire_inflight_evidence() {
         let mut s = Sequence::default();
         let r = setup().0.windows[0].bounds;
-        s.invalidate();
-        let old = s.current;
-        s.invalidate();
+        let old = s.start_hover().unwrap();
+        let new = s.start_hover().unwrap();
+        assert!(new > old);
         assert!(!s.publish(old, r));
         s.dragging = true;
+        assert!(s.start_hover().is_none());
         assert!(!s.publish(s.current, r));
         s.dragging = false;
         s.selected = true;
+        assert!(s.start_hover().is_none());
         assert!(!s.publish(s.current, r));
         s.selected = false;
         s.closed = true;
+        assert!(s.start_hover().is_none());
         assert!(!s.publish(s.current, r));
         s.closed = false;
         assert!(s.publish(s.current, r));
