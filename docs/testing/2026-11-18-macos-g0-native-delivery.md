@@ -99,7 +99,9 @@ macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入
 
 用户在同进程第二扇窗口悬停，确认绿色框再次与按钮重合。第二个探测 Child PID `32380` 的 AX 目录仍有两扇窗口。序号 17 的窗口框为 `(3097, 611, 360, 208)`，候选框为 `(3133, 711, 208, 22)`，耗时 `17.919208 ms`，宿主发布时记录 `accepted=true`、`opaque_intercepting=true`。本会话中的 `r1-2` 属于新 Child 的引用空间，窗口边界与首轮不同。两块视口在这轮都报告 DPR 2。4 个候选中 3 个通过发布复核，按 Esc 后 Child 以 `0` 正常退出。
 
-日志面板版 `/Users/mobytang/Documents/UiPilot-G0-Validator-53f4259-internal/UiPilot G0 Validator.app` 来自源码 `53f4259d34f7817b574a28f9f3b4ef6ae9340826`，dirty `false`。宿主可执行文件 SHA-256 为 `0b2013226c32429a2e5bece0226c0f326972e7db8f71d15b53e095bb37f3f0b4`。19 项 Rust、5 项前端和 6 项 Mac ACL 测试通过，严格签名及 26 个文件哈希通过。日志面板的 WebView 人工检查待进行，联合阶段保持 `g0_pending`。
+日志面板版 `/Users/mobytang/Documents/UiPilot-G0-Validator-53f4259-internal/UiPilot G0 Validator.app` 来自源码 `53f4259d34f7817b574a28f9f3b4ef6ae9340826`，dirty `false`。宿主可执行文件 SHA-256 为 `0b2013226c32429a2e5bece0226c0f326972e7db8f71d15b53e095bb37f3f0b4`。19 项 Rust、5 项前端和 6 项 Mac ACL 测试通过，严格签名及 26 个文件哈希通过。联合阶段保持 `g0_pending`。
+
+日志面板实机通过。用户点击被动握手，在文本域看到 `passive_observed` 和 `child_exit`。搜索 `event` 后显示「匹配 1 / 4」，定位到第一处。按 Enter 后显示「匹配 2 / 4」，定位到第二处。点击「清空日志」后文本域清空，搜索保留 `event`，计数变为「匹配 0 / 0」。
 
 ## 构建、启动与首项人工节点
 
