@@ -95,7 +95,9 @@ macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入
 - 序号 23 的 `accepted=true`，`association=unique_geometry`。Provider 报告 `ax_window` 归属已核验，`api_hit_test`、`tree_complete=false`。冻结帧标记 `frozen_frame_atomic=false`。
 - 本轮收到 6 个候选，序号 6 在发布复核时被丢弃。其日志未区分具体复核失败条件。按 Esc 结束后，Child 以退出码 `0` 正常退出，耗时 `7 ms`，无终止、强杀或 stderr。
 
-已确认受控按钮的原生 AX 几何可在这轮不透明遮罩内成功发布。下一步在现有屏幕上验证同进程的另一扇窗口，目标按钮保持可见即可。联合合同保留 `g0_pending`。
+已确认受控按钮的原生 AX 几何可在这轮不透明遮罩内成功发布。联合合同保留 `g0_pending`。
+
+用户在同进程第二扇窗口悬停，确认绿色框再次与按钮重合。第二个探测 Child PID `32380` 的 AX 目录仍有两扇窗口。序号 17 的窗口框为 `(3097, 611, 360, 208)`，候选框为 `(3133, 711, 208, 22)`，耗时 `17.919208 ms`，宿主发布时记录 `accepted=true`、`opaque_intercepting=true`。本会话中的 `r1-2` 属于新 Child 的引用空间，窗口边界与首轮不同。两块视口在这轮都报告 DPR 2。4 个候选中 3 个通过发布复核，按 Esc 后 Child 以 `0` 正常退出。
 
 ## 构建、启动与首项人工节点
 

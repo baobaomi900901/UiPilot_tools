@@ -167,6 +167,12 @@ pub fn g0_status(window: WebviewWindow) -> Result<Value, String> {
     )
 }
 #[tauri::command]
+pub fn g0_clear_logs(window: WebviewWindow) -> Result<(), String> {
+    require(&window, false)?;
+    state(window.app_handle()).lock().unwrap().logs.clear();
+    Ok(())
+}
+#[tauri::command]
 pub fn g0_directory(window: WebviewWindow) -> Result<Value, String> {
     require(&window, false)?;
     let s = state(window.app_handle());
@@ -875,6 +881,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             g0_status,
+            g0_clear_logs,
             g0_directory,
             g0_passive,
             g0_begin,
