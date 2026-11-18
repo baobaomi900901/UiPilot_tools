@@ -61,4 +61,4 @@
 
 **Verify:** 构建脚本离线检查及 `codesign`/`lipo`/`otool`，不进行终端真实 Provider smoke。
 
-自动验证：16 项 Rust G0 测试、2 项前端队列测试、11 项 Mac ACL/打包边界测试、4 项构建器测试通过；G0 与默认 Mac all-targets 检查和 G0 TypeScript/Vite 构建通过。实际 .app 内被动握手、遮罩、AX 与 TCC 仍未运行，按首个人工节点验收。
+自动验证：16 项 Rust G0 测试、2 项前端队列测试、11 项 Mac ACL/打包边界测试、4 项构建器测试通过；G0 与默认 Mac all-targets 检查和 G0 TypeScript/Vite 构建通过。交付后用户已回传实际 .app 内被动握手：trusted=false，Child code=0、正常退出 11 ms、无 terminate/kill。额外 GUI/提示尚待确认；遮罩、真实 AX 与 TCC 归属仍待验收，保持 g0_pending。详见交付记录。

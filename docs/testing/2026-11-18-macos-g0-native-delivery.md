@@ -1,6 +1,6 @@
 # G0 内部原生验证器交付记录 — 2026-11-18
 
-已生成可供用户启动的内部验证器。构建过程没有启动真实 Provider 或 `.app`，没有执行真实 AX、截图、遮罩、TCC 或 GUI 操作。所有原生验收及联合合同冻结保持 **g0_pending**。
+已生成可供用户启动的内部验证器。构建过程没有启动真实 Provider 或 `.app`，没有执行真实 AX、截图、遮罩、TCC 或 GUI 操作。交付后用户已运行首轮嵌入式被动握手，日志观察见下文；真实遮罩、TCC 归属及联合合同冻结保持 **g0_pending**。
 
 - 最终 `.app`：`/Users/mobytang/Documents/UiPilot-G0-Native-final-internal/UiPilot_tools.app`
 - 完整制品元数据/哈希清单：`/Users/mobytang/Documents/UiPilot-G0-Native-final-internal/delivery.json`
@@ -31,7 +31,25 @@
 - 2 项前端有界输入队列测试通过；TypeScript / G0 Vite 构建通过。
 - 11 项 Mac ACL/打包边界测试、4 项构建器测试通过；G0 和默认 Mac all-targets 检查通过。
 - 普通产品 screenshot capability 未开放，完整截图编辑器未扩展；主分支合并仍暂停。
-- 真实 `.app` 被动握手、实际 TCC responsible identity、遮罩不透明/拦截输入/全屏空间、屏幕布局/混合比例、真实 AX 命中及撤权均未运行。自动测试不替代这些验收。
+- 真实 `.app` 首轮被动握手日志已收到；额外 GUI/授权提示仍待用户确认。实际 TCC responsible identity、遮罩不透明/拦截输入/全屏空间、屏幕布局/混合比例、真实 AX 命中及撤权均待验收。自动测试不替代这些验收。
+
+## 首轮用户实测：嵌入式被动握手
+
+用户打开最终交付 `.app`、点击「1. 被动握手」并回传完整状态 JSON。未使用终端 Provider smoke 或 computer use。
+
+| 观察项 | 回传结果 |
+| --- | --- |
+| 宿主实际路径/哈希 | 与本次交付记录一致；PID `70390` |
+| Child | PID `70515`；路径为该 `.app/Contents/Helpers/mac-acc-provider` |
+| 合同 | protocol `1` / `g0-candidate-1` / `app_hit_test` / `g0_pending` |
+| 被动 AX 状态 | `ping_trusted=false`、`trusted=false` |
+| EOF 后退出 | `normal_exit`，code `0`，signal `null`，耗时 `11 ms` |
+| 终止/强杀 | `terminate_requested=false`、`force_kill_requested=false` |
+| stderr / 回收 | `0` 字节；`reaps=[]`；`active=false`、`busy=false` |
+| 原生本地输入 guard | `true`，不代表遮罩拦截输入已验收 |
+| 额外 GUI / 授权提示 | 用户尚未明确回报，保持 pending |
+
+已证明此次实际宿主可启动嵌入 CLI、完成被动握手并正常回收。`trusted=false` 只记录当前未受信任状态，不能据此确定 TCC 的授权主体，更不能将真实 AX、遮罩或合同冻结记为通过。下一步只询问本次是否出现额外窗口或系统授权提示，不自动申请权限。
 
 ## 构建、启动与首项人工节点
 
