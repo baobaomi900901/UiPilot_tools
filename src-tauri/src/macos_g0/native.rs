@@ -1,7 +1,7 @@
 //! Real capture/CG operations are reachable only from explicit G0 UI commands.
 use super::{
     dto::Rect,
-    model::{CgWindow, Display, Snapshot},
+    model::{self, CgWindow, Display, Snapshot},
 };
 use block2::RcBlock;
 use core_foundation::{
@@ -23,7 +23,7 @@ use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     mem,
     sync::{Arc, Mutex},
 };
@@ -131,100 +131,126 @@ pub fn layout() -> Result<Vec<Display>, String> {
         Ok(result)
     }
 }
-pub fn snapshot() -> Result<Snapshot, String> {
-    unsafe {
-        let displays = layout()?;
-        let raw = CGWindowListCopyWindowInfo(0, 0);
-        if raw.is_null() {
-            return Err("CG window directory unavailable".into());
-        }
-        let list = CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(raw);
-        if list.len() > 4096 {
-            return Err("CG window directory limit".into());
-        }
-        let mut windows = Vec::new();
-        let mut ids = HashSet::new();
-        let mut identities = HashMap::new();
-        let mut complete = true;
-        for d in list.iter() {
-            let get = |k| d.find(&CFString::wrap_under_get_rule(k)).map(|v| v.clone());
-            let int = |k| {
-                get(k)
-                    .and_then(|v| v.downcast::<CFNumber>())
-                    .and_then(|v| v.to_i64())
-            };
-            let Some(pid) = int(kCGWindowOwnerPID).filter(|v| *v > 0 && *v <= i32::MAX as i64)
-            else {
-                complete = false;
-                continue;
-            };
-            let pid = pid as u32;
-            if pid == std::process::id() {
-                continue;
-            }
-            let Some(id) = int(kCGWindowNumber).filter(|v| *v > 0 && *v <= u32::MAX as i64) else {
-                complete = false;
-                continue;
-            };
-            if !ids.insert(id) {
-                complete = false;
-                continue;
-            }
-            let Some(layer) = int(kCGWindowLayer).and_then(|v| i32::try_from(v).ok()) else {
-                complete = false;
-                continue;
-            };
-            let Some(alpha) = get(kCGWindowAlpha)
-                .and_then(|v| v.downcast::<CFNumber>())
-                .and_then(|v| v.to_f64())
-                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
-            else {
-                complete = false;
-                continue;
-            };
-            let Some(bounds) = get(kCGWindowBounds).and_then(|v| v.downcast::<CFDictionary>())
-            else {
-                complete = false;
-                continue;
-            };
-            let mut r = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
-            if !CGRectMakeWithDictionaryRepresentation(bounds.as_concrete_TypeRef(), &mut r)
-                || !rect(r).valid()
-            {
-                complete = false;
-                continue;
-            }
-            // The public CG header explicitly defines an absent IsOnscreen key as false.
-            let onscreen = match get(kCGWindowIsOnscreen) {
-                None => false,
-                Some(v) => match v.downcast::<CFBoolean>() {
-                    Some(b) => b.into(),
-                    None => {
-                        complete = false;
-                        continue;
-                    }
-                },
-            };
-            let identity = identities
-                .entry(pid)
-                .or_insert_with(|| launch_id(pid))
-                .clone();
-            windows.push(CgWindow {
-                id: id as u32,
-                pid,
-                launch_id: identity,
-                bounds: rect(r),
-                layer,
-                onscreen,
-                alpha,
-            });
-        }
-        Ok(Snapshot {
-            complete,
-            displays,
-            windows,
-        })
+fn decode_window(d: &CFDictionary<CFString, CFType>) -> Result<Option<CgWindow>, &'static str> {
+    let get = |key| {
+        d.find(&unsafe { CFString::wrap_under_get_rule(key) })
+            .map(|v| v.clone())
+    };
+    let int = |key| {
+        get(key)
+            .and_then(|v| v.downcast::<CFNumber>())
+            .and_then(|v| v.to_i64())
+    };
+    let pid = int(unsafe { kCGWindowOwnerPID })
+        .filter(|pid| (0..=i32::MAX as i64).contains(pid))
+        .ok_or("invalid_owner_pid")? as u32;
+    if pid == std::process::id() {
+        return Ok(None);
     }
+    // The SDK exposes the ID in a signed 32-bit CFNumber. Keep its bit pattern.
+    let id = int(unsafe { kCGWindowNumber })
+        .filter(|id| *id != 0 && (i32::MIN as i64..=u32::MAX as i64).contains(id))
+        .ok_or("invalid_window_id")? as u32;
+    let layer = int(unsafe { kCGWindowLayer })
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or("invalid_layer")?;
+    let alpha = get(unsafe { kCGWindowAlpha })
+        .and_then(|v| v.downcast::<CFNumber>())
+        .and_then(|v| v.to_f64())
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .ok_or("invalid_alpha")?;
+    let bounds = get(unsafe { kCGWindowBounds })
+        .and_then(|v| v.downcast::<CFDictionary>())
+        .ok_or("missing_bounds")?;
+    let mut r = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
+    if !unsafe { CGRectMakeWithDictionaryRepresentation(bounds.as_concrete_TypeRef(), &mut r) }
+        || !model::valid_cg_bounds(rect(r))
+    {
+        return Err("invalid_bounds");
+    }
+    // CGWindow.h specifies that an absent IsOnscreen key means false.
+    let onscreen = match get(unsafe { kCGWindowIsOnscreen }) {
+        None => false,
+        Some(v) => v
+            .downcast::<CFBoolean>()
+            .ok_or("invalid_onscreen_flag")?
+            .into(),
+    };
+    Ok(Some(CgWindow {
+        id,
+        pid,
+        launch_id: None,
+        bounds: rect(r),
+        layer,
+        onscreen,
+        alpha,
+    }))
+}
+
+fn window_list(
+    options: u32,
+    diagnostics: &mut BTreeMap<String, usize>,
+    identities: &mut HashMap<u32, Option<String>>,
+) -> Result<Vec<CgWindow>, String> {
+    let raw = unsafe { CGWindowListCopyWindowInfo(options, 0) };
+    if raw.is_null() {
+        return Err("CG window directory unavailable".into());
+    }
+    let list = unsafe { CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(raw) };
+    if list.len() > 4096 {
+        return Err("CG window directory limit".into());
+    }
+    let mut windows = Vec::new();
+    let mut ids = HashSet::new();
+    for dictionary in list.iter() {
+        let mut window = match decode_window(&dictionary) {
+            Ok(Some(window)) => window,
+            Ok(None) => continue,
+            Err(reason) => {
+                *diagnostics.entry(reason.into()).or_default() += 1;
+                continue;
+            }
+        };
+        if !ids.insert(window.id) {
+            *diagnostics.entry("duplicate_window_id".into()).or_default() += 1;
+            continue;
+        }
+        window.launch_id = identities
+            .entry(window.pid)
+            .or_insert_with(|| launch_id(window.pid))
+            .clone();
+        windows.push(window);
+    }
+    Ok(windows)
+}
+
+pub fn snapshot() -> Result<Snapshot, String> {
+    const ALL: u32 = 0;
+    const ON_SCREEN_ONLY: u32 = 1 << 0;
+    let displays = layout()?;
+    let mut diagnostics = BTreeMap::new();
+    let mut identities = HashMap::new();
+    let all = window_list(ALL, &mut diagnostics, &mut identities)?;
+    let onscreen = window_list(ON_SCREEN_ONLY, &mut diagnostics, &mut identities)?;
+    let all = all.into_iter().map(|window| (window.id, window)).collect();
+    let (windows, mismatches) = model::order_cg_windows(all, onscreen);
+    if mismatches > 0 {
+        diagnostics.insert("screen_order_catalog_mismatch".into(), mismatches);
+    }
+    let complete = diagnostics.is_empty();
+    let empty = windows
+        .iter()
+        .filter(|w| w.bounds.width == 0. || w.bounds.height == 0.)
+        .count();
+    if empty > 0 {
+        diagnostics.insert("empty_bounds_retained".into(), empty);
+    }
+    Ok(Snapshot {
+        complete,
+        displays,
+        windows,
+        cg_diagnostics: diagnostics,
+    })
 }
 
 static CAPTURE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

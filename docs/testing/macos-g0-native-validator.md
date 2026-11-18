@@ -39,11 +39,11 @@ open -n "/Users/mobytang/Documents/UiPilot-G0-Native-internal/UiPilot G0 Validat
 
 每屏帧通过 ScreenCaptureKit 一次采集，仅留在内存；录制音频、光标均关闭。不隐藏遮罩、不设置输入穿透、不激活目标应用、不点击目标控件来制造命中。原生本地事件监视器在鼠标按下/拖动/抬起时立即撤销在途 AX 发布，并在渲染进程失效时仍能处理 Esc；不安装全局输入监视器。
 
-「查看完整 CG 目录」显示本次完整、有序的公开 CG 几何目录及显示器布局，包含窗口 ID、PID/启动身份、layer、onscreen、alpha、bounds，不读取标题。CGWindowID 只供宿主比较候选域与可观察记录，绝不传给 Provider 或作为 AX 对应捷径。数据不完整时标记 incomplete 并拒绝 AX。所有坐标统一为全局左上原点 point，精确比较，不做容差、取整、nearest 或 fuzzy 匹配。
+「查看完整 CG 目录」显示公开 CG 几何目录及显示器布局。`optionAll` 提供全目录，`optionOnScreenOnly` 提供屏上窗口从前到后的顺序。两边的屏上窗口需一致。目录包含窗口 ID、PID/启动身份、layer、onscreen、alpha、bounds，无标题。宿主用 CGWindowID 核对两份 CG 清单和候选变化，传给 Provider 的仍是 AX 引用与几何。零面积 CG 项保留在目录中，几何模型确认它们无法命中或遮挡任何点。坐标统一为全局左上原点 point，几何匹配采用精确比较。
 
-冻结前后的显示器布局一致，但 CG 窗口目录变化或不完整时，遮罩仍显示冻结画面，可自由框选。本次会话不启动探测 Child，也不显示无法与冻结画面核对的窗口框。`frame_frozen` 记录两次的目录大小、完整状态和 `cg_geometry_block`。显示器布局变化会使冻结画面的坐标映射失效，此时结束本次冻结。
+冻结前后布局一致、目录不完整时，遮罩保留冻结画面和自由框选，本会话停用窗口和 AX 候选。`frame_frozen` 记录两次的目录大小、完整状态、`cg_geometry_block` 及 CG 条目诊断计数。显示器布局变化会使冻结画面的坐标映射失效，此时结束本次冻结。
 
-每个私有 Child 按 `apps.list → tree.open(app) → screenshot.windows → screenshot.probe` 建立同一进程启动身份的证据。AX 目录必须完整，CG↔AX 归一化几何必须双向唯一；携带真实 window_ref、generation、directory_revision 和 expected_window_bounds。发布前复核完整 CG 候选域/顺序、遮挡、显示布局、进程启动身份、真实遮罩状态、录屏预检及请求序号。每次新点先撤销旧候选；窗口移动、目录变化、歧义、超时、撤权、按下/拖动、迟到结果均不可恢复旧 AX 候选。失败保留窗口/自由框选；不自动重启 Provider。
+每个私有 Child 按 `apps.list → tree.open(app) → screenshot.windows → screenshot.probe` 建立同一进程启动身份的证据。完整 CG 目录在冻结前后、探测前、发布前都参与校验：同一查询点的最前窗口、目标进程的全部正面积普通窗口（包括屏外窗口）及布局必须一致。与目标进程和查询点均无关的窗口变化可独立于本次匹配。AX 目录必须完整，CG↔AX 归一化几何必须双向唯一，携带真实 window_ref、generation、directory_revision 和 expected_window_bounds。发布前还复核进程启动身份、遮罩状态、录屏预检及请求序号。每次新点先撤销旧候选。目标移动、候选域变化、歧义、超时、撤权、按下/拖动或结果迟到时保留窗口选择或自由框选。
 
 状态日志提供 `AX_directory`、`probe_result`、`publication`、`fallback`、`child_exit` 和跟踪回收状态。Provider 仅证明 AX 窗口归属；不证明 CGWindowID、完整树中的最小控件、像素可见性或冻结帧原子一致性。候选字段遵守 `association=ax_window`、`completeness=api_hit_test/tree_complete=false`。不调用 element.read、probe.confirm、旧指认、标签搬运或高亮接口。日志不含目标正文或截图。
 

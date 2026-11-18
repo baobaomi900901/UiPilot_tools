@@ -23,7 +23,8 @@ struct Sample {
 }
 struct Active {
     token: String,
-    frozen: Snapshot,
+    frozen: Arc<Snapshot>,
+    captured: Arc<Snapshot>,
     sequence: Sequence,
     sender: Option<watch::Sender<Option<Sample>>>,
     ready: HashSet<u32>,
@@ -31,6 +32,7 @@ struct Active {
     fallback: Option<Rect>,
     selection: Option<Rect>,
     last_event_ms: f64,
+    last_point: Option<Point>,
     pending_down: Option<Rect>,
 }
 struct State {
@@ -233,6 +235,7 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
         let after = tokio::task::spawn_blocking(native::snapshot)
             .await.map_err(|_| "CG recheck task")??;
         let geometry_block = model::freeze_geometry_block(&before, &after)?;
+        let (before, after) = (Arc::new(before), Arc::new(after));
         let token = native::token()?;
         let (sender, receiver) = watch::channel(None);
         {
@@ -241,13 +244,14 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
             if s.generation != generation || s.quitting {
                 return Err("capture retired".into());
             }
-            s.last_snapshot = Some(before.clone());
+            s.last_snapshot = Some(before.as_ref().clone());
             s.frames = frames.into_iter().map(|(id, bytes)| {
                 (format!("{token}/{id}.png"), Arc::new(bytes))
             }).collect();
             s.active = Some(Active {
                 token: token.clone(),
                 frozen: before.clone(),
+                captured: after.clone(),
                 sequence: Sequence::default(),
                 sender: geometry_block.is_none().then_some(sender),
                 ready: HashSet::new(),
@@ -255,6 +259,7 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
                 fallback: None,
                 selection: None,
                 last_event_ms: 0.,
+                last_point: None,
                 pending_down: None,
             });
             s.view = json!({"status":"遮罩准备中，AX 尚未启动","rect":null,"kind":"none"});
@@ -265,6 +270,8 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
                 "cg_window_count": before.windows.len(),
                 "cg_after_complete": after.complete,
                 "cg_after_window_count": after.windows.len(),
+                "cg_before_diagnostics": before.cg_diagnostics,
+                "cg_after_diagnostics": after.cg_diagnostics,
                 "cg_geometry_block": geometry_block,
                 "normalization": "global top-left points; exact finite rectangles; no tolerance"
             }));
@@ -295,7 +302,7 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
         } else {
             let worker = app.clone();
             tauri::async_runtime::spawn(async move {
-                run_session(worker, token, before, receiver).await;
+                run_session(worker, token, before, after, receiver).await;
             });
         }
         Ok(())
@@ -406,6 +413,7 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
             return Err("stale/outside pointer".into());
         }
         active.last_event_ms = input.timestamp_ms;
+        active.last_point = Some(p);
         let previous = if input.event == "down" {
             active
                 .pending_down
@@ -419,8 +427,7 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
         let fallback = active
             .sender
             .as_ref()
-            .and_then(|_| model::front(&active.frozen, p))
-            .filter(|w| w.layer == 0)
+            .and_then(|_| model::stable_window_at(&active.frozen, &active.captured, p))
             .map(|w| w.bounds);
         active.fallback = fallback;
         match input.event.as_str() {
@@ -546,7 +553,8 @@ fn running(app: &AppHandle, token: &str) -> bool {
 async fn run_session(
     app: AppHandle,
     token: String,
-    frozen: Snapshot,
+    frozen: Arc<Snapshot>,
+    captured: Arc<Snapshot>,
     mut receiver: watch::Receiver<Option<Sample>>,
 ) {
     let path = match embedded(&app) {
@@ -592,16 +600,39 @@ async fn run_session(
     let now=tokio::task::spawn_blocking(native::snapshot).await.map_err(|_|"CG monitor task")?;
     let a=app.clone();let token0=token.clone();let baseline=frozen.clone();
     main_thread(&app,move|_|{let opaque=baseline.displays.iter().all(|d|a.get_webview_window(&format!("g0-overlay-{}",d.id)).is_some_and(|w|native::overlay_verified(&w,d)));
-     let s=state(&a);let mut s=s.lock().unwrap();if let Some(active)=s.active.as_mut(){if active.token==token0&&(!trusted||!opaque||!native::preflight()||!now.as_ref().is_ok_and(|s|s==&baseline)){
-      active.sequence.invalidate();let selection=active.selection.or(active.fallback);s.view=json!({"status":"已观察到撤权/遮罩/目录/布局变化；AX 已撤销，窗口/自由框选保留","rect":selection,"kind":"window"});
-     }}drop(s);render(&a);
+     let s=state(&a);let mut s=s.lock().unwrap();
+     if let Some(active)=s.active.as_mut(){
+      let geometry_valid = now.as_ref().is_ok_and(|snapshot| {
+       snapshot.complete && snapshot.displays == baseline.displays
+        && (active.sequence.ax.is_none() || active.last_point.is_some_and(|point| {
+         model::stable_window_at(&baseline, snapshot, point).is_some()
+        }))
+      });
+      if active.token==token0 && (!trusted || !opaque || !native::preflight() || !geometry_valid) {
+       active.sequence.invalidate();
+       let rect = active.selection.or(active.fallback);
+       let kind = if active.selection.is_some() { "free_selection" } else { "window" };
+       s.view=json!({"status":"遮罩、权限或窗口状态已变化，可继续框选","rect":rect,"kind":kind});
+      }
+     }
+     drop(s);render(&a);
     }).await?;continue
    }
    let Some(sample)=receiver.borrow_and_update().clone() else{break};if !running(&app,&token){break}
    if !trusted{failure(&app,&token,sample.sequence,"权限不可用；不请求授权");continue}
    let current=tokio::task::spawn_blocking(native::snapshot).await.map_err(|_|"CG task")??;
-   if current!=frozen||!current.complete{failure(&app,&token,sample.sequence,"CG 目录/布局不完整或已变化");continue}
-   let Some(cg)=model::front(&frozen,sample.point).filter(|w|w.layer==0)else{failure(&app,&token,sample.sequence,"非目标窗口区域或存在遮挡");continue};
+   if !current.complete {
+    let reasons = current.cg_diagnostics.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+    failure(&app, &token, sample.sequence, &format!("CG 目录不完整 ({reasons})"));
+    continue;
+   }
+   if model::stable_window_at(&frozen, &captured, sample.point).is_none() {
+    failure(&app, &token, sample.sequence, "冻结时目标窗口、候选域或遮挡不稳定");
+    continue;
+   }
+   let Some(cg)=model::stable_window_at(&frozen,&current,sample.point)else{
+    failure(&app,&token,sample.sequence,"当前窗口、候选域、遮挡或布局变化");continue
+   };
    let Some(target)=apps.get(&cg.pid).filter(|a|cg.launch_id.as_deref()==Some(a.launch_id.as_str())).cloned()else{failure(&app,&token,sample.sequence,"进程启动身份不可确认");continue};
    if cache.as_ref().is_some_and(|(app,_,_)|app!=&target){if let Some((_,root,_))=cache.take(){let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;}}
    if cache.is_none(){
@@ -632,7 +663,16 @@ async fn run_session(
     let opaque=baseline.displays.iter().all(|d|a.get_webview_window(&format!("g0-overlay-{}",d.id)).is_some_and(|w|native::overlay_verified(&w,d)));
     let current=native::snapshot();let mut accepted=false;let reason;
     {let s=state(&a);let mut s=s.lock().unwrap();if let Some(active)=s.active.as_mut(){
-     let valid=active.token==token0&&active.ready.len()==baseline.displays.len()&&opaque&&native::preflight()&&objc2_app_kit::NSEvent::pressedMouseButtons()==0&&started.elapsed()<=Duration::from_millis(650)&&current.as_ref().is_ok_and(|now|now==&baseline&&model::associate(&directory,now,sample.point).is_ok())&&native::launch_id(target0.pid).as_deref()==Some(target0.launch_id.as_str());
+     let valid = active.token == token0
+      && active.ready.len() == baseline.displays.len()
+      && opaque && native::preflight()
+      && objc2_app_kit::NSEvent::pressedMouseButtons() == 0
+      && started.elapsed() <= Duration::from_millis(650)
+      && current.as_ref().is_ok_and(|now| {
+       model::stable_window_at(&baseline, now, sample.point).is_some()
+        && model::associate(&directory, now, sample.point).is_ok()
+      })
+      && native::launch_id(target0.pid).as_deref() == Some(target0.launch_id.as_str());
      reason=if valid{"unique_geometry; AX window membership only"}else{"publication recheck failed"};
      if valid{accepted=active.sequence.publish(sample.sequence,evidence.clipped_bounds.unwrap());}
      if accepted{s.view=json!({"status":"AX 候选：仅 API 命中/窗口归属；g0_pending","kind":"ax_candidate","rect":evidence.clipped_bounds,"request_sequence":sample.sequence});}

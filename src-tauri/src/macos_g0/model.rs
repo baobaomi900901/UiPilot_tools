@@ -1,5 +1,6 @@
 use super::dto::{Directory, Point, Rect, Window};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Display {
     pub id: u32,
@@ -18,11 +19,67 @@ pub struct CgWindow {
     pub onscreen: bool,
     pub alpha: f64,
 }
+impl CgWindow {
+    fn can_cover_point(&self) -> bool {
+        self.alpha > 0. && self.bounds.width > 0. && self.bounds.height > 0.
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub complete: bool,
     pub displays: Vec<Display>,
     pub windows: Vec<CgWindow>,
+    pub cg_diagnostics: BTreeMap<String, usize>,
+}
+
+/// Zero-sized CG backing windows are valid entries, but have no selectable
+/// geometry. AX rectangles still use the stricter positive DTO contract.
+pub fn valid_cg_bounds(bounds: Rect) -> bool {
+    [
+        bounds.x,
+        bounds.y,
+        bounds.width,
+        bounds.height,
+        bounds.x + bounds.width,
+        bounds.y + bounds.height,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+        && bounds.width >= 0.
+        && bounds.height >= 0.
+}
+
+/// optionAll inventories candidates, including offscreen duplicates.
+/// Only optionOnScreenOnly supplies a documented front-to-back order.
+pub fn order_cg_windows(
+    mut all: BTreeMap<u32, CgWindow>,
+    onscreen: Vec<CgWindow>,
+) -> (Vec<CgWindow>, usize) {
+    let mut windows = Vec::with_capacity(all.len());
+    let mut mismatches = 0;
+    for visible in onscreen {
+        match all.remove(&visible.id) {
+            Some(window) => {
+                if (window.can_cover_point() || visible.can_cover_point())
+                    && (window != visible || !window.onscreen)
+                {
+                    mismatches += 1;
+                }
+                windows.push(window);
+            }
+            None => {
+                if visible.can_cover_point() {
+                    mismatches += 1;
+                }
+            }
+        }
+    }
+    mismatches += all
+        .values()
+        .filter(|w| w.onscreen && w.can_cover_point())
+        .count();
+    windows.extend(all.into_values());
+    (windows, mismatches)
 }
 
 /// A change in displays invalidates the frame mapping. CG directory changes
@@ -37,9 +94,6 @@ pub fn freeze_geometry_block(
     if !before.complete || !after.complete {
         return Ok(Some("cg_directory_incomplete"));
     }
-    if before.windows != after.windows {
-        return Ok(Some("cg_directory_changed"));
-    }
     Ok(None)
 }
 
@@ -47,7 +101,46 @@ pub fn front(snapshot: &Snapshot, p: Point) -> Option<&CgWindow> {
     snapshot
         .windows
         .iter()
-        .find(|w| w.onscreen && w.alpha > 0. && w.bounds.contains(p))
+        .find(|w| w.onscreen && w.can_cover_point() && w.bounds.contains(p))
+}
+
+/// Keep the entire candidate domain for the target process and the ordered
+/// front window at the queried point exact across observations. Changes in
+/// unrelated windows outside the point cannot establish or invalidate a hit.
+pub fn stable_window_at<'a>(
+    baseline: &'a Snapshot,
+    observed: &Snapshot,
+    point: Point,
+) -> Option<&'a CgWindow> {
+    if !baseline.complete || !observed.complete || baseline.displays != observed.displays {
+        return None;
+    }
+    let window = front(baseline, point)?;
+    if window.layer != 0
+        || window.pid == 0
+        || !window.bounds.valid()
+        || front(observed, point) != Some(window)
+    {
+        return None;
+    }
+    let same_process_candidate = |w: &&CgWindow| {
+        w.pid == window.pid && w.layer == 0 && w.bounds.width > 0. && w.bounds.height > 0.
+    };
+    let previous: HashMap<_, _> = baseline
+        .windows
+        .iter()
+        .filter(same_process_candidate)
+        .map(|w| (w.id, w))
+        .collect();
+    let candidates = observed.windows.iter().filter(same_process_candidate);
+    if candidates.clone().count() != previous.len()
+        || !candidates
+            .into_iter()
+            .all(|w| previous.get(&w.id) == Some(&w))
+    {
+        return None;
+    }
+    Some(window)
 }
 pub fn associate<'a>(
     directory: &'a Directory,
@@ -153,6 +246,7 @@ mod tests {
         };
         let s = Snapshot {
             complete: true,
+            cg_diagnostics: BTreeMap::new(),
             displays: vec![Display {
                 id: 1,
                 bounds: r,
@@ -245,15 +339,13 @@ mod tests {
 
     #[test]
     fn freeze_keeps_frame_for_directory_changes_but_rejects_changed_display_mapping() {
-        let (_, before, _) = setup();
+        let (_, before, point) = setup();
         assert_eq!(freeze_geometry_block(&before, &before), Ok(None));
 
         let mut after = before.clone();
         after.windows[0].bounds.x += 1.;
-        assert_eq!(
-            freeze_geometry_block(&before, &after),
-            Ok(Some("cg_directory_changed"))
-        );
+        assert_eq!(freeze_geometry_block(&before, &after), Ok(None));
+        assert!(stable_window_at(&before, &after, point).is_none());
 
         after.complete = false;
         assert_eq!(
@@ -267,5 +359,45 @@ mod tests {
 
         after.displays[0].pixel_width += 1;
         assert!(freeze_geometry_block(&before, &after).is_err());
+    }
+
+    #[test]
+    fn stable_point_rejects_new_occluders_and_offscreen_target_duplicates() {
+        let (_, before, point) = setup();
+        let mut after = before.clone();
+        let mut auxiliary = before.windows[0].clone();
+        auxiliary.id = 2;
+        auxiliary.pid = 42;
+        auxiliary.bounds.width = 0.;
+        assert!(valid_cg_bounds(auxiliary.bounds));
+        assert!(!auxiliary.bounds.valid());
+        after.windows.insert(0, auxiliary.clone());
+        assert_eq!(
+            stable_window_at(&before, &after, point),
+            before.windows.first()
+        );
+
+        after.windows[0].bounds.width = 400.;
+        assert!(stable_window_at(&before, &after, point).is_none());
+
+        after.windows[0].pid = before.windows[0].pid;
+        after.windows[0].onscreen = false;
+        assert!(stable_window_at(&before, &after, point).is_none());
+    }
+
+    #[test]
+    fn on_screen_list_controls_order_and_must_cover_visible_catalog() {
+        let (_, before, point) = setup();
+        let target = before.windows[0].clone();
+        let mut occluder = target.clone();
+        occluder.id += 1;
+        occluder.pid = 0;
+        let all = BTreeMap::from([(target.id, target.clone()), (occluder.id, occluder.clone())]);
+        let (windows, mismatches) =
+            order_cg_windows(all.clone(), vec![occluder.clone(), target.clone()]);
+        assert_eq!(mismatches, 0);
+        let snapshot = Snapshot { windows, ..before };
+        assert_eq!(front(&snapshot, point), Some(&occluder));
+        assert_eq!(order_cg_windows(all, vec![target]).1, 1);
     }
 }
