@@ -31,7 +31,7 @@
 - 2 项前端有界输入队列测试通过；TypeScript / G0 Vite 构建通过。
 - 11 项 Mac ACL/打包边界测试、4 项构建器测试通过；G0 和默认 Mac all-targets 检查通过。
 - 普通产品 screenshot capability 未开放，完整截图编辑器未扩展；主分支合并仍暂停。
-- 真实 `.app` 首轮被动握手通过。实际 TCC 归属、遮罩不透明与输入拦截、全屏空间、混合缩放、真实 AX 命中及撤权均待验收。
+- 真实 `.app` 首轮被动握手、实际 TCC 宿主归属和首个遮罩内 AX 命中已有实测记录。同应用另一窗口、右侧 1× 屏幕命中、全屏空间和撤权等场景待验收。
 
 ## 首轮用户实测：嵌入式被动握手
 
@@ -84,6 +84,18 @@ macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入
 用户悬停于 Fixture 按钮后，界面没有变化。回传日志中 10 次冻结有 9 次 CG 目录完整，且 Provider 握手和应用目录成功。另一次因屏上目录交叉检查发现单条不一致而降级。所有记录均没有 `AX_directory`、`probe_result`、`publication` 或 `fallback`，说明各次会话没有产生可观察的悬停探测结果。修订版用 AppKit 鼠标位置替换 WebView 悬停输入，在发布前复核位置和遮罩输入归属，供下次实测。
 
 悬停修订版 `/Users/mobytang/Documents/UiPilot-G0-Validator-28e9db3-internal/UiPilot G0 Validator.app` 来自源码 `28e9db3030840d2dfcab3fa6ef7c2e39df1fbc13`，dirty `false`。宿主 CDHash `0ab87bb681226b2bd0478dff87d752cd1c9e82b0`，可执行文件 SHA-256 `4d3c9c67818fb2a9d1e9d852078b7ff34b5d71b83581a76208344c18b0e894d1`。19 项 G0 和 2 项前端输入测试通过，最终 `.app` 严格签名及 26 个文件哈希通过。实际悬停和候选发布仍待人工复测。
+
+## 首个遮罩内 AX 命中
+
+用户为 `28e9db3` 授权后完成被动握手，状态为 `AX trusted=true`。在不透明遮罩下悬停于 Fixture 按钮，用户看到绿色框与按钮重合。宿主 PID `27606`，探测 Child PID `27617`。冻结前后公开 CG 目录完整，分别有 392 和 394 项，两次均保留 9 个零面积项。双屏视口通过校验，命中点位于负坐标的 2× 屏幕。
+
+- AppKit 记录 23 个悬停点。首点 `overlay_intercepts=true`，5 次最终发布均记录 `opaque_intercepting=true`。
+- 同一目标进程 `p73547-1794966685-589730` 的 AX 目录有两扇窗口，`session_id=s1-1`、`generation=1`、`directory_revision=1`。本轮已发布结果均属于窗口 `r1-2`。
+- 请求序号 23 的点为 `(-745.6796875, 167.47265625)`。窗口框 `(-885, 44, 885, 655)`，候选及裁剪框均为 `(-782, 155, 74, 22)`，Provider 耗时 `12.520875 ms`，预算 `250 ms`。
+- 序号 23 的 `accepted=true`，`association=unique_geometry`。Provider 报告 `ax_window` 归属已核验，`api_hit_test`、`tree_complete=false`。冻结帧标记 `frozen_frame_atomic=false`。
+- 本轮收到 6 个候选，序号 6 在发布复核时被丢弃。其日志未区分具体复核失败条件。按 Esc 结束后，Child 以退出码 `0` 正常退出，耗时 `7 ms`，无终止、强杀或 stderr。
+
+已确认受控按钮的原生 AX 几何可在这轮不透明遮罩内成功发布。下一步在同进程的另一扇窗口验证匹配，安排在右侧 1× 屏幕。联合合同保留 `g0_pending`。
 
 ## 构建、启动与首项人工节点
 
