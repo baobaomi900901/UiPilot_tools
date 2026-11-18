@@ -109,6 +109,8 @@ macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入
 
 用户确认从绿色 AX 框拖动时可切换为自由选框，松开后新选框保留。同时报告偶尔需要先点空白区域才能拖框。此前遮罩 WebView 使用默认的首次按键处理，未获焦的窗口可能消费按下事件来取得焦点。修订版在每块屏幕的遮罩启用 AppKit 对首个按下事件的接收，待实机确认用户可以从悬停直接开始拖动。
 
+首次按下修订版为 `/Users/mobytang/Documents/UiPilot-G0-Validator-fc62e0a-internal/UiPilot G0 Validator.app`。制品源码 `fc62e0aaab60bb02c7b8719b6ab6d354dc935847`，dirty `false`。宿主可执行文件 SHA-256 为 `c8c740b2753e84f32004ad48b49db44c05236d2298f493cf856b02eefa757a96`。Release 编译、严格签名和 26 个文件的哈希校验通过，首次拖动待实机复测。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
