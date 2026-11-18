@@ -59,6 +59,8 @@
 
 用户再次点击冻结按钮，收到 `layout/window directory changed during freeze; retry explicitly`。原版将布局与目录当成一个快照全量比较，提示无法区分哪一项变化。修订版在目录变化或不完整时保留冻结遮罩和自由框选，只有显示器布局变化会使坐标映射失效并中止冻结。该修订待用户在新制品中复测。
 
+修订制品为 `/Users/mobytang/Documents/UiPilot-G0-Native-cde7e81-internal/UiPilot_tools.app`。同目录的 `delivery.json` 记录源码 `cde7e81d25b7fd47833592eb5af3445786de8f33`、dirty `false`、宿主 SHA-256 `634b2595df28f291478a9a8e99c5b06b2c6cfea96a1dab6a37e305d6deec7a88`、签名和完整哈希。上游及重签后的 helper 哈希与首版相同。17 项 G0 Rust 测试、2 项输入队列测试及 11 项 ACL 和制品校验测试通过。新制品通过深度严格签名与 26 个文件的哈希校验，原生复测保留 `g0_pending`。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
