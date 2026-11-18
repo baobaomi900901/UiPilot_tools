@@ -300,6 +300,8 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
                     .visible(false)
                     .shadow(false)
                     .always_on_top(true)
+                    // The pressed button must reach the overlay even on a screen whose window isn't key yet.
+                    .accept_first_mouse(true)
                     .build().map_err(|_| "overlay creation failed")?;
                 native::configure_overlay(&w, display)?;
                 w.show().map_err(|_| "overlay show failed")?;
