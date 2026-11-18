@@ -25,7 +25,7 @@ struct Active {
     token: String,
     frozen: Snapshot,
     sequence: Sequence,
-    sender: watch::Sender<Option<Sample>>,
+    sender: Option<watch::Sender<Option<Sample>>>,
     ready: HashSet<u32>,
     anchor: Option<Point>,
     fallback: Option<Rect>,
@@ -214,29 +214,92 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
         s.log(json!({"event":"explicit_capture_start"}));
         s.generation
     };
-    let result:Result<_,String>=async{
-  embedded(&app)?;if state(&app).lock().unwrap().embedding["native_local_input_guard"]!=true{return Err("native input retirement guard unavailable".into())}if !native::preflight(){return Err("screen recording unavailable; enable manually in System Settings, then reopen this app".into())}
-  main_thread(&app,|a|{if let Some(w)=a.get_webview_window("main"){let _=w.hide();}}).await?;
-  let before=tokio::task::spawn_blocking(native::snapshot).await.map_err(|_|"CG snapshot task")??;
-  let frames=native::capture(before.displays.clone()).await?;
-  let after=tokio::task::spawn_blocking(native::snapshot).await.map_err(|_|"CG recheck task")??;
-  if before!=after{return Err("layout/window directory changed during freeze; retry explicitly".into())}
-  let token=native::token()?;let(sender,receiver)=watch::channel(None);
-  {let s=state(&app);let mut s=s.lock().unwrap();if s.generation!=generation||s.quitting{return Err("capture retired".into())}
-   s.last_snapshot=Some(before.clone());
-   s.frames=frames.into_iter().map(|(id,b)|(format!("{token}/{id}.png"),Arc::new(b))).collect();
-   s.active=Some(Active{token:token.clone(),frozen:before.clone(),sequence:Sequence::default(),sender,ready:HashSet::new(),anchor:None,fallback:None,selection:None,last_event_ms:0.,pending_down:None});
-   s.view=json!({"status":"遮罩准备中；AX 尚未启动","rect":null,"kind":"none"});
-   s.log(json!({"event":"frame_frozen","layout":before.displays,"cg_complete":before.complete,"cg_window_count":before.windows.len(),"normalization":"global top-left points; exact finite rectangles; no tolerance"}));
-  }
-  let displays=before.displays.clone();let shown=main_thread(&app,move|a|->Result<(),String>{
-   for d in &displays{
-    let label=format!("g0-overlay-{}",d.id);let w=WebviewWindowBuilder::new(&a,&label,WebviewUrl::App("g0-overlay.html".into())).title("UiPilot G0 opaque overlay").decorations(false).resizable(false).visible(false).shadow(false).always_on_top(true).build().map_err(|_|"overlay creation failed")?;
-    native::configure_overlay(&w,d)?;w.show().map_err(|_|"overlay show failed")?;w.set_focus().map_err(|_|"overlay focus request failed")?;
-   }Ok(())
-  }).await??;let _=shown;
-  let worker=app.clone();tauri::async_runtime::spawn(async move{run_session(worker,token,before,receiver).await;});Ok(())
- }.await;
+    let result: Result<(), String> = async {
+        embedded(&app)?;
+        if state(&app).lock().unwrap().embedding["native_local_input_guard"] != true {
+            return Err("native input retirement guard unavailable".into());
+        }
+        if !native::preflight() {
+            return Err("screen recording unavailable; enable manually in System Settings, then reopen this app".into());
+        }
+        main_thread(&app, |a| {
+            if let Some(w) = a.get_webview_window("main") {
+                let _ = w.hide();
+            }
+        }).await?;
+        let before = tokio::task::spawn_blocking(native::snapshot)
+            .await.map_err(|_| "CG snapshot task")??;
+        let frames = native::capture(before.displays.clone()).await?;
+        let after = tokio::task::spawn_blocking(native::snapshot)
+            .await.map_err(|_| "CG recheck task")??;
+        let geometry_block = model::freeze_geometry_block(&before, &after)?;
+        let token = native::token()?;
+        let (sender, receiver) = watch::channel(None);
+        {
+            let s = state(&app);
+            let mut s = s.lock().unwrap();
+            if s.generation != generation || s.quitting {
+                return Err("capture retired".into());
+            }
+            s.last_snapshot = Some(before.clone());
+            s.frames = frames.into_iter().map(|(id, bytes)| {
+                (format!("{token}/{id}.png"), Arc::new(bytes))
+            }).collect();
+            s.active = Some(Active {
+                token: token.clone(),
+                frozen: before.clone(),
+                sequence: Sequence::default(),
+                sender: geometry_block.is_none().then_some(sender),
+                ready: HashSet::new(),
+                anchor: None,
+                fallback: None,
+                selection: None,
+                last_event_ms: 0.,
+                pending_down: None,
+            });
+            s.view = json!({"status":"遮罩准备中，AX 尚未启动","rect":null,"kind":"none"});
+            s.log(json!({
+                "event": "frame_frozen",
+                "layout": before.displays,
+                "cg_complete": before.complete,
+                "cg_window_count": before.windows.len(),
+                "cg_after_complete": after.complete,
+                "cg_after_window_count": after.windows.len(),
+                "cg_geometry_block": geometry_block,
+                "normalization": "global top-left points; exact finite rectangles; no tolerance"
+            }));
+        }
+        let displays = before.displays.clone();
+        main_thread(&app, move |a| -> Result<(), String> {
+            if state(&a).lock().unwrap().generation != generation {
+                return Err("capture retired".into());
+            }
+            for display in &displays {
+                let label = format!("g0-overlay-{}", display.id);
+                let w = WebviewWindowBuilder::new(&a, &label, WebviewUrl::App("g0-overlay.html".into()))
+                    .title("UiPilot G0 opaque overlay")
+                    .decorations(false)
+                    .resizable(false)
+                    .visible(false)
+                    .shadow(false)
+                    .always_on_top(true)
+                    .build().map_err(|_| "overlay creation failed")?;
+                native::configure_overlay(&w, display)?;
+                w.show().map_err(|_| "overlay show failed")?;
+                w.set_focus().map_err(|_| "overlay focus request failed")?;
+            }
+            Ok(())
+        }).await??;
+        if geometry_block.is_some() {
+            finish(&app, None, None);
+        } else {
+            let worker = app.clone();
+            tauri::async_runtime::spawn(async move {
+                run_session(worker, token, before, receiver).await;
+            });
+        }
+        Ok(())
+    }.await;
     if let Err(e) = &result {
         stop(&app).await;
         finish(&app, None, Some(e.clone()));
@@ -279,7 +342,15 @@ pub async fn g0_overlay_ready(
  let Some(display)=active.frozen.displays.iter().find(|d|d.id==id)else{return false};
  let valid=width==display.bounds.width&&height==display.bounds.height&&dpr.is_finite()&&dpr>0.;
  if !valid{active.ready.remove(&id);active.sequence.invalidate();s.view=json!({"status":"遮罩 CSS/原生坐标不一致；AX 已撤销，Esc 结束","kind":"none","rect":null});return false}
- active.ready.insert(id);if active.ready.len()==active.frozen.displays.len()&&s.busy{s.view=json!({"status":"不透明遮罩已就绪；移动鼠标探测，拖动自由框选，Esc 结束","kind":"none","rect":null});}
+ let newly_ready = active.ready.insert(id);
+ if newly_ready && active.ready.len() == active.frozen.displays.len() {
+     let status = if active.sender.is_some() {
+         "遮罩已就绪，移动鼠标探测或拖动框选"
+     } else {
+         "冻结时窗口目录变化或不完整，可拖动框选"
+     };
+     s.view = json!({"status":status,"kind":"none","rect":null});
+ }
  s.log(json!({"event":"overlay_viewport_ready","display_id":id,"css_width":width,"css_height":height,"device_pixel_ratio":dpr}));true
  }).await?;
     render(&app);
@@ -323,8 +394,12 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
             y: d.bounds.y + input.y,
         };
         let in_layout = active.frozen.displays.iter().any(|d| d.bounds.contains(p));
-        if active.ready.len() != active.frozen.displays.len()
-            || !in_layout
+        // A pointer can arrive while another screen is still loading. Ignore
+        // it so the renderer's input queue remains available after readiness.
+        if active.ready.len() != active.frozen.displays.len() {
+            return Ok(());
+        }
+        if !in_layout
             || (!active.sequence.dragging && !d.bounds.contains(p))
             || input.timestamp_ms < active.last_event_ms
         {
@@ -341,7 +416,10 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
             active.sequence.ax.or(active.fallback)
         };
         active.sequence.invalidate();
-        let fallback = model::front(&active.frozen, p)
+        let fallback = active
+            .sender
+            .as_ref()
+            .and_then(|_| model::front(&active.frozen, p))
             .filter(|w| w.layer == 0)
             .map(|w| w.bounds);
         active.fallback = fallback;
@@ -365,10 +443,12 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
                 if let Some(start) = active.anchor {
                     active.selection = Some(drag_rect(start, p));
                 } else if !active.sequence.selected && !active.sequence.dragging {
-                    active.sender.send_replace(Some(Sample {
-                        sequence: active.sequence.current,
-                        point: p,
-                    }));
+                    if let Some(sender) = &active.sender {
+                        sender.send_replace(Some(Sample {
+                            sequence: active.sequence.current,
+                            point: p,
+                        }));
+                    }
                 }
             }
         }
@@ -378,8 +458,10 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
                 "free_selection",
                 "自由框选/锁定选择；AX 发布已撤销",
             )
-        } else {
+        } else if active.sender.is_some() {
             (fallback, "window", "窗口候选；等待 AX 或自由拖框")
+        } else {
+            (None, "none", "冻结时窗口目录变化或不完整，可拖动框选")
         };
         s.view = json!({"rect":r,"kind":kind,"status":status,"point":p});
     }
@@ -402,10 +484,17 @@ async fn stop(app: &AppHandle) {
         if let Some(mut active) = s.active.take() {
             active.sequence.invalidate();
             active.sequence.closed = true;
-            active.sender.send_replace(None);
+            if let Some(sender) = &active.sender {
+                sender.send_replace(None);
+            }
         }
         s.frames.clear();
-        s.view = json!({"status":"已结束遮罩；子进程收尾中","rect":null,"kind":"none"});
+        let status = if s.busy {
+            "已结束遮罩，测试收尾中"
+        } else {
+            "已结束遮罩"
+        };
+        s.view = json!({"status":status,"rect":null,"kind":"none"});
     }
     let _ = main_thread(app, |a| {
         for (label, w) in a.webview_windows() {
@@ -572,7 +661,9 @@ fn install_escape(app: &AppHandle) -> bool {
                 if kind == NSEventType::KeyDown && e.keyCode() == 53 {
                     active.sequence.invalidate();
                     active.sequence.closed = true;
-                    active.sender.send_replace(None);
+                    if let Some(sender) = &active.sender {
+                        sender.send_replace(None);
+                    }
                     cancel = true;
                 } else if kind == NSEventType::LeftMouseDown {
                     active.pending_down = active.sequence.ax.or(active.fallback);

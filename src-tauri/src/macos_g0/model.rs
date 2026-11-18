@@ -24,6 +24,25 @@ pub struct Snapshot {
     pub displays: Vec<Display>,
     pub windows: Vec<CgWindow>,
 }
+
+/// A change in displays invalidates the frame mapping. CG directory changes
+/// only invalidate geometry against the frozen frame.
+pub fn freeze_geometry_block(
+    before: &Snapshot,
+    after: &Snapshot,
+) -> Result<Option<&'static str>, &'static str> {
+    if before.displays != after.displays {
+        return Err("display layout changed during freeze; retry explicitly");
+    }
+    if !before.complete || !after.complete {
+        return Ok(Some("cg_directory_incomplete"));
+    }
+    if before.windows != after.windows {
+        return Ok(Some("cg_directory_changed"));
+    }
+    Ok(None)
+}
+
 pub fn front(snapshot: &Snapshot, p: Point) -> Option<&CgWindow> {
     snapshot
         .windows
@@ -222,5 +241,31 @@ mod tests {
         s0 = s.clone();
         s0.windows.push(s0.windows[0].clone());
         assert_ne!(s, s0);
+    }
+
+    #[test]
+    fn freeze_keeps_frame_for_directory_changes_but_rejects_changed_display_mapping() {
+        let (_, before, _) = setup();
+        assert_eq!(freeze_geometry_block(&before, &before), Ok(None));
+
+        let mut after = before.clone();
+        after.windows[0].bounds.x += 1.;
+        assert_eq!(
+            freeze_geometry_block(&before, &after),
+            Ok(Some("cg_directory_changed"))
+        );
+
+        after.complete = false;
+        assert_eq!(
+            freeze_geometry_block(&before, &after),
+            Ok(Some("cg_directory_incomplete"))
+        );
+        assert_eq!(
+            freeze_geometry_block(&after, &before),
+            Ok(Some("cg_directory_incomplete"))
+        );
+
+        after.displays[0].pixel_width += 1;
+        assert!(freeze_geometry_block(&before, &after).is_err());
     }
 }
