@@ -71,7 +71,9 @@
 
 用户为本次 G0 验证器开启辅助功能权限，系统设置列表显示 `UiPilot_tools`。随后重新点击被动握手，新启动的私有 Child 仍返回 `AX trusted=false`。
 
-macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入的 `dev.macacc.provider`（PID `85896`），责任进程为重命名版 G0 宿主（PID `85305`），授权主体为 `com.uipilot.launcher`。系统解析到本次真实 G0 `.app` 路径，随后因已有代码签名要求无法匹配而拒绝辅助功能访问。已有记录 CDHash 为 `261ea3f004dad031ae47540f934a94e54937e0cd`，当前 G0 为 `02a76ebd387138e4a2e6b7738c7878eb54c896b6`，当前 `/Applications/UiPilot_tools.app` 为 `9ac039b19704d9c19d4b27df7800b8027b9018b2`，均经日志或签名读回核对。此次已观察到普通嵌入 CLI 的实际授权归属和已有签名不匹配的拒绝。正确签名的授权、撤销和允许后的 AX 探测仍待实测，保持 `g0_pending`。
+macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入的 `dev.macacc.provider`（PID `85896`），责任进程为重命名版 G0 宿主（PID `85305`），授权主体为 `com.uipilot.launcher`。系统解析到本次真实 G0 `.app` 路径，随后因已有代码签名要求无法匹配而拒绝辅助功能访问。已有记录 CDHash 为 `261ea3f004dad031ae47540f934a94e54937e0cd`，当前 G0 为 `02a76ebd387138e4a2e6b7738c7878eb54c896b6`，当前 `/Applications/UiPilot_tools.app` 为 `9ac039b19704d9c19d4b27df7800b8027b9018b2`，均经日志或签名读回核对。
+
+用户移除旧辅助功能条目，从当前 G0 制品重新添加并开启权限，随后被动握手返回 `AX trusted=true`。11:24:06 的 `tccd` 消息 `87323.1` 将新 Provider 的请求归到同一 G0 宿主，并记录 `authValue=2`、`error=(null)`。本制品的普通嵌入 CLI 已观察到实际 TCC 归属、签名不匹配的拒绝及重授后的允许。实际撤权和遮罩下 AX 命中待验证，联合阶段保持 `g0_pending`。
 
 ## 构建、启动与首项人工节点
 
