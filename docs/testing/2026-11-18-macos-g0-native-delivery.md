@@ -119,6 +119,12 @@ macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入
 
 防抖版为 `/Users/mobytang/Documents/UiPilot-G0-Validator-e5b15a3-internal/UiPilot G0 Validator.app`，源码 `e5b15a315834eacbafe47134f6f48e6c8fb3c9d5`，dirty `false`。宿主可执行文件 SHA-256 为 `a1b4847db3b2f0d73a2ba76f6fc72f1324fcf6eceefac6434f5d5a8250281626`。22 项 Rust、5 项前端、11 项 ACL 和制品测试通过。最终 `.app` 通过深度严格签名、26 个文件及嵌入前后 helper 哈希校验，详细证据见同目录 `delivery.json`。真实悬停与访达实测待确认，联合阶段保持 `g0_pending`。
 
+### 访达目录失败证据（2026-11-19）
+
+用户在独立目录诊断宿主 `883f4e62ae84390a6a6914e6d716b39a98e22c21` 中复现。Provider `0.1.0-g0.3.1-directory-diagnostics.1` 的 manifest SHA-256 为 `37bd4025043ac19f866c774e1313fdf96948c815a5147426354019e14aadfddc`。宿主 PID 3206，遮罩 Child PID 3231，握手 `trusted=true`，冻结前后 CG 目录均完整，首个采样 `overlay_intercepts=true`。目标进程 `p727-1794900642-838627` 在序号 8、13、18、19 返回 `incomplete / window_geometry_unavailable`。
+
+Child 以退出码 0 正常关闭，`stderr_eof=true`，63 字节中收集到一条去重诊断 `directory.AXRole.identity / unexpected_role`。Provider 源码对应角色读取和类型检查通过后，条目未匹配 `kAXWindowRole` 的分支。记录未包含实际角色或条目标识，CG 目录也不能据此关联具体 AX 条目。本轮确认了目录拒绝阶段及宿主诊断收集，下一步由 Provider 识别该类条目并建立可证明的分类规则。访达的完整目录与绿框发布仍为 `g0_pending`。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
