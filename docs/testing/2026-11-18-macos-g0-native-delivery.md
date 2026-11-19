@@ -125,6 +125,8 @@ macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入
 
 Child 以退出码 0 正常关闭，`stderr_eof=true`，63 字节中收集到一条去重诊断 `directory.AXRole.identity / unexpected_role`。Provider 源码对应角色读取和类型检查通过后，条目未匹配 `kAXWindowRole` 的分支。记录未包含实际角色或条目标识，CG 目录也不能据此关联具体 AX 条目。本轮确认了目录拒绝阶段及宿主诊断收集，下一步由 Provider 识别该类条目并建立可证明的分类规则。访达的完整目录与绿框发布仍为 `g0_pending`。
 
+用户重新授予新版角色诊断宿主 `ce407ffc1c9aa27fbd7cbf03cd213a3fb404ffe4` 辅助功能权限。遮罩会话的宿主 PID 为 26720，Child PID 为 26761，握手 `trusted=true`，冻结前后 CG 目录完整且各 423 项，首个采样 `overlay_intercepts=true`。同一访达进程在序号 3、7 返回 `incomplete / window_geometry_unavailable`，界面显示白框。Child 以退出码 0 正常关闭，`stderr_eof=true`，160 字节中记录原两键诊断以及 `{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXScrollArea"}`。该角色只标识遍历中遇到的拒绝条目。下一步由 Provider 核实它与候选窗口的归属关系；目录完整和绿框验收仍为 `g0_pending`。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
