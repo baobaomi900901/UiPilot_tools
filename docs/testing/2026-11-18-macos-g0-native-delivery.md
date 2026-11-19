@@ -127,6 +127,8 @@ Child 以退出码 0 正常关闭，`stderr_eof=true`，63 字节中收集到一
 
 用户重新授予新版角色诊断宿主 `ce407ffc1c9aa27fbd7cbf03cd213a3fb404ffe4` 辅助功能权限。遮罩会话的宿主 PID 为 26720，Child PID 为 26761，握手 `trusted=true`，冻结前后 CG 目录完整且各 423 项，首个采样 `overlay_intercepts=true`。同一访达进程在序号 3、7 返回 `incomplete / window_geometry_unavailable`，界面显示白框。Child 以退出码 0 正常关闭，`stderr_eof=true`，160 字节中记录原两键诊断以及 `{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXScrollArea"}`。该角色只标识遍历中遇到的拒绝条目。下一步由 Provider 核实它与候选窗口的归属关系；目录完整和绿框验收仍为 `g0_pending`。
 
+用户在归属诊断宿主 `d9d4a61e2002e670c93bfb3ec4947a84b697fc15`、Provider `diagnostics.3` 下再次复现。宿主 PID 50634，Child PID 50669，握手 `trusted=true`，冻结前后 CG 目录完整（421、423 项），首个采样 `overlay_intercepts=true`。同一访达进程在序号 4、9、10、13 返回 `incomplete / window_geometry_unavailable`。正常退出后从 269 字节 stderr 收集到角色和归属诊断，其中 `{"stage":"directory.AXScrollArea.ancestry","kind":"unexpected_role","ancestry_class":"application_ancestor"}` 表明这次公开同 PID 父链抵达与目标 Finder AXApplication 对象相等的节点，沿途未观察到 AXWindow。归属记录为 Child 去重，不能推断条目数量、桌面语义或足以排除的候选域。目录和绿框验收保持 `g0_pending`。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
