@@ -64,7 +64,7 @@ class BuilderBoundaryTests(unittest.TestCase):
                     module.validate_package(root)
 
     def test_diagnostic_versions_require_their_pinned_schema(self):
-        for version in (module.DIAGNOSTIC_VERSION, module.ROLE_DIAGNOSTIC_VERSION):
+        for version in module.DIAGNOSTIC_SCHEMA_PINS:
             with self.subTest(version=version), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 digest = self.package(root, version)

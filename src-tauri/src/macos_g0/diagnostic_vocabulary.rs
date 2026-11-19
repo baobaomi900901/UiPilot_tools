@@ -1,6 +1,7 @@
 // Checked against the pinned Provider schema by build.rs.
 pub const ROLE_CLASSIFICATION_STAGE: &str = "directory.AXRole.classification";
-pub const ROLE_CLASSIFICATION_KIND: &str = "unexpected_role";
+pub const ANCESTRY_STAGE: &str = "directory.AXScrollArea.ancestry";
+pub const UNEXPECTED_ROLE_KIND: &str = "unexpected_role";
 
 pub const STAGES: &[&str] = &[
     "directory.window_pid.read",
@@ -21,6 +22,7 @@ pub const STAGES: &[&str] = &[
     "directory.AXMinimized.type",
     "directory.application_identity.check",
     "directory.context.check",
+    ANCESTRY_STAGE,
 ];
 
 pub const KINDS: &[&str] = &[
@@ -36,7 +38,7 @@ pub const KINDS: &[&str] = &[
     "stale_generation",
     "resource_limit",
     "identity_mismatch",
-    ROLE_CLASSIFICATION_KIND,
+    UNEXPECTED_ROLE_KIND,
     "decode_failed",
     "non_finite",
     "out_of_range",
@@ -103,4 +105,18 @@ pub const ROLE_CLASSES: &[&str] = &[
     "AXHandle",
     "AXPopover",
     "other",
+];
+
+pub const ANCESTRY_CLASSES: &[&str] = &[
+    "verified_directory_window_ancestor",
+    "application_ancestor",
+    "window_not_in_directory",
+    "pid_mismatch",
+    "cycle",
+    "depth_limit",
+    "unreadable",
+    "invalid_parent",
+    "unknown_role",
+    "window_geometry_unavailable",
+    "diagnostic_budget_exhausted",
 ];

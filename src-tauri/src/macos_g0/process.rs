@@ -649,9 +649,10 @@ sys.stderr.buffer.write(b'private arbitrary error\n')
 sys.stderr.buffer.write(b'{"stage":"directory.AXMinimized.')
 sys.stderr.flush()
 sys.stderr.buffer.write(b'read","kind":"unsupported"}\n')
-sys.stderr.buffer.write(b'{"stage":"directory.AXRole.classification","kind":"unexpected_role",')
+sys.stderr.buffer.write(b'{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXScrollArea"}\n')
+sys.stderr.buffer.write(b'{"stage":"directory.AXScrollArea.ancestry","kind":"unexpected_role",')
 sys.stderr.flush()
-sys.stderr.buffer.write(b'"role_class":"other"}')
+sys.stderr.buffer.write(b'"ancestry_class":"verified_directory_window_ancestor"}')
 sys.stderr.flush()
 "#,
         );
@@ -666,7 +667,8 @@ sys.stderr.flush()
             report["stderr_diagnostics"],
             json!([
                 {"stage":"directory.AXMinimized.read","kind":"unsupported"},
-                {"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"other"}
+                {"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXScrollArea"},
+                {"stage":"directory.AXScrollArea.ancestry","kind":"unexpected_role","ancestry_class":"verified_directory_window_ancestor"}
             ])
         );
         assert!(!report.to_string().contains("private arbitrary error"));
@@ -700,7 +702,7 @@ print('{"stage":"directory.AXSize.type","kind":"invalid_property_type"}', file=s
         let mut provider = fake(
             r#"import sys
 sys.stdin.read()
-print('{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXScrollArea"}', file=sys.stderr, flush=True)
+print('{"stage":"directory.AXScrollArea.ancestry","kind":"unexpected_role","ancestry_class":"application_ancestor"}', file=sys.stderr, flush=True)
 "#,
         );
         let pid = provider.pid();
@@ -717,7 +719,7 @@ print('{"stage":"directory.AXRole.classification","kind":"unexpected_role","role
         assert_eq!(json["stderr_eof"], true);
         assert_eq!(
             json["stderr_diagnostics"],
-            json!([{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXScrollArea"}])
+            json!([{"stage":"directory.AXScrollArea.ancestry","kind":"unexpected_role","ancestry_class":"application_ancestor"}])
         );
     }
     #[tokio::test]

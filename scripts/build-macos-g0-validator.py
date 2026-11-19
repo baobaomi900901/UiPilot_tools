@@ -8,14 +8,17 @@ ROOT = Path(__file__).resolve().parents[1]
 G0_CONFIG = ROOT / 'src-tauri/tauri.g0.conf.json'
 DIAGNOSTIC_VERSION = '0.1.0-g0.3.1-directory-diagnostics.1'
 ROLE_DIAGNOSTIC_VERSION = '0.1.0-g0.3.1-directory-diagnostics.2'
+ANCESTRY_DIAGNOSTIC_VERSION = '0.1.0-g0.3.1-directory-diagnostics.3'
 MANIFEST_PINS = {
     '0.1.0-g0.3.1': 'bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1',
     DIAGNOSTIC_VERSION: '37bd4025043ac19f866c774e1313fdf96948c815a5147426354019e14aadfddc',
     ROLE_DIAGNOSTIC_VERSION: 'be4e6731a700cb52cad39bff434c258db3a038379f697624193b7ba7203c7212',
+    ANCESTRY_DIAGNOSTIC_VERSION: 'cb9a6ed9675e6ab9e4b6362b8c0e0edd38b564d29d0236970905adfb4cf10a2a',
 }
 DIAGNOSTIC_SCHEMA_PINS = {
     DIAGNOSTIC_VERSION: 'fa02c34bdc40e5c47d1ffc898bf3065cef9626a79e427c893c2030d83a623daa',
     ROLE_DIAGNOSTIC_VERSION: '0c91c7ea50df5129757c6bdbf64018cca18a59acc4bcec256f754febc9c21465',
+    ANCESTRY_DIAGNOSTIC_VERSION: '814916892c9e4ef8d4ef9ca840ee287f991b0147640b03250ab0f4b807be9823',
 }
 
 def sha(path: Path) -> str:
@@ -114,7 +117,10 @@ def build(provider: Path, output: Path) -> dict:
     if int(run(['node', '-p', 'process.versions.node.split(".")[0]'], env=env)) < 22:
         raise ValueError('Node 22+ required')
     config = json.loads(G0_CONFIG.read_text())
-    if version == ROLE_DIAGNOSTIC_VERSION:
+    if version == ANCESTRY_DIAGNOSTIC_VERSION:
+        config['productName'] = 'UiPilot G0 Finder Ancestry Diagnostics'
+        config['app']['windows'][0]['title'] = 'UiPilot · G0 访达归属诊断'
+    elif version == ROLE_DIAGNOSTIC_VERSION:
         config['productName'] = 'UiPilot G0 Finder Role Diagnostics'
         config['app']['windows'][0]['title'] = 'UiPilot · G0 访达角色诊断'
     elif diagnostic:
@@ -207,7 +213,12 @@ def build(provider: Path, output: Path) -> dict:
             'For a delayed reap, wait for reaps[].finished in 完整状态 and read stderr_diagnostics.\n'
             'An empty list does not establish that the AX directory is complete.\n'
         ) if diagnostic else ''
-        if version == ROLE_DIAGNOSTIC_VERSION:
+        if version == ANCESTRY_DIAGNOSTIC_VERSION:
+            diagnostic_notes += (
+                'Find directory.AXScrollArea.ancestry and copy the exact stage, kind and ancestry_class record.\n'
+                '复制日志 copies the test event list, including a normal child_exit report.\n'
+            )
+        elif version == ROLE_DIAGNOSTIC_VERSION:
             diagnostic_notes += 'Find directory.AXRole.classification in that array and copy the exact stage, kind and role_class record.\n'
         (stage / 'README.txt').write_text(
             'UiPilot G0 internal native validator — INTERNAL ONLY; no public redistribution\n\n'

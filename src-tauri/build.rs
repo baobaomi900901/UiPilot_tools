@@ -206,6 +206,7 @@ fn g0_contracts() {
         "bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1" => "0.1.0-g0.3.1",
         "37bd4025043ac19f866c774e1313fdf96948c815a5147426354019e14aadfddc" => "0.1.0-g0.3.1-directory-diagnostics.1",
         "be4e6731a700cb52cad39bff434c258db3a038379f697624193b7ba7203c7212" => "0.1.0-g0.3.1-directory-diagnostics.2",
+        "cb9a6ed9675e6ab9e4b6362b8c0e0edd38b564d29d0236970905adfb4cf10a2a" => "0.1.0-g0.3.1-directory-diagnostics.3",
         _ => panic!("unreviewed Provider manifest"),
     };
     let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -220,8 +221,9 @@ fn g0_contracts() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     match version {
-        "0.1.0-g0.3.1-directory-diagnostics.1" => check_g0_diagnostic_schema(&root, false),
-        "0.1.0-g0.3.1-directory-diagnostics.2" => check_g0_diagnostic_schema(&root, true),
+        "0.1.0-g0.3.1-directory-diagnostics.1" => check_g0_diagnostic_schema(&root, 1),
+        "0.1.0-g0.3.1-directory-diagnostics.2" => check_g0_diagnostic_schema(&root, 2),
+        "0.1.0-g0.3.1-directory-diagnostics.3" => check_g0_diagnostic_schema(&root, 3),
         _ => {}
     }
     let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -230,15 +232,28 @@ fn g0_contracts() {
     }
 }
 
-fn check_g0_diagnostic_schema(root: &std::path::Path, role_class: bool) {
-    use g0_diagnostic_vocabulary::{KINDS, ROLE_CLASSES, ROLE_CLASSIFICATION_KIND, ROLE_CLASSIFICATION_STAGE, STAGES};
+fn check_g0_diagnostic_schema(root: &std::path::Path, revision: u8) {
+    use g0_diagnostic_vocabulary::{
+        ANCESTRY_CLASSES, ANCESTRY_STAGE, KINDS, ROLE_CLASSES, ROLE_CLASSIFICATION_STAGE, STAGES,
+        UNEXPECTED_ROLE_KIND,
+    };
     use serde_json::json;
 
     let schema: serde_json::Value = serde_json::from_slice(
         &std::fs::read(root.join("directory-diagnostics.schema.json")).expect("directory diagnostics schema missing"),
     ).expect("invalid directory diagnostics schema");
-    let stages: Vec<_> = STAGES.iter().copied()
-        .filter(|stage| role_class || *stage != ROLE_CLASSIFICATION_STAGE)
+    let classifications = [
+        (2, ROLE_CLASSIFICATION_STAGE, "role_class", ROLE_CLASSES),
+        (3, ANCESTRY_STAGE, "ancestry_class", ANCESTRY_CLASSES),
+    ];
+    let stages: Vec<_> = STAGES
+        .iter()
+        .copied()
+        .filter(|stage| {
+            !classifications.iter().any(|(since, classification, ..)| {
+                revision < *since && stage == classification
+            })
+        })
         .collect();
     let mut expected = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -251,16 +266,23 @@ fn check_g0_diagnostic_schema(root: &std::path::Path, role_class: bool) {
             "kind": {"enum": KINDS},
         },
     });
-    if role_class {
-        expected["properties"]["role_class"] = json!({"enum": ROLE_CLASSES});
-        expected["allOf"] = json!([{
-            "if": {"properties": {"stage": {"const": ROLE_CLASSIFICATION_STAGE}}},
+    let mut conditions = Vec::new();
+    for (since, stage, field, values) in classifications {
+        if revision < since {
+            continue;
+        }
+        expected["properties"][field] = json!({"enum": values});
+        conditions.push(json!({
+            "if": {"properties": {"stage": {"const": stage}}},
             "then": {
-                "required": ["role_class"],
-                "properties": {"kind": {"const": ROLE_CLASSIFICATION_KIND}},
+                "required": [field],
+                "properties": {"kind": {"const": UNEXPECTED_ROLE_KIND}},
             },
-            "else": {"not": {"required": ["role_class"]}},
-        }]);
+            "else": {"not": {"required": [field]}},
+        }));
+    }
+    if !conditions.is_empty() {
+        expected["allOf"] = json!(conditions);
     }
     assert_eq!(schema, expected, "directory diagnostics allowlist/schema mismatch");
 }
