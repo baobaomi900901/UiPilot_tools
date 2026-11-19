@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Build an INTERNAL-ONLY G0 app. Never executes Provider or the resulting app."""
 from __future__ import annotations
-import argparse, hashlib, json, os, platform, plistlib, shutil, stat, subprocess, tempfile
+import argparse, hashlib, json, os, platform, plistlib, shutil, subprocess, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 G0_CONFIG = ROOT / 'src-tauri/tauri.g0.conf.json'
-MANIFEST_SHA256 = 'bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1'
+DIAGNOSTIC_VERSION = '0.1.0-g0.3.1-directory-diagnostics.1'
+MANIFEST_PINS = {
+    '0.1.0-g0.3.1': 'bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1',
+    DIAGNOSTIC_VERSION: '37bd4025043ac19f866c774e1313fdf96948c815a5147426354019e14aadfddc',
+}
 
 def sha(path: Path) -> str:
     with path.open('rb') as stream:
@@ -14,13 +18,23 @@ def sha(path: Path) -> str:
 
 def validate_package(root: Path) -> dict:
     root = root.resolve(strict=True)
-    if sha(root / 'manifest.json') != MANIFEST_SHA256:
+    manifest_path = root / 'manifest.json'
+    if manifest_path.is_symlink():
+        raise ValueError('Symlink in package')
+    content = manifest_path.read_bytes()
+    manifest_digest = hashlib.sha256(content).hexdigest()
+    if manifest_digest not in MANIFEST_PINS.values():
         raise ValueError('Unreviewed Provider manifest')
-    manifest = json.loads((root / 'manifest.json').read_text())
+    manifest = json.loads(content)
+    if MANIFEST_PINS.get(manifest.get('package_version')) != manifest_digest:
+        raise ValueError('Provider package version does not match its manifest pin')
     if (manifest['redistribution'] != 'uipilot_internal_only'
         or manifest['candidate_contract'] != 'g0-candidate-1'
         or manifest['features']['screenshot_probe_v1']['validation_stage'] != 'g0_pending'):
         raise ValueError('Unexpected integration permission or contract stage')
+    if (set(manifest['file_sizes']) != set(manifest['files'])
+        or manifest['files'].get('bin/mac-acc-provider') != manifest['binary']['sha256']):
+        raise ValueError('Provider manifest inventories disagree')
     expected = set(manifest['files']) | {'manifest.json', 'SHA256SUMS'}
     actual = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file() or p.is_symlink()}
     if actual != expected:
@@ -34,16 +48,21 @@ def validate_package(root: Path) -> dict:
             raise ValueError('Symlink in package')
         if not target.is_file() or target.stat().st_size != manifest['file_sizes'][name] or sha(target) != digest:
             raise ValueError('Provider file mismatch: ' + name)
+    verify_checksums(root / 'SHA256SUMS', manifest['files'] | {'manifest.json': manifest_digest})
+    return manifest
+
+def verify_checksums(path: Path, expected: dict) -> None:
+    if path.is_symlink():
+        raise ValueError('Symlink in package')
     checks = {}
-    for line in (root / 'SHA256SUMS').read_text().splitlines():
+    for line in path.read_text().splitlines():
         digest, name = line.split(maxsplit=1)
-        name = name.lstrip('*')
-        if name in checks or name not in expected - {'SHA256SUMS'} or sha(root / name) != digest:
+        name = name.removeprefix('*')
+        if name in checks or expected.get(name) != digest:
             raise ValueError('Invalid SHA256SUMS entry')
         checks[name] = digest
-    if set(checks) != expected - {'SHA256SUMS'}:
+    if checks != expected:
         raise ValueError('Incomplete SHA256SUMS')
-    return manifest
 
 def run(args, *, env=None, cwd=ROOT) -> str:
     return subprocess.check_output([str(a) for a in args], cwd=cwd, env=env,
@@ -62,6 +81,8 @@ def build(provider: Path, output: Path) -> dict:
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise ValueError('Use a native Apple Silicon Mac')
     manifest = validate_package(provider)
+    manifest_sha256 = MANIFEST_PINS[manifest['package_version']]
+    diagnostic = manifest['package_version'] == DIAGNOSTIC_VERSION
     provider = provider.resolve()
     output = output.expanduser().resolve()
     if output.exists() or output.is_relative_to(ROOT):
@@ -82,15 +103,20 @@ def build(provider: Path, output: Path) -> dict:
         raise ValueError('Native arm64 Rust toolchain required')
     if int(run(['node', '-p', 'process.versions.node.split(".")[0]'], env=env)) < 22:
         raise ValueError('Node 22+ required')
-    product_name = json.loads(G0_CONFIG.read_text())['productName']
-    bundle_name = product_name + '.app'
+    config = json.loads(G0_CONFIG.read_text())
+    if diagnostic:
+        config['productName'] = 'UiPilot G0 Directory Diagnostics'
+        config['app']['windows'][0]['title'] = 'UiPilot · G0 目录诊断'
+    product_name = config['productName']
+    bundle_name = f'{product_name}.app'
     command = ['npm', 'run', 'tauri', '--', 'build', '--features', 'macos-g0-validator',
-               '--bundles', 'app', '--config', str(G0_CONFIG)]
+               '--bundles', 'app', '--config', json.dumps(config)]
     output.parent.mkdir(parents=True, exist_ok=True)
     log = run(command, env=env)
     if run(['git', 'rev-parse', 'HEAD']) != commit or run(['git', 'status', '--porcelain']):
         raise ValueError('Host source changed during build')
-    validate_package(provider)
+    if validate_package(provider) != manifest:
+        raise ValueError('Provider package changed during build')
     app_source = Path(env['CARGO_TARGET_DIR']) / 'aarch64-apple-darwin/release/bundle/macos' / bundle_name
     with tempfile.TemporaryDirectory(prefix='uipilot-g0-internal-', dir=output.parent) as temp:
         stage = Path(temp) / 'delivery'
@@ -100,17 +126,21 @@ def build(provider: Path, output: Path) -> dict:
         contents = app / 'Contents'
         resources = contents / 'Resources/mac-acc-provider'
         resources.mkdir()
-        for item in provider.iterdir():
-            if item.name == 'bin':
+        for name, digest in (manifest['files'] | {'manifest.json': manifest_sha256}).items():
+            if name == 'bin/mac-acc-provider':
                 continue
-            if item.is_dir():
-                shutil.copytree(item, resources / item.name)
-            else:
-                shutil.copy2(item, resources / item.name)
+            target = resources / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(provider / name, target)
+            if sha(target) != digest:
+                raise ValueError(f'Provider resource changed during copy: {name}')
+        shutil.copy2(provider / 'SHA256SUMS', resources / 'SHA256SUMS')
+        verify_checksums(resources / 'SHA256SUMS', manifest['files'] | {'manifest.json': manifest_sha256})
         helper = contents / 'Helpers/mac-acc-provider'
         helper.parent.mkdir(exist_ok=True)
         shutil.copy2(provider / 'bin/mac-acc-provider', helper)
-        assert sha(helper) == manifest['binary']['sha256']
+        if sha(helper) != manifest['binary']['sha256']:
+            raise ValueError('Provider executable changed during copy')
         run(['codesign', '--force', '--sign', '-', '--identifier', 'dev.macacc.provider', '--timestamp=none', helper], env=env)
         helper_signing = signing(helper, env)
         if helper_signing['identifier'] != 'dev.macacc.provider' or helper_signing['entitlements']:
@@ -120,7 +150,7 @@ def build(provider: Path, output: Path) -> dict:
             'validation_stage': 'g0_pending', 'contract_revision': 'g0-candidate-1',
             'source_commit': commit, 'source_dirty': False,
             'provider_source': manifest['source'], 'provider_package_version': manifest['package_version'],
-            'upstream_manifest_sha256': MANIFEST_SHA256,
+            'upstream_manifest_sha256': manifest_sha256,
             'upstream_helper_sha256': manifest['binary']['sha256'],
             'embedded_helper_sha256': sha(helper), 'embedded_helper_signing': helper_signing,
             'host_expected_identifier': 'com.uipilot.launcher',
@@ -156,7 +186,14 @@ def build(provider: Path, output: Path) -> dict:
                     'build_host': {'architecture': platform.machine(), 'macos': run(['sw_vers', '-productVersion'],env=env), 'os_build': run(['sw_vers','-buildVersion'],env=env), 'chip': run(['sysctl','-n','machdep.cpu.brand_string'],env=env)},
                     'native_acceptance': 'pending', 'provider_executed_by_builder': False}
         (stage / 'delivery.json').write_text(json.dumps(delivery, ensure_ascii=False, indent=2) + '\n')
+        (stage / 'delivery.sha256').write_text(f'{sha(stage / "delivery.json")}  delivery.json\n')
         (stage / 'build.log').write_text(log + '\n')
+        diagnostic_notes = (
+            'Finder directory diagnostic only. The candidate does not fix Finder.\n'
+            'After reproducing and ending the overlay, open 测试日志 and find child_exit.actual.stderr_diagnostics.\n'
+            'For a delayed reap, wait for reaps[].finished in 完整状态 and read stderr_diagnostics.\n'
+            'An empty list does not establish that the AX directory is complete.\n'
+        ) if diagnostic else ''
         (stage / 'README.txt').write_text(
             'UiPilot G0 internal native validator — INTERNAL ONLY; no public redistribution\n\n'
             f'Open {bundle_name} from Finder. It opens the dedicated G0 page.\n'
@@ -166,7 +203,7 @@ def build(provider: Path, output: Path) -> dict:
             'Permissions are never requested automatically. Enable/revoke in System Settings only when the user chooses.\n'
             'TCC responsible identity, overlay hit behavior and joint contract freeze remain g0_pending.\n'
             'The normal screenshot feature/editor is not enabled. No Windows main was merged.\n'
-            'Source commit: ' + commit + '\nHost dirty: false\n'
+            + diagnostic_notes + 'Source commit: ' + commit + '\nHost dirty: false\n'
             'See delivery.json for signing, hashes and exact metadata. Provider docs/permission/notices are inside Resources.\n'
         )
         stage.rename(output)
@@ -180,7 +217,7 @@ def main():
     args = parser.parse_args()
     if args.check_only:
         manifest = validate_package(args.provider_package)
-        print(json.dumps({'verified_manifest_sha256': MANIFEST_SHA256, 'package_version': manifest['package_version'], 'provider_executed': False}))
+        print(json.dumps({'verified_manifest_sha256': MANIFEST_PINS[manifest['package_version']], 'package_version': manifest['package_version'], 'provider_executed': False}))
     else:
         if args.output is None:
             parser.error('--output is required when building')

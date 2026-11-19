@@ -55,11 +55,15 @@ G0 页面默认在可滚动、可复制的只读文本域中显示测试日志�
 
 ## 进程与制品证据
 
-每会话只有一个私有 Child/stdio；一条执行请求加一个最新悬停点，离散输入队列有界。stderr 持续排空，最多保留 8192 字节，仅向 UI 报告计数。所有读写和等待均为后台异步。收到所需响应后 EOF，先等 3 秒，仍存活则仅终止自有未回收 Child，再等 1 秒，必要时强杀；100ms 回收宽限后仍未完成则后台跟踪 wait，阻止新 Child。记录真实退出码/信号及 terminate/kill 请求，跟踪完成后记录最终退出方式。不按名称结束进程，不使用 killall。
+每会话只有一个私有 Child/stdio；一条执行请求加一个最新悬停点，离散输入队列有界。stderr 持续排空，原始尾部在内存中最多保留 8192 字节，仅报告字节数。独立解析器从 stderr 收集包内 schema 允许的 `stage`、`kind`，每行最多 160 字节（含换行符），每个 Child 去重后最多 64 条。所有读写和等待均为后台异步。收到所需响应后 EOF，先等 3 秒，仍存活则仅终止自有未回收 Child，再等 1 秒，必要时强杀；100ms 回收宽限后仍未完成则后台跟踪 wait，阻止新 Child。记录真实退出码、信号及终止请求，在后台排空后更新最终回收记录。
+
+诊断候选的显示名称为 `UiPilot G0 Directory Diagnostics`。复现后按 Esc 返回，在「测试日志」查找本次遮罩 Child 的 `child_exit.actual.stderr_diagnostics`，可直接从只读文本域复制。如果退出模式为 `reap_pending`，在「完整状态」查看同一 PID 的 `reaps[].stderr_diagnostics`，以 `finished=true` 的报告为准。`stderr_eof` 表示读到独立管道 EOF。stdout 和 stderr 到达顺序独立，诊断也可能丢失。空数组无法证明 AX 目录完整。
 
 交付目录中的 `delivery.json` 和 `.app/Contents/Resources/mac-acc-provider/embedding.json` 记录宿主 commit/dirty、上游 source/dirty、固定 manifest SHA、嵌入前后 helper SHA、helper/host 签名标识和 entitlements。`delivery.json` 另含主程序 SHA、完整制品清单、工具链和构建系统版本。普通 helper 内到外 ad-hoc 重签，无额外授权 entitlement；签名成功不等于 Developer ID/公证或稳定 TCC 身份验收。
 
 上游 manifest SHA-256：`bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1`。上游 helper SHA-256：`9124e10cd88464f129a4aecf3173023d3f3261ed12290d383978212d31b3d071`。包仅授权 UiPilot 内部集成与验证；二进制、原合同/Schema/文档仅进入内部 `.app` 的 Helpers/Resources，不进入 Git，不公开再分发。
+
+访达目录诊断候选另用 `0.1.0-g0.3.1-directory-diagnostics.1`，manifest SHA-256 固定为 `37bd4025043ac19f866c774e1313fdf96948c815a5147426354019e14aadfddc`。用同一个 builder 传入独立 Provider 路径和新的外部目录，生成不同文件名的 `.app`，沿用 G0 宿主签名标识。`delivery.sha256` 对应交付目录中的 `delivery.json`。该候选只收集目录拒绝原因，联合阶段仍为 `g0_pending`。
 
 ## 自动验证边界
 

@@ -190,14 +190,25 @@ fn main() {
     .expect("failed to build Tauri application");
 }
 
+#[path = "src/macos_g0/diagnostic_vocabulary.rs"]
+mod g0_diagnostic_vocabulary;
+
 fn g0_contracts() {
     use sha2::{Digest, Sha256};
     use std::{env, fs, path::{Path, Component}};
     println!("cargo:rerun-if-env-changed=UIPILOT_G0_PROVIDER_PACKAGE");
     let root = std::path::PathBuf::from(env::var_os("UIPILOT_G0_PROVIDER_PACKAGE").expect("G0 requires explicit reviewed Provider package"));
-    let bytes = fs::read(root.join("manifest.json")).expect("G0 manifest missing");
-    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), "bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1", "unreviewed Provider manifest");
+    let manifest_path = root.join("manifest.json");
+    println!("cargo:rerun-if-changed={}", manifest_path.display());
+    let bytes = fs::read(manifest_path).expect("G0 manifest missing");
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let version = match digest.as_str() {
+        "bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1" => "0.1.0-g0.3.1",
+        "37bd4025043ac19f866c774e1313fdf96948c815a5147426354019e14aadfddc" => "0.1.0-g0.3.1-directory-diagnostics.1",
+        _ => panic!("unreviewed Provider manifest"),
+    };
     let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(manifest["package_version"], version, "Provider version/pin mismatch");
     for (name, hash) in manifest["files"].as_object().unwrap() {
         assert!(Path::new(name).components().all(|c| matches!(c, Component::Normal(_))));
         let path = root.join(name);
@@ -206,6 +217,21 @@ fn g0_contracts() {
         assert_eq!(format!("{:x}", Sha256::digest(&bytes)), hash.as_str().unwrap(), "{name}");
         assert_eq!(bytes.len() as u64, manifest["file_sizes"][name].as_u64().unwrap());
         println!("cargo:rerun-if-changed={}", path.display());
+    }
+    if version == "0.1.0-g0.3.1-directory-diagnostics.1" {
+        use g0_diagnostic_vocabulary::{KINDS, STAGES};
+        use serde_json::json;
+
+        let schema: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("directory-diagnostics.schema.json")).unwrap())
+                .expect("directory diagnostics schema");
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["stage", "kind"]));
+        assert_eq!(schema["properties"], json!({
+            "stage": {"enum": STAGES},
+            "kind": {"enum": KINDS},
+        }), "directory diagnostics allowlist/schema mismatch");
     }
     let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for name in ["screenshot.schema.json", "examples.json", "negative-examples.json"] {
