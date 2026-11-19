@@ -200,6 +200,26 @@ pub fn g0_status(window: WebviewWindow) -> Result<Value, String> {
     )
 }
 #[tauri::command]
+pub async fn g0_copy_logs(window: WebviewWindow) -> Result<(), String> {
+    require(&window, false)?;
+    let text = {
+        let state = state(window.app_handle());
+        let state = state.lock().unwrap();
+        if state.logs.is_empty() {
+            return Err("no G0 logs".into());
+        }
+        serde_json::to_string_pretty(&state.logs).map_err(|_| "G0 log serialization failed")?
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::clipboard_history::copy_host_text(&text, || require(&window, false).is_ok())
+            .map(|_| ())
+            .map_err(|_| "G0 log copy failed".to_owned())
+    })
+    .await
+    .map_err(|_| "G0 copy worker failed")?
+}
+#[tauri::command]
 pub fn g0_clear_logs(window: WebviewWindow) -> Result<(), String> {
     require(&window, false)?;
     state(window.app_handle()).lock().unwrap().logs.clear();
@@ -976,6 +996,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             g0_status,
+            g0_copy_logs,
             g0_clear_logs,
             g0_directory,
             g0_passive,

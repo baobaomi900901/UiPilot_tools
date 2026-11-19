@@ -44,9 +44,10 @@ if (!overlay) {
     mode.append(option)
   }
   const log = createG0LogView()
+  const copy = node('button', '复制日志')
   const clear = node('button', '清空日志')
-  clear.disabled = true
-  logToolbar.append(mode, log.search, log.count, log.previous, log.next, clear)
+  copy.disabled = clear.disabled = true
+  logToolbar.append(mode, log.search, log.count, log.previous, log.next, copy, clear)
   logPanel.append(logToolbar, log.text)
   const footer = node('footer')
   footer.append(status)
@@ -62,6 +63,7 @@ if (!overlay) {
   let latest: Dashboard | undefined
   let pending = false
   let clearing = false
+  let copying = false
   let statusRequest = 0
   let logMessage = ''
 
@@ -71,7 +73,7 @@ if (!overlay) {
     stop.disabled = !latest || !latest.busy && !latest.active
     passive.dataset.primary = String(!latest?.handshake)
     begin.dataset.primary = String(Boolean(latest?.handshake))
-    clear.disabled = clearing || !latest?.events.length
+    copy.disabled = clear.disabled = copying || clearing || !latest?.events.length
   }
   function showLog(reset = false) {
     if (mode.value === 'directory') return
@@ -114,9 +116,24 @@ if (!overlay) {
       await refresh()
     }
   }
+  copy.onclick = async () => {
+    if (copying || clearing || !latest?.events.length) return
+    copying = true
+    controls()
+    try {
+      await invoke('g0_copy_logs')
+      logMessage = '日志已复制。'
+    } catch {
+      logMessage = '无法复制日志，请重试。'
+    } finally {
+      copying = false
+      controls()
+      showStatus()
+    }
+  }
   clear.onclick = async () => {
     const snapshot = latest
-    if (clearing || !snapshot?.events.length) return
+    if (copying || clearing || !snapshot?.events.length) return
     clearing = true
     ++statusRequest
     controls()

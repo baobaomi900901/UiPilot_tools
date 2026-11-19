@@ -9,6 +9,7 @@
   ],
   "permissions": [
     "allow-g0-status",
+    "allow-g0-copy-logs",
     "allow-g0-clear-logs",
     "allow-g0-passive",
     "allow-g0-begin",
