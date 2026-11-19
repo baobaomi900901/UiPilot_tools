@@ -10,13 +10,15 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 class BuilderBoundaryTests(unittest.TestCase):
-    def package(self, root):
+    base_version = '0.1.0-g0.3.1'
+
+    def package(self, root, version=base_version):
         for name, content in [('bin/mac-acc-provider', b'fake-not-executable'), ('contracts/schema.json', b'{}')]:
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
         names = ['bin/mac-acc-provider', 'contracts/schema.json']
-        manifest = {'package_version': module.DIAGNOSTIC_VERSION,
+        manifest = {'package_version': version,
                     'redistribution': 'uipilot_internal_only', 'candidate_contract': 'g0-candidate-1',
                     'binary': {'sha256': module.sha(root / 'bin/mac-acc-provider')},
                     'features': {'screenshot_probe_v1': {'validation_stage': 'g0_pending'}},
@@ -30,7 +32,7 @@ class BuilderBoundaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             digest = self.package(root)
-            with mock.patch.object(module, 'MANIFEST_PINS', {module.DIAGNOSTIC_VERSION: digest}), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
+            with mock.patch.object(module, 'MANIFEST_PINS', {self.base_version: digest}), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
                 self.assertEqual(module.validate_package(root)['candidate_contract'], 'g0-candidate-1')
 
     def test_modified_missing_extra_symlink_and_checksum_files_are_rejected(self):
@@ -50,16 +52,25 @@ class BuilderBoundaryTests(unittest.TestCase):
                     sums = root / 'SHA256SUMS'
                     sums.unlink()
                     sums.symlink_to(root / 'manifest.json')
-                with mock.patch.object(module, 'MANIFEST_PINS', {module.DIAGNOSTIC_VERSION: digest}), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
+                with mock.patch.object(module, 'MANIFEST_PINS', {self.base_version: digest}), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
                     with self.assertRaises(ValueError): module.validate_package(root)
 
     def test_hash_for_another_known_version_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             digest = self.package(root)
-            with mock.patch.object(module, 'MANIFEST_PINS', {'0.1.0-g0.3.1': digest}):
+            with mock.patch.object(module, 'MANIFEST_PINS', {module.DIAGNOSTIC_VERSION: digest}):
                 with self.assertRaisesRegex(ValueError, 'version'):
                     module.validate_package(root)
+
+    def test_diagnostic_versions_require_their_pinned_schema(self):
+        for version in (module.DIAGNOSTIC_VERSION, module.ROLE_DIAGNOSTIC_VERSION):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                digest = self.package(root, version)
+                with mock.patch.object(module, 'MANIFEST_PINS', {version: digest}):
+                    with self.assertRaisesRegex(ValueError, 'diagnostics schema'):
+                        module.validate_package(root)
 
     def test_wrong_manifest_fails_before_any_process_or_copy(self):
         with tempfile.TemporaryDirectory() as temp:

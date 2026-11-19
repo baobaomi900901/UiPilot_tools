@@ -1,5 +1,7 @@
-use super::diagnostic_vocabulary::{KINDS, STAGES};
-use serde::{Deserialize, Serialize};
+use super::diagnostic_vocabulary::{
+    KINDS, ROLE_CLASSES, ROLE_CLASSIFICATION_KIND, ROLE_CLASSIFICATION_STAGE, STAGES,
+};
+use serde::{Deserialize, Deserializer, Serialize};
 
 const MAX_LINE_BYTES: usize = 160;
 const MAX_RECORDS: usize = 64;
@@ -8,6 +10,8 @@ const MAX_RECORDS: usize = 64;
 pub(super) struct DirectoryDiagnostic {
     stage: &'static str,
     kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role_class: Option<&'static str>,
 }
 
 impl DirectoryDiagnostic {
@@ -17,6 +21,15 @@ impl DirectoryDiagnostic {
         struct WireRecord {
             stage: String,
             kind: String,
+            #[serde(default, deserialize_with = "deserialize_role_class")]
+            role_class: Option<String>,
+        }
+
+        // Only a missing key defaults to None. A present value must be a string.
+        fn deserialize_role_class<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<String>, D::Error> {
+            String::deserialize(deserializer).map(Some)
         }
 
         let json = std::str::from_utf8(line).ok()?;
@@ -25,9 +38,19 @@ impl DirectoryDiagnostic {
             return None;
         }
         let wire: WireRecord = serde_json::from_str(json).ok()?;
+        let stage = STAGES.iter().copied().find(|stage| *stage == wire.stage)?;
+        let kind = KINDS.iter().copied().find(|kind| *kind == wire.kind)?;
+        let role_class = match (stage, kind, wire.role_class.as_deref()) {
+            (ROLE_CLASSIFICATION_STAGE, ROLE_CLASSIFICATION_KIND, Some(value)) => {
+                Some(ROLE_CLASSES.iter().copied().find(|role| *role == value)?)
+            }
+            (ROLE_CLASSIFICATION_STAGE, _, _) | (_, _, Some(_)) => return None,
+            _ => None,
+        };
         Some(Self {
-            stage: STAGES.iter().copied().find(|stage| *stage == wire.stage)?,
-            kind: KINDS.iter().copied().find(|kind| *kind == wire.kind)?,
+            stage,
+            kind,
+            role_class,
         })
     }
 }
@@ -89,6 +112,10 @@ mod tests {
 
     const ROLE: &[u8] = br#"{"stage":"directory.AXRole.read","kind":"no_value"}"#;
     const MINIMIZED: &[u8] = br#"{"kind":"unsupported","stage":"directory.AXMinimized.read"}"#;
+    const CLASSIFIED_SCROLL: &[u8] =
+        br#"{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXScrollArea"}"#;
+    const CLASSIFIED_OTHER: &[u8] =
+        br#"{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"other"}"#;
 
     #[test]
     fn framing_accepts_chunked_multiple_crlf_and_complete_eof_lines() {
@@ -145,33 +172,105 @@ mod tests {
         parser.push(b"\n");
         assert_eq!(parser.records().len(), 1);
 
-        parser.push(MINIMIZED);
-        parser.push(&vec![b' '; MAX_LINE_BYTES - MINIMIZED.len()]);
+        parser.push(CLASSIFIED_SCROLL);
+        parser.push(&vec![b' '; MAX_LINE_BYTES - CLASSIFIED_SCROLL.len()]);
         parser.push(b"\n");
         parser.push(&vec![b' '; 8192]);
-        parser.push(MINIMIZED);
+        parser.push(CLASSIFIED_SCROLL);
         parser.push(b"\n");
         assert_eq!(parser.records().len(), 1);
-        parser.push(MINIMIZED);
+        parser.push(CLASSIFIED_SCROLL);
         parser.finish();
         assert_eq!(parser.records().len(), 2);
+        assert_eq!(parser.records()[1].role_class, Some("AXScrollArea"));
     }
 
     #[test]
-    fn deduplicates_pairs_in_order_and_caps_records_per_child() {
+    fn accepts_every_role_in_the_closed_vocabulary() {
+        assert_eq!(ROLE_CLASSES.len(), 58);
+        for &role in ROLE_CLASSES {
+            let wire = json!({
+                "stage": ROLE_CLASSIFICATION_STAGE,
+                "kind": ROLE_CLASSIFICATION_KIND,
+                "role_class": role,
+            });
+            let bytes = serde_json::to_vec(&wire).unwrap();
+            assert!(bytes.len() < MAX_LINE_BYTES);
+            let record = DirectoryDiagnostic::parse(&bytes).unwrap();
+            assert_eq!(serde_json::to_value(record).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn role_class_requires_the_exact_combination_and_three_keys() {
+        for line in [
+            &br#"{"stage":"directory.AXRole.classification","kind":"unexpected_role"}"#[..],
+            br#"{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":null}"#,
+            br#"{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":true}"#,
+            br#"{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXWindow"}"#,
+            br#"{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"axscrollarea"}"#,
+            br#"{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXPrivate"}"#,
+            br#"{"stage":"directory.AXRole.classification","kind":"no_value","role_class":"other"}"#,
+            br#"{"stage":"directory.AXRole.identity","kind":"unexpected_role","role_class":"other"}"#,
+            br#"{"stage":"directory.AXRole.identity","kind":"unexpected_role","role_class":null}"#,
+            br#"{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"other","other":1}"#,
+            br#"{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"other","role_class":"AXButton"}"#,
+        ] {
+            assert!(DirectoryDiagnostic::parse(line).is_none(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn retains_distinct_roles_and_deduplicates_across_chunks() {
+        let bytes = [
+            CLASSIFIED_SCROLL,
+            b"\n",
+            CLASSIFIED_OTHER,
+            b"\r\n",
+            CLASSIFIED_SCROLL,
+            b"\n",
+        ]
+        .concat();
         let mut parser = DirectoryDiagnostics::default();
-        let mut expected = Vec::new();
+        for chunk in bytes.chunks(11) {
+            parser.push(chunk);
+        }
+        parser.finish();
+        assert_eq!(
+            parser.records(),
+            [
+                DirectoryDiagnostic::parse(CLASSIFIED_SCROLL).unwrap(),
+                DirectoryDiagnostic::parse(CLASSIFIED_OTHER).unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn caps_mixed_two_and_three_field_records_per_child() {
+        let mut parser = DirectoryDiagnostics::default();
+        parser.push(CLASSIFIED_SCROLL);
+        parser.push(b"\n");
+        let mut expected = vec![DirectoryDiagnostic::parse(CLASSIFIED_SCROLL).unwrap()];
         for &stage in STAGES {
+            if stage == ROLE_CLASSIFICATION_STAGE {
+                continue;
+            }
             for &kind in KINDS {
                 let mut line = serde_json::to_vec(&json!({"stage":stage,"kind":kind})).unwrap();
                 line.push(b'\n');
                 parser.push(&line);
                 parser.push(&line);
                 if expected.len() < MAX_RECORDS {
-                    expected.push(DirectoryDiagnostic { stage, kind });
+                    expected.push(DirectoryDiagnostic {
+                        stage,
+                        kind,
+                        role_class: None,
+                    });
                 }
             }
         }
+        parser.push(CLASSIFIED_OTHER);
+        parser.push(b"\n");
         assert_eq!(expected.len(), MAX_RECORDS);
         assert_eq!(parser.records(), expected);
     }

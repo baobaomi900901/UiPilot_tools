@@ -649,7 +649,9 @@ sys.stderr.buffer.write(b'private arbitrary error\n')
 sys.stderr.buffer.write(b'{"stage":"directory.AXMinimized.')
 sys.stderr.flush()
 sys.stderr.buffer.write(b'read","kind":"unsupported"}\n')
-sys.stderr.buffer.write(b'{"stage":"directory.AXRole.read","kind":"no_value"}')
+sys.stderr.buffer.write(b'{"stage":"directory.AXRole.classification","kind":"unexpected_role",')
+sys.stderr.flush()
+sys.stderr.buffer.write(b'"role_class":"other"}')
 sys.stderr.flush()
 "#,
         );
@@ -664,7 +666,7 @@ sys.stderr.flush()
             report["stderr_diagnostics"],
             json!([
                 {"stage":"directory.AXMinimized.read","kind":"unsupported"},
-                {"stage":"directory.AXRole.read","kind":"no_value"}
+                {"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"other"}
             ])
         );
         assert!(!report.to_string().contains("private arbitrary error"));
@@ -698,7 +700,7 @@ print('{"stage":"directory.AXSize.type","kind":"invalid_property_type"}', file=s
         let mut provider = fake(
             r#"import sys
 sys.stdin.read()
-print('{"stage":"directory.AXPosition.decode","kind":"decode_failed"}', file=sys.stderr, flush=True)
+print('{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXScrollArea"}', file=sys.stderr, flush=True)
 "#,
         );
         let pid = provider.pid();
@@ -715,7 +717,7 @@ print('{"stage":"directory.AXPosition.decode","kind":"decode_failed"}', file=sys
         assert_eq!(json["stderr_eof"], true);
         assert_eq!(
             json["stderr_diagnostics"],
-            json!([{"stage":"directory.AXPosition.decode","kind":"decode_failed"}])
+            json!([{"stage":"directory.AXRole.classification","kind":"unexpected_role","role_class":"AXScrollArea"}])
         );
     }
     #[tokio::test]

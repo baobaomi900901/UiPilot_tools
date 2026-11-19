@@ -7,9 +7,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 G0_CONFIG = ROOT / 'src-tauri/tauri.g0.conf.json'
 DIAGNOSTIC_VERSION = '0.1.0-g0.3.1-directory-diagnostics.1'
+ROLE_DIAGNOSTIC_VERSION = '0.1.0-g0.3.1-directory-diagnostics.2'
 MANIFEST_PINS = {
     '0.1.0-g0.3.1': 'bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1',
     DIAGNOSTIC_VERSION: '37bd4025043ac19f866c774e1313fdf96948c815a5147426354019e14aadfddc',
+    ROLE_DIAGNOSTIC_VERSION: 'be4e6731a700cb52cad39bff434c258db3a038379f697624193b7ba7203c7212',
+}
+DIAGNOSTIC_SCHEMA_PINS = {
+    DIAGNOSTIC_VERSION: 'fa02c34bdc40e5c47d1ffc898bf3065cef9626a79e427c893c2030d83a623daa',
+    ROLE_DIAGNOSTIC_VERSION: '0c91c7ea50df5129757c6bdbf64018cca18a59acc4bcec256f754febc9c21465',
 }
 
 def sha(path: Path) -> str:
@@ -35,6 +41,9 @@ def validate_package(root: Path) -> dict:
     if (set(manifest['file_sizes']) != set(manifest['files'])
         or manifest['files'].get('bin/mac-acc-provider') != manifest['binary']['sha256']):
         raise ValueError('Provider manifest inventories disagree')
+    diagnostics_schema = DIAGNOSTIC_SCHEMA_PINS.get(manifest['package_version'])
+    if diagnostics_schema and manifest['files'].get('directory-diagnostics.schema.json') != diagnostics_schema:
+        raise ValueError('Unexpected diagnostics schema for Provider version')
     expected = set(manifest['files']) | {'manifest.json', 'SHA256SUMS'}
     actual = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file() or p.is_symlink()}
     if actual != expected:
@@ -81,8 +90,9 @@ def build(provider: Path, output: Path) -> dict:
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise ValueError('Use a native Apple Silicon Mac')
     manifest = validate_package(provider)
-    manifest_sha256 = MANIFEST_PINS[manifest['package_version']]
-    diagnostic = manifest['package_version'] == DIAGNOSTIC_VERSION
+    version = manifest['package_version']
+    manifest_sha256 = MANIFEST_PINS[version]
+    diagnostic = version in DIAGNOSTIC_SCHEMA_PINS
     provider = provider.resolve()
     output = output.expanduser().resolve()
     if output.exists() or output.is_relative_to(ROOT):
@@ -104,7 +114,10 @@ def build(provider: Path, output: Path) -> dict:
     if int(run(['node', '-p', 'process.versions.node.split(".")[0]'], env=env)) < 22:
         raise ValueError('Node 22+ required')
     config = json.loads(G0_CONFIG.read_text())
-    if diagnostic:
+    if version == ROLE_DIAGNOSTIC_VERSION:
+        config['productName'] = 'UiPilot G0 Finder Role Diagnostics'
+        config['app']['windows'][0]['title'] = 'UiPilot · G0 访达角色诊断'
+    elif diagnostic:
         config['productName'] = 'UiPilot G0 Directory Diagnostics'
         config['app']['windows'][0]['title'] = 'UiPilot · G0 目录诊断'
     product_name = config['productName']
@@ -194,6 +207,8 @@ def build(provider: Path, output: Path) -> dict:
             'For a delayed reap, wait for reaps[].finished in 完整状态 and read stderr_diagnostics.\n'
             'An empty list does not establish that the AX directory is complete.\n'
         ) if diagnostic else ''
+        if version == ROLE_DIAGNOSTIC_VERSION:
+            diagnostic_notes += 'Find directory.AXRole.classification in that array and copy the exact stage, kind and role_class record.\n'
         (stage / 'README.txt').write_text(
             'UiPilot G0 internal native validator — INTERNAL ONLY; no public redistribution\n\n'
             f'Open {bundle_name} from Finder. It opens the dedicated G0 page.\n'

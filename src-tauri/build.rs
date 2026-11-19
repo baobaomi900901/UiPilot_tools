@@ -205,6 +205,7 @@ fn g0_contracts() {
     let version = match digest.as_str() {
         "bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1" => "0.1.0-g0.3.1",
         "37bd4025043ac19f866c774e1313fdf96948c815a5147426354019e14aadfddc" => "0.1.0-g0.3.1-directory-diagnostics.1",
+        "be4e6731a700cb52cad39bff434c258db3a038379f697624193b7ba7203c7212" => "0.1.0-g0.3.1-directory-diagnostics.2",
         _ => panic!("unreviewed Provider manifest"),
     };
     let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -218,23 +219,48 @@ fn g0_contracts() {
         assert_eq!(bytes.len() as u64, manifest["file_sizes"][name].as_u64().unwrap());
         println!("cargo:rerun-if-changed={}", path.display());
     }
-    if version == "0.1.0-g0.3.1-directory-diagnostics.1" {
-        use g0_diagnostic_vocabulary::{KINDS, STAGES};
-        use serde_json::json;
-
-        let schema: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("directory-diagnostics.schema.json")).unwrap())
-                .expect("directory diagnostics schema");
-        assert_eq!(schema["type"], "object");
-        assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["required"], json!(["stage", "kind"]));
-        assert_eq!(schema["properties"], json!({
-            "stage": {"enum": STAGES},
-            "kind": {"enum": KINDS},
-        }), "directory diagnostics allowlist/schema mismatch");
+    match version {
+        "0.1.0-g0.3.1-directory-diagnostics.1" => check_g0_diagnostic_schema(&root, false),
+        "0.1.0-g0.3.1-directory-diagnostics.2" => check_g0_diagnostic_schema(&root, true),
+        _ => {}
     }
     let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for name in ["screenshot.schema.json", "examples.json", "negative-examples.json"] {
         fs::copy(root.join("contracts/g0-candidate-1").join(name), out.join(name)).unwrap();
     }
+}
+
+fn check_g0_diagnostic_schema(root: &std::path::Path, role_class: bool) {
+    use g0_diagnostic_vocabulary::{KINDS, ROLE_CLASSES, ROLE_CLASSIFICATION_KIND, ROLE_CLASSIFICATION_STAGE, STAGES};
+    use serde_json::json;
+
+    let schema: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("directory-diagnostics.schema.json")).expect("directory diagnostics schema missing"),
+    ).expect("invalid directory diagnostics schema");
+    let stages: Vec<_> = STAGES.iter().copied()
+        .filter(|stage| role_class || *stage != ROLE_CLASSIFICATION_STAGE)
+        .collect();
+    let mut expected = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Directory diagnostic stderr record (not JSON-RPC)",
+        "type": "object",
+        "required": ["stage", "kind"],
+        "additionalProperties": false,
+        "properties": {
+            "stage": {"enum": stages},
+            "kind": {"enum": KINDS},
+        },
+    });
+    if role_class {
+        expected["properties"]["role_class"] = json!({"enum": ROLE_CLASSES});
+        expected["allOf"] = json!([{
+            "if": {"properties": {"stage": {"const": ROLE_CLASSIFICATION_STAGE}}},
+            "then": {
+                "required": ["role_class"],
+                "properties": {"kind": {"const": ROLE_CLASSIFICATION_KIND}},
+            },
+            "else": {"not": {"required": ["role_class"]}},
+        }]);
+    }
+    assert_eq!(schema, expected, "directory diagnostics allowlist/schema mismatch");
 }
