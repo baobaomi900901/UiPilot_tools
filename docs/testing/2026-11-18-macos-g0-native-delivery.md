@@ -115,6 +115,10 @@ macOS `tccd` 在 11:13:46 的两次辅助功能查询中记录请求者为嵌入
 
 合并两项交互修订的 `.app` 为 `/Users/mobytang/Documents/UiPilot-G0-Validator-8a070c4-internal/UiPilot G0 Validator.app`。源码 `8a070c4517f3cf43c5eb82db0399cfbbc97a2ce5`，dirty `false`。宿主可执行文件 SHA-256 为 `4e2381244d466b819a553660408b35d74077c8dc2ae384dda0104e8dd9ce02d4`。20 项 G0 测试、严格签名与 26 个文件哈希通过。首次拖动和悬停外观待实机复测。
 
+用户报告在 Fixture 绿框内移动会导致重绘，访达只显示白色窗口框。防抖版保留同窗口内覆盖当前点的绿框预览，停稳至少 100 ms 后才重新探测，允许切换到子元素。可选候选仍随鼠标移动撤销。访达降级阶段待日志确认，`AX_directory_rejected` 与 `window_association_rejected` 可区分 AX 目录拒绝和窗口匹配失败。
+
+防抖版为 `/Users/mobytang/Documents/UiPilot-G0-Validator-e5b15a3-internal/UiPilot G0 Validator.app`，源码 `e5b15a315834eacbafe47134f6f48e6c8fb3c9d5`，dirty `false`。宿主可执行文件 SHA-256 为 `a1b4847db3b2f0d73a2ba76f6fc72f1324fcf6eceefac6434f5d5a8250281626`。22 项 Rust、5 项前端、11 项 ACL 和制品测试通过。最终 `.app` 通过深度严格签名、26 个文件及嵌入前后 helper 哈希校验，详细证据见同目录 `delivery.json`。真实悬停与访达实测待确认，联合阶段保持 `g0_pending`。
+
 ## 构建、启动与首项人工节点
 
 详细命令及状态含义见 [G0 使用说明](macos-g0-native-validator.md)。本次构建命令：
