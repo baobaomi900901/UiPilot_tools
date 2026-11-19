@@ -166,7 +166,10 @@ pub fn associate<'a>(
         .iter()
         .filter(|w| w.bounds == cg.bounds)
         .collect();
-    if candidates.len() != 1
+    if candidates.is_empty() {
+        return Err("no exact AX window bounds match".into());
+    }
+    if candidates.len() > 1
         || snapshot
             .windows
             .iter()
@@ -174,7 +177,7 @@ pub fn associate<'a>(
             .count()
             != 1
     {
-        return Err("geometry ambiguous/unmatched".into());
+        return Err("multiple exact AX/CG window bounds matches".into());
     }
     let ax = candidates[0];
     if ax.minimized || !ax.bounds.valid() || ax.geometry_state != "available" {
@@ -189,6 +192,7 @@ pub struct Sequence {
     pub closed: bool,
     pub selected: bool,
     pub ax: Option<Rect>,
+    visible_ax: Option<Rect>,
     show_window: bool,
 }
 impl Sequence {
@@ -199,6 +203,7 @@ impl Sequence {
             self.closed = true
         }
         self.ax = None;
+        self.visible_ax = None;
         self.show_window = false;
     }
     pub fn start_hover(&mut self) -> Option<u64> {
@@ -208,6 +213,18 @@ impl Sequence {
         self.invalidate();
         (!self.closed).then_some(self.current)
     }
+    pub fn move_hover(&mut self, point: Point, same_window: bool) -> Option<u64> {
+        let retained = self
+            .visible_ax
+            .filter(|rect| same_window && rect.contains(point));
+        let sequence = self.start_hover()?;
+        // This is a visual preview only. Clicking and publishing both require fresh evidence.
+        self.visible_ax = retained;
+        Some(sequence)
+    }
+    pub fn has_ax_outline(&self) -> bool {
+        self.visible_ax.is_some()
+    }
     pub fn is_current_hover(&self, id: u64) -> bool {
         id == self.current && !self.dragging && !self.closed && !self.selected
     }
@@ -216,6 +233,7 @@ impl Sequence {
             return false;
         }
         self.ax = Some(rect);
+        self.visible_ax = Some(rect);
         self.show_window = false;
         true
     }
@@ -224,11 +242,12 @@ impl Sequence {
             return false;
         }
         self.ax = None;
+        self.visible_ax = None;
         self.show_window = true;
         true
     }
     pub fn hover_outline(&self, window: Option<Rect>) -> (Option<Rect>, &'static str) {
-        if let Some(ax) = self.ax {
+        if let Some(ax) = self.visible_ax {
             (Some(ax), "ax_candidate")
         } else if self.show_window {
             (window, "window")
@@ -385,6 +404,58 @@ mod tests {
         sequence.dragging = true;
         assert!(!sequence.settle_window(second));
         assert_eq!(sequence.hover_outline(Some(window)), (None, "none"));
+    }
+    #[test]
+    fn moving_inside_parent_keeps_preview_until_a_child_or_fallback_is_confirmed() {
+        let (_, snapshot, first_point) = setup();
+        let parent = snapshot.windows[0].bounds;
+        let child = Rect {
+            x: first_point.x,
+            y: first_point.y,
+            width: 20.,
+            height: 20.,
+        };
+        let moved_point = Point {
+            x: first_point.x + 5.,
+            y: first_point.y + 5.,
+        };
+        let mut sequence = Sequence::default();
+        let first = sequence.move_hover(first_point, false).unwrap();
+        assert!(sequence.publish(first, parent));
+        let inside = sequence.move_hover(moved_point, true).unwrap();
+        assert_eq!(
+            sequence.hover_outline(Some(parent)),
+            (Some(parent), "ax_candidate")
+        );
+        assert_eq!(sequence.ax, None);
+        assert!(!sequence.publish(first, parent));
+        assert!(sequence.publish(inside, child));
+        assert_eq!(
+            sequence.hover_outline(Some(parent)),
+            (Some(child), "ax_candidate")
+        );
+
+        let next = sequence.move_hover(moved_point, true).unwrap();
+        assert!(sequence.settle_window(next));
+        assert_eq!(
+            sequence.hover_outline(Some(parent)),
+            (Some(parent), "window")
+        );
+
+        assert!(sequence.publish(next, child));
+        sequence
+            .move_hover(
+                Point {
+                    x: child.x - 1.,
+                    y: child.y,
+                },
+                true,
+            )
+            .unwrap();
+        assert_eq!(sequence.hover_outline(Some(parent)), (None, "none"));
+        assert!(sequence.publish(sequence.current, parent));
+        sequence.move_hover(moved_point, false).unwrap();
+        assert_eq!(sequence.hover_outline(Some(parent)), (None, "none"));
     }
     #[test]
     fn changed_layout_and_candidate_domain_are_observable() {

@@ -176,9 +176,15 @@ if (!overlay) {
   const hud=node('div');hud.className='g0-hud';hud.setAttribute('role','status')
   root.append(image,selection,hud)
   let display:Rect|undefined
+  let drawnOutline = ''
   function paint(view:View) {
-    hud.textContent=`${view.status??'g0_pending'} · Esc 结束`
-    const r=view.rect;selection.hidden=!r||!display
+    const message = `${view.status??'g0_pending'} · Esc 结束`
+    if (hud.textContent !== message) hud.textContent = message
+    const r = view.rect
+    const shape = r && display ? `${view.kind}|${r.x}|${r.y}|${r.width}|${r.height}` : ''
+    if (shape === drawnOutline) return
+    drawnOutline = shape
+    selection.hidden = !shape
     if(r&&display){selection.style.left=`${r.x-display.x}px`;selection.style.top=`${r.y-display.y}px`;selection.style.width=`${r.width}px`;selection.style.height=`${r.height}px`;selection.dataset.kind=view.kind??'window'}
   }
   const queue=new G0InputQueue(input=>invoke('g0_pointer',{input}),()=>{hud.textContent='输入队列已撤销；请按 Esc 结束并检查状态。'})

@@ -21,6 +21,21 @@ struct Sample {
     sequence: u64,
     point: Point,
 }
+const HOVER_DWELL: Duration = Duration::from_millis(100);
+
+fn take_settled_hover(
+    pending: &mut Option<(Sample, Instant)>,
+    point: Point,
+    now: Instant,
+) -> Option<Sample> {
+    if pending.as_ref().is_some_and(|(sample, since)| {
+        sample.point == point && now.saturating_duration_since(*since) >= HOVER_DWELL
+    }) {
+        pending.take().map(|(sample, _)| sample)
+    } else {
+        None
+    }
+}
 struct Active {
     token: String,
     frozen: Arc<Snapshot>,
@@ -34,6 +49,7 @@ struct Active {
     last_event_ms: f64,
     last_point: Option<Point>,
     hover_samples: u64,
+    pending_hover: Option<(Sample, Instant)>,
     pending_down: Option<Rect>,
 }
 impl Active {
@@ -287,6 +303,7 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
                 last_event_ms: 0.,
                 last_point: None,
                 hover_samples: 0,
+                pending_hover: None,
                 pending_down: None,
             });
             s.view = json!({"status":"遮罩准备中，AX 尚未启动","rect":null,"kind":"none"});
@@ -386,6 +403,7 @@ pub async fn g0_overlay_ready(
  let newly_ready = active.ready.insert(id);
  if newly_ready && active.ready.len() == active.frozen.displays.len() {
      active.last_point = Some(native::pointer_location());
+     active.pending_hover = None;
      let status = if active.sender.is_some() {
          "遮罩已就绪，移动鼠标探测或拖动框选"
      } else {
@@ -498,7 +516,7 @@ fn intercepts_point(app: &AppHandle, displays: &[Display], point: Point) -> bool
 /// Sampler has one main-thread operation at a time. Keep the latest hover
 /// position even when the target-directory RPC is still in progress.
 async fn sample_overlay_pointer(app: AppHandle, token: String) {
-    let mut timer = tokio::time::interval(Duration::from_millis(75));
+    let mut timer = tokio::time::interval(Duration::from_millis(50));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let token = Arc::new(token);
     while running(&app, &token) {
@@ -518,26 +536,54 @@ async fn sample_overlay_pointer(app: AppHandle, token: String) {
                 return true;
             }
             let point = native::pointer_location();
-            if active.last_point == Some(point) || !point.x.is_finite() || !point.y.is_finite() {
+            if !point.x.is_finite() || !point.y.is_finite() {
                 return true;
             }
-            let Some(sequence) = active.sequence.start_hover() else { return true; };
+            if active.last_point == Some(point) {
+                let Some(sample) = take_settled_hover(&mut active.pending_hover, point, Instant::now()) else {
+                    return true;
+                };
+                if !active.hover_matches_cursor(&sample) {
+                    return true;
+                }
+                if !intercepts_point(&a, &active.frozen.displays, point) {
+                    active.sequence.invalidate();
+                    active.fallback = None;
+                    s.view = active.outline_view("鼠标位置未由遮罩拦截，可继续框选");
+                } else if sender.is_closed() {
+                    active.sequence.settle_window(sample.sequence);
+                    s.view = active.outline_view("AX 探测已结束，可继续选择窗口或拖动框选");
+                } else {
+                    sender.send_replace(Some(sample));
+                    return true;
+                }
+                drop(s);
+                render(&a);
+                return true;
+            }
+            let intercepted = intercepts_point(&a, &active.frozen.displays, point);
+            let window = if intercepted {
+                model::stable_window_at(&active.frozen, &active.captured, point)
+            } else {
+                None
+            };
+            let same_window = window.is_some()
+                && active.last_point.and_then(|prior| model::front(&active.frozen, prior)) == window;
+            let Some(sequence) = active.sequence.move_hover(point, same_window) else { return true; };
+            active.pending_hover = None;
             active.last_point = Some(point);
             active.hover_samples += 1;
             let first = active.hover_samples == 1;
-            let intercepted = intercepts_point(&a, &active.frozen.displays, point);
+            active.fallback = window.map(|window| window.bounds);
             let status = if intercepted {
-                active.fallback = model::stable_window_at(&active.frozen, &active.captured, point)
-                    .map(|window| window.bounds);
                 if sender.is_closed() {
                     active.sequence.settle_window(sequence);
                     "AX 探测已结束，可继续选择窗口或拖动框选"
                 } else {
-                    sender.send_replace(Some(Sample { sequence, point }));
+                    active.pending_hover = Some((Sample { sequence, point }, Instant::now()));
                     "已接收悬停位置，正在检查 AX 候选"
                 }
             } else {
-                active.fallback = None;
                 "鼠标位置未由遮罩拦截，可继续框选"
             };
             s.view = active.outline_view(status);
@@ -692,7 +738,7 @@ async fn run_session(
      if let Some(active)=s.active.as_mut(){
       let geometry_valid = now.as_ref().is_ok_and(|snapshot| {
        snapshot.complete && snapshot.displays == baseline.displays
-        && (active.sequence.ax.is_none() || active.last_point.is_some_and(|point| {
+        && (!active.sequence.has_ax_outline() || active.last_point.is_some_and(|point| {
          model::stable_window_at(&baseline, snapshot, point).is_some()
           && intercepts_point(&a, &baseline.displays, point)
         }))
@@ -739,10 +785,24 @@ async fn run_session(
     let directory=raw.and_then(|v|dto::directory(&v,&target,&root));
     match directory{Ok(d)if d.directory_complete=>{state(&app).lock().unwrap().log(json!({"event":"AX_directory","app":d.app,"session_id":d.session_id,"generation":d.generation,"directory_revision":d.directory_revision,"complete":true,"count":d.windows.len()}));cache=Some((target.clone(),root,d));},other=>{
      let message=match other{Ok(d)=>format!("AX directory {} / {}",d.status,d.reason.unwrap_or_default()),Err(e)=>e};
+     state(&app).lock().unwrap().log(json!({"event":"AX_directory_rejected","sequence":sample.sequence,"app":target,"reason":message}));
      failure(&app, &token, &sample, &message).await?;let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;continue
     }}
    }
-   let(_,_,directory)=cache.as_ref().unwrap();let window=match model::associate(directory,&frozen,sample.point){Ok(w)=>w.clone(),Err(e)=>{failure(&app, &token, &sample, &e).await?;continue}};
+   let (_, _, directory) = cache.as_ref().unwrap();
+   let window = match model::associate(directory, &frozen, sample.point) {
+    Ok(window) => window.clone(),
+    Err(reason) => {
+     let windows: Vec<_> = directory.windows.iter().take(12)
+      .map(|window| json!({"bounds":window.bounds,"minimized":window.minimized})).collect();
+     state(&app).lock().unwrap().log(json!({
+      "event":"window_association_rejected","sequence":sample.sequence,"app":target,
+      "reason":reason,"cg_bounds":cg.bounds,"ax_window_count":directory.windows.len(),"ax_windows":windows
+     }));
+     failure(&app, &token, &sample, &reason).await?;
+     continue;
+    }
+   };
    let (token_at_probe, sample_at_probe) = (token.clone(), sample.clone());
    let still_current = main_thread(&app, move |a| {
     let s = state(&a);
@@ -816,6 +876,7 @@ fn install_escape(app: &AppHandle) -> bool {
                     }
                     cancel = true;
                 } else if kind == NSEventType::LeftMouseDown {
+                    active.pending_hover = None;
                     active.pending_down = if active.last_point == Some(native::pointer_location()) {
                         active.sequence.ax.or(active.fallback)
                     } else {
@@ -988,6 +1049,40 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hover_debounce_probes_only_the_latest_settled_point_once() {
+        let start = Instant::now();
+        let first = Point { x: 10., y: 10. };
+        let second = Point { x: 12., y: 15. };
+        let mut pending = Some((
+            Sample {
+                sequence: 1,
+                point: first,
+            },
+            start,
+        ));
+        assert!(
+            take_settled_hover(&mut pending, first, start + Duration::from_millis(75)).is_none()
+        );
+
+        let moved = start + Duration::from_millis(75);
+        pending = Some((
+            Sample {
+                sequence: 2,
+                point: second,
+            },
+            moved,
+        ));
+        assert!(take_settled_hover(&mut pending, second, start + HOVER_DWELL).is_none());
+        assert!(take_settled_hover(&mut pending, first, moved + HOVER_DWELL).is_none());
+        assert_eq!(
+            take_settled_hover(&mut pending, second, moved + HOVER_DWELL)
+                .unwrap()
+                .sequence,
+            2
+        );
+        assert!(take_settled_hover(&mut pending, second, moved + HOVER_DWELL).is_none());
+    }
     #[test]
     fn only_exact_local_g0_pages_are_privileged() {
         let u = |s| url::Url::parse(s).unwrap();
