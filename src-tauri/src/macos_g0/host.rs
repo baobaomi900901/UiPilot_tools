@@ -374,7 +374,7 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
         let live_app = app.clone();
         let log_app = app.clone();
         let frozen = sampling::freeze(
-            || async { tokio::task::spawn_blocking(native::snapshot_for_freeze).await.map_err(|_| "CG snapshot task".to_string())? },
+            || sampling::blocking_snapshot(native::snapshot_for_freeze),
             |displays| async move { native::capture(displays).await },
             move || {
                 let s = state(&live_app); let s = s.lock().unwrap();

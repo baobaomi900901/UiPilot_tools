@@ -1,12 +1,28 @@
 //! Freeze orchestration shared by the native entry point and injected tests.
 use super::model::{self, Display, Snapshot};
 use serde::Serialize;
-use std::{collections::BTreeMap, future::Future, time::Duration};
+use std::{collections::BTreeMap, future::Future, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 const BEFORE_LIMIT: usize = 3;
 const BEFORE_BUDGET: Duration = Duration::from_millis(300);
 const RETRY_DELAY: Duration = Duration::from_millis(15);
+
+// This lease belongs to the actual blocking closure, not its async waiter.
+// Dropping a timed-out waiter cannot release it while CG is still executing.
+static FREEZE_SAMPLE_ACTIVE: AtomicBool = AtomicBool::new(false);
+struct FreezeSampleLease;
+impl Drop for FreezeSampleLease {
+    fn drop(&mut self) { FREEZE_SAMPLE_ACTIVE.store(false, Ordering::Release); }
+}
+pub async fn blocking_snapshot<F>(job: F) -> Result<Snapshot, String>
+where F: FnOnce() -> Result<Snapshot, String> + Send + 'static {
+    FREEZE_SAMPLE_ACTIVE.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| "CG freeze sampling busy".to_string())?;
+    let lease = FreezeSampleLease;
+    tokio::task::spawn_blocking(move || { let _lease = lease; job() }).await
+        .map_err(|_| "CG snapshot task".to_string())?
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Attempt {
@@ -49,7 +65,7 @@ where S: FnMut() -> SF, SF: Future<Output = Result<Snapshot, String>>,
             }
             Err(_) => {
                 observe(Attempt { phase: "before", attempt: index, elapsed_ms: start.elapsed().as_millis(), outcome: "budget_exhausted", diagnostics: BTreeMap::new() });
-                break;
+                return Err("CG before capture budget exhausted".into());
             }
         };
         let retry = retryable(&snapshot);
@@ -138,7 +154,7 @@ mod tests {
         assert_eq!(result.unwrap().geometry_block,Some("cg_directory_incomplete"));
     }
     #[tokio::test]
-    async fn budget_expires_before_capture_and_keeps_last_incomplete_frame_manual() {
+    async fn budget_expires_before_capture_without_fabricating_a_frame() {
         let calls = Rc::new(Cell::new(0)); let events = Rc::new(RefCell::new(Vec::new()));
         let attempts = Rc::new(RefCell::new(Vec::new()));
         let result = freeze(
@@ -150,11 +166,44 @@ mod tests {
             { let events=events.clone(); move |_| { events.borrow_mut().push("capture"); async { Ok(()) } } },
             || Ok(()),
             { let attempts=attempts.clone(); move |a| attempts.borrow_mut().push(a) }
-        ).await.unwrap();
-        assert_eq!(*events.borrow(),["snapshot","snapshot","capture","snapshot"]);
+        ).await;
+        assert_eq!(*events.borrow(),["snapshot","snapshot"]);
         assert_eq!(attempts.borrow()[1].outcome,"budget_exhausted");
-        assert_eq!(result.geometry_block,Some("cg_directory_incomplete"));
+        assert!(result.is_err());
     }
+    #[tokio::test]
+    async fn timed_out_real_blocking_job_retains_exclusive_lease_until_it_returns() {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let wait = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_millis(80), blocking_snapshot(move || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(snapshot(true,None))
+            })).await
+        });
+        tokio::task::spawn_blocking(move || started_rx.recv().unwrap()).await.unwrap();
+        assert!(wait.await.unwrap().is_err());
+        assert_eq!(blocking_snapshot(|| Ok(snapshot(true,None))).await.unwrap_err(), "CG freeze sampling busy");
+        let captures = Cell::new(0);
+        let retry = freeze(|| blocking_snapshot(|| Ok(snapshot(true,None))),
+            |_| { captures.set(captures.get()+1); async { Ok(()) } }, || Ok(()), |_| {}).await;
+        assert!(retry.is_err()); assert_eq!(captures.get(), 0);
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match blocking_snapshot(|| Ok(snapshot(true,None))).await {
+                    Ok(_) => break,
+                    Err(error) if error == "CG freeze sampling busy" => tokio::time::sleep(Duration::from_millis(10)).await,
+                    Err(error) => panic!("unexpected error: {error}"),
+                }
+            }
+        }).await.expect("lease did not release after the blocking job ended");
+        let recovered = freeze(|| blocking_snapshot(|| Ok(snapshot(true,None))),
+            |_| { captures.set(captures.get()+1); async { Ok(()) } }, || Ok(()), |_| {}).await.unwrap();
+        assert_eq!(captures.get(), 1); assert_eq!(recovered.geometry_block, None);
+    }
+
     #[tokio::test]
     async fn after_layout_change_and_post_capture_retirement_discard_frame() {
         let mut moved=snapshot(true,None); moved.displays[0].bounds.x=1.;
