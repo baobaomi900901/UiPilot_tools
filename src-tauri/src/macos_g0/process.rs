@@ -9,16 +9,19 @@ use std::{
     collections::VecDeque,
     path::Path,
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}},
     time::{Duration, Instant},
 };
 #[derive(Clone, Debug, Serialize)]
 pub struct Reap {
+    pub report_id: u64,
     pub pid: u32,
     pub finished: bool,
+    pub child_reaped: bool,
     pub code: Option<i32>,
     pub signal: Option<i32>,
     pub mode: String,
+    pub stderr_state: String,
     #[serde(flatten)]
     stderr: StderrReport,
 }
@@ -62,6 +65,8 @@ struct StderrReport {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Exit {
+    pub report_id: Option<u64>,
+    pub stderr_state: String,
     pub mode: String,
     pub signal: Option<i32>,
     pub terminate_requested: bool,
@@ -118,7 +123,7 @@ async fn frame<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R) -> Result<Option<V
 }
 impl Provider {
     pub fn spawn(path: &Path) -> Result<Self, String> {
-        if reaps().iter().any(|r| !r.finished) {
+        if reaps().iter().any(|r| !r.child_reaped) {
             return Err("previous child reap pending".into());
         }
         let mut c = Command::new(path);
@@ -136,7 +141,10 @@ impl Provider {
         }
         Self::command(c)
     }
-    fn command(mut command: Command) -> Result<Self, String> {
+    fn command(command: Command) -> Result<Self, String> {
+        Self::command_with_drain_delay(command, Duration::ZERO)
+    }
+    fn command_with_drain_delay(mut command: Command, drain_delay: Duration) -> Result<Self, String> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -170,6 +178,7 @@ impl Provider {
             }
         });
         let drain = tokio::spawn(async move {
+            if !drain_delay.is_zero() { tokio::time::sleep(drain_delay).await; }
             let mut bytes = [0; 2048];
             loop {
                 match error.read(&mut bytes).await {
@@ -461,63 +470,93 @@ impl Provider {
             mode = "signal_exit"
         }
         let pid = self.pid;
-        let stderr = if mode == "reap_pending" {
+        let code = status.as_ref().and_then(|s| s.code());
+        self.reader.abort();
+        let (report_id, stderr_state, stderr) = if mode == "reap_pending" {
             let stderr = self.stderr.lock().unwrap().report();
-            self.track_reap(stderr.clone());
-            stderr
+            let (id, _) = self.track_reap(stderr.clone());
+            (Some(id), "pending", stderr)
         } else {
-            self.collect_stderr().await
+            match tokio::time::timeout(Duration::from_millis(250), &mut self.drain).await {
+                Ok(_) => {
+                    let report = self.stderr.lock().unwrap().report();
+                    let state = if report.stderr_eof { "complete" } else { "incomplete" };
+                    (None, state, report)
+                }
+                Err(_) => {
+                    let report = self.stderr.lock().unwrap().report();
+                    let id = self.track_drain(mode.to_owned(), code, signal, report.clone());
+                    (Some(id), "pending", report)
+                }
+            }
         };
         Exit {
+            report_id,
+            stderr_state: stderr_state.into(),
             mode: mode.into(),
             signal,
             terminate_requested,
             force_kill_requested,
-            code: status.and_then(|s| s.code()),
+            code,
             elapsed_ms: start.elapsed().as_millis(),
             stderr,
             pid,
         }
     }
 
-    async fn collect_stderr(&mut self) -> StderrReport {
-        self.reader.abort();
-        if tokio::time::timeout(Duration::from_millis(250), &mut self.drain)
-            .await
-            .is_err()
-        {
+    fn register_report(&self, mode: String, child_reaped: bool, code: Option<i32>, signal: Option<i32>, stderr: StderrReport) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut records = registry().lock().unwrap();
+        while records.len() >= 8 {
+            if let Some(index) = records.iter().position(|r| r.finished) { records.remove(index); }
+            else { break; }
+        }
+        records.push_back(Reap { report_id: id, pid: self.pid, finished: false, child_reaped, code, signal,
+            mode, stderr_state: "pending".into(), stderr });
+        id
+    }
+
+    /// Bound the additional wait: a descendant can inherit stderr indefinitely.
+    async fn finish_background_drain(&mut self) -> (StderrReport, &'static str) {
+        if tokio::time::timeout(Duration::from_secs(2), &mut self.drain).await.is_err() {
             self.drain.abort();
             let _ = (&mut self.drain).await;
         }
-        self.stderr.lock().unwrap().report()
+        let report = self.stderr.lock().unwrap().report();
+        let state = if report.stderr_eof { "complete" } else { "incomplete" };
+        (report, state)
     }
 
-    fn track_reap(mut self, stderr: StderrReport) -> JoinHandle<()> {
-        use std::os::unix::process::ExitStatusExt;
-
-        let pid = self.pid;
-        {
-            let mut records = registry().lock().unwrap();
-            while records.len() >= 8 {
-                records.pop_front();
-            }
-            records.push_back(Reap {
-                pid,
-                finished: false,
-                code: None,
-                signal: None,
-                mode: "reap_pending".into(),
-                stderr,
-            });
-        }
-        // Keep draining until the owned Child exits. Publish the final report
-        // together with its reap state so quit cannot race the last records.
+    fn track_drain(mut self, mode: String, code: Option<i32>, signal: Option<i32>, stderr: StderrReport) -> u64 {
+        let id = self.register_report(mode, true, code, signal, stderr);
         tokio::spawn(async move {
-            let status = self.child.wait().await;
-            let stderr = self.collect_stderr().await;
+            let (stderr, state) = self.finish_background_drain().await;
             let mut records = registry().lock().unwrap();
-            if let Some(record) = records.iter_mut().rev().find(|record| record.pid == pid) {
+            if let Some(record) = records.iter_mut().find(|record| record.report_id == id) {
                 record.stderr = stderr;
+                record.stderr_state = state.into();
+                record.finished = true;
+            }
+        });
+        id
+    }
+
+    fn track_reap(mut self, stderr: StderrReport) -> (u64, JoinHandle<()>) {
+        use std::os::unix::process::ExitStatusExt;
+        let id = self.register_report("reap_pending".into(), false, None, None, stderr);
+        let task = tokio::spawn(async move {
+            let status = self.child.wait().await;
+            if status.is_ok() {
+                let mut records = registry().lock().unwrap();
+                if let Some(record) = records.iter_mut().find(|record| record.report_id == id) { record.child_reaped = true; }
+            }
+            self.reader.abort();
+            let (stderr, stderr_state) = self.finish_background_drain().await;
+            let mut records = registry().lock().unwrap();
+            if let Some(record) = records.iter_mut().find(|record| record.report_id == id) {
+                record.stderr = stderr;
+                record.stderr_state = stderr_state.into();
                 record.finished = status.is_ok();
                 match status {
                     Ok(status) => {
@@ -528,14 +567,15 @@ impl Provider {
                             Some(libc::SIGTERM) => "terminated",
                             Some(_) => "signal_exit",
                             None => "normal_exit",
-                        }
-                        .into();
+                        }.into();
                     }
                     Err(_) => record.mode = "wait_error".into(),
                 }
             }
-        })
+        });
+        (id, task)
     }
+
 }
 pub fn exact(v: &Value, keys: &[&str]) -> Result<(), String> {
     let m = v.as_object().ok_or("expected object")?;
@@ -673,10 +713,11 @@ mod tests {
         let exit = p.shutdown().await;
         assert_eq!(exit.mode, "normal_exit");
         assert_eq!(exit.code, Some(0));
-        assert!(exit.stderr.stderr_bytes >= 100000);
-        assert_eq!(exit.stderr.stderr_retained, 8192);
-        assert!(exit.stderr.stderr_diagnostics.is_empty());
-        assert!(exit.stderr.stderr_eof);
+        let stderr = complete_stderr(&exit).await;
+        assert!(stderr.stderr_bytes >= 100000);
+        assert_eq!(stderr.stderr_retained, 8192);
+        assert!(stderr.stderr_diagnostics.is_empty());
+        assert!(stderr.stderr_eof);
     }
     #[tokio::test]
     async fn close_and_eof_diagnostics_are_drained_separately_from_stdout() {
@@ -702,7 +743,8 @@ sys.stderr.flush()
             .await
             .unwrap();
         assert_eq!(contract::parse(&response).unwrap()["result"], json!({}));
-        let report = serde_json::to_value(provider.shutdown().await).unwrap();
+        let exit = provider.shutdown().await;
+        let report = serde_json::to_value(complete_stderr(&exit).await).unwrap();
         assert_eq!(report["stderr_eof"], true);
         assert_eq!(
             report["stderr_diagnostics"],
@@ -730,12 +772,83 @@ print('{"stage":"directory.AXSize.type","kind":"invalid_property_type"}', file=s
             .await
             .unwrap_err();
         assert_eq!(error, "invalid response envelope/ID");
-        let report = serde_json::to_value(provider.shutdown().await).unwrap();
+        let exit = provider.shutdown().await;
+        let report = serde_json::to_value(complete_stderr(&exit).await).unwrap();
         assert_eq!(report["stderr_eof"], true);
         assert_eq!(
             report["stderr_diagnostics"],
             json!([{"stage":"directory.AXSize.type","kind":"invalid_property_type"}])
         );
+    }
+
+    async fn completed_report(id: u64) -> Reap {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                if let Some(record) = reaps().into_iter().find(|record| record.report_id == id && record.finished) {
+                    return record;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("final stderr report did not arrive")
+    }
+
+    async fn complete_stderr(exit: &Exit) -> StderrReport {
+        if exit.stderr_state == "pending" {
+            let record = completed_report(exit.report_id.expect("pending must have an ID")).await;
+            assert_eq!(record.stderr_state, "complete", "ordinary Child stderr must be fully collected");
+            record.stderr
+        } else {
+            assert_eq!(exit.stderr_state, "complete", "ordinary Child stderr must be fully collected");
+            exit.stderr.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn delayed_drain_finishes_in_background_after_child_exit() {
+        let mut command = Command::new("/usr/bin/python3");
+        command.args(["-u", "-c", r#"import sys
+sys.stdin.readline()
+print('bad', flush=True)
+sys.stdin.read()
+print('{"stage":"directory.AXSize.type","kind":"invalid_property_type"}', file=sys.stderr, flush=True)
+"#]);
+        let mut provider = Provider::command_with_drain_delay(command, Duration::from_millis(600)).unwrap();
+        assert!(provider.call("permission.status", json!({}), Duration::from_secs(3)).await.is_err());
+        let exit = provider.shutdown().await;
+        assert_eq!(exit.mode, "normal_exit");
+        assert_eq!(exit.stderr_state, "pending");
+        assert!(!exit.stderr.stderr_eof);
+        let report = completed_report(exit.report_id.expect("pending must be trackable")).await;
+        assert!(report.child_reaped);
+        assert_eq!(report.stderr_state, "complete");
+        assert!(report.stderr.stderr_eof);
+        assert_eq!(serde_json::to_value(report.stderr.stderr_diagnostics).unwrap(),
+            json!([{"stage":"directory.AXSize.type","kind":"invalid_property_type"}]));
+    }
+
+    #[tokio::test]
+    async fn inherited_stderr_writer_finishes_with_bounded_incomplete_report() {
+        let mut provider = fake(r#"import os,sys,time
+sys.stdin.readline()
+if os.fork() == 0:
+    time.sleep(3.5)
+    os._exit(0)
+print('bad',flush=True)
+sys.stdin.read()
+print('{"stage":"directory.AXSize.type","kind":"invalid_property_type"}',file=sys.stderr,flush=True)
+"#);
+        assert!(provider.call("permission.status", json!({}), Duration::from_secs(3)).await.is_err());
+        let started = Instant::now();
+        let exit = provider.shutdown().await;
+        assert!(started.elapsed() < Duration::from_secs(2), "foreground shutdown was not bounded");
+        assert_eq!(exit.mode, "normal_exit");
+        assert_eq!(exit.stderr_state, "pending");
+        let report = completed_report(exit.report_id.expect("pending must be trackable")).await;
+        assert!(report.child_reaped);
+        assert_eq!(report.stderr_state, "incomplete");
+        assert!(!report.stderr.stderr_eof);
+        assert_eq!(serde_json::to_value(report.stderr.stderr_diagnostics).unwrap(),
+            json!([{"stage":"directory.AXSize.type","kind":"invalid_property_type"}]));
     }
 
     #[tokio::test]
@@ -749,11 +862,11 @@ print('{"stage":"directory.AXScrollArea.ancestry","kind":"unexpected_role","ance
         let pid = provider.pid();
         let initial = provider.stderr.lock().unwrap().report();
         provider.input.take();
-        let reap = provider.track_reap(initial);
+        let (report_id, reap) = provider.track_reap(initial);
         reap.await.unwrap();
         let report = reaps()
             .into_iter()
-            .find(|report| report.pid == pid)
+            .find(|report| report.pid == pid && report.report_id == report_id)
             .unwrap();
         assert!(report.finished);
         let json = serde_json::to_value(report).unwrap();

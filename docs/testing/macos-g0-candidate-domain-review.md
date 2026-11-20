@@ -189,3 +189,9 @@ Task 3 的目标是签认字段和事件顺序及离线证据；真实锁、系�
 发布及失败回退先验证会话 token、采样序号、采样点和当前鼠标状态，过期结果不能清除新会话或新采样的白框。guard 与点击使用同一相关几何检查：完整目录和布局为前提，保留目标同 PID 的完整 layer 0 竞争集合，并检查查询点和最终矩形的前方遮挡；其他 PID 的非覆盖窗口出现或消失不触发 manual_only。指针快速从 A 窗口移动并按下 B 时，先按 A 的原采样点复核 A，退役 A 的证据，再独立为 B 取证。
 
 `AX_directory` 事件输出完整性、原始/排除计数、域、策略及阶段；完整目录中有排除条目时记录 `excluded_identity_gate`，目录失败和窗口关联/发布失败分别记录阶段。离线 Rust 聚焦测试 46 项通过，覆盖上述运行状态函数、无关窗口变化、透明/屏外竞争、遮挡、目录不完整和快速跨窗；原生行为仍待后续用户操作验证。
+
+### stderr 退出收尾复审
+
+原始 `failed_stdout_does_not_discard_later_stderr` 聚焦重跑 20 次通过，但旧实现确有调度竞态：已退出的 Child 的 stderr drain 超过前台 250 ms 就会被取消。现改为前台等待最多 250 ms，未完成时保留 drain 并返回带 `report_id` 的 `pending`；后台再等最多 2 秒，EOF 时标记 `complete`，仍无 EOF 或读取失败则停止并标记 `incomplete`，不把不完整尾部当作完整记录。自有 Child 回收状态和 stderr 收尾状态分开，已回收的 Child 不因等待 stderr 而阻止下一次启动。
+
+普通 Child 的测试仍严格要求最终 EOF 和完整白名单记录；确定性延迟调度测试要求 pending 后最终 complete，继承写端的测试要求前台有界返回并最终明确 incomplete。实际观察时先看 `child_exit.actual.stderr_state` 与 `report_id`；若为 pending，在「完整状态」的 `reaps` 中以相同 `report_id` 查 `finished`、`child_reaped`、`stderr_state`、`stderr_eof` 和 `stderr_diagnostics`。测试日志中的初始 child_exit 不会原地更新，不能把初始快照当最终结果。
