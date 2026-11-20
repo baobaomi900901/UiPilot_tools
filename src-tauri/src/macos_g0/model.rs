@@ -209,6 +209,23 @@ pub fn stable_visible_rect(before: &Snapshot, after: &Snapshot, point: Point, re
     };
     relevant(before) == relevant(after)
 }
+/// Keep automatic evidence only while the current target's complete competition
+/// domain and its point/outline occlusion remain stable. Unrelated windows are
+/// deliberately ignored; incomplete directories are never treated as evidence.
+pub fn relevant_geometry_stable(before: &Snapshot, after: &Snapshot, current: &Snapshot,
+    point: Option<Point>, rect: Option<Rect>) -> bool {
+    if !before.complete || !after.complete || !current.complete
+        || before.displays != after.displays || before.displays != current.displays { return false; }
+    let Some(point) = point else { return true; };
+    if let Some(rect) = rect {
+        return stable_visible_rect(before, after, point, rect)
+            && stable_visible_rect(before, current, point, rect);
+    }
+    if stable_window_at(before, before, point).is_none() { return true; }
+    stable_window_at(before, after, point).is_some()
+        && stable_window_at(before, current, point).is_some()
+}
+
 pub fn associate<'a>(
     directory: &'a Directory,
     snapshot: &Snapshot,
@@ -437,6 +454,27 @@ mod tests {
         assert!(strip_verified_masks(now.clone(), &masks, owner).is_err());
         now.complete = false;
         assert!(!strip_verified_masks(now, &masks, owner).unwrap().complete);
+    }
+    #[test]
+    fn guard_ignores_unrelated_window_changes_but_rejects_competition_and_occlusion() {
+        let (_, baseline, point) = setup();
+        let rect = Rect { x: -320., y: 20., width: 40., height: 30. };
+        let mut other = baseline.windows[0].clone();
+        other.id = 90; other.pid = 999; other.bounds = Rect { x: 10., y: 10., width: 20., height: 20. };
+        let mut appeared = baseline.clone(); appeared.windows.insert(0, other);
+        assert!(relevant_geometry_stable(&baseline, &appeared, &appeared, Some(point), Some(rect)));
+        assert!(relevant_geometry_stable(&baseline, &appeared, &baseline, Some(point), Some(rect)));
+        assert!(relevant_geometry_stable(&baseline, &appeared, &appeared, Some(point), None));
+        let mut duplicate = baseline.clone(); let mut hidden = baseline.windows[0].clone();
+        hidden.id = 91; hidden.onscreen = false; duplicate.windows.push(hidden);
+        assert!(!relevant_geometry_stable(&baseline, &baseline, &duplicate, Some(point), Some(rect)));
+        let mut obstruction = baseline.clone(); let mut cover = baseline.windows[0].clone();
+        cover.id = 92; cover.pid = 999; cover.layer = 1;
+        cover.bounds = Rect { x: -290., y: 20., width: 10., height: 30. };
+        obstruction.windows.insert(0, cover);
+        assert!(!relevant_geometry_stable(&baseline, &baseline, &obstruction, Some(point), Some(rect)));
+        let mut unknown = baseline.clone(); unknown.complete = false;
+        assert!(!relevant_geometry_stable(&baseline, &baseline, &unknown, Some(point), Some(rect)));
     }
     #[test]
     fn excluded_ax_domain_never_associates() {
