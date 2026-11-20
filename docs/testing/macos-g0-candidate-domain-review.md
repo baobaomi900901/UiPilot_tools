@@ -201,3 +201,9 @@ Task 3 的目标是签认字段和事件顺序及离线证据；真实锁、系�
 协调端提供的内部包 `0.1.0-g0.4.0-internal.1` 已按 manifest SHA-256 `67cacf01ae14bd2efbdfc6d36c117c1f9b5fa6edf0e3399999843c6374ef07b2` 和上游 helper SHA-256 `83c9e8c44ed4550bfe292724a81e28973f894df9abcca738a4dc044dd00e982c` 固定；全部 SHA256SUMS、文件尺寸和 ad-hoc helper 签名均离线核对。上游 manifest 自报源码 commit `0cfe1309b9b29a54c025628f1fb60d49d7355649`、`dirty=true` 和 input SHA-256 `56ff0e5357bb7c0321272074a28866df2f14e6b6d2cee21f825e21de381734e2`，不将其描述为干净源码。构建脚本只接受该 candidate-2 pin，fixture 环境不能用于发包；实际包合同/schema 和 helper 将分别进入 Resources 与 Helpers。
 
 静态核对发现上游真实 `system.ping` 在几何样例投影之外增加 base protocol 的 `permission.trusted`。宿主先严格验证该字段及其余字段，然后按签认 schema 验证剩余投影，再独立调用 `permission.status`；fake Child 覆盖真实形态、字段缺失/错误/多余和错误修订。本轮未运行上游 helper 或启动宿主。包输入模式下 G0 Rust 测试 48 项通过，builder 测试 9 项通过；最终 .app 及签名/哈希以独立交付清单为准。
+
+### Candidate-2 冻结目录瞬态恢复
+
+用户对 `343d740` 内部包的首次会话观察：手动授权后握手 `trusted=true`，录屏授权后可冻结并自由拖框；B 的 `screen_order_catalog_mismatch=1` 且不完整，A 完整，两个 viewport ready、无 hover，按 manual_only 正确处理。用户第二次显式再冻结仍看到“窗口目录变化或不完整”；目前仅有该界面原文，不推断它发生在 B 或与第一次同因。原人工验收记录中的未提交修改保留原样。
+
+修订将 CG 的 ALL 与 onScreenOnly 原始系统读取相邻执行，随后才解码、查找并复核 PID 启动身份；冻结前后观测双次读取身份，P 热路径每 PID 只查一次并保留原始读取起点的启动时间屏障，发布时另复核目标进程身份。启动时间必须早于原始读取起点，身份改变或时钟异常不能建立完整目录。只对闭集目录/层序 mismatch 在捕获前重试 B，最多 3 次、总预算 300 ms；结构错误不重试。捕获后的 A 只读一次，不用迟到的 A 代替帧证据，B/A 不完整继续手动框选；布局变化、授权或会话撤销不发布候选。P 路径不增加重试或延时。`cg_snapshot_attempt.detail` 按阶段与尝试编号记录闭集原因计数、结果和耗时，不读取标题或正文。离线注入冻结入口覆盖瞬态、持续、无关的零矩形信息、结构错误、预算、A 不完整、布局和取消；仍不能证明 CG、帧与实时 AX 的原子一致性。

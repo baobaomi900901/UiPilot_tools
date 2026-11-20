@@ -48,29 +48,30 @@ unsafe extern "C" {
     static kCGWindowAlpha: CFStringRef;
     static kCGWindowIsOnscreen: CFStringRef;
 }
-pub fn launch_id(pid: u32) -> Option<String> {
-    if pid == 0 || pid > i32::MAX as u32 {
-        return None;
-    }
+fn launch_details(pid: u32) -> Option<(String, u128)> {
+    if pid == 0 || pid > i32::MAX as u32 { return None; }
     let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
-    let size = unsafe {
-        libc::proc_pidinfo(
-            pid as i32,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            (&mut info as *mut libc::proc_bsdinfo).cast(),
-            mem::size_of_val(&info) as i32,
-        )
-    };
+    let size = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0,
+        (&mut info as *mut libc::proc_bsdinfo).cast(), mem::size_of_val(&info) as i32) };
     if size as usize != mem::size_of_val(&info) || info.pbi_pid != pid || info.pbi_start_tvsec == 0
-    {
-        return None;
-    }
-    Some(format!(
-        "p{pid}-{}-{}",
-        info.pbi_start_tvsec, info.pbi_start_tvusec
-    ))
+        || info.pbi_start_tvusec >= 1_000_000 { return None; }
+    let start = u128::from(info.pbi_start_tvsec).checked_mul(1_000_000)?
+        .checked_add(u128::from(info.pbi_start_tvusec))?;
+    Some((format!("p{pid}-{}-{}", info.pbi_start_tvsec, info.pbi_start_tvusec), start))
 }
+pub fn launch_id(pid: u32) -> Option<String> { launch_details(pid).map(|(id, _)| id) }
+fn reconcile_identity(first: Option<(String, u128)>, second: Option<(String, u128)>, captured_micros: u128,
+    diagnostics: &mut BTreeMap<String, usize>) -> Option<String> {
+    match (first, second) {
+        (Some((id, start)), Some((again, start_again))) if id == again && start == start_again && start < captured_micros => Some(id),
+        (None, None) => None,
+        (Some((_, start)), _) if start >= captured_micros => {
+            *diagnostics.entry("process_identity_started_during_snapshot".into()).or_default() += 1; None
+        }
+        _ => { *diagnostics.entry("process_identity_changed".into()).or_default() += 1; None }
+    }
+}
+
 pub fn preflight() -> bool {
     unsafe { CGPreflightScreenCaptureAccess() }
 }
@@ -185,69 +186,74 @@ fn decode_window(d: &CFDictionary<CFString, CFType>) -> Result<Option<CgWindow>,
 }
 
 fn window_list(
-    options: u32,
+    list: &CFArray<CFDictionary<CFString, CFType>>,
     diagnostics: &mut BTreeMap<String, usize>,
-    identities: &mut HashMap<u32, Option<String>>,
 ) -> Result<Vec<CgWindow>, String> {
-    let raw = unsafe { CGWindowListCopyWindowInfo(options, 0) };
-    if raw.is_null() {
-        return Err("CG window directory unavailable".into());
-    }
-    let list = unsafe { CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(raw) };
-    if list.len() > 4096 {
-        return Err("CG window directory limit".into());
-    }
+    if list.len() > 4096 { return Err("CG window directory limit".into()); }
     let mut windows = Vec::new();
     let mut ids = HashSet::new();
     for dictionary in list.iter() {
-        let mut window = match decode_window(&dictionary) {
+        let window = match decode_window(&dictionary) {
             Ok(Some(window)) => window,
             Ok(None) => continue,
-            Err(reason) => {
-                *diagnostics.entry(reason.into()).or_default() += 1;
-                continue;
-            }
+            Err(reason) => { *diagnostics.entry(reason.into()).or_default() += 1; continue; }
         };
         if !ids.insert(window.id) {
             *diagnostics.entry("duplicate_window_id".into()).or_default() += 1;
             continue;
         }
-        window.launch_id = identities
-            .entry(window.pid)
-            .or_insert_with(|| launch_id(window.pid))
-            .clone();
         windows.push(window);
     }
     Ok(windows)
 }
 
-pub fn snapshot() -> Result<Snapshot, String> {
+pub fn snapshot() -> Result<Snapshot, String> { snapshot_impl(false) }
+/// Freeze observations additionally recheck every process identity; hot-path P
+/// performs one lookup per PID and retains the start-time barrier.
+pub fn snapshot_for_freeze() -> Result<Snapshot, String> { snapshot_impl(true) }
+fn snapshot_impl(recheck_identities: bool) -> Result<Snapshot, String> {
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
     const ALL: u32 = 0;
     const ON_SCREEN_ONLY: u32 = 1 << 0;
     let displays = layout()?;
+    let clock = Instant::now();
+    let wall = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "system clock unavailable")?;
+    // Retain both raw snapshots before any CF decoding or PID enrichment.
+    let all_raw = unsafe { CGWindowListCopyWindowInfo(ALL, 0) };
+    if all_raw.is_null() { return Err("CG window directory unavailable".into()); }
+    let all = unsafe { CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(all_raw) };
+    let onscreen_raw = unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, 0) };
+    if onscreen_raw.is_null() { return Err("CG window directory unavailable".into()); }
+    let onscreen = unsafe { CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(onscreen_raw) };
     let mut diagnostics = BTreeMap::new();
-    let mut identities = HashMap::new();
-    let all = window_list(ALL, &mut diagnostics, &mut identities)?;
-    let onscreen = window_list(ON_SCREEN_ONLY, &mut diagnostics, &mut identities)?;
+    let mut all = window_list(&all, &mut diagnostics)?;
+    let mut onscreen = window_list(&onscreen, &mut diagnostics)?;
+    let mut identities: HashMap<u32, Option<(String, u128)>> = HashMap::new();
+    for window in all.iter().chain(onscreen.iter()) {
+        identities.entry(window.pid).or_insert_with(|| launch_details(window.pid));
+    }
+    let captured_micros = wall.as_micros();
+    let mut verified = HashMap::new();
+    for (pid, first) in identities {
+        let second = if recheck_identities { launch_details(pid) } else { first.clone() };
+        let value = reconcile_identity(first, second, captured_micros, &mut diagnostics);
+        verified.insert(pid, value);
+    }
+    for window in all.iter_mut().chain(onscreen.iter_mut()) {
+        window.launch_id = verified.get(&window.pid).cloned().flatten();
+    }
+    let elapsed_wall = SystemTime::now().duration_since(UNIX_EPOCH).ok()
+        .and_then(|end| end.checked_sub(wall));
+    if elapsed_wall.is_none_or(|elapsed| elapsed.abs_diff(clock.elapsed()) > std::time::Duration::from_millis(100)) {
+        diagnostics.insert("process_identity_clock_unstable".into(), 1);
+    }
     let all = all.into_iter().map(|window| (window.id, window)).collect();
     let (windows, mismatches) = model::order_cg_windows(all, onscreen);
-    if mismatches > 0 {
-        diagnostics.insert("screen_order_catalog_mismatch".into(), mismatches);
-    }
+    mismatches.add_diagnostics(&mut diagnostics);
     let complete = diagnostics.is_empty();
-    let empty = windows
-        .iter()
-        .filter(|w| w.bounds.width == 0. || w.bounds.height == 0.)
-        .count();
-    if empty > 0 {
-        diagnostics.insert("empty_bounds_retained".into(), empty);
-    }
-    Ok(Snapshot {
-        complete,
-        displays,
-        windows,
-        cg_diagnostics: diagnostics,
-    })
+    let empty = windows.iter().filter(|w| w.bounds.width == 0. || w.bounds.height == 0.).count();
+    if empty > 0 { diagnostics.insert("empty_bounds_retained".into(), empty); }
+    Ok(Snapshot { complete, displays, windows, cg_diagnostics: diagnostics })
 }
 
 static CAPTURE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -510,4 +516,19 @@ pub fn configure_dashboard(window: &WebviewWindow) -> Result<(), String> {
     );
     w.setLevel(3);
     Ok(())
+}
+
+#[cfg(test)]
+mod sampling_identity_tests {
+    use super::*;
+    #[test]
+    fn reused_or_new_pid_is_not_bound_to_an_earlier_raw_catalog() {
+        let mut reasons = BTreeMap::new();
+        let identity = |name: &str, start| Some((name.to_owned(), start));
+        assert_eq!(reconcile_identity(identity("old",90),identity("old",90),100,&mut reasons).as_deref(),Some("old"));
+        assert!(reconcile_identity(identity("old",90),identity("new",101),100,&mut reasons).is_none());
+        assert_eq!(reasons["process_identity_changed"],1);
+        assert!(reconcile_identity(identity("new",100),identity("new",100),100,&mut reasons).is_none());
+        assert_eq!(reasons["process_identity_started_during_snapshot"],1);
+    }
 }

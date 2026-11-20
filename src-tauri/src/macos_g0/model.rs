@@ -51,33 +51,48 @@ pub fn valid_cg_bounds(bounds: Rect) -> bool {
 
 /// optionAll inventories candidates, including offscreen duplicates.
 /// Only optionOnScreenOnly supplies a documented front-to-back order.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct OrderMismatch {
+    pub onscreen_missing_from_all: usize,
+    pub all_onscreen_flag_false: usize,
+    pub differing_attributes: usize,
+    pub all_missing_from_onscreen: usize,
+}
+impl OrderMismatch {
+    pub fn total(&self) -> usize { self.onscreen_missing_from_all + self.all_onscreen_flag_false
+        + self.differing_attributes + self.all_missing_from_onscreen }
+    pub fn add_diagnostics(&self, diagnostics: &mut BTreeMap<String, usize>) {
+        if self.total() == 0 { return; }
+        diagnostics.insert("screen_order_catalog_mismatch".into(), self.total());
+        for (key, value) in [
+            ("screen_order_missing_from_all", self.onscreen_missing_from_all),
+            ("screen_order_flag_conflict", self.all_onscreen_flag_false),
+            ("screen_order_attributes_differ", self.differing_attributes),
+            ("screen_order_missing_from_onscreen", self.all_missing_from_onscreen),
+        ] { if value > 0 { diagnostics.insert(key.into(), value); } }
+    }
+}
 pub fn order_cg_windows(
     mut all: BTreeMap<u32, CgWindow>,
     onscreen: Vec<CgWindow>,
-) -> (Vec<CgWindow>, usize) {
+) -> (Vec<CgWindow>, OrderMismatch) {
     let mut windows = Vec::with_capacity(all.len());
-    let mut mismatches = 0;
+    let mut mismatches = OrderMismatch::default();
     for visible in onscreen {
         match all.remove(&visible.id) {
             Some(window) => {
-                if (window.can_cover_point() || visible.can_cover_point())
-                    && (window != visible || !window.onscreen)
-                {
-                    mismatches += 1;
+                if window.can_cover_point() || visible.can_cover_point() {
+                    if !window.onscreen { mismatches.all_onscreen_flag_false += 1; }
+                    else if window != visible { mismatches.differing_attributes += 1; }
                 }
                 windows.push(window);
             }
             None => {
-                if visible.can_cover_point() {
-                    mismatches += 1;
-                }
+                if visible.can_cover_point() { mismatches.onscreen_missing_from_all += 1; }
             }
         }
     }
-    mismatches += all
-        .values()
-        .filter(|w| w.onscreen && w.can_cover_point())
-        .count();
+    mismatches.all_missing_from_onscreen = all.values().filter(|w| w.onscreen && w.can_cover_point()).count();
     windows.extend(all.into_values());
     (windows, mismatches)
 }
@@ -687,6 +702,25 @@ mod tests {
     }
 
     #[test]
+    fn order_mismatch_reports_closed_cause_counts_without_dropping_failures() {
+        let (_, snapshot, _) = setup(); let target = snapshot.windows[0].clone();
+        let mut other = target.clone(); other.id += 1;
+        let (_, missing_all) = order_cg_windows(BTreeMap::from([(target.id,target.clone())]), vec![target.clone(),other.clone()]);
+        assert_eq!(missing_all.onscreen_missing_from_all,1);
+        let (_, missing_screen) = order_cg_windows(BTreeMap::from([(target.id,target.clone())]), vec![]);
+        assert_eq!(missing_screen.all_missing_from_onscreen,1);
+        let mut flag = target.clone(); flag.onscreen = false;
+        let (_, flags) = order_cg_windows(BTreeMap::from([(flag.id,flag)]),vec![target.clone()]);
+        assert_eq!(flags.all_onscreen_flag_false,1);
+        let mut altered = target.clone(); altered.bounds.x += 1.;
+        let (_, changed) = order_cg_windows(BTreeMap::from([(target.id,target.clone())]),vec![altered]);
+        assert_eq!(changed.differing_attributes,1);
+        let mut counts = BTreeMap::new(); changed.add_diagnostics(&mut counts);
+        assert_eq!(counts["screen_order_catalog_mismatch"],1);
+        assert_eq!(counts["screen_order_attributes_differ"],1);
+    }
+
+    #[test]
     fn on_screen_list_controls_order_and_must_cover_visible_catalog() {
         let (_, before, point) = setup();
         let target = before.windows[0].clone();
@@ -696,9 +730,9 @@ mod tests {
         let all = BTreeMap::from([(target.id, target.clone()), (occluder.id, occluder.clone())]);
         let (windows, mismatches) =
             order_cg_windows(all.clone(), vec![occluder.clone(), target.clone()]);
-        assert_eq!(mismatches, 0);
+        assert_eq!(mismatches.total(), 0);
         let snapshot = Snapshot { windows, ..before };
         assert_eq!(front(&snapshot, point), Some(&occluder));
-        assert_eq!(order_cg_windows(all, vec![target]).1, 1);
+        assert_eq!(order_cg_windows(all, vec![target]).1.total(), 1);
     }
 }

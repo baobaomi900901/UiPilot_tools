@@ -153,8 +153,8 @@ def build(provider: Path, output: Path) -> dict:
         raise ValueError('Node 22+ required')
     config = json.loads(G0_CONFIG.read_text())
     if version == CANDIDATE2_VERSION:
-        config['productName'] = 'UiPilot G0 Candidate 2'
-        config['app']['windows'][0]['title'] = 'UiPilot · G0 Candidate 2 内部验证'
+        config['productName'] = 'UiPilot G0 Candidate 2 CG Recovery'
+        config['app']['windows'][0]['title'] = 'UiPilot · G0 Candidate 2 CG 恢复验证'
     elif version == ANCESTRY_DIAGNOSTIC_VERSION:
         config['productName'] = 'UiPilot G0 Finder Ancestry Diagnostics'
         config['app']['windows'][0]['title'] = 'UiPilot · G0 访达归属诊断'

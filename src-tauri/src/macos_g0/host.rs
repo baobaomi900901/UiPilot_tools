@@ -4,6 +4,7 @@ use super::{
     model::{self, Display, Sequence, Snapshot},
     native,
     process::{self, Provider},
+    sampling,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -370,12 +371,25 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
                 let _ = w.hide();
             }
         }).await?;
-        let before = tokio::task::spawn_blocking(native::snapshot)
-            .await.map_err(|_| "CG snapshot task")??;
-        let frames = native::capture(before.displays.clone()).await?;
-        let after = tokio::task::spawn_blocking(native::snapshot)
-            .await.map_err(|_| "CG recheck task")??;
-        let geometry_block = model::freeze_geometry_block(&before, &after)?;
+        let live_app = app.clone();
+        let log_app = app.clone();
+        let frozen = sampling::freeze(
+            || async { tokio::task::spawn_blocking(native::snapshot_for_freeze).await.map_err(|_| "CG snapshot task".to_string())? },
+            |displays| async move { native::capture(displays).await },
+            move || {
+                let s = state(&live_app); let s = s.lock().unwrap();
+                if s.generation != generation || s.quitting { return Err("capture retired".into()); }
+                if !native::preflight() { return Err("screen recording unavailable".into()); }
+                Ok(())
+            },
+            move |attempt| {
+                let s = state(&log_app); let mut s = s.lock().unwrap();
+                if s.generation == generation {
+                    s.log(json!({"event":"cg_snapshot_attempt", "detail":attempt}));
+                }
+            },
+        ).await?;
+        let sampling::Frozen { before, after, frames, geometry_block } = frozen;
         let (before, after) = (Arc::new(before), Arc::new(after));
         let token = native::token()?;
         let (sender, receiver) = watch::channel(None);
