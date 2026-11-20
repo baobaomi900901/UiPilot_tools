@@ -28,6 +28,15 @@ class BuilderBoundaryTests(unittest.TestCase):
         (root / 'SHA256SUMS').write_text(''.join(module.sha(root / n) + '  ' + n + '\n' for n in names + ['manifest.json']))
         return module.sha(root / 'manifest.json')
 
+    def test_packaging_rejects_fixture_and_waits_for_candidate2_pin(self):
+        for env in ({'UIPILOT_G0_CANDIDATE2_DIR': '/fixture'}, {'UIPILOT_G0_CANDIDATE2_DIR': '/fixture', 'UIPILOT_G0_PROVIDER_PACKAGE': '/package'}):
+            with self.subTest(env=env), mock.patch.dict(module.os.environ, env, clear=True), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
+                with self.assertRaisesRegex(ValueError, 'fixture input'):
+                    module.build(Path('/package'), Path('/output'))
+        with mock.patch.dict(module.os.environ, {}, clear=True), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
+            with self.assertRaisesRegex(ValueError, 'manifest pin'):
+                module.build(Path('/package'), Path('/output'))
+
     def test_full_inventory_validates_without_any_process(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

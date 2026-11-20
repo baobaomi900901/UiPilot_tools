@@ -195,41 +195,32 @@ mod g0_diagnostic_vocabulary;
 
 fn g0_contracts() {
     use sha2::{Digest, Sha256};
-    use std::{env, fs, path::{Path, Component}};
+    use std::{env, fs};
+    println!("cargo:rerun-if-env-changed=UIPILOT_G0_CANDIDATE2_DIR");
     println!("cargo:rerun-if-env-changed=UIPILOT_G0_PROVIDER_PACKAGE");
-    let root = std::path::PathBuf::from(env::var_os("UIPILOT_G0_PROVIDER_PACKAGE").expect("G0 requires explicit reviewed Provider package"));
-    let manifest_path = root.join("manifest.json");
-    println!("cargo:rerun-if-changed={}", manifest_path.display());
-    let bytes = fs::read(manifest_path).expect("G0 manifest missing");
-    let digest = format!("{:x}", Sha256::digest(&bytes));
-    let version = match digest.as_str() {
-        "bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1" => "0.1.0-g0.3.1",
-        "37bd4025043ac19f866c774e1313fdf96948c815a5147426354019e14aadfddc" => "0.1.0-g0.3.1-directory-diagnostics.1",
-        "be4e6731a700cb52cad39bff434c258db3a038379f697624193b7ba7203c7212" => "0.1.0-g0.3.1-directory-diagnostics.2",
-        "cb9a6ed9675e6ab9e4b6362b8c0e0edd38b564d29d0236970905adfb4cf10a2a" => "0.1.0-g0.3.1-directory-diagnostics.3",
-        _ => panic!("unreviewed Provider manifest"),
-    };
-    let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(manifest["package_version"], version, "Provider version/pin mismatch");
-    for (name, hash) in manifest["files"].as_object().unwrap() {
-        assert!(Path::new(name).components().all(|c| matches!(c, Component::Normal(_))));
-        let path = root.join(name);
-        assert!(fs::symlink_metadata(&path).unwrap().is_file());
-        let bytes = fs::read(&path).unwrap();
-        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), hash.as_str().unwrap(), "{name}");
-        assert_eq!(bytes.len() as u64, manifest["file_sizes"][name].as_u64().unwrap());
-        println!("cargo:rerun-if-changed={}", path.display());
+    if let Some(dir) = env::var_os("UIPILOT_G0_CANDIDATE2_DIR") {
+        assert!(env::var_os("UIPILOT_G0_PROVIDER_PACKAGE").is_none(), "fixture and Provider package cannot be combined");
+        assert_ne!(env::var("PROFILE").as_deref(), Ok("release"), "candidate-2 fixture is forbidden in release builds");
+        let root = std::path::PathBuf::from(dir);
+        let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
+        for (name, expected) in [
+            ("screenshot.schema.json", "7fae8c4204b1478c9ce5a3c28de56e5d324832775cc2f6512626eda5bbe89505"),
+            ("examples.json", "d6c423b35d3c1ba6d1235ca5f28fe89c3c3dc123efd751aef7ca926a795115a7"),
+            ("negative-examples.json", "90c7c366a544fbaa16dc3080c15601959fb1f87ca73ec630a386c91a4c00f6cc"),
+            ("d05-fixtures.json", "9ccc34039fb8433847587595a3f2b2f3147e6f15a414ed3ac3ca717c2c7cf432"),
+        ] {
+            let path = root.join(name);
+            let bytes = fs::read(&path).expect("reviewed candidate-2 input missing");
+            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected, "unreviewed candidate-2 input: {name}");
+            println!("cargo:rerun-if-changed={}", path.display());
+            fs::write(out.join(name), bytes).unwrap();
+        }
+        println!("cargo:rustc-check-cfg=cfg(uipilot_g0_offline_fixture)");
+        println!("cargo:rustc-cfg=uipilot_g0_offline_fixture");
+        return;
     }
-    match version {
-        "0.1.0-g0.3.1-directory-diagnostics.1" => check_g0_diagnostic_schema(&root, 1),
-        "0.1.0-g0.3.1-directory-diagnostics.2" => check_g0_diagnostic_schema(&root, 2),
-        "0.1.0-g0.3.1-directory-diagnostics.3" => check_g0_diagnostic_schema(&root, 3),
-        _ => {}
-    }
-    let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for name in ["screenshot.schema.json", "examples.json", "negative-examples.json"] {
-        fs::copy(root.join("contracts/g0-candidate-1").join(name), out.join(name)).unwrap();
-    }
+    println!("cargo:rerun-if-env-changed=UIPILOT_G0_PROVIDER_PACKAGE");
+    panic!("candidate-2 Provider package and manifest pin are not yet available");
 }
 
 fn check_g0_diagnostic_schema(root: &std::path::Path, revision: u8) {

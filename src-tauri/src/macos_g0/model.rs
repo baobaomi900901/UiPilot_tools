@@ -118,6 +118,7 @@ pub fn stable_window_at<'a>(
     let window = front(baseline, point)?;
     if window.layer != 0
         || window.pid == 0
+        || window.launch_id.as_deref().is_none_or(str::is_empty)
         || !window.bounds.valid()
         || front(observed, point) != Some(window)
     {
@@ -142,6 +143,72 @@ pub fn stable_window_at<'a>(
     }
     Some(window)
 }
+/// Strip only the exact native identities already verified for this session.
+/// An incomplete CG directory stays incomplete and cannot authorize a hit.
+pub fn strip_verified_masks(mut snapshot: Snapshot, masks: &HashMap<u32, u32>, owner: u32) -> Result<Snapshot, String> {
+    if !snapshot.complete { return Ok(snapshot); }
+    if masks.len() != snapshot.displays.len() { return Err("overlay set incomplete".into()); }
+    let mut seen = std::collections::HashSet::new();
+    for d in &snapshot.displays {
+        let id = *masks.get(&d.id).ok_or("overlay missing")?;
+        if !seen.insert(id) { return Err("overlay identity duplicated".into()); }
+        let matching: Vec<_> = snapshot.windows.iter().filter(|w| w.id == id).collect();
+        if matching.len() != 1 || matching[0].pid != owner || !matching[0].onscreen
+            || matching[0].alpha != 1. || matching[0].bounds != d.bounds {
+            return Err("overlay CG identity mismatch".into());
+        }
+    }
+    snapshot.windows.retain(|w| !seen.contains(&w.id));
+    Ok(snapshot)
+}
+
+/// An outline is safe only when its complete rectangle was captured and no
+/// potentially covering front window intersects it. CG bounds are an upper bound.
+pub fn visible_rect(snapshot: &Snapshot, target: &CgWindow, rect: Rect) -> bool {
+    if !snapshot.complete || !rect.valid() { return false; }
+    let Some(index) = snapshot.windows.iter().position(|w| w == target) else { return false; };
+    let overlaps = |a: Rect, b: Rect| a.x < b.x + b.width && b.x < a.x + a.width
+        && a.y < b.y + b.height && b.y < a.y + a.height;
+    if snapshot.windows[..index].iter().any(|w| w.onscreen && w.can_cover_point() && overlaps(w.bounds, rect)) {
+        return false;
+    }
+    captured_rect(snapshot, rect)
+}
+
+pub fn captured_rect(snapshot: &Snapshot, rect: Rect) -> bool {
+    if !rect.valid() { return false; }
+    // Split by display edges and check every nonempty cell, not the union's bounding box.
+    let mut xs = vec![rect.x, rect.x + rect.width];
+    let mut ys = vec![rect.y, rect.y + rect.height];
+    for d in &snapshot.displays {
+        for x in [d.bounds.x, d.bounds.x + d.bounds.width] {
+            if x > rect.x && x < rect.x + rect.width { xs.push(x); }
+        }
+        for y in [d.bounds.y, d.bounds.y + d.bounds.height] {
+            if y > rect.y && y < rect.y + rect.height { ys.push(y); }
+        }
+    }
+    xs.sort_by(f64::total_cmp); xs.dedup();
+    ys.sort_by(f64::total_cmp); ys.dedup();
+    xs.windows(2).all(|x| ys.windows(2).all(|y| {
+        let p = Point { x: x[0] + (x[1]-x[0])/2., y: y[0] + (y[1]-y[0])/2. };
+        snapshot.displays.iter().any(|d| d.bounds.contains(p))
+    }))
+}
+
+/// Compare potentially relevant foreground objects across observations, including
+/// portions of the outline outside the pointer. The mask is excluded beforehand.
+pub fn stable_visible_rect(before: &Snapshot, after: &Snapshot, point: Point, rect: Rect) -> bool {
+    let Some(target) = stable_window_at(before, after, point) else { return false; };
+    if !visible_rect(before, target, rect) || !visible_rect(after, target, rect) { return false; }
+    let relevant = |s: &Snapshot| -> Vec<CgWindow> {
+        let Some(index) = s.windows.iter().position(|w| w == target) else { return vec![]; };
+        s.windows[..index].iter().filter(|w| w.onscreen && w.can_cover_point()
+            && w.bounds.x < rect.x+rect.width && rect.x < w.bounds.x+w.bounds.width
+            && w.bounds.y < rect.y+rect.height && rect.y < w.bounds.y+w.bounds.height).cloned().collect()
+    };
+    relevant(before) == relevant(after)
+}
 pub fn associate<'a>(
     directory: &'a Directory,
     snapshot: &Snapshot,
@@ -151,6 +218,7 @@ pub fn associate<'a>(
         || !directory.directory_complete
         || directory.status != "available"
         || directory.directory_revision.is_none()
+        || directory.excluded_count != Some(0)
     {
         return Err("incomplete directory".into());
     }
@@ -185,6 +253,16 @@ pub fn associate<'a>(
     }
     Ok(ax)
 }
+/// Publication gate shared by native and injected snapshot tests.
+pub fn publication_is_valid(directory: &Directory, before: &Snapshot, after: &Snapshot,
+    current: &Snapshot, point: Point, rect: Rect) -> bool {
+    stable_visible_rect(before, after, point, rect)
+        && stable_visible_rect(before, current, point, rect)
+        && associate(directory, before, point).is_ok()
+        && associate(directory, after, point).is_ok()
+        && associate(directory, current, point).is_ok()
+}
+
 #[derive(Default)]
 pub struct Sequence {
     pub current: u64,
@@ -280,6 +358,14 @@ mod tests {
             effective_budget_ms: 2000,
             status: "available".into(),
             directory_complete: true,
+            contract_revision: "g0-candidate-2".into(),
+            domain_id: "axwindow_rooted_v1".into(),
+            association_policy: "reject_if_exclusions_v1".into(),
+            raw_catalog_complete: true,
+            eligible_domain_complete: true,
+            raw_count: Some(1),
+            excluded_count: Some(0),
+            exclusion_rule_id: Some("app_rooted_scroll_container_v1".into()),
             directory_revision: Some(1),
             windows: vec![Window {
                 reference: Reference {
@@ -314,6 +400,49 @@ mod tests {
             }],
         };
         (d, s, Point { x: -300., y: 30. })
+    }
+    #[test]
+    fn full_outline_requires_captured_union_and_no_foreground_intersection() {
+        let (_, baseline, point) = setup();
+        let target = baseline.windows[0].clone();
+        let candidate = Rect { x: -320., y: 20., width: 40., height: 30. };
+        assert!(stable_visible_rect(&baseline, &baseline, point, candidate));
+        let mut obstructed = baseline.clone();
+        let mut cover = target.clone();
+        cover.id = 9; cover.pid = 42; cover.layer = 1;
+        cover.bounds = Rect { x: -290., y: 20., width: 10., height: 30. };
+        obstructed.windows.insert(0, cover);
+        assert!(!visible_rect(&obstructed, &target, candidate));
+        assert!(!stable_visible_rect(&baseline, &obstructed, point, candidate));
+        let mut gap = baseline.clone();
+        gap.displays[0].bounds.width = 200.;
+        let mut other = gap.displays[0].clone();
+        other.id = 2; other.bounds.x = -200.; other.bounds.width = 100.;
+        gap.displays.push(other);
+        let spanning = Rect { x: -320., y: 20., width: 140., height: 30. };
+        assert!(!visible_rect(&gap, &target, spanning));
+    }
+    #[test]
+    fn only_verified_current_session_masks_are_removed_from_injected_cg() {
+        let (_, baseline, _) = setup();
+        let owner = 77;
+        let mut mask = baseline.windows[0].clone(); mask.id = 10; mask.pid = owner;
+        mask.bounds = baseline.displays[0].bounds;
+        let mut own_find = baseline.windows[0].clone(); own_find.id = 11; own_find.pid = owner;
+        let mut now = baseline.clone(); now.windows.insert(0, own_find.clone()); now.windows.insert(0, mask.clone());
+        let masks = HashMap::from([(baseline.displays[0].id, mask.id)]);
+        let stripped = strip_verified_masks(now.clone(), &masks, owner).unwrap();
+        assert!(stripped.windows.contains(&own_find)); assert!(!stripped.windows.contains(&mask));
+        now.windows[0].id = 12;
+        assert!(strip_verified_masks(now.clone(), &masks, owner).is_err());
+        now.complete = false;
+        assert!(!strip_verified_masks(now, &masks, owner).unwrap().complete);
+    }
+    #[test]
+    fn excluded_ax_domain_never_associates() {
+        let (mut d, snapshot, point) = setup();
+        d.excluded_count = Some(1); d.raw_count = Some(2);
+        assert!(associate(&d, &snapshot, point).is_err());
     }
     #[test]
     fn exact_bidirectional_geometry_is_required() {

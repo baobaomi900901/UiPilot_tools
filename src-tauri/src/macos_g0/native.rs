@@ -144,9 +144,6 @@ fn decode_window(d: &CFDictionary<CFString, CFType>) -> Result<Option<CgWindow>,
     let pid = int(unsafe { kCGWindowOwnerPID })
         .filter(|pid| (0..=i32::MAX as i64).contains(pid))
         .ok_or("invalid_owner_pid")? as u32;
-    if pid == std::process::id() {
-        return Ok(None);
-    }
     // The SDK exposes the ID in a signed 32-bit CFNumber. Keep its bit pattern.
     let id = int(unsafe { kCGWindowNumber })
         .filter(|id| *id != 0 && (i32::MIN as i64..=u32::MAX as i64).contains(id))
@@ -449,6 +446,15 @@ pub fn overlay_verified(window: &WebviewWindow, d: &Display) -> bool {
         && native.alphaValue() == 1.
         && native.level() >= 1000
         && rect(f) == expected
+}
+
+/// The session retains this native identity and verifies it again before use.
+pub fn overlay_identity(window: &WebviewWindow, display: &Display) -> Option<u32> {
+    if !overlay_verified(window, display) { return None; }
+    let raw = window.ns_window().ok()?.cast::<NSWindow>();
+    let native = unsafe { raw.as_ref() }?;
+    let id = native.windowNumber();
+    u32::try_from(id).ok().filter(|id| *id != 0)
 }
 
 pub fn pointer_location() -> Point {

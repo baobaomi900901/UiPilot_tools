@@ -70,6 +70,17 @@ pub struct Directory {
     pub effective_budget_ms: u64,
     pub status: String,
     pub directory_complete: bool,
+    pub contract_revision: String,
+    pub domain_id: String,
+    pub association_policy: String,
+    pub raw_catalog_complete: bool,
+    pub eligible_domain_complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusion_rule_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory_revision: Option<u64>,
     pub windows: Vec<Window>,
@@ -99,6 +110,11 @@ pub struct Probe {
     pub elapsed_ms: f64,
     pub effective_budget_ms: u64,
     pub status: String,
+    pub contract_revision: String,
+    pub domain_id: String,
+    pub association_policy: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory_revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -123,6 +139,15 @@ pub fn directory(raw: &[u8], app: &App, root: &Reference) -> Result<Directory, S
         || result.generation != root.generation
     {
         return Err("directory identity mismatch".into());
+    }
+    if result.status == "available"
+        && (!result.directory_complete || !result.raw_catalog_complete || !result.eligible_domain_complete
+            || result.excluded_count.and_then(|n| n.checked_add(result.windows.len() as u64)) != result.raw_count)
+    {
+        return Err("directory completeness/count mismatch".into());
+    }
+    if result.effective_budget_ms != 2000 || result.elapsed_ms > 2000. {
+        return Err("directory budget mismatch".into());
     }
     if result.windows.iter().any(|w| {
         w.reference.session_id != root.session_id || w.reference.generation != root.generation
@@ -149,6 +174,12 @@ pub fn probe(raw: &[u8], request: &Value) -> Result<Probe, String> {
         || serde_json::to_value(&result.window_ref).unwrap() != target["window_ref"]
     {
         return Err("probe identity/tag mismatch".into());
+    }
+    if result.elapsed_ms > result.effective_budget_ms as f64 { return Err("probe budget exceeded".into()); }
+    if result.contract_revision != p["expected_contract_revision"]
+        || result.domain_id != p["expected_domain_id"]
+        || result.association_policy != p["expected_association_policy"] {
+        return Err("probe contract/domain/policy mismatch".into());
     }
     if result.effective_budget_ms
         != p.get("budget_ms")
@@ -188,7 +219,7 @@ pub fn request(
     point: Point,
     pids: Vec<u32>,
 ) -> Value {
-    json!({"jsonrpc":"2.0","id":tag,"method":"screenshot.probe","params":{"request_tag":tag,"target":{"app":app,"window_ref":w.reference,"expected_directory_revision":revision,"expected_window_bounds":w.bounds},"point":{"x":point.x,"y":point.y,"coordinate_space":"ax_screen_points"},"excluded_pids":pids,"budget_ms":250}})
+    json!({"jsonrpc":"2.0","id":tag,"method":"screenshot.probe","params":{"request_tag":tag,"target":{"app":app,"window_ref":w.reference,"expected_directory_revision":revision,"expected_window_bounds":w.bounds},"point":{"x":point.x,"y":point.y,"coordinate_space":"ax_screen_points"},"excluded_pids":pids,"budget_ms":250,"expected_contract_revision":"g0-candidate-2","expected_domain_id":"axwindow_rooted_v1","expected_association_policy":"reject_if_exclusions_v1"}})
 }
 
 #[cfg(test)]
@@ -236,7 +267,7 @@ mod tests {
             .clone();
         let r = &response["result"];
         let clip: Rect = serde_json::from_value(r["clipped_bounds"].clone()).unwrap();
-        let req = json!({"params":{"request_tag":r["request_tag"],"target":{"app":r["app"],"window_ref":r["window_ref"],"expected_directory_revision":r["directory_revision"],"expected_window_bounds":r["window_bounds"]},"point":{"x":clip.x+clip.width/2.,"y":clip.y+clip.height/2.},"budget_ms":r["effective_budget_ms"]}});
+        let req = json!({"params":{"request_tag":r["request_tag"],"target":{"app":r["app"],"window_ref":r["window_ref"],"expected_directory_revision":r["directory_revision"],"expected_window_bounds":r["window_bounds"]},"point":{"x":clip.x+clip.width/2.,"y":clip.y+clip.height/2.},"budget_ms":r["effective_budget_ms"],"expected_contract_revision":"g0-candidate-2","expected_domain_id":"axwindow_rooted_v1","expected_association_policy":"reject_if_exclusions_v1"}});
         assert!(probe(&serde_json::to_vec(&response).unwrap(), &req).is_ok());
         for path in [
             "/params/request_tag",

@@ -15,6 +15,8 @@ MANIFEST_PINS = {
     ROLE_DIAGNOSTIC_VERSION: 'be4e6731a700cb52cad39bff434c258db3a038379f697624193b7ba7203c7212',
     ANCESTRY_DIAGNOSTIC_VERSION: 'cb9a6ed9675e6ab9e4b6362b8c0e0edd38b564d29d0236970905adfb4cf10a2a',
 }
+# Populated only after the reviewed candidate-2 package is delivered and pinned.
+CANDIDATE2_MANIFEST_PINS = {}
 DIAGNOSTIC_SCHEMA_PINS = {
     DIAGNOSTIC_VERSION: 'fa02c34bdc40e5c47d1ffc898bf3065cef9626a79e427c893c2030d83a623daa',
     ROLE_DIAGNOSTIC_VERSION: '0c91c7ea50df5129757c6bdbf64018cca18a59acc4bcec256f754febc9c21465',
@@ -90,9 +92,16 @@ def signing(path: Path, env: dict) -> dict:
             'signature': values.get('Signature'), 'entitlements': entitlements}
 
 def build(provider: Path, output: Path) -> dict:
+    if 'UIPILOT_G0_CANDIDATE2_DIR' in os.environ:
+        raise ValueError('Candidate-2 fixture input is forbidden for packaging')
+    if not CANDIDATE2_MANIFEST_PINS:
+        raise ValueError('Candidate-2 package and manifest pin are not yet available')
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise ValueError('Use a native Apple Silicon Mac')
     manifest = validate_package(provider)
+    if (manifest.get('candidate_contract') != 'g0-candidate-2'
+        or sha(provider / 'manifest.json') not in CANDIDATE2_MANIFEST_PINS):
+        raise ValueError('Candidate-2 package and manifest pin mismatch')
     version = manifest['package_version']
     manifest_sha256 = MANIFEST_PINS[version]
     diagnostic = version in DIAGNOSTIC_SCHEMA_PINS

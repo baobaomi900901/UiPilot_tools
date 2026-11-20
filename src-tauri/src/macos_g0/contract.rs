@@ -275,13 +275,13 @@ mod tests {
         let samples: Value =
             serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/examples.json")))
                 .unwrap();
-        assert_eq!(samples["examples"].as_array().unwrap().len(), 55);
+        assert_eq!(samples["examples"].as_array().unwrap().len(), 42);
         for s in samples["examples"].as_array().unwrap() {
             validate(
                 s["definition"].as_str().unwrap(),
                 &serde_json::to_vec(&s["value"]).unwrap(),
             )
-            .unwrap_or_else(|e| panic!("{}: {e}", s["name"]));
+            .unwrap_or_else(|e| panic!("{}: {e}", s["case_id"]));
         }
         let negatives: Value = serde_json::from_slice(include_bytes!(concat!(
             env!("OUT_DIR"),
@@ -290,14 +290,15 @@ mod tests {
         .unwrap();
         assert!(!negatives["examples"].as_array().unwrap().is_empty());
         for s in negatives["examples"].as_array().unwrap() {
+            if s["reject_at"] == "semantic" { continue; }
             assert!(
                 validate(
                     s["definition"].as_str().unwrap(),
-                    s["raw_json"].as_str().unwrap().as_bytes()
+                    &serde_json::to_vec(&s["value"]).unwrap()
                 )
                 .is_err(),
                 "{}",
-                s["name"]
+                s["case_id"]
             )
         }
     }
@@ -313,7 +314,7 @@ mod tests {
         ] {
             assert!(parse(raw).is_err())
         }
-        assert!(validate("windows_request", br#"{"jsonrpc":"2.0","id":-0,"method":"screenshot.windows","params":{"session_id":"s","generation":1}}"#).is_ok());
+        assert!(validate("windows_request", br#"{"jsonrpc":"2.0","id":-0,"method":"screenshot.windows","params":{"session_id":"s","generation":1,"expected_contract_revision":"g0-candidate-2","expected_domain_id":"axwindow_rooted_v1","expected_association_policy":"reject_if_exclusions_v1"}}"#).is_ok());
         assert!(parse(format!("{{\"n\":0.{}1}}", "0".repeat(129)).as_bytes()).is_err());
         let m: Value =
             serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/examples.json")))
@@ -322,8 +323,8 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|s| s["definition"] == "feature")
-            .unwrap()["value"]
+            .find(|s| s["definition"] == "ping_response")
+            .unwrap()["value"]["result"]["features"]["screenshot_probe_v1"]
             .clone();
         feature["contract_revision"] = "wrong".into();
         assert!(validate("feature", &serde_json::to_vec(&feature).unwrap()).is_err());

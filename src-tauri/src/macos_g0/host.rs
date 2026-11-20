@@ -20,6 +20,7 @@ use tokio::sync::watch;
 struct Sample {
     sequence: u64,
     point: Point,
+    click: bool,
 }
 const HOVER_DWELL: Duration = Duration::from_millis(100);
 
@@ -43,9 +44,13 @@ struct Active {
     sequence: Sequence,
     sender: Option<watch::Sender<Option<Sample>>>,
     ready: HashSet<u32>,
+    masks: HashMap<u32, u32>,
+    manual_only: bool,
     anchor: Option<Point>,
+    drag_moved: bool,
     fallback: Option<Rect>,
     selection: Option<Rect>,
+    selection_is_manual: bool,
     last_event_ms: f64,
     last_point: Option<Point>,
     hover_samples: u64,
@@ -53,6 +58,41 @@ struct Active {
     pending_down: Option<Rect>,
 }
 impl Active {
+    fn disable_auto(&mut self) {
+        if self.manual_only { return; }
+        self.manual_only = true;
+        self.sequence.invalidate();
+        if !self.selection_is_manual { self.selection = None; self.sequence.selected = false; }
+        self.fallback = None;
+        self.pending_down = None;
+        if let Some(sender) = self.sender.take() { sender.send_replace(None); }
+    }
+
+    fn queue_click(&mut self, point: Point) -> Option<Sample> {
+        if self.manual_only || self.sender.as_ref().is_none_or(|sender| sender.is_closed()) { return None; }
+        self.last_point = Some(point);
+        let sample = Sample { sequence: self.sequence.start_hover()?, point, click: true };
+        self.sender.as_ref()?.send_replace(Some(sample.clone()));
+        Some(sample)
+    }
+
+    fn publish_sample(&mut self, sample: &Sample, rect: Rect) -> bool {
+        if !self.sequence.publish(sample.sequence, rect) { return false; }
+        if sample.click { self.selection = Some(rect); self.selection_is_manual = false; self.sequence.selected = true; }
+        true
+    }
+
+    fn reject_sample(&mut self, sample: &Sample) -> bool {
+        if !self.sequence.settle_window(sample.sequence) { return false; }
+        if sample.click {
+            self.selection = self.fallback;
+            self.selection_is_manual = false;
+            self.sequence.selected = self.selection.is_some();
+            self.sequence.invalidate(); // a later completion cannot revive a rejected click
+        }
+        true
+    }
+
     fn hover_matches_cursor(&self, sample: &Sample) -> bool {
         self.sequence.is_current_hover(sample.sequence)
             && self.ready.len() == self.frozen.displays.len()
@@ -73,6 +113,7 @@ impl Active {
 struct State {
     generation: u64,
     busy: bool,
+    busy_generation: u64,
     quitting: bool,
     allow_exit: bool,
     active: Option<Active>,
@@ -94,11 +135,15 @@ impl State {
 fn state(app: &AppHandle) -> tauri::State<'_, Mutex<State>> {
     app.state::<Mutex<State>>()
 }
+fn overlay_label(id: u32, token: &str) -> String { format!("g0-overlay-{id}-{token}") }
+fn overlay_parts(label: &str) -> Option<(u32, &str)> {
+    let (id, token) = label.strip_prefix("g0-overlay-")?.split_once('-')?;
+    if token.len() != 48 || !token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return None; }
+    Some((id.parse().ok()?, token))
+}
 fn allowed(label: &str, page: &url::Url, overlay: bool) -> bool {
     let label_ok = if overlay {
-        label
-            .strip_prefix("g0-overlay-")
-            .is_some_and(|s| s.parse::<u32>().is_ok())
+        overlay_parts(label).is_some()
     } else {
         label == "main"
     };
@@ -164,23 +209,25 @@ fn embedded(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(path)
 }
 fn render(app: &AppHandle) {
-    let view = state(app).lock().unwrap().view.clone();
+    let (view, owner) = { let s = state(app); let s = s.lock().unwrap(); (s.view.clone(), s.active.as_ref().map(|a| a.token.clone())) };
     for (label, w) in app.webview_windows() {
-        if label.starts_with("g0-overlay-") {
+        if overlay_parts(&label).is_some_and(|(_, token)| Some(token) == owner.as_deref()) {
             let _ = w.emit("g0://view", &view);
         }
     }
 }
-fn finish(app: &AppHandle, exit: Option<process::Exit>, error: Option<String>) {
+fn finish_owned(app: &AppHandle, generation: u64, owner: Option<&str>, exit: Option<process::Exit>, error: Option<String>) {
     let s = state(app);
     let mut s = s.lock().unwrap();
+    if s.busy_generation != generation || owner.is_some_and(|token| s.active.as_ref().is_some_and(|active| active.token != token)) { return; }
     s.busy = false;
     if let Some(e) = exit {
         s.log(json!({"event":"child_exit","actual":e}));
     }
     if let Some(e) = error {
         if let Some(active) = s.active.as_mut() {
-            active.sequence.settle_window(active.sequence.current);
+            active.sequence.invalidate();
+            active.fallback = None;
             s.view = active.outline_view(&format!("AX 不可用：{e}，可继续框选"));
         } else {
             s.view = json!({"status":format!("测试失败：{e}"),"rect":null,"kind":"none"});
@@ -237,6 +284,7 @@ pub fn g0_directory(window: WebviewWindow) -> Result<Value, String> {
 #[tauri::command]
 pub async fn g0_passive(window: WebviewWindow) -> Result<Value, String> {
     require(&window, false)?;
+    if cfg!(uipilot_g0_offline_fixture) { return Err("offline fixture builds cannot launch the validator".into()); }
     let app = window.app_handle().clone();
     let generation = {
         let s = state(&app);
@@ -246,6 +294,7 @@ pub async fn g0_passive(window: WebviewWindow) -> Result<Value, String> {
         }
         s.busy = true;
         s.generation += 1;
+        s.busy_generation = s.generation;
         s.log(json!({"event":"passive_start","host_pid":std::process::id()}));
         s.generation
     };
@@ -253,16 +302,17 @@ pub async fn g0_passive(window: WebviewWindow) -> Result<Value, String> {
   {state(&app).lock().unwrap().log(json!({"event":"embedded_child_started","host_pid":std::process::id(),"child_pid":pid,"path":path}));}
   let handshake=provider.handshake().await;let exit=provider.shutdown().await;
   {let s=state(&app);let mut s=s.lock().unwrap();if s.generation==generation{if let Ok(v)=&handshake{s.handshake=Some(v.clone());s.view=json!({"status":format!("被动握手完成：AX trusted={}；请观察是否出现 GUI/提示，TCC 归属仍待确认",v["trusted"])});s.log(json!({"event":"passive_observed","result":v,"native_no_prompt_observation":"pending_user"}));}}}
-  finish(&app,Some(exit),handshake.as_ref().err().cloned());handshake
+  finish_owned(&app,generation,None,Some(exit),handshake.as_ref().err().cloned());handshake
  }.await;
     if result.is_err() {
-        finish(&app, None, result.as_ref().err().cloned());
+        finish_owned(&app, generation, None, None, result.as_ref().err().cloned());
     }
     result
 }
 #[tauri::command]
 pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
     require(&window, false)?;
+    if cfg!(uipilot_g0_offline_fixture) { return Err("offline fixture builds cannot launch the validator".into()); }
     let app = window.app_handle().clone();
     let generation = {
         let s = state(&app);
@@ -275,6 +325,7 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
         }
         s.busy = true;
         s.generation += 1;
+        s.busy_generation = s.generation;
         s.log(json!({"event":"explicit_capture_start"}));
         s.generation
     };
@@ -317,9 +368,13 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
                 sequence: Sequence::default(),
                 sender: geometry_block.is_none().then_some(sender),
                 ready: HashSet::new(),
+                masks: HashMap::new(),
+                manual_only: geometry_block.is_some(),
                 anchor: None,
+                drag_moved: false,
                 fallback: None,
                 selection: None,
+                selection_is_manual: false,
                 last_event_ms: 0.,
                 last_point: None,
                 hover_samples: 0,
@@ -341,12 +396,13 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
             }));
         }
         let displays = before.displays.clone();
+        let overlay_token = token.clone();
         main_thread(&app, move |a| -> Result<(), String> {
             if state(&a).lock().unwrap().generation != generation {
                 return Err("capture retired".into());
             }
             for display in &displays {
-                let label = format!("g0-overlay-{}", display.id);
+                let label = overlay_label(display.id, &overlay_token);
                 let w = WebviewWindowBuilder::new(&a, &label, WebviewUrl::App("g0-overlay.html".into()))
                     .title("UiPilot G0 opaque overlay")
                     .decorations(false)
@@ -360,11 +416,21 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
                 native::configure_overlay(&w, display)?;
                 w.show().map_err(|_| "overlay show failed")?;
                 w.set_focus().map_err(|_| "overlay focus request failed")?;
+                let id = native::overlay_identity(&w, display).ok_or("overlay identity unavailable")?;
+                let s = state(&a); let mut s = s.lock().unwrap();
+                let active = s.active.as_mut().filter(|active| active.token == overlay_token)
+                    .ok_or("capture retired")?;
+                if active.masks.values().any(|existing| *existing == id) {
+                    return Err("duplicate overlay identity".into());
+                }
+                active.masks.insert(display.id, id);
             }
             Ok(())
         }).await??;
+        let guard_app = app.clone(); let guard_token = token.clone();
+        tauri::async_runtime::spawn(async move { guard_session(guard_app, guard_token).await; });
         if geometry_block.is_some() {
-            finish(&app, None, None);
+            finish_owned(&app, generation, None, None, None);
         } else {
             let sampler = app.clone();
             let sample_token = token.clone();
@@ -373,23 +439,20 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
             });
             let worker = app.clone();
             tauri::async_runtime::spawn(async move {
-                run_session(worker, token, before, after, receiver).await;
+                run_session(worker, token, generation, before, after, receiver).await;
             });
         }
         Ok(())
     }.await;
     if let Err(e) = &result {
-        stop(&app).await;
-        finish(&app, None, Some(e.clone()));
+        stop_owned(&app, None, Some(generation)).await;
+        finish_owned(&app, generation, None, None, Some(e.clone()));
     }
     result
 }
 fn overlay_id(w: &WebviewWindow) -> Result<u32, String> {
     require(w, true)?;
-    w.label()
-        .trim_start_matches("g0-overlay-")
-        .parse()
-        .map_err(|_| "overlay ID".into())
+    overlay_parts(w.label()).map(|(id, _)| id).ok_or("overlay ID".into())
 }
 #[tauri::command]
 pub fn g0_overlay_info(window: WebviewWindow) -> Result<Value, String> {
@@ -397,6 +460,7 @@ pub fn g0_overlay_info(window: WebviewWindow) -> Result<Value, String> {
     let s = state(window.app_handle());
     let s = s.lock().unwrap();
     let active = s.active.as_ref().ok_or("retired overlay")?;
+    if overlay_parts(window.label()).map(|(_, token)| token) != Some(active.token.as_str()) { return Err("retired overlay".into()); }
     let display = active
         .frozen
         .displays
@@ -415,10 +479,14 @@ pub async fn g0_overlay_ready(
     dpr: f64,
 ) -> Result<(), String> {
     let id = overlay_id(&window)?;
+    let owner = overlay_parts(window.label()).ok_or("overlay ID")?.1.to_owned();
+    let owner_for_check = owner.clone();
     let app = window.app_handle().clone();
-    let valid=main_thread(&app,move|a|{let s=state(&a);let mut s=s.lock().unwrap();let Some(active)=s.active.as_mut()else{return false};
+    let valid=main_thread(&app,move|a|{let s=state(&a);let mut s=s.lock().unwrap();let Some(active)=s.active.as_mut().filter(|active| active.token == owner_for_check)else{return false};
  let Some(display)=active.frozen.displays.iter().find(|d|d.id==id)else{return false};
- let valid=width==display.bounds.width&&height==display.bounds.height&&dpr.is_finite()&&dpr>0.;
+ let valid=width==display.bounds.width&&height==display.bounds.height&&dpr.is_finite()&&dpr>0.
+  && a.get_webview_window(&overlay_label(id, &owner_for_check)).and_then(|w| native::overlay_identity(&w, display)) == active.masks.get(&id).copied()
+  && active.masks.contains_key(&id);
  if !valid{active.ready.remove(&id);active.sequence.invalidate();s.view=json!({"status":"遮罩 CSS/原生坐标不一致；AX 已撤销，Esc 结束","kind":"none","rect":null});return false}
  let newly_ready = active.ready.insert(id);
  if newly_ready && active.ready.len() == active.frozen.displays.len() {
@@ -437,6 +505,7 @@ pub async fn g0_overlay_ready(
     if valid {
         Ok(())
     } else {
+        stop_owned(&app, Some(&owner), None).await;
         Err("overlay viewport mismatch".into())
     }
 }
@@ -449,7 +518,14 @@ pub struct Input {
     pub timestamp_ms: f64,
 }
 #[tauri::command]
-pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
+pub async fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
+    let owner = overlay_parts(window.label()).ok_or("overlay ID")?.1.to_owned();
+    let app = window.app_handle().clone();
+    let result = main_thread(&app, move |_| pointer_inner(window, input)).await?;
+    if result.as_ref().err().is_some_and(|e| e == "capture safety invalid") { stop_owned(&app, Some(&owner), None).await; }
+    result
+}
+fn pointer_inner(window: WebviewWindow, input: Input) -> Result<(), String> {
     let id = overlay_id(&window)?;
     if !input.x.is_finite()
         || !input.y.is_finite()
@@ -459,6 +535,24 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
         return Err("invalid pointer sample".into());
     }
     let app = window.app_handle();
+    let (displays, masks) = {
+        let s = state(app); let s = s.lock().unwrap();
+        let active = s.active.as_ref().ok_or("retired overlay")?;
+        if overlay_parts(window.label()).map(|(_, token)| token) != Some(active.token.as_str()) { return Err("retired overlay".into()); }
+        (active.frozen.displays.clone(), active.masks.clone())
+    };
+    if !native::preflight() || native::layout().ok().as_ref() != Some(&displays)
+        || masks.len() != displays.len()
+        || displays.iter().any(|d| app.get_webview_window(&overlay_label(d.id, overlay_parts(window.label()).unwrap().1))
+            .and_then(|w| native::overlay_identity(&w, d)) != masks.get(&d.id).copied())
+        || !intercepts_point(app, &displays, native::pointer_location(), overlay_parts(window.label()).unwrap().1) {
+        return Err("capture safety invalid".into());
+    }
+    let token = { let s = state(app); let s = s.lock().unwrap(); s.active.as_ref().ok_or("retired overlay")?.token.clone() };
+    let now = verified_snapshot(app, &token);
+    if now.as_ref().err().is_some_and(|error| error.starts_with("overlay ")) {
+        return Err("capture safety invalid".into());
+    }
     {
         let s = state(app);
         let mut s = s.lock().unwrap();
@@ -468,11 +562,18 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
             .displays
             .iter()
             .find(|d| d.id == id)
+            .cloned()
             .ok_or("unknown overlay")?;
         let p = Point {
             x: d.bounds.x + input.x,
             y: d.bounds.y + input.y,
         };
+        if !active.manual_only && !now.as_ref().is_ok_and(|snapshot| snapshot.complete
+            && snapshot.displays == active.frozen.displays
+            && snapshot.windows == active.frozen.windows
+            && active.captured.windows == active.frozen.windows) {
+            active.disable_auto();
+        }
         let in_layout = active.frozen.displays.iter().any(|d| d.bounds.contains(p));
         // A pointer can arrive while another screen is still loading. Ignore
         // it so the renderer's input queue remains available after readiness.
@@ -492,28 +593,36 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
         active.sequence.invalidate();
         match input.event.as_str() {
             "down" => {
-                let fallback = active
-                    .sender
-                    .as_ref()
-                    .and_then(|_| model::stable_window_at(&active.frozen, &active.captured, p))
-                    .map(|w| w.bounds);
                 active.sequence.dragging = true;
                 active.sequence.selected = false;
                 active.anchor = Some(p);
-                active.selection = active.pending_down.take().or(fallback);
+                active.drag_moved = false;
+                active.selection = active.pending_down.take();
+                active.selection_is_manual = false;
             }
             "up" => {
-                if let Some(start) = active.anchor.take() {
-                    if (start.x - p.x).abs() > 2. || (start.y - p.y).abs() > 2. {
-                        active.selection = Some(drag_rect(start, p));
+                let Some(start) = active.anchor.take() else { return Err("pointer up without down".into()); };
+                let moved = {
+                    let moved = active.drag_moved || (start.x - p.x).abs() > 2. || (start.y - p.y).abs() > 2.;
+                    if moved {
+                        let rect = drag_rect(start, p);
+                        active.selection = model::captured_rect(&active.frozen, rect).then_some(rect);
+                        active.selection_is_manual = active.selection.is_some();
                     }
-                }
+                    moved
+                };
                 active.sequence.dragging = false;
-                active.sequence.selected = true;
+                active.sequence.selected = moved;
+                if !moved && !active.manual_only {
+                    if active.queue_click(p).is_none() { active.sequence.selected = active.selection.is_some(); }
+                }
             }
             _ => {
                 if let Some(start) = active.anchor {
-                    active.selection = Some(drag_rect(start, p));
+                    active.drag_moved |= (start.x - p.x).abs() > 2. || (start.y - p.y).abs() > 2.;
+                    active.selection_is_manual = active.drag_moved;
+                    let rect = drag_rect(start, p);
+                    active.selection = model::captured_rect(&active.frozen, rect).then_some(rect);
                 }
             }
         }
@@ -523,14 +632,75 @@ pub fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
     Ok(())
 }
 
-fn intercepts_point(app: &AppHandle, displays: &[Display], point: Point) -> bool {
+fn intercepts_point(app: &AppHandle, displays: &[Display], point: Point, token: &str) -> bool {
     displays
         .iter()
         .find(|display| display.bounds.contains(point))
         .is_some_and(|display| {
-            app.get_webview_window(&format!("g0-overlay-{}", display.id))
+            app.get_webview_window(&overlay_label(display.id, token))
                 .is_some_and(|window| native::overlay_receives_point(&window, display, point))
         })
+}
+
+/// Read a complete directory and remove only native windows proven to belong to
+/// this session. Ordinary windows owned by this process remain as occluders.
+fn verified_snapshot(app: &AppHandle, token: &str) -> Result<Snapshot, String> {
+    let (displays, masks) = {
+        let s = state(app); let s = s.lock().unwrap();
+        let active = s.active.as_ref().filter(|a| a.token == token).ok_or("capture retired")?;
+        (active.frozen.displays.clone(), active.masks.clone())
+    };
+    if masks.len() != displays.len() { return Err("overlay set incomplete".into()); }
+    for d in &displays {
+        let w = app.get_webview_window(&overlay_label(d.id, token)).ok_or("overlay missing")?;
+        if native::overlay_identity(&w, d) != masks.get(&d.id).copied() {
+            return Err("overlay identity/attributes changed".into());
+        }
+    }
+    model::strip_verified_masks(native::snapshot()?, &masks, std::process::id())
+}
+
+/// Guard remains active even when AX is unavailable or the worker exits.
+async fn guard_session(app: AppHandle, token: String) {
+    let mut timer = tokio::time::interval(Duration::from_millis(250));
+    while running(&app, &token) {
+        timer.tick().await;
+        let token0 = token.clone();
+        let status = main_thread(&app, move |a| {
+            let (displays, masks, point, baseline, captured, selected) = {
+                let s = state(&a); let s = s.lock().unwrap();
+                let Some(active) = s.active.as_ref().filter(|active| active.token == token0) else { return 0; };
+                (active.frozen.displays.clone(), active.masks.clone(), active.last_point,
+                 active.frozen.clone(), active.captured.clone(), active.sequence.ax.or(active.fallback))
+            };
+            if masks.len() != displays.len() { return 1; } // creation may still be in progress
+            if !native::preflight() || native::layout().ok().as_ref() != Some(&displays)
+                || displays.iter().any(|d| a.get_webview_window(&overlay_label(d.id, &token0))
+                    .and_then(|w| native::overlay_identity(&w, d)) != masks.get(&d.id).copied()) {
+                return -1;
+            }
+            let current = verified_snapshot(&a, &token0);
+            if current.as_ref().err().is_some_and(|e| e.starts_with("overlay ")) { return -1; }
+            let invalid = match (&current, point, selected) {
+                (Err(_), _, _) => true,
+                (Ok(now), _, _) if !now.complete || baseline.windows != captured.windows
+                    || baseline.windows != now.windows => true,
+                (Ok(now), Some(p), Some(rect)) => !model::stable_visible_rect(&baseline, &captured, p, rect)
+                    || !model::stable_visible_rect(&baseline, now, p, rect),
+                _ => false,
+            };
+            if invalid {
+                let s = state(&a); let mut s = s.lock().unwrap();
+                if let Some(active) = s.active.as_mut().filter(|active| active.token == token0 && !active.manual_only) {
+                    active.disable_auto();
+                    s.view = active.outline_view("窗口证据已变化，重新冻结可恢复自动吸附；可手动框选");
+                }
+                drop(s); render(&a);
+            }
+            1
+        }).await;
+        if status != Ok(1) { if status == Ok(-1) { stop_owned(&app, Some(&token), None).await; } break; }
+    }
 }
 
 /// Sampler has one main-thread operation at a time. Keep the latest hover
@@ -543,6 +713,7 @@ async fn sample_overlay_pointer(app: AppHandle, token: String) {
         timer.tick().await;
         let token = token.clone();
         let next = main_thread(&app, move |a| {
+            let current = verified_snapshot(&a, &token).ok();
             let s = state(&a);
             let mut s = s.lock().unwrap();
             let Some(active) = s.active.as_mut().filter(|active| active.token == *token) else { return false; };
@@ -566,11 +737,13 @@ async fn sample_overlay_pointer(app: AppHandle, token: String) {
                 if !active.hover_matches_cursor(&sample) {
                     return true;
                 }
-                if !intercepts_point(&a, &active.frozen.displays, point) {
+                if !intercepts_point(&a, &active.frozen.displays, point, &active.token) {
                     active.sequence.invalidate();
                     active.fallback = None;
                     s.view = active.outline_view("鼠标位置未由遮罩拦截，可继续框选");
                 } else if sender.is_closed() {
+                    if !active.fallback.is_some_and(|rect| current.as_ref().is_some_and(|now|
+                        model::stable_visible_rect(&active.frozen, now, sample.point, rect))) { active.fallback = None; }
                     active.sequence.settle_window(sample.sequence);
                     s.view = active.outline_view("AX 探测已结束，可继续选择窗口或拖动框选");
                 } else {
@@ -581,8 +754,8 @@ async fn sample_overlay_pointer(app: AppHandle, token: String) {
                 render(&a);
                 return true;
             }
-            let intercepted = intercepts_point(&a, &active.frozen.displays, point);
-            let window = if intercepted {
+            let intercepted = intercepts_point(&a, &active.frozen.displays, point, &active.token);
+            let window = if intercepted && !active.manual_only {
                 model::stable_window_at(&active.frozen, &active.captured, point)
             } else {
                 None
@@ -594,13 +767,16 @@ async fn sample_overlay_pointer(app: AppHandle, token: String) {
             active.last_point = Some(point);
             active.hover_samples += 1;
             let first = active.hover_samples == 1;
-            active.fallback = window.map(|window| window.bounds);
+            active.fallback = window.filter(|window| window.pid != std::process::id()
+                && model::stable_visible_rect(&active.frozen, &active.captured, point, window.bounds)
+                && current.as_ref().is_some_and(|now| model::stable_visible_rect(&active.frozen, now, point, window.bounds)))
+                .map(|window| window.bounds);
             let status = if intercepted {
                 if sender.is_closed() {
                     active.sequence.settle_window(sequence);
                     "AX 探测已结束，可继续选择窗口或拖动框选"
                 } else {
-                    active.pending_hover = Some((Sample { sequence, point }, Instant::now()));
+                    active.pending_hover = Some((Sample { sequence, point, click: false }, Instant::now()));
                     "已接收悬停位置，正在检查 AX 候选"
                 }
             } else {
@@ -627,34 +803,41 @@ fn drag_rect(a: Point, b: Point) -> Rect {
         height: (a.y - b.y).abs().max(1.),
     }
 }
-async fn stop(app: &AppHandle) {
-    {
-        let s = state(app);
-        let mut s = s.lock().unwrap();
-        s.generation += 1;
-        if let Some(mut active) = s.active.take() {
+fn stop_allowed(current_owner: Option<&str>, generation: u64, expected: Option<&str>, expected_generation: Option<u64>) -> bool {
+    expected_generation.is_none_or(|wanted| wanted == generation)
+        && expected.is_none_or(|wanted| Some(wanted) == current_owner)
+}
+impl State {
+    fn retire_owned(&mut self, expected: Option<&str>, expected_generation: Option<u64>) -> Option<(Option<String>, u64)> {
+        if !stop_allowed(self.active.as_ref().map(|a| a.token.as_str()), self.generation, expected, expected_generation) { return None; }
+        let owner = self.active.as_ref().map(|a| a.token.clone());
+        self.generation = self.generation.checked_add(1)?;
+        if let Some(mut active) = self.active.take() {
             active.sequence.invalidate();
             active.sequence.closed = true;
-            if let Some(sender) = &active.sender {
-                sender.send_replace(None);
-            }
-            s.log(json!({"event":"hover_summary","appkit_samples":active.hover_samples}));
+            if let Some(sender) = &active.sender { sender.send_replace(None); }
+            self.log(json!({"event":"hover_summary","appkit_samples":active.hover_samples}));
         }
-        s.frames.clear();
-        let status = if s.busy {
-            "已结束遮罩，测试收尾中"
-        } else {
-            "已结束遮罩"
-        };
-        s.view = json!({"status":status,"rect":null,"kind":"none"});
+        self.frames.clear();
+        let status = if self.busy { "已结束遮罩，测试收尾中" } else { "已结束遮罩" };
+        self.view = json!({"status":status,"rect":null,"kind":"none"});
+        Some((owner, self.generation))
     }
-    let _ = main_thread(app, |a| {
+}
+async fn stop(app: &AppHandle) { stop_owned(app, None, None).await; }
+async fn stop_owned(app: &AppHandle, expected: Option<&str>, expected_generation: Option<u64>) {
+    let Some((owner, stopped_generation)) = ({
+        let s = state(app); let mut s = s.lock().unwrap();
+        s.retire_owned(expected, expected_generation)
+    }) else { return; };
+    let _ = main_thread(app, move |a| {
         for (label, w) in a.webview_windows() {
-            if label.starts_with("g0-overlay-") {
+            if overlay_parts(&label).is_some_and(|(_, token)| Some(token) == owner.as_deref()) {
                 let _ = w.destroy();
             }
         }
-        if !state(&a).lock().unwrap().quitting {
+        let show_main = { let s = state(&a); let s = s.lock().unwrap(); !s.quitting && s.generation == stopped_generation && s.active.is_none() };
+        if show_main {
             if let Some(w) = a.get_webview_window("main") {
                 let _ = w.show();
                 let _ = w.set_focus();
@@ -667,7 +850,8 @@ async fn stop(app: &AppHandle) {
 pub async fn g0_end(window: WebviewWindow) -> Result<(), String> {
     let overlay = window.label() != "main";
     require(&window, overlay)?;
-    stop(window.app_handle()).await;
+    let owner = overlay_parts(window.label()).map(|(_, token)| token.to_owned());
+    stop_owned(window.app_handle(), owner.as_deref(), None).await;
     Ok(())
 }
 async fn failure(
@@ -678,14 +862,20 @@ async fn failure(
 ) -> Result<(), String> {
     let (token, sample, reason) = (token.to_owned(), sample.clone(), reason.to_owned());
     main_thread(app, move |a| {
+        let now = verified_snapshot(&a, &token).ok();
         let state = state(&a);
         let mut state = state.lock().unwrap();
         let Some(active) = state.active.as_mut().filter(|active| active.token == token) else {
             return;
         };
+        if !active.fallback.is_some_and(|rect| now.as_ref().is_some_and(|now|
+            model::stable_visible_rect(&active.frozen, &active.captured, sample.point, rect)
+                && model::stable_visible_rect(&active.frozen, now, sample.point, rect))) {
+            active.fallback = None;
+        }
         if !active.hover_matches_cursor(&sample)
-            || !intercepts_point(&a, &active.frozen.displays, sample.point)
-            || !active.sequence.settle_window(sample.sequence)
+            || !intercepts_point(&a, &active.frozen.displays, sample.point, &active.token)
+            || !active.reject_sample(&sample)
         {
             return;
         }
@@ -707,6 +897,7 @@ fn running(app: &AppHandle, token: &str) -> bool {
 async fn run_session(
     app: AppHandle,
     token: String,
+    generation: u64,
     frozen: Arc<Snapshot>,
     captured: Arc<Snapshot>,
     mut receiver: watch::Receiver<Option<Sample>>,
@@ -714,14 +905,14 @@ async fn run_session(
     let path = match embedded(&app) {
         Ok(p) => p,
         Err(e) => {
-            finish(&app, None, Some(e));
+            finish_owned(&app, generation, Some(&token), None, Some(e));
             return;
         }
     };
     let mut provider = match Provider::spawn(&path) {
         Ok(p) => p,
         Err(e) => {
-            finish(&app, None, Some(e));
+            finish_owned(&app, generation, Some(&token), None, Some(e));
             return;
         }
     };
@@ -751,24 +942,26 @@ async fn run_session(
     if trusted&&ticks%4==0{match provider.call("permission.status",json!({}),Duration::from_millis(1100)).await{
      Ok(raw)=>{let v=contract::parse(&raw)?;process::exact(&v["result"],&["trusted"])?;trusted=v["result"]["trusted"].as_bool().ok_or("permission DTO")?;},Err(e)=>{if !e.starts_with("rpc:"){return Err(e)}trusted=false;}
     }}
-    let now=tokio::task::spawn_blocking(native::snapshot).await.map_err(|_|"CG monitor task")?;
+    let snapshot_token = token.clone();
+    let now=main_thread(&app,move|a| verified_snapshot(&a,&snapshot_token)).await?;
     let a=app.clone();let token0=token.clone();let baseline=frozen.clone();
-    main_thread(&app,move|_|{let opaque=baseline.displays.iter().all(|d|a.get_webview_window(&format!("g0-overlay-{}",d.id)).is_some_and(|w|native::overlay_verified(&w,d)));
+    main_thread(&app,move|_|{let opaque=baseline.displays.iter().all(|d|a.get_webview_window(&overlay_label(d.id, &token0)).is_some_and(|w|native::overlay_verified(&w,d)));
      let s=state(&a);let mut s=s.lock().unwrap();
      if let Some(active)=s.active.as_mut(){
       let geometry_valid = now.as_ref().is_ok_and(|snapshot| {
        snapshot.complete && snapshot.displays == baseline.displays
         && (!active.sequence.has_ax_outline() || active.last_point.is_some_and(|point| {
          model::stable_window_at(&baseline, snapshot, point).is_some()
-          && intercepts_point(&a, &baseline.displays, point)
+          && intercepts_point(&a, &baseline.displays, point, &token0)
         }))
       });
       if active.token==token0 && (!trusted || !opaque || !native::preflight() || !geometry_valid) {
        let may_show_window = opaque && active.last_point.is_some_and(|point| {
-        active.hover_matches_cursor(&Sample { sequence: active.sequence.current, point })
-         && intercepts_point(&a, &baseline.displays, point)
+        active.hover_matches_cursor(&Sample { sequence: active.sequence.current, point, click: false })
+         && intercepts_point(&a, &baseline.displays, point, &token0)
        });
        active.sequence.invalidate();
+       active.fallback = None;
        if may_show_window {
         active.sequence.settle_window(active.sequence.current);
        }
@@ -780,7 +973,8 @@ async fn run_session(
    }
    let Some(sample)=receiver.borrow_and_update().clone() else{break};if !running(&app,&token){break}
    if !trusted{failure(&app, &token, &sample, "权限不可用；不请求授权").await?;continue}
-   let current=tokio::task::spawn_blocking(native::snapshot).await.map_err(|_|"CG task")??;
+   let snapshot_token = token.clone();
+   let current=main_thread(&app,move|a| verified_snapshot(&a,&snapshot_token)).await??;
    if !current.complete {
     let reasons = current.cg_diagnostics.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
     failure(&app, &token, &sample, &format!("CG 目录不完整 ({reasons})")).await?;
@@ -793,6 +987,7 @@ async fn run_session(
    let Some(cg)=model::stable_window_at(&frozen,&current,sample.point)else{
     failure(&app, &token, &sample, "当前窗口、候选域、遮挡或布局变化").await?;continue
    };
+   if cg.pid == std::process::id() { failure(&app, &token, &sample, "宿主窗口仅作为遮挡物").await?; continue; }
    let Some(target)=apps.get(&cg.pid).filter(|a|cg.launch_id.as_deref()==Some(a.launch_id.as_str())).cloned()else{failure(&app, &token, &sample, "进程启动身份不可确认").await?;continue};
    if cache.as_ref().is_some_and(|(app,_,_)|app!=&target){if let Some((_,root,_))=cache.take(){let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;}}
    if cache.is_none(){
@@ -801,7 +996,7 @@ async fn run_session(
     let open=contract::parse(&raw)?;process::exact(&open["result"],&["session_id","generation","root_ref"])?;
     let reference=contract::validate("ref",&serde_json::to_vec(&open["result"]["root_ref"]).unwrap())?;let root:Reference=serde_json::from_value(reference).map_err(|_|"root DTO")?;
     if open["result"]["session_id"]!=root.session_id||open["result"]["generation"].as_u64()!=Some(root.generation){return Err("root identity mismatch".into())}
-    let raw=provider.call("screenshot.windows",json!({"session_id":root.session_id,"generation":root.generation}),Duration::from_millis(2500)).await;
+    let raw=provider.call("screenshot.windows",json!({"session_id":root.session_id,"generation":root.generation,"expected_contract_revision":"g0-candidate-2","expected_domain_id":"axwindow_rooted_v1","expected_association_policy":"reject_if_exclusions_v1"}),Duration::from_millis(2500)).await;
     let directory=raw.and_then(|v|dto::directory(&v,&target,&root));
     match directory{Ok(d)if d.directory_complete=>{state(&app).lock().unwrap().log(json!({"event":"AX_directory","app":d.app,"session_id":d.session_id,"generation":d.generation,"directory_revision":d.directory_revision,"complete":true,"count":d.windows.len()}));cache=Some((target.clone(),root,d));},other=>{
      let message=match other{Ok(d)=>format!("AX directory {} / {}",d.status,d.reason.unwrap_or_default()),Err(e)=>e};
@@ -830,7 +1025,7 @@ async fn run_session(
     s.active.as_ref().is_some_and(|active| {
      active.token == token_at_probe
       && active.hover_matches_cursor(&sample_at_probe)
-      && intercepts_point(&a, &active.frozen.displays, sample_at_probe.point)
+      && intercepts_point(&a, &active.frozen.displays, sample_at_probe.point, &active.token)
     })
    }).await?;
    if !still_current { failure(&app, &token, &sample, "悬停已变化或遮罩不再拦截").await?; continue; }
@@ -842,28 +1037,41 @@ async fn run_session(
    if evidence.status!="candidate"{failure(&app, &token, &sample, evidence.reason.as_deref().unwrap_or("no_candidate")).await?;
     if matches!(evidence.reason.as_deref(),Some("directory_changed"|"directory_unreadable"|"directory_baseline_missing"|"directory_revision_mismatch")){if let Some((_,root,_))=cache.take(){let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;}}continue
    }
-   let directory=directory.clone();let token0=token.clone();let baseline=frozen.clone();let target0=target.clone();let a=app.clone();
+   let directory = directory.clone();
+   let permission = provider.call("permission.status", json!({}), Duration::from_millis(650)).await
+    .and_then(|raw| contract::parse(&raw));
+   let permission_ok = permission.as_ref().is_ok_and(|v| process::exact(&v["result"], &["trusted"]).is_ok() && v["result"]["trusted"] == true);
+   if !permission_ok {
+    trusted = false;
+    if let Some((_,root,_))=cache.take(){let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;}
+    failure(&app, &token, &sample, "AX 权限已失效或无法验证").await?;
+    continue;
+   }
+   let token0=token.clone();let baseline=frozen.clone();let target0=target.clone();let a=app.clone();
    main_thread(&app,move|_|{
-    let current = native::snapshot();
+    let current = verified_snapshot(&a, &token0);
     let opaque = baseline.displays.iter().all(|d| {
-     a.get_webview_window(&format!("g0-overlay-{}", d.id)).is_some_and(|w| native::overlay_verified(&w, d))
-    }) && intercepts_point(&a, &baseline.displays, sample.point);
+     a.get_webview_window(&overlay_label(d.id, &token0)).is_some_and(|w| native::overlay_verified(&w, d))
+    }) && intercepts_point(&a, &baseline.displays, sample.point, &token0);
     let mut accepted=false;let reason;
     {let s=state(&a);let mut s=s.lock().unwrap();if let Some(active)=s.active.as_mut(){
      let can_show_outline = active.token == token0 && opaque && active.hover_matches_cursor(&sample);
      let valid = can_show_outline && native::preflight()
       && started.elapsed() <= Duration::from_millis(650)
       && current.as_ref().is_ok_and(|now| {
-       model::stable_window_at(&baseline, now, sample.point).is_some()
-        && model::associate(&directory, now, sample.point).is_ok()
+       evidence.clipped_bounds.is_some_and(|rect| model::publication_is_valid(
+        &directory, &baseline, &active.captured, now, sample.point, rect))
       })
       && native::launch_id(target0.pid).as_deref() == Some(target0.launch_id.as_str());
      reason=if valid{"unique_geometry; AX window membership only"}else{"publication recheck failed"};
-     if valid{accepted=active.sequence.publish(sample.sequence,evidence.clipped_bounds.unwrap());}
+     if valid{accepted=active.publish_sample(&sample,evidence.clipped_bounds.unwrap());}
+     if !accepted && !active.fallback.is_some_and(|rect| current.as_ref().is_ok_and(|now|
+      model::stable_visible_rect(&baseline, &active.captured, sample.point, rect)
+       && model::stable_visible_rect(&baseline, now, sample.point, rect))) { active.fallback = None; }
      if accepted {
       s.view = active.outline_view("AX 候选：仅 API 命中及窗口归属，g0_pending");
       s.view["request_sequence"] = json!(sample.sequence);
-     } else if can_show_outline && active.sequence.settle_window(sample.sequence) {
+     } else if can_show_outline && active.reject_sample(&sample) {
       s.view = active.outline_view("AX 候选未通过复核，可继续框选");
      }
      s.log(json!({"event":"publication","sequence":sample.sequence,"accepted":accepted,"opaque_intercepting":opaque,"decision":reason,"association":if accepted{"unique_geometry"}else{"unverified"},"frozen_frame_atomic":false}));
@@ -873,7 +1081,7 @@ async fn run_session(
   if let Some((_,root,_))=cache{let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;}Ok::<(),String>(())
  }.await;
     let exit = provider.shutdown().await;
-    finish(&app, Some(exit), outcome.err());
+    finish_owned(&app, generation, Some(&token), Some(exit), outcome.err());
 }
 
 thread_local! {static ESC_MONITOR:std::cell::RefCell<Option<objc2::rc::Retained<objc2::runtime::AnyObject>>>=const{std::cell::RefCell::new(None)};}
@@ -883,25 +1091,39 @@ fn install_escape(app: &AppHandle) -> bool {
     let block = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let e = unsafe { event.as_ref() };
         let kind = e.r#type();
-        let mut cancel = false;
+        let event_window = objc2::MainThreadMarker::new().and_then(|main| e.window(main));
+        let mut cancel: Option<String> = None;
+        let current = if kind == NSEventType::LeftMouseDown {
+            let token = { let s = state(&app); let s = s.lock().unwrap(); s.active.as_ref().map(|a| a.token.clone()) };
+            token.and_then(|token| verified_snapshot(&app, &token).ok())
+        } else { None };
         {
             let s = state(&app);
             let mut s = s.lock().unwrap();
-            if let Some(active) = s.active.as_mut() {
+            if let Some(active) = s.active.as_mut().filter(|active| {
+                event_window.as_ref().is_some_and(|native_event_window| active.masks.iter().any(|(display, id)| {
+                    u32::try_from(e.windowNumber()).ok() == Some(*id)
+                        && app.get_webview_window(&overlay_label(*display, &active.token))
+                            .and_then(|w| w.ns_window().ok())
+                            .is_some_and(|raw| std::ptr::eq(raw.cast::<objc2_app_kit::NSWindow>(), &**native_event_window))
+                }))
+            }) {
                 if kind == NSEventType::KeyDown && e.keyCode() == 53 {
                     active.sequence.invalidate();
                     active.sequence.closed = true;
                     if let Some(sender) = &active.sender {
                         sender.send_replace(None);
                     }
-                    cancel = true;
+                    cancel = Some(active.token.clone());
                 } else if kind == NSEventType::LeftMouseDown {
                     active.pending_hover = None;
-                    active.pending_down = if active.last_point == Some(native::pointer_location()) {
-                        active.sequence.ax.or(active.fallback)
-                    } else {
-                        None
-                    };
+                    let point = native::pointer_location();
+                    active.pending_down = if active.last_point == Some(point)
+                        && intercepts_point(&app, &active.frozen.displays, point, &active.token) {
+                        active.fallback.filter(|rect| current.as_ref().is_some_and(|now|
+                            model::stable_visible_rect(&active.frozen, &active.captured, point, *rect)
+                                && model::stable_visible_rect(&active.frozen, now, point, *rect)))
+                    } else { None };
                     active.sequence.invalidate();
                     active.sequence.dragging = true;
                     active.sequence.selected = false;
@@ -915,10 +1137,10 @@ fn install_escape(app: &AppHandle) -> bool {
                 }
             }
         }
-        if cancel {
+        if let Some(owner) = cancel {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                stop(&app).await;
+                stop_owned(&app, Some(&owner), None).await;
             });
             std::ptr::null_mut()
         } else {
@@ -1020,6 +1242,7 @@ pub fn run() {
             app.manage(Mutex::new(State {
                 generation: 0,
                 busy: false,
+                busy_generation: 0,
                 quitting: false,
                 allow_exit: false,
                 active: None,
@@ -1047,8 +1270,9 @@ pub fn run() {
                     request_quit(w.app_handle())
                 } else {
                     let app = w.app_handle().clone();
+                    let owner = overlay_parts(w.label()).map(|(_, token)| token.to_owned());
                     tauri::async_runtime::spawn(async move {
-                        stop(&app).await;
+                        if let Some(owner) = owner { stop_owned(&app, Some(&owner), None).await; }
                     });
                 }
             }
@@ -1079,6 +1303,7 @@ mod tests {
             Sample {
                 sequence: 1,
                 point: first,
+                click: false,
             },
             start,
         ));
@@ -1091,6 +1316,7 @@ mod tests {
             Sample {
                 sequence: 2,
                 point: second,
+                click: false,
             },
             moved,
         ));
@@ -1109,7 +1335,7 @@ mod tests {
         let u = |s| url::Url::parse(s).unwrap();
         assert!(allowed("main", &u("tauri://localhost/g0.html"), false));
         assert!(allowed(
-            "g0-overlay-1",
+            "g0-overlay-1-0123456789abcdef0123456789abcdef0123456789abcdef",
             &u("tauri://localhost/g0-overlay.html"),
             true
         ));
@@ -1123,6 +1349,86 @@ mod tests {
         }
         assert!(!allowed("find", &u("tauri://localhost/g0.html"), false));
     }
+    #[test]
+    fn production_auto_retirement_clears_old_click_and_preserves_manual_frame() {
+        let bounds = Rect { x: 0., y: 0., width: 100., height: 100. };
+        let frozen = Arc::new(Snapshot { complete: true, displays: vec![Display { id: 1, bounds, pixel_width: 100, pixel_height: 100, rotation: 0. }], windows: vec![], cg_diagnostics: Default::default() });
+        let (sender, mut receiver) = watch::channel(None);
+        let mut active = Active { token: "session".into(), frozen: frozen.clone(), captured: frozen,
+            sequence: Sequence::default(), sender: Some(sender), ready: HashSet::from([1]), masks: HashMap::from([(1, 7)]), manual_only: false,
+            anchor: None, drag_moved: false, fallback: Some(bounds), selection: None, selection_is_manual: false, last_event_ms: 0., last_point: None,
+            hover_samples: 0, pending_hover: None, pending_down: Some(bounds) };
+        let old = active.sequence.start_hover().unwrap();
+        assert!(active.sequence.publish(old, bounds));
+        active.disable_auto();
+        assert!(active.manual_only && active.sender.is_none() && active.pending_down.is_none() && active.fallback.is_none());
+        assert!(!active.sequence.publish(old, bounds));
+        assert!(receiver.borrow_and_update().is_none());
+        assert!(receiver.has_changed().is_err());
+        assert!(model::captured_rect(&active.frozen, drag_rect(Point { x: 5., y: 5. }, Point { x: 20., y: 20. })));
+        active.selection = Some(bounds); active.selection_is_manual = true; active.sequence.selected = true;
+        active.disable_auto();
+        assert_eq!(active.selection, Some(bounds)); assert!(active.sequence.selected);
+    }
+
+    #[test]
+    fn click_uses_fresh_sample_and_drag_or_revocation_retire_it() {
+        let bounds = Rect { x: 0., y: 0., width: 100., height: 100. };
+        let frozen = Arc::new(Snapshot { complete: true, displays: vec![Display { id: 1, bounds, pixel_width: 100, pixel_height: 100, rotation: 0. }], windows: vec![], cg_diagnostics: Default::default() });
+        let (sender, _receiver) = watch::channel(None);
+        let mut active = Active { token: "session".into(), frozen: frozen.clone(), captured: frozen,
+            sequence: Sequence::default(), sender: Some(sender), ready: HashSet::from([1]), masks: HashMap::from([(1,7)]), manual_only: false,
+            anchor: None, drag_moved: false, fallback: None, selection: None, selection_is_manual: false, last_event_ms: 0., last_point: None,
+            hover_samples: 0, pending_hover: None, pending_down: None };
+        let point = Point { x: 10., y: 10. };
+        let old = active.sequence.start_hover().unwrap();
+        assert!(active.sequence.publish(old, bounds));
+        let click = active.queue_click(point).unwrap();
+        assert!(active.selection.is_none()); // cached hover was never selected
+        let new_rect = Rect { x: 5., y: 5., width: 20., height: 20. };
+        assert!(active.publish_sample(&click, new_rect));
+        assert_eq!(active.selection, Some(new_rect));
+        active.selection = None; active.sequence.selected = false;
+        let denied = active.queue_click(point).unwrap();
+        assert!(active.reject_sample(&denied)); // permission loss follows the production rejection path
+        assert!(!active.publish_sample(&denied, bounds));
+        let dragged = active.queue_click(point).unwrap();
+        active.sequence.invalidate(); active.sequence.dragging = true;
+        assert!(!active.publish_sample(&dragged, bounds));
+        active.sequence.dragging = false;
+        let closed = active.queue_click(point).unwrap();
+        active.sequence.invalidate(); active.sequence.closed = true;
+        assert!(!active.publish_sample(&closed, bounds));
+    }
+    #[test]
+    fn stale_session_stop_and_label_cleanup_cannot_affect_replacement() {
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let old_label = overlay_label(1, a); let new_label = overlay_label(1, b);
+        assert!(!stop_allowed(Some(b), 2, Some(a), None));
+        assert!(!stop_allowed(Some(b), 2, None, Some(1)));
+        assert!(stop_allowed(Some(b), 2, Some(b), None));
+        assert_eq!(overlay_parts(&old_label).unwrap().1, a);
+        assert_eq!(overlay_parts(&new_label).unwrap().1, b);
+        assert_ne!(overlay_parts(&new_label).unwrap().1, a);
+        let frozen = Arc::new(Snapshot { complete: true, displays: vec![], windows: vec![], cg_diagnostics: Default::default() });
+        let active = |token: &str| Active { token: token.into(), frozen: frozen.clone(), captured: frozen.clone(),
+            sequence: Sequence::default(), sender: None, ready: HashSet::new(), masks: HashMap::new(), manual_only: false,
+            anchor: None, drag_moved: false, fallback: None, selection: None, selection_is_manual: false, last_event_ms: 0., last_point: None,
+            hover_samples: 0, pending_hover: None, pending_down: None };
+        let mut state = State { generation: 1, busy: true, busy_generation: 1, quitting: false, allow_exit: false,
+            active: Some(active(a)), frames: HashMap::new(), logs: VecDeque::new(), handshake: None,
+            embedding: json!({}), last_snapshot: None, view: json!({}) };
+        let (old_owner, _) = state.retire_owned(Some(a), None).unwrap();
+        state.generation += 1; state.busy_generation = state.generation; state.active = Some(active(b));
+        state.frames.insert("new frame".into(), Arc::new(vec![1]));
+        assert!(state.retire_owned(Some(a), None).is_none());
+        assert!(state.retire_owned(None, Some(1)).is_none());
+        assert_eq!(state.active.as_ref().unwrap().token, b);
+        assert!(state.frames.contains_key("new frame"));
+        assert_ne!(overlay_parts(&new_label).map(|(_, token)| token), old_owner.as_deref());
+    }
+
     #[test]
     fn drag_rect_handles_negative_and_reversed_screen_coordinates() {
         assert_eq!(

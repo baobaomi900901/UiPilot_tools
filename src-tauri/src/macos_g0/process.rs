@@ -232,7 +232,11 @@ impl Provider {
         }
         self.next = self.next.checked_add(1).ok_or("request ID exhausted")?;
         let id = format!("g0-{}", self.next);
-        let value = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        let value = if method == "system.ping" {
+            json!({"jsonrpc":"2.0","id":id,"method":method})
+        } else {
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        };
         let mut bytes = serde_json::to_vec(&value).map_err(|_| "request encode")?;
         if method == "screenshot.windows" {
             contract::validate("windows_request", &bytes)?;
@@ -357,34 +361,15 @@ impl Provider {
         let raw = self
             .call("system.ping", json!({}), Duration::from_secs(3))
             .await?;
-        let value = contract::parse(&raw)?;
+        let value = contract::validate("ping_response", &raw)?;
         let ping = &value["result"];
-        exact(
-            ping,
-            &[
-                "version",
-                "protocol_version",
-                "platform",
-                "permission",
-                "capabilities",
-                "features",
-            ],
-        )?;
-        if ping["version"] != "0.1.0"
-            || ping["protocol_version"].as_u64() != Some(1)
-            || ping["platform"] != "macos"
+        let feature = &ping["features"]["screenshot_probe_v1"];
+        if feature["contract_revision"] != "g0-candidate-2"
+            || feature["domain_id"] != "axwindow_rooted_v1"
+            || feature["association_policy"] != "reject_if_exclusions_v1"
         {
-            return Err("unsupported Provider protocol".into());
+            return Err("unsupported screenshot contract/domain/policy".into());
         }
-        exact(&ping["permission"], &["trusted"])?;
-        if !ping["permission"]["trusted"].is_boolean() {
-            return Err("invalid permission DTO".into());
-        }
-        exact(&ping["features"], &["screenshot_probe_v1"])?;
-        contract::validate(
-            "feature",
-            &serde_json::to_vec(&ping["features"]["screenshot_probe_v1"]).unwrap(),
-        )?;
         let capabilities = ping["capabilities"].as_array().ok_or("capabilities DTO")?;
         if capabilities.len() > 64
             || capabilities
@@ -415,7 +400,7 @@ impl Provider {
             .as_bool()
             .ok_or("invalid permission DTO")?;
         Ok(
-            json!({"ping_trusted":ping["permission"]["trusted"],"trusted":trusted,"protocol_version":1,"contract_revision":"g0-candidate-1","validation_stage":"g0_pending","strategy":"app_hit_test","pid":self.pid}),
+            json!({"trusted":trusted,"protocol_version":1,"contract_revision":"g0-candidate-2","validation_stage":"g0_pending","strategy":"app_hit_test","pid":self.pid}),
         )
     }
     pub async fn shutdown(self) -> Exit {
@@ -577,15 +562,17 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|s| s["definition"] == "feature")
-            .unwrap()["value"]
+            .find(|s| s["definition"] == "ping_response")
+            .unwrap()["value"]["result"]["features"]["screenshot_probe_v1"]
             .clone();
         for wrong in [false, true] {
             let mut f = feature.clone();
             if wrong {
                 f["contract_revision"] = json!("wrong");
             }
-            let ping = json!({"version":"0.1.0","protocol_version":1,"platform":"macos","permission":{"trusted":false},"capabilities":["system.ping","permission.status","apps.list","tree.open","session.close","screenshot.windows","screenshot.probe"],"features":{"screenshot_probe_v1":f}});
+            let mut ping = samples["examples"].as_array().unwrap().iter()
+                .find(|s| s["definition"] == "ping_response").unwrap()["value"]["result"].clone();
+            ping["features"]["screenshot_probe_v1"] = f;
             let script=format!("import json,sys\nping=json.loads({:?})\ncount=0\nfor line in sys.stdin:\n r=json.loads(line);count+=1\n assert r['method'] in ['system.ping','permission.status']\n print(json.dumps({{'jsonrpc':'2.0','id':r['id'],'result':ping if r['method']=='system.ping' else {{'trusted':False}}}}),flush=True)\nassert count=={}",serde_json::to_string(&ping).unwrap(),if wrong{1}else{2});
             let mut p = fake(&script);
             let result = p.handshake().await;
@@ -603,6 +590,60 @@ mod tests {
             assert_eq!(e.mode, "normal_exit");
         }
     }
+    #[tokio::test]
+    async fn fake_child_directory_uses_reviewed_exchange_and_rejects_bad_count() {
+        let fixtures: Value = serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/d05-fixtures.json"))).unwrap();
+        let exchange = fixtures["exchanges"].as_array().unwrap().iter().find(|x| x["case_id"] == "valid").unwrap();
+        let app: super::super::dto::App = serde_json::from_value(exchange["source_app"].clone()).unwrap();
+        let window = &exchange["directory_response"]["result"]["windows"][0]["ref"];
+        let root: super::super::dto::Reference = serde_json::from_value(window.clone()).unwrap();
+        for corrupt in [false, true] {
+            let mut response = exchange["directory_response"].clone();
+            if corrupt { response["result"]["raw_count"] = json!(2); }
+            let script = format!("import json,sys\nr=json.loads(sys.stdin.readline())\nv=json.loads({:?})\nv['id']=r['id']\nprint(json.dumps(v),flush=True)\nsys.stdin.read()", serde_json::to_string(&response).unwrap());
+            let mut child = fake(&script);
+            let raw = child.call("screenshot.windows", exchange["windows_request"]["params"].clone(), Duration::from_secs(3)).await.unwrap();
+            let parsed = super::super::dto::directory(&raw, &app, &root);
+            assert_eq!(parsed.is_err(), corrupt);
+            assert_eq!(child.shutdown().await.code, Some(0));
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_child_candidate_reaches_real_consumer_and_publication_model() {
+        use super::super::{dto, model};
+        let fixtures: Value = serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/d05-fixtures.json"))).unwrap();
+        let x = fixtures["exchanges"].as_array().unwrap().iter().find(|x| x["case_id"] == "valid").unwrap();
+        let outputs = json!([x["directory_response"], x["probe_response"]]);
+        let script = format!("import json,sys\na=json.loads({:?})\nfor v in a:\n r=json.loads(sys.stdin.readline());v['id']=r['id'];print(json.dumps(v),flush=True)\nsys.stdin.read()", serde_json::to_string(&outputs).unwrap());
+        let mut child = fake(&script);
+        let app: dto::App = serde_json::from_value(x["source_app"].clone()).unwrap();
+        let root: dto::Reference = serde_json::from_value(x["probe_request"]["params"]["target"]["window_ref"].clone()).unwrap();
+        let raw = child.call("screenshot.windows", x["windows_request"]["params"].clone(), Duration::from_secs(3)).await.unwrap();
+        let directory = dto::directory(&raw, &app, &root).unwrap();
+        let point = dto::Point { x: x["probe_request"]["params"]["point"]["x"].as_f64().unwrap(), y: x["probe_request"]["params"]["point"]["y"].as_f64().unwrap() };
+        let bounds = directory.windows[0].bounds;
+        let snapshot = model::Snapshot { complete: true, displays: vec![model::Display { id: 1, bounds, pixel_width: 640, pixel_height: 480, rotation: 0. }],
+            windows: vec![model::CgWindow { id: 5, pid: app.pid, launch_id: Some(app.launch_id.clone()), bounds, layer: 0, onscreen: true, alpha: 1. }], cg_diagnostics: Default::default() };
+        let window = model::associate(&directory, &snapshot, point).unwrap();
+        let request = dto::request(x["probe_request"]["params"]["request_tag"].as_str().unwrap(), &app, window, directory.directory_revision.unwrap(), point, vec![456,789]);
+        let raw = child.call("screenshot.probe", request["params"].clone(), Duration::from_secs(3)).await.unwrap();
+        let evidence = dto::probe(&raw, &request).unwrap();
+        let rect = evidence.clipped_bounds.unwrap();
+        assert!(model::publication_is_valid(&directory, &snapshot, &snapshot, &snapshot, point, rect));
+        let mut blocked = snapshot.clone();
+        let mut overlay = blocked.windows[0].clone(); overlay.id = 9; overlay.pid = 42; overlay.layer = 1;
+        overlay.bounds = rect; blocked.windows.insert(0, overlay);
+        assert!(!model::publication_is_valid(&directory, &snapshot, &snapshot, &blocked, point, rect));
+        let mut duplicate = snapshot.clone(); let mut hidden = duplicate.windows[0].clone();
+        hidden.id = 10; hidden.onscreen = false; duplicate.windows.push(hidden);
+        assert!(!model::publication_is_valid(&directory, &snapshot, &snapshot, &duplicate, point, rect));
+        let mut sequence = model::Sequence::default();
+        let old = sequence.start_hover().unwrap(); let current = sequence.start_hover().unwrap();
+        assert!(!sequence.publish(old, rect)); assert!(sequence.publish(current, rect));
+        assert_eq!(child.shutdown().await.code, Some(0));
+    }
+
     #[tokio::test]
     async fn a_blocked_stdin_writer_cannot_block_shutdown() {
         let mut p = fake("import time;time.sleep(60)");
