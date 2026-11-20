@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { expect, test, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { readFileSync } from 'node:fs'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
 
 test('clearing session events ignores an older dashboard poll', async () => {
   vi.useFakeTimers()
@@ -104,5 +107,35 @@ test('copy requests the complete host log and reports clipboard success or failu
     vi.useRealTimers()
     vi.unstubAllGlobals()
     root.remove()
+  }
+})
+
+
+test('overlay keeps the native locked outline when the pointer moves', async () => {
+  vi.resetModules()
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {} }))
+  window.history.replaceState({}, '', '/g0-overlay.html')
+  const root = document.createElement('main'); root.id = 'g0'; document.body.append(root)
+  let publish: ((event: any) => void) | undefined
+  vi.mocked(listen).mockImplementation(async (_name, handler) => { publish = handler; return () => {} })
+  const invokeMock = vi.mocked(invoke).mockReset()
+  invokeMock.mockImplementation(async command => {
+    if (command === 'g0_overlay_info') return { display: { bounds: { x: 0, y: 0, width: 100, height: 100 } }, image: 'frame.png', view: {} }
+    throw new Error(`Unexpected command ${command}`)
+  })
+  try {
+    await import('./g0-validator')
+    await Promise.resolve(); await Promise.resolve()
+    expect(publish).toBeDefined()
+    publish!({ payload: { kind: 'ax_locked', rect: { x: 10, y: 20, width: 30, height: 22 }, status: '已锁定' } })
+    const selection = root.querySelector<HTMLElement>('.g0-selection')!
+    expect(selection.hidden).toBe(false); expect(selection.dataset.kind).toBe('ax_locked')
+    root.dispatchEvent(new Event('pointermove', { bubbles: true }))
+    expect(selection.hidden).toBe(false); expect(selection.style.left).toBe('10px')
+    expect(invokeMock.mock.calls.some(([name]) => name === 'g0_pointer')).toBe(false)
+    const css = readFileSync('src/g0-validator.css', 'utf8')
+    expect(css).toMatch(/\[data-kind=ax_locked\]\{[^}]*border-color:var\(--uipilot-ui-icon-green\)[^}]*border-style:dashed/)
+  } finally {
+    root.remove(); window.history.replaceState({}, '', '/'); vi.unstubAllGlobals()
   }
 })

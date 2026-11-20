@@ -1,6 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { G0InputQueue } from './g0-input'
 import { createG0LogView } from './g0-log-view'
 import './ui-theme.css'
 import './g0-validator.css'
@@ -204,19 +203,8 @@ if (!overlay) {
     selection.hidden = !shape
     if(r&&display){selection.style.left=`${r.x-display.x}px`;selection.style.top=`${r.y-display.y}px`;selection.style.width=`${r.width}px`;selection.style.height=`${r.height}px`;selection.dataset.kind=view.kind??'window'}
   }
-  const queue=new G0InputQueue(input=>invoke('g0_pointer',{input}),()=>{hud.textContent='输入队列已撤销；请按 Esc 结束并检查状态。'})
-  function pointer(e:PointerEvent,event:string) {
-    if(!display)return
-    const input={x:e.clientX,y:e.clientY,event,timestamp_ms:Date.now()}
-    queue.push(input)
-  }
-  // AppKit supplies hover points on every display. The WebView only sends
-  // the captured drag stream and button transitions.
-  root.addEventListener('pointermove',e=>{if(e.buttons&1)pointer(e,'move')})
-  root.addEventListener('pointerdown',e=>{e.preventDefault();if(e.button===0){root.setPointerCapture(e.pointerId);pointer(e,'down')}})
-  root.addEventListener('pointerup',e=>{e.preventDefault();if(e.button===0)pointer(e,'up')})
   document.addEventListener('contextmenu',e=>e.preventDefault())
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.repeat){e.preventDefault();queue.stop();void end()}})
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.repeat){e.preventDefault();void end()}})
   void listen<View>('g0://view',event=>paint(event.payload))
   void invoke<{display:{bounds:Rect};image:string;view:View}>('g0_overlay_info').then(s=>{
     display=s.display.bounds;paint(s.view)

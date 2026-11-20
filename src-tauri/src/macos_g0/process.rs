@@ -845,6 +845,7 @@ print('{"stage":"directory.AXSize.type","kind":"invalid_property_type"}', file=s
         let mut provider = fake(r#"import os,sys,time
 sys.stdin.readline()
 if os.fork() == 0:
+    os.closerange(3, 1024)  # keep only this fake's inherited stderr, not unrelated test pipes
     time.sleep(3.5)
     os._exit(0)
 print('bad',flush=True)

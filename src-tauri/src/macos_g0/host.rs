@@ -6,7 +6,6 @@ use super::{
     process::{self, Provider},
     sampling,
 };
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -48,11 +47,13 @@ struct Active {
     masks: HashMap<u32, u32>,
     manual_only: bool,
     anchor: Option<Point>,
+    gesture_owner: Option<u32>,
+    pending_click: Option<Sample>,
     drag_moved: bool,
     fallback: Option<Rect>,
     selection: Option<Rect>,
     selection_is_manual: bool,
-    last_event_ms: f64,
+    selection_is_ax: bool,
     last_point: Option<Point>,
     hover_samples: u64,
     pending_hover: Option<(Sample, Instant)>,
@@ -63,9 +64,10 @@ impl Active {
         if self.manual_only { return; }
         self.manual_only = true;
         self.sequence.invalidate();
-        if !self.selection_is_manual { self.selection = None; self.sequence.selected = false; }
+        if !self.selection_is_manual { self.selection = None; self.selection_is_ax = false; self.sequence.selected = false; }
         self.fallback = None;
         self.pending_down = None;
+        self.pending_click = None;
         if let Some(sender) = self.sender.take() { sender.send_replace(None); }
     }
 
@@ -91,42 +93,159 @@ impl Active {
         }
     }
 
+    fn native_down(&mut self, point: Point, owner: u32, current: Option<&Snapshot>) -> bool {
+        if self.frozen.displays.is_empty() || self.ready.len() != self.frozen.displays.len() { return false; }
+        self.prepare_pointer(current, point, true);
+        self.sequence.invalidate();
+        self.sequence.dragging = true;
+        self.sequence.selected = false;
+        self.pending_click = None;
+        self.pending_hover = None;
+        self.gesture_owner = Some(owner);
+        self.anchor = Some(point);
+        self.drag_moved = false;
+        self.selection = None;
+        self.selection_is_manual = false;
+        self.selection_is_ax = false;
+        self.fallback = None;
+        self.last_point = Some(point);
+        true
+    }
+    fn native_drag(&mut self, point: Point, owner: u32) -> bool {
+        if self.gesture_owner != Some(owner) || self.ready.len() != self.frozen.displays.len() { return false; }
+        let Some(start) = self.anchor else { return false; };
+        self.sequence.invalidate();
+        self.sequence.dragging = true;
+        self.drag_moved |= (start.x - point.x).abs() > 2. || (start.y - point.y).abs() > 2.;
+        if self.drag_moved {
+            let rect = drag_rect(start, point);
+            self.selection = model::captured_rect(&self.frozen, rect).then_some(rect);
+            self.selection_is_manual = self.selection.is_some();
+        }
+        true
+    }
+    fn cancel_gesture(&mut self) {
+        self.sequence.invalidate();
+        self.sequence.dragging = false;
+        self.sequence.selected = false;
+        self.anchor = None;
+        self.gesture_owner = None;
+        self.pending_click = None;
+        self.selection = None;
+        self.selection_is_manual = false;
+        self.selection_is_ax = false;
+        self.fallback = None;
+    }
+    fn native_up(&mut self, point: Point, owner: u32, current: Option<&Snapshot>) -> Option<Sample> {
+        if self.gesture_owner.is_none() { return None; }
+        if self.gesture_owner != Some(owner) || self.frozen.displays.is_empty() || self.ready.len() != self.frozen.displays.len() { self.cancel_gesture(); return None; }
+        let Some(start) = self.anchor.take() else { self.cancel_gesture(); return None; };
+        self.gesture_owner = None;
+        let moved = self.drag_moved || (start.x - point.x).abs() > 2. || (start.y - point.y).abs() > 2.;
+        self.sequence.invalidate();
+        self.sequence.dragging = false;
+        if moved {
+            let rect = drag_rect(start, point);
+            self.selection = model::captured_rect(&self.frozen, rect).then_some(rect);
+            self.selection_is_manual = self.selection.is_some();
+            self.selection_is_ax = false;
+            self.sequence.selected = self.selection.is_some();
+            return None;
+        }
+        self.last_point = Some(point);
+        self.selection = None;
+        self.selection_is_manual = false;
+        self.selection_is_ax = false;
+        self.sequence.selected = false;
+        self.observe_geometry(current, Some(point));
+        if !self.manual_only {
+            self.fallback = model::stable_window_at(&self.frozen, &self.captured, point)
+                .filter(|w| w.pid != std::process::id())
+                .filter(|w| model::stable_visible_rect(&self.frozen, &self.captured, point, w.bounds)
+                    && current.is_some_and(|now| model::stable_visible_rect(&self.frozen, now, point, w.bounds)))
+                .map(|w| w.bounds);
+            if let Some(sample) = self.queue_click(point) { return Some(sample); }
+            self.selection = self.fallback;
+            self.sequence.selected = self.selection.is_some();
+        }
+        None
+    }
+
     fn queue_click(&mut self, point: Point) -> Option<Sample> {
         if self.manual_only || self.sender.as_ref().is_none_or(|sender| sender.is_closed()) { return None; }
         self.last_point = Some(point);
         let sample = Sample { sequence: self.sequence.start_hover()?, point, click: true };
+        self.pending_click = Some(sample.clone());
         self.sender.as_ref()?.send_replace(Some(sample.clone()));
         Some(sample)
     }
 
     fn publish_sample(&mut self, sample: &Sample, rect: Rect) -> bool {
         if !self.sequence.publish(sample.sequence, rect) { return false; }
-        if sample.click { self.selection = Some(rect); self.selection_is_manual = false; self.sequence.selected = true; }
+        if sample.click { self.pending_click = None; self.selection = Some(rect); self.selection_is_manual = false; self.selection_is_ax = true; self.sequence.selected = true; }
         true
     }
 
     fn reject_sample(&mut self, sample: &Sample) -> bool {
         if !self.sequence.settle_window(sample.sequence) { return false; }
         if sample.click {
+            self.pending_click = None;
             self.selection = self.fallback;
             self.selection_is_manual = false;
+            self.selection_is_ax = false;
             self.sequence.selected = self.selection.is_some();
+            if self.selection.is_none() { self.last_point = None; }
             self.sequence.invalidate(); // a later completion cannot revive a rejected click
         }
         true
     }
 
-    fn hover_matches_cursor(&self, sample: &Sample) -> bool {
+    fn sample_matches(&self, sample: &Sample, cursor: Point, buttons_down: bool) -> bool {
         self.sequence.is_current_hover(sample.sequence)
             && self.ready.len() == self.frozen.displays.len()
-            && self.last_point == Some(sample.point)
-            && native::pointer_location() == sample.point
-            && objc2_app_kit::NSEvent::pressedMouseButtons() == 0
+            && !buttons_down
+            && if sample.click {
+                self.pending_click.as_ref().is_some_and(|pending| pending.sequence == sample.sequence && pending.point == sample.point)
+            } else {
+                self.pending_click.is_none() && self.last_point == Some(sample.point) && cursor == sample.point
+            }
+    }
+    fn hover_matches_cursor(&self, sample: &Sample) -> bool {
+        self.sample_matches(sample, native::pointer_location(), objc2_app_kit::NSEvent::pressedMouseButtons() != 0)
+    }
+    fn retire_pending_click(&mut self, sample: &Sample) -> bool {
+        if !sample.click || !self.pending_click.as_ref().is_some_and(|pending|
+            pending.sequence == sample.sequence && pending.point == sample.point)
+            || !self.sequence.is_current_hover(sample.sequence) { return false; }
+        self.sequence.invalidate();
+        self.pending_click = None;
+        self.fallback = None;
+        self.selection = None;
+        self.selection_is_ax = false;
+        self.sequence.selected = false;
+        self.last_point = None; // force a new hover sample after cancellation
+        true
+    }
+    fn hover_sampling_allowed(&self) -> bool {
+        self.pending_click.is_none() && !self.sequence.selected && !self.sequence.dragging
+    }
+
+    fn invalidate_ax(&mut self) {
+        self.sequence.invalidate();
+        self.pending_click = None;
+        if self.selection_is_ax { self.selection = None; self.selection_is_ax = false; self.sequence.selected = false; }
+    }
+
+    fn selection_kind(&self) -> &'static str {
+        if !self.sequence.selected { "none" }
+        else if self.selection_is_ax { "ax_locked" }
+        else if self.selection_is_manual { "free_selection" }
+        else { "window_locked" }
     }
 
     fn outline_view(&self, status: &str) -> Value {
         let (rect, kind) = if self.sequence.dragging || self.sequence.selected {
-            (self.selection, "free_selection")
+            (self.selection, if self.selection_is_ax { "ax_locked" } else if self.selection_is_manual { "free_selection" } else { "window_locked" })
         } else {
             self.sequence.hover_outline(self.fallback)
         };
@@ -135,8 +254,9 @@ impl Active {
 }
 /// A stale completion must not change even fallback state of a newer owner.
 fn current_sample_mut<'a>(active: Option<&'a mut Active>, token: &str, sample: &Sample) -> Option<&'a mut Active> {
-    active.filter(|active| active.token == token && active.last_point == Some(sample.point)
-        && active.sequence.is_current_hover(sample.sequence))
+    active.filter(|active| active.token == token && active.sequence.is_current_hover(sample.sequence)
+        && if sample.click { active.pending_click.as_ref().is_some_and(|pending| pending.sequence == sample.sequence && pending.point == sample.point) }
+           else { active.pending_click.is_none() && active.last_point == Some(sample.point) })
 }
 
 struct State {
@@ -255,7 +375,7 @@ fn finish_owned(app: &AppHandle, generation: u64, owner: Option<&str>, exit: Opt
     }
     if let Some(e) = error {
         if let Some(active) = s.active.as_mut() {
-            active.sequence.invalidate();
+            active.invalidate_ax();
             active.fallback = None;
             s.view = active.outline_view(&format!("AX 不可用：{e}，可继续框选"));
         } else {
@@ -413,11 +533,13 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
                 masks: HashMap::new(),
                 manual_only: geometry_block.is_some(),
                 anchor: None,
+                gesture_owner: None,
+                pending_click: None,
                 drag_moved: false,
                 fallback: None,
                 selection: None,
                 selection_is_manual: false,
-                last_event_ms: 0.,
+                selection_is_ax: false,
                 last_point: None,
                 hover_samples: 0,
                 pending_hover: None,
@@ -532,7 +654,8 @@ pub async fn g0_overlay_ready(
  if !valid{active.ready.remove(&id);active.sequence.invalidate();s.view=json!({"status":"遮罩 CSS/原生坐标不一致；AX 已撤销，Esc 结束","kind":"none","rect":null});return false}
  let newly_ready = active.ready.insert(id);
  if newly_ready && active.ready.len() == active.frozen.displays.len() {
-     active.last_point = Some(native::pointer_location());
+     // Force a fresh sample even when the cursor stayed still during loading.
+     active.last_point = None;
      active.pending_hover = None;
      let status = if active.sender.is_some() {
          "遮罩已就绪，移动鼠标探测或拖动框选"
@@ -550,124 +673,6 @@ pub async fn g0_overlay_ready(
         stop_owned(&app, Some(&owner), None).await;
         Err("overlay viewport mismatch".into())
     }
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Input {
-    pub x: f64,
-    pub y: f64,
-    pub event: String,
-    pub timestamp_ms: f64,
-}
-#[tauri::command]
-pub async fn g0_pointer(window: WebviewWindow, input: Input) -> Result<(), String> {
-    let owner = overlay_parts(window.label()).ok_or("overlay ID")?.1.to_owned();
-    let app = window.app_handle().clone();
-    let result = main_thread(&app, move |_| pointer_inner(window, input)).await?;
-    if result.as_ref().err().is_some_and(|e| e == "capture safety invalid") { stop_owned(&app, Some(&owner), None).await; }
-    result
-}
-fn pointer_inner(window: WebviewWindow, input: Input) -> Result<(), String> {
-    let id = overlay_id(&window)?;
-    let owner = overlay_parts(window.label()).ok_or("overlay ID")?.1.to_owned();
-    if !input.x.is_finite()
-        || !input.y.is_finite()
-        || !input.timestamp_ms.is_finite()
-        || !matches!(input.event.as_str(), "move" | "down" | "up")
-    {
-        return Err("invalid pointer sample".into());
-    }
-    let app = window.app_handle();
-    let (displays, masks) = {
-        let s = state(app); let s = s.lock().unwrap();
-        let active = s.active.as_ref().filter(|active| active.token == owner).ok_or("retired overlay")?;
-        if overlay_parts(window.label()).map(|(_, token)| token) != Some(active.token.as_str()) { return Err("retired overlay".into()); }
-        (active.frozen.displays.clone(), active.masks.clone())
-    };
-    if !native::preflight() || native::layout().ok().as_ref() != Some(&displays)
-        || masks.len() != displays.len()
-        || displays.iter().any(|d| app.get_webview_window(&overlay_label(d.id, overlay_parts(window.label()).unwrap().1))
-            .and_then(|w| native::overlay_identity(&w, d)) != masks.get(&d.id).copied())
-        || !intercepts_point(app, &displays, native::pointer_location(), overlay_parts(window.label()).unwrap().1) {
-        return Err("capture safety invalid".into());
-    }
-    let token = { let s = state(app); let s = s.lock().unwrap(); s.active.as_ref().filter(|active| active.token == owner).ok_or("retired overlay")?.token.clone() };
-    let now = verified_snapshot(app, &token);
-    if now.as_ref().err().is_some_and(|error| error.starts_with("overlay ")) {
-        return Err("capture safety invalid".into());
-    }
-    {
-        let s = state(app);
-        let mut s = s.lock().unwrap();
-        let active = s.active.as_mut().filter(|active| active.token == owner).ok_or("retired overlay")?;
-        let d = active
-            .frozen
-            .displays
-            .iter()
-            .find(|d| d.id == id)
-            .cloned()
-            .ok_or("unknown overlay")?;
-        let p = Point {
-            x: d.bounds.x + input.x,
-            y: d.bounds.y + input.y,
-        };
-        let in_layout = active.frozen.displays.iter().any(|d| d.bounds.contains(p));
-        // A pointer can arrive while another screen is still loading. Ignore
-        // it so the renderer's input queue remains available after readiness.
-        if active.ready.len() != active.frozen.displays.len() {
-            return Ok(());
-        }
-        if !in_layout
-            || (!active.sequence.dragging && !d.bounds.contains(p))
-            || input.timestamp_ms < active.last_event_ms
-        {
-            return Err("stale/outside pointer".into());
-        }
-        if input.event == "move" && active.anchor.is_none() {
-            return Ok(());
-        }
-        active.prepare_pointer(now.as_ref().ok(), p, input.event == "down");
-        active.last_event_ms = input.timestamp_ms;
-        active.sequence.invalidate();
-        match input.event.as_str() {
-            "down" => {
-                active.sequence.dragging = true;
-                active.sequence.selected = false;
-                active.anchor = Some(p);
-                active.drag_moved = false;
-                active.selection = active.pending_down.take();
-                active.selection_is_manual = false;
-            }
-            "up" => {
-                let Some(start) = active.anchor.take() else { return Err("pointer up without down".into()); };
-                let moved = {
-                    let moved = active.drag_moved || (start.x - p.x).abs() > 2. || (start.y - p.y).abs() > 2.;
-                    if moved {
-                        let rect = drag_rect(start, p);
-                        active.selection = model::captured_rect(&active.frozen, rect).then_some(rect);
-                        active.selection_is_manual = active.selection.is_some();
-                    }
-                    moved
-                };
-                active.sequence.dragging = false;
-                active.sequence.selected = moved;
-                if !moved && !active.manual_only {
-                    if active.queue_click(p).is_none() { active.sequence.selected = active.selection.is_some(); }
-                }
-            }
-            _ => {
-                if let Some(start) = active.anchor {
-                    active.drag_moved |= (start.x - p.x).abs() > 2. || (start.y - p.y).abs() > 2.;
-                    active.selection_is_manual = active.drag_moved;
-                    let rect = drag_rect(start, p);
-                    active.selection = model::captured_rect(&active.frozen, rect).then_some(rect);
-                }
-            }
-        }
-        s.view = json!({"rect":active.selection,"kind":"free_selection","status":"自由框选/锁定选择","point":p});
-    }
-    render(app);
-    Ok(())
 }
 
 fn intercepts_point(app: &AppHandle, displays: &[Display], point: Point, token: &str) -> bool {
@@ -751,7 +756,8 @@ async fn sample_overlay_pointer(app: AppHandle, token: String) {
                 return false;
             }
             let Some(sender) = active.sender.as_ref() else { return false; };
-            if active.ready.len() != active.frozen.displays.len()
+            if !active.hover_sampling_allowed()
+                || active.ready.len() != active.frozen.displays.len()
                 || objc2_app_kit::NSEvent::pressedMouseButtons() != 0
             {
                 return true;
@@ -914,15 +920,26 @@ async fn failure(
             return;
         };
         if !active.hover_matches_cursor(&sample)
-            || !intercepts_point(&a, &active.frozen.displays, sample.point, &active.token) { return; }
+            || !intercepts_point(&a, &active.frozen.displays, sample.point, &active.token) {
+            if active.retire_pending_click(&sample) {
+                let view = active.outline_view("点击已取消，可继续框选");
+                state.view = view;
+                state.log(json!({"event":"selection_state","source":"click","state":"cancelled", "sequence":sample.sequence,"selection_locked":false}));
+                drop(state); render(&a);
+            }
+            return;
+        }
         if !active.fallback.is_some_and(|rect| now.as_ref().is_some_and(|now|
             model::stable_visible_rect(&active.frozen, &active.captured, sample.point, rect)
                 && model::stable_visible_rect(&active.frozen, now, sample.point, rect))) {
             active.fallback = None;
         }
         if !active.reject_sample(&sample) { return; }
-        state.view = active.outline_view(&format!("AX 无候选：{reason}，可继续框选"));
-        state.log(json!({"event":"fallback","stage":stage,"sequence":sample.sequence,"reason":reason}));
+        let locked = active.sequence.selected;
+        let kind = active.selection_kind();
+        let view = active.outline_view(&format!("AX 无候选：{reason}，可继续框选"));
+        state.view = view;
+        state.log(json!({"event":"fallback","source":if sample.click {"click"} else {"hover"},"selection_locked":locked,"selection_kind":kind,"stage":stage,"sequence":sample.sequence,"reason":reason}));
         drop(state);
         render(&a);
     })
@@ -1002,7 +1019,7 @@ async fn run_session(
         active.hover_matches_cursor(&Sample { sequence: active.sequence.current, point, click: false })
          && intercepts_point(&a, &baseline.displays, point, &token0)
        });
-       active.sequence.invalidate();
+       active.invalidate_ax();
        active.fallback = None;
        if may_show_window {
         active.sequence.settle_window(active.sequence.current);
@@ -1082,7 +1099,7 @@ async fn run_session(
    let started=Instant::now();let raw=provider.call("screenshot.probe",request["params"].clone(),Duration::from_millis(650)).await;
    let probe=raw.and_then(|v|dto::probe(&v,&request));
    let evidence=match probe{Ok(p)=>p,Err(e)=>{failure(&app, &token, &sample, "probe_rpc", &e).await?;if e=="rpc:permission_denied"{trusted=false;}if !e.starts_with("rpc:"){return Err(e)}continue}};
-   state(&app).lock().unwrap().log(json!({"event":"probe_result","request_sequence":sample.sequence,"point":sample.point,"geometry":evidence}));
+   state(&app).lock().unwrap().log(json!({"event":"probe_result","source":if sample.click {"click"} else {"hover"},"request_sequence":sample.sequence,"point":sample.point,"geometry":evidence}));
    if evidence.status!="candidate"{failure(&app, &token, &sample, "probe_result", evidence.reason.as_deref().unwrap_or("no_candidate")).await?;
     if matches!(evidence.reason.as_deref(),Some("directory_changed"|"directory_unreadable"|"directory_baseline_missing"|"directory_revision_mismatch")){if let Some((_,root,_))=cache.take(){let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;}}continue
    }
@@ -1104,7 +1121,15 @@ async fn run_session(
     }) && intercepts_point(&a, &baseline.displays, sample.point, &token0);
     let mut accepted=false;let reason;
     {let s=state(&a);let mut s=s.lock().unwrap();if let Some(active)=current_sample_mut(s.active.as_mut(), &token0, &sample){
-     if !active.hover_matches_cursor(&sample) { return; }
+     if !active.hover_matches_cursor(&sample) {
+      if active.retire_pending_click(&sample) {
+       let view = active.outline_view("点击已取消，可继续框选");
+       s.view = view;
+       s.log(json!({"event":"selection_state","source":"click","state":"cancelled","sequence":sample.sequence,"selection_locked":false}));
+       drop(s); render(&a);
+      }
+      return;
+     }
      let can_show_outline = opaque;
      let cg_valid = current.as_ref().is_ok_and(|now| {
        evidence.clipped_bounds.is_some_and(|rect| model::publication_is_valid(
@@ -1118,16 +1143,20 @@ async fn run_session(
       else { "accepted" };
      let valid = reason == "accepted";
      if valid{accepted=active.publish_sample(&sample,evidence.clipped_bounds.unwrap());}
+     if !accepted && !can_show_outline { active.retire_pending_click(&sample); }
      if !accepted && !active.fallback.is_some_and(|rect| current.as_ref().is_ok_and(|now|
       model::stable_visible_rect(&baseline, &active.captured, sample.point, rect)
        && model::stable_visible_rect(&baseline, now, sample.point, rect))) { active.fallback = None; }
-     if accepted {
-      s.view = active.outline_view("AX 候选：仅 API 命中及窗口归属，g0_pending");
-      s.view["request_sequence"] = json!(sample.sequence);
+     let view = if accepted {
+      let mut view = active.outline_view("AX 候选：仅 API 命中及窗口归属，g0_pending");
+      view["request_sequence"] = json!(sample.sequence); Some(view)
      } else if can_show_outline && active.reject_sample(&sample) {
-      s.view = active.outline_view("AX 候选未通过复核，可继续框选");
-     }
-     s.log(json!({"event":"publication","stage":"publication","sequence":sample.sequence,"accepted":accepted,"opaque_intercepting":opaque,"decision":reason,"association":if accepted{"unique_geometry"}else{"unverified"},"frozen_frame_atomic":false}));
+      Some(active.outline_view("AX 候选未通过复核，可继续框选"))
+     } else if !can_show_outline { Some(active.outline_view("点击已取消，可继续框选")) } else { None };
+     let locked = active.sequence.selected;
+     let kind = active.selection_kind();
+     if let Some(view) = view { s.view = view; }
+     s.log(json!({"event":"publication","source":if sample.click {"click"} else {"hover"},"selection_locked":locked,"selection_kind":kind,"stage":"publication","sequence":sample.sequence,"accepted":accepted,"opaque_intercepting":opaque,"decision":reason,"association":if accepted{"unique_geometry"}else{"unverified"},"frozen_frame_atomic":false}));
     }}render(&a);
    }).await?;
   }
@@ -1146,47 +1175,75 @@ fn install_escape(app: &AppHandle) -> bool {
         let kind = e.r#type();
         let event_window = objc2::MainThreadMarker::new().and_then(|main| e.window(main));
         let mut cancel: Option<String> = None;
-        let current = if kind == NSEventType::LeftMouseDown {
-            let token = { let s = state(&app); let s = s.lock().unwrap(); s.active.as_ref().map(|a| a.token.clone()) };
-            token.and_then(|token| verified_snapshot(&app, &token).ok())
-        } else { None };
-        {
-            let s = state(&app);
-            let mut s = s.lock().unwrap();
-            if let Some(active) = s.active.as_mut().filter(|active| {
-                event_window.as_ref().is_some_and(|native_event_window| active.masks.iter().any(|(display, id)| {
-                    u32::try_from(e.windowNumber()).ok() == Some(*id)
+        let origin = {
+            let s = state(&app); let s = s.lock().unwrap();
+            s.active.as_ref().and_then(|active| event_window.as_ref().and_then(|native_event_window| {
+                active.masks.iter().find_map(|(display, id)| {
+                    (u32::try_from(e.windowNumber()).ok() == Some(*id)
                         && app.get_webview_window(&overlay_label(*display, &active.token))
                             .and_then(|w| w.ns_window().ok())
-                            .is_some_and(|raw| std::ptr::eq(raw.cast::<objc2_app_kit::NSWindow>(), &**native_event_window))
-                }))
-            }) {
-                if kind == NSEventType::KeyDown && e.keyCode() == 53 {
-                    active.sequence.invalidate();
-                    active.sequence.closed = true;
-                    if let Some(sender) = &active.sender {
-                        sender.send_replace(None);
-                    }
-                    cancel = Some(active.token.clone());
-                } else if kind == NSEventType::LeftMouseDown {
-                    active.pending_hover = None;
-                    let point = native::pointer_location();
-                    active.pending_down = if active.last_point == Some(point)
-                        && intercepts_point(&app, &active.frozen.displays, point, &active.token) {
-                        active.fallback.filter(|rect| current.as_ref().is_some_and(|now|
-                            model::stable_visible_rect(&active.frozen, &active.captured, point, *rect)
-                                && model::stable_visible_rect(&active.frozen, now, point, *rect)))
+                            .is_some_and(|raw| std::ptr::eq(raw.cast::<objc2_app_kit::NSWindow>(), &**native_event_window)))
+                        .then(|| (active.token.clone(), *id, active.frozen.displays.clone(), active.masks.clone()))
+                })
+            }))
+        };
+        if let Some((owner, native_id, displays, masks)) = origin {
+            if kind == NSEventType::KeyDown && e.keyCode() == 53 {
+                let s = state(&app); let mut s = s.lock().unwrap();
+                if let Some(active) = s.active.as_mut().filter(|active| active.token == owner) {
+                    active.sequence.invalidate(); active.sequence.closed = true; active.pending_click = None;
+                    if let Some(sender) = &active.sender { sender.send_replace(None); }
+                    cancel = Some(owner.clone());
+                }
+            } else if matches!(kind, NSEventType::LeftMouseDown | NSEventType::LeftMouseDragged | NSEventType::LeftMouseUp) {
+                let ready = { let s = state(&app); let s = s.lock().unwrap();
+                    s.active.as_ref().is_some_and(|active| active.token == owner && active.ready.len() == displays.len()) };
+                if !ready { return event.as_ptr(); }
+                let overlays_valid = native::preflight() && native::layout().ok().as_ref() == Some(&displays)
+                    && masks.len() == displays.len() && displays.iter().all(|d|
+                        app.get_webview_window(&overlay_label(d.id, &owner))
+                            .and_then(|window| native::overlay_identity(&window, d)) == masks.get(&d.id).copied());
+                if !overlays_valid {
+                    cancel = Some(owner.clone());
+                } else {
+                    let point = native::event_point(e);
+                    let intercepted = point.is_some_and(|point| intercepts_point(&app, &displays, point, &owner));
+                    let snapshot = if intercepted && (kind == NSEventType::LeftMouseDown || kind == NSEventType::LeftMouseUp) {
+                        Some(verified_snapshot(&app, &owner))
                     } else { None };
-                    active.sequence.invalidate();
-                    active.sequence.dragging = true;
-                    active.sequence.selected = false;
-                } else if kind == NSEventType::LeftMouseDragged {
-                    active.sequence.invalidate();
-                    active.sequence.dragging = true;
-                } else if kind == NSEventType::LeftMouseUp {
-                    active.sequence.invalidate();
-                    active.sequence.dragging = false;
-                    active.sequence.selected = true;
+                    if snapshot.as_ref().and_then(|value| value.as_ref().err()).is_some_and(|error| error.starts_with("overlay ")) {
+                        cancel = Some(owner.clone());
+                    } else {
+                    let current = snapshot.and_then(Result::ok);
+                    let s = state(&app); let mut s = s.lock().unwrap();
+                    if let Some(active) = s.active.as_mut().filter(|active| active.token == owner && active.masks.values().any(|id| *id == native_id)) {
+                        let mut source = "native";
+                        let mut outcome = "ignored";
+                        if !intercepted {
+                            active.cancel_gesture(); outcome = "cancelled";
+                        } else if let Some(point) = point {
+                            if kind == NSEventType::LeftMouseDown {
+                                if active.native_down(point, native_id, current.as_ref()) { outcome = "down"; }
+                            } else if kind == NSEventType::LeftMouseDragged {
+                                if active.native_drag(point, native_id) { source = "drag"; outcome = "dragging"; }
+                            } else if kind == NSEventType::LeftMouseUp {
+                                let was_drag = active.drag_moved || active.anchor.is_some_and(|start|
+                                    (start.x-point.x).abs() > 2. || (start.y-point.y).abs() > 2.);
+                                let pending = active.native_up(point, native_id, current.as_ref());
+                                source = if was_drag { "drag" } else { "click" };
+                                outcome = if pending.is_some() { "pending" } else if active.sequence.selected { "locked" } else { "no_selection" };
+                            }
+                        }
+                        let locked = active.sequence.selected;
+                        let sequence = active.sequence.current;
+                        s.view = active.outline_view(if outcome == "pending" { "正在确认点击" } else { "截图选区" });
+                        if kind != NSEventType::LeftMouseDragged {
+                            s.log(json!({"event":"selection_state", "source":source, "state":outcome,
+                                "sequence":sequence, "selection_locked":locked}));
+                        }
+                    }
+                    drop(s); render(&app);
+                    }
                 }
             }
         }
@@ -1278,7 +1335,6 @@ pub fn run() {
             g0_begin,
             g0_overlay_info,
             g0_overlay_ready,
-            g0_pointer,
             g0_end
         ])
         .setup(|app| {
@@ -1347,6 +1403,111 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn native_fixture() -> (Active, Snapshot, watch::Receiver<Option<Sample>>) {
+        use super::super::model::CgWindow;
+        let bounds = Rect { x: 0., y: 0., width: 100., height: 100. };
+        let display = Display { id: 1, bounds, pixel_width: 100, pixel_height: 100, rotation: 0. };
+        let snapshot = Snapshot { complete: true, displays: vec![display], windows: vec![CgWindow {
+            id: 42, pid: 19, launch_id: Some("p19".into()), bounds, layer: 0, onscreen: true, alpha: 1.
+        }], cg_diagnostics: Default::default() };
+        let frozen = Arc::new(snapshot.clone()); let (sender, receiver) = watch::channel(None);
+        let active = Active { token: "session".into(), frozen: frozen.clone(), captured: frozen,
+            sequence: Sequence::default(), sender: Some(sender), ready: HashSet::from([1]), masks: HashMap::from([(1,7)]), manual_only: false,
+            anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: None, selection: None,
+            selection_is_manual: false, selection_is_ax: false, last_point: None, hover_samples: 0, pending_hover: None, pending_down: None };
+        (active, snapshot, receiver)
+    }
+    #[test]
+    fn native_release_click_is_owned_and_remains_locked_when_cursor_moves() {
+        let (mut active, snapshot, _receiver) = native_fixture();
+        let point = Point { x: 10.25, y: 20.75 }; let moved = Point { x: 900., y: 500. };
+        let old_hover = Sample { sequence: active.sequence.start_hover().unwrap(), point, click: false };
+        assert!(active.native_down(point, 7, Some(&snapshot)));
+        let click = active.native_up(point, 7, Some(&snapshot)).unwrap();
+        assert_eq!(click.point, point); assert!(click.click);
+        assert!(!active.hover_sampling_allowed());
+        assert!(active.sample_matches(&click, moved, false));
+        let rect = Rect { x: 5., y: 15., width: 20., height: 22. };
+        assert!(active.publish_sample(&click, rect));
+        assert_eq!(active.selection_kind(), "ax_locked");
+        assert_eq!(active.outline_view("locked")["kind"], "ax_locked");
+        assert_eq!(active.selection, Some(rect)); assert!(!active.hover_sampling_allowed());
+        assert!(current_sample_mut(Some(&mut active), "session", &old_hover).is_none());
+        assert!(!active.publish_sample(&old_hover, rect)); assert_eq!(active.selection, Some(rect));
+        assert!(!active.observe_geometry(Some(&snapshot), active.last_point));
+        assert_eq!(active.selection, Some(rect));
+        active.invalidate_ax();
+        assert!(active.selection.is_none()); assert_eq!(active.selection_kind(), "none");
+    }
+    #[test]
+    fn native_drag_new_press_and_close_retire_pending_clicks() {
+        let (mut active, snapshot, _receiver) = native_fixture(); let p = Point { x: 10., y: 10. };
+        assert!(active.native_down(p, 7, Some(&snapshot)));
+        let old = active.native_up(p, 7, Some(&snapshot)).unwrap();
+        assert!(active.native_down(p, 7, Some(&snapshot)));
+        assert!(!active.publish_sample(&old, Rect { x: 1., y: 1., width: 20., height: 20. }));
+        assert!(active.native_drag(Point { x: 40., y: 40. }, 7));
+        assert!(active.native_up(Point { x: 40., y: 40. }, 7, Some(&snapshot)).is_none());
+        assert_eq!(active.selection_kind(), "free_selection");
+        active.invalidate_ax(); assert_eq!(active.selection_kind(), "free_selection");
+        assert!(active.native_down(p, 7, Some(&snapshot)));
+        let pending = active.native_up(p, 7, Some(&snapshot)).unwrap();
+        active.sequence.invalidate(); active.sequence.closed = true; active.pending_click = None;
+        assert!(!active.publish_sample(&pending, Rect { x: 1., y: 1., width: 20., height: 20. }));
+    }
+    #[test]
+    fn native_cross_display_drag_respects_capture_union() {
+        let (mut active, mut snapshot, _receiver) = native_fixture();
+        let mut second = snapshot.displays[0].clone(); second.id = 2; second.bounds.x = 100.;
+        snapshot.displays.push(second.clone());
+        active.frozen = Arc::new(snapshot.clone()); active.captured = Arc::new(snapshot.clone()); active.ready.insert(2); active.masks.insert(2, 8);
+        let start = Point { x: 10., y: 10. }; let end = Point { x: 150., y: 40. };
+        assert!(active.native_down(start, 7, Some(&snapshot)));
+        assert!(active.native_drag(end, 7)); assert!(active.native_up(end, 7, Some(&snapshot)).is_none());
+        assert_eq!(active.selection_kind(), "free_selection"); assert!(active.selection.is_some());
+        snapshot.displays[1].bounds.x = 120.;
+        active.frozen = Arc::new(snapshot.clone()); active.captured = Arc::new(snapshot.clone());
+        assert!(active.native_down(start, 7, Some(&snapshot)));
+        assert!(active.native_drag(end, 7)); assert!(active.native_up(end, 7, Some(&snapshot)).is_none());
+        assert!(active.selection.is_none()); assert_eq!(active.selection_kind(), "none");
+    }
+    #[test]
+    fn fresh_window_fallback_is_a_distinct_locked_state() {
+        let (mut active, snapshot, _receiver) = native_fixture(); let point = Point { x: 10., y: 10. };
+        active.sender = None;
+        assert!(active.native_down(point, 7, Some(&snapshot)));
+        assert!(active.native_up(point, 7, Some(&snapshot)).is_none());
+        assert_eq!(active.selection_kind(), "window_locked");
+        assert_eq!(active.outline_view("window")["kind"], "window_locked");
+    }
+
+    #[test]
+    fn early_input_and_other_buttons_do_not_strand_or_cancel_new_click() {
+        let (mut active, snapshot, _receiver) = native_fixture(); let p = Point { x: 10., y: 10. };
+        active.ready.clear();
+        assert!(!active.native_down(p, 7, Some(&snapshot)));
+        assert!(active.native_up(p, 7, Some(&snapshot)).is_none());
+        assert!(active.pending_click.is_none()); active.ready.insert(1);
+        assert!(active.hover_sampling_allowed());
+        assert!(active.native_down(p, 7, Some(&snapshot)));
+        let held = active.native_up(p, 7, Some(&snapshot)).unwrap();
+        assert!(!active.sample_matches(&held, p, true));
+        assert!(active.retire_pending_click(&held)); assert!(active.hover_sampling_allowed());
+        assert!(active.native_down(p, 7, Some(&snapshot)));
+        let newer = active.native_up(p, 7, Some(&snapshot)).unwrap();
+        assert!(!active.retire_pending_click(&held));
+        assert!(active.sample_matches(&newer, Point { x: 999., y: 999. }, false));
+        assert!(active.publish_sample(&newer, Rect { x: 5., y: 5., width: 20., height: 20. }));
+    }
+    #[test]
+    fn native_release_from_different_gesture_owner_cancels() {
+        let (mut active, snapshot, _receiver) = native_fixture(); let p = Point { x: 10., y: 10. };
+        assert!(active.native_down(p, 7, Some(&snapshot)));
+        assert!(active.native_up(p, 8, Some(&snapshot)).is_none());
+        assert!(active.pending_click.is_none()); assert!(active.selection.is_none());
+        assert!(active.hover_sampling_allowed());
+    }
+
     #[test]
     fn hover_debounce_probes_only_the_latest_settled_point_once() {
         let start = Instant::now();
@@ -1409,7 +1570,7 @@ mod tests {
         let (sender, mut receiver) = watch::channel(None);
         let mut active = Active { token: "session".into(), frozen: frozen.clone(), captured: frozen,
             sequence: Sequence::default(), sender: Some(sender), ready: HashSet::from([1]), masks: HashMap::from([(1, 7)]), manual_only: false,
-            anchor: None, drag_moved: false, fallback: Some(bounds), selection: None, selection_is_manual: false, last_event_ms: 0., last_point: None,
+            anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: Some(bounds), selection: None, selection_is_manual: false, selection_is_ax: false, last_point: None,
             hover_samples: 0, pending_hover: None, pending_down: Some(bounds) };
         let old = active.sequence.start_hover().unwrap();
         assert!(active.sequence.publish(old, bounds));
@@ -1436,8 +1597,8 @@ mod tests {
         let (sender, _receiver) = watch::channel(None);
         let mut active = Active { token: "session".into(), frozen: baseline.clone(), captured: baseline.clone(),
             sequence: Sequence::default(), sender: Some(sender), ready: HashSet::from([1]), masks: HashMap::from([(1,7)]), manual_only: false,
-            anchor: None, drag_moved: false, fallback: Some(a), selection: None, selection_is_manual: false,
-            last_event_ms: 0., last_point: Some(Point { x: 20., y: 20. }), hover_samples: 0, pending_hover: None, pending_down: Some(a) };
+            anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: Some(a), selection: None, selection_is_manual: false, selection_is_ax: false,
+            last_point: Some(Point { x: 20., y: 20. }), hover_samples: 0, pending_hover: None, pending_down: Some(a) };
         let hover = active.sequence.start_hover().unwrap(); assert!(active.sequence.publish(hover, a));
         let mut appeared = (*baseline).clone();
         appeared.windows.insert(0, window(3,33,Rect { x: 330., y: 120., width: 20., height: 20. }));
@@ -1461,7 +1622,7 @@ mod tests {
         let (sender, _receiver) = watch::channel(None);
         let mut active = Active { token: "session".into(), frozen: frozen.clone(), captured: frozen,
             sequence: Sequence::default(), sender: Some(sender), ready: HashSet::from([1]), masks: HashMap::from([(1,7)]), manual_only: false,
-            anchor: None, drag_moved: false, fallback: None, selection: None, selection_is_manual: false, last_event_ms: 0., last_point: None,
+            anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: None, selection: None, selection_is_manual: false, selection_is_ax: false, last_point: None,
             hover_samples: 0, pending_hover: None, pending_down: None };
         let point = Point { x: 10., y: 10. };
         let old = active.sequence.start_hover().unwrap();
@@ -1490,8 +1651,8 @@ mod tests {
         let (sender, _receiver) = watch::channel(None);
         let mut active = Active { token: "B".into(), frozen: frozen.clone(), captured: frozen,
             sequence: Sequence::default(), sender: Some(sender), ready: HashSet::new(), masks: HashMap::new(), manual_only: false,
-            anchor: None, drag_moved: false, fallback: Some(bounds), selection: None, selection_is_manual: false,
-            last_event_ms: 0., last_point: Some(Point { x: 20., y: 20. }), hover_samples: 0, pending_hover: None, pending_down: None };
+            anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: Some(bounds), selection: None, selection_is_manual: false, selection_is_ax: false,
+            last_point: Some(Point { x: 20., y: 20. }), hover_samples: 0, pending_hover: None, pending_down: None };
         let id = active.sequence.start_hover().unwrap();
         let stale_owner = Sample { sequence: id, point: Point { x: 20., y: 20. }, click: false };
         if let Some(a) = current_sample_mut(Some(&mut active), "A", &stale_owner) { a.fallback = None; }
@@ -1539,7 +1700,7 @@ mod tests {
         let frozen = Arc::new(Snapshot { complete: true, displays: vec![], windows: vec![], cg_diagnostics: Default::default() });
         let active = |token: &str| Active { token: token.into(), frozen: frozen.clone(), captured: frozen.clone(),
             sequence: Sequence::default(), sender: None, ready: HashSet::new(), masks: HashMap::new(), manual_only: false,
-            anchor: None, drag_moved: false, fallback: None, selection: None, selection_is_manual: false, last_event_ms: 0., last_point: None,
+            anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: None, selection: None, selection_is_manual: false, selection_is_ax: false, last_point: None,
             hover_samples: 0, pending_hover: None, pending_down: None };
         let mut state = State { generation: 1, busy: true, busy_generation: 1, quitting: false, allow_exit: false,
             active: Some(active(a)), frames: HashMap::new(), logs: VecDeque::new(), handshake: None,

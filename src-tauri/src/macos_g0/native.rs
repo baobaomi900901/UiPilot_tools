@@ -463,6 +463,19 @@ pub fn overlay_identity(window: &WebviewWindow, display: &Display) -> Option<u32
     u32::try_from(id).ok().filter(|id| *id != 0)
 }
 
+fn global_event_point(screen: NSPoint, primary_height: f64) -> Option<Point> {
+    let point = Point { x: screen.x, y: primary_height - screen.y };
+    (point.x.is_finite() && point.y.is_finite()).then_some(point)
+}
+/// Use the event's own location, not a later cursor sample or WebView coordinates.
+pub fn event_point(event: &NSEvent) -> Option<Point> {
+    let main = objc2::MainThreadMarker::new()?;
+    let window = event.window(main)?;
+    let screen = window.convertPointToScreen(event.locationInWindow());
+    let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    global_event_point(screen, primary.size.height)
+}
+
 pub fn pointer_location() -> Point {
     let pointer = NSEvent::mouseLocation();
     let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
@@ -521,6 +534,11 @@ pub fn configure_dashboard(window: &WebviewWindow) -> Result<(), String> {
 #[cfg(test)]
 mod sampling_identity_tests {
     use super::*;
+    #[test]
+    fn native_event_coordinates_keep_fractional_screen_position() {
+        assert_eq!(global_event_point(NSPoint::new(-100.25, 40.75), 1000.), Some(Point { x: -100.25, y: 959.25 }));
+        assert!(global_event_point(NSPoint::new(f64::NAN, 0.), 1000.).is_none());
+    }
     #[test]
     fn reused_or_new_pid_is_not_bound_to_an_earlier_raw_catalog() {
         let mut reasons = BTreeMap::new();
