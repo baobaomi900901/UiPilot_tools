@@ -196,6 +196,7 @@ mod g0_diagnostic_vocabulary;
 fn g0_contracts() {
     use sha2::{Digest, Sha256};
     use std::{env, fs};
+    println!("cargo:rustc-check-cfg=cfg(uipilot_g0_offline_fixture)");
     println!("cargo:rerun-if-env-changed=UIPILOT_G0_CANDIDATE2_DIR");
     println!("cargo:rerun-if-env-changed=UIPILOT_G0_PROVIDER_PACKAGE");
     if let Some(dir) = env::var_os("UIPILOT_G0_CANDIDATE2_DIR") {
@@ -215,12 +216,47 @@ fn g0_contracts() {
             println!("cargo:rerun-if-changed={}", path.display());
             fs::write(out.join(name), bytes).unwrap();
         }
-        println!("cargo:rustc-check-cfg=cfg(uipilot_g0_offline_fixture)");
         println!("cargo:rustc-cfg=uipilot_g0_offline_fixture");
         return;
     }
-    println!("cargo:rerun-if-env-changed=UIPILOT_G0_PROVIDER_PACKAGE");
-    panic!("candidate-2 Provider package and manifest pin are not yet available");
+    use std::path::{Component, PathBuf};
+    let root = PathBuf::from(env::var_os("UIPILOT_G0_PROVIDER_PACKAGE").expect("reviewed candidate-2 Provider package required"))
+        .canonicalize().expect("Provider package missing");
+    let manifest_path = root.join("manifest.json");
+    assert!(!fs::symlink_metadata(&manifest_path).unwrap().file_type().is_symlink(), "manifest symlink forbidden");
+    let bytes = fs::read(&manifest_path).expect("Provider manifest missing");
+    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), "67cacf01ae14bd2efbdfc6d36c117c1f9b5fa6edf0e3399999843c6374ef07b2", "unreviewed Provider manifest");
+    println!("cargo:rerun-if-changed={}", manifest_path.display());
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).expect("invalid manifest");
+    assert_eq!(manifest["package_version"], "0.1.0-g0.4.0-internal.1");
+    assert_eq!(manifest["candidate_contract"], "g0-candidate-2");
+    assert_eq!(manifest["redistribution"], "uipilot_internal_only");
+    assert_eq!(manifest["features"]["screenshot_probe_v1"]["domain_id"], "axwindow_rooted_v1");
+    assert_eq!(manifest["features"]["screenshot_probe_v1"]["association_policy"], "reject_if_exclusions_v1");
+    assert_eq!(manifest["features"]["screenshot_probe_v1"]["validation_stage"], "g0_pending");
+    assert_eq!(manifest["binary"]["sha256"], "83c9e8c44ed4550bfe292724a81e28973f894df9abcca738a4dc044dd00e982c");
+    let files = manifest["files"].as_object().expect("manifest files missing");
+    let sizes = manifest["file_sizes"].as_object().expect("manifest sizes missing");
+    assert_eq!(files.len(), sizes.len());
+    for (name, hash) in files {
+        let mut path = root.clone();
+        for component in std::path::Path::new(name).components() {
+            let Component::Normal(part) = component else { panic!("unsafe Provider path"); };
+            path.push(part);
+            assert!(!fs::symlink_metadata(&path).unwrap().file_type().is_symlink(), "Provider symlink forbidden");
+        }
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
+        let content = fs::read(&path).expect("Provider file missing");
+        assert_eq!(format!("{:x}", Sha256::digest(&content)), hash.as_str().unwrap(), "Provider hash mismatch: {name}");
+        assert_eq!(content.len() as u64, sizes[name].as_u64().unwrap(), "Provider size mismatch: {name}");
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    assert_eq!(files["bin/mac-acc-provider"], manifest["binary"]["sha256"]);
+    check_g0_diagnostic_schema(&root, 3);
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    for name in ["screenshot.schema.json", "examples.json", "negative-examples.json", "d05-fixtures.json"] {
+        fs::copy(root.join("contracts/g0-candidate-2").join(name), out.join(name)).expect("candidate-2 contract missing");
+    }
 }
 
 fn check_g0_diagnostic_schema(root: &std::path::Path, revision: u8) {

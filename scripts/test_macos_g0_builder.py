@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -33,7 +34,7 @@ class BuilderBoundaryTests(unittest.TestCase):
             with self.subTest(env=env), mock.patch.dict(module.os.environ, env, clear=True), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
                 with self.assertRaisesRegex(ValueError, 'fixture input'):
                     module.build(Path('/package'), Path('/output'))
-        with mock.patch.dict(module.os.environ, {}, clear=True), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
+        with mock.patch.dict(module.os.environ, {}, clear=True), mock.patch.object(module, 'CANDIDATE2_MANIFEST_PINS', set()), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
             with self.assertRaisesRegex(ValueError, 'manifest pin'):
                 module.build(Path('/package'), Path('/output'))
 
@@ -74,6 +75,7 @@ class BuilderBoundaryTests(unittest.TestCase):
 
     def test_diagnostic_versions_require_their_pinned_schema(self):
         for version in module.DIAGNOSTIC_SCHEMA_PINS:
+            if version == module.CANDIDATE2_VERSION: continue
             with self.subTest(version=version), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 digest = self.package(root, version)
@@ -87,6 +89,31 @@ class BuilderBoundaryTests(unittest.TestCase):
             (root / 'manifest.json').write_text('{}')
             with mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
                 with self.assertRaisesRegex(ValueError, 'Unreviewed'):
+                    module.validate_package(root)
+
+    def test_real_candidate2_inventory_and_mixed_contract_rejection(self):
+        source = Path('/Users/mobytang/Documents/RengarTang/code/mac_acc/dist/mac-acc-provider-0.1.0-g0.4.0-internal.1-candidate')
+        if not source.is_dir():
+            self.skipTest('candidate-2 delivery not available')
+        manifest = module.validate_package(source)
+        self.assertEqual(manifest['candidate_contract'], 'g0-candidate-2')
+        self.assertEqual(manifest['binary']['sha256'], module.CANDIDATE2_HELPER_SHA)
+        with mock.patch.object(module, 'CANDIDATE2_HELPER_SHA', '0' * 64):
+            with self.assertRaisesRegex(ValueError, 'metadata mismatch'):
+                module.validate_package(source)
+        with mock.patch.object(module, 'CANDIDATE2_MANIFEST_PINS', set()), mock.patch.object(module, 'run', side_effect=AssertionError('no process')):
+            with self.assertRaisesRegex(ValueError, 'manifest pin'):
+                module.build(source, Path('/unused'))
+
+    def test_candidate2_rejects_mixed_or_changed_contract_and_helper(self):
+        source = Path('/Users/mobytang/Documents/RengarTang/code/mac_acc/dist/mac-acc-provider-0.1.0-g0.4.0-internal.1-candidate')
+        if not source.is_dir(): self.skipTest('candidate-2 delivery not available')
+        for name in ('contracts/g0-candidate-2/screenshot.schema.json', 'bin/mac-acc-provider'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / 'package'
+                shutil.copytree(source, root)
+                with (root / name).open('ab') as output: output.write(b'x')
+                with self.assertRaisesRegex(ValueError, 'Provider file mismatch'):
                     module.validate_package(root)
 
     def test_missing_package_is_a_hard_failure(self):

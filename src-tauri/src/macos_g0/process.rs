@@ -370,7 +370,14 @@ impl Provider {
         let raw = self
             .call("system.ping", json!({}), Duration::from_secs(3))
             .await?;
-        let value = contract::validate("ping_response", &raw)?;
+        // The embedded Provider adds the base protocol permission observation
+        // to the signed geometry ping projection; validate both strictly.
+        let mut value = contract::parse(&raw)?;
+        exact(&value["result"], &["version", "protocol_version", "platform", "permission", "capabilities", "features"])?;
+        exact(&value["result"]["permission"], &["trusted"])?;
+        let ping_trusted = value["result"]["permission"]["trusted"].as_bool().ok_or("invalid ping permission DTO")?;
+        value["result"].as_object_mut().unwrap().remove("permission");
+        let value = contract::validate("ping_response", &serde_json::to_vec(&value).map_err(|_| "ping projection")?)?;
         let ping = &value["result"];
         let feature = &ping["features"]["screenshot_probe_v1"];
         if feature["contract_revision"] != "g0-candidate-2"
@@ -409,7 +416,7 @@ impl Provider {
             .as_bool()
             .ok_or("invalid permission DTO")?;
         Ok(
-            json!({"trusted":trusted,"protocol_version":1,"contract_revision":"g0-candidate-2","validation_stage":"g0_pending","strategy":"app_hit_test","pid":self.pid}),
+            json!({"ping_trusted":ping_trusted,"trusted":trusted,"protocol_version":1,"contract_revision":"g0-candidate-2","validation_stage":"g0_pending","strategy":"app_hit_test","pid":self.pid}),
         )
     }
     pub async fn shutdown(self) -> Exit {
@@ -605,14 +612,21 @@ mod tests {
             .find(|s| s["definition"] == "ping_response")
             .unwrap()["value"]["result"]["features"]["screenshot_probe_v1"]
             .clone();
-        for wrong in [false, true] {
+        for mode in ["valid", "wrong_revision", "missing_permission", "bad_permission", "extra_permission"] {
+            let wrong = mode != "valid";
             let mut f = feature.clone();
-            if wrong {
+            if mode == "wrong_revision" {
                 f["contract_revision"] = json!("wrong");
             }
             let mut ping = samples["examples"].as_array().unwrap().iter()
                 .find(|s| s["definition"] == "ping_response").unwrap()["value"]["result"].clone();
             ping["features"]["screenshot_probe_v1"] = f;
+            ping["permission"] = match mode {
+                "bad_permission" => json!({"trusted":"false"}),
+                "extra_permission" => json!({"trusted":false,"extra":true}),
+                _ => json!({"trusted":false}),
+            };
+            if mode == "missing_permission" { ping.as_object_mut().unwrap().remove("permission"); }
             let script=format!("import json,sys\nping=json.loads({:?})\ncount=0\nfor line in sys.stdin:\n r=json.loads(line);count+=1\n assert r['method'] in ['system.ping','permission.status']\n print(json.dumps({{'jsonrpc':'2.0','id':r['id'],'result':ping if r['method']=='system.ping' else {{'trusted':False}}}}),flush=True)\nassert count=={}",serde_json::to_string(&ping).unwrap(),if wrong{1}else{2});
             let mut p = fake(&script);
             let result = p.handshake().await;

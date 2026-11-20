@@ -195,3 +195,9 @@ Task 3 的目标是签认字段和事件顺序及离线证据；真实锁、系�
 原始 `failed_stdout_does_not_discard_later_stderr` 聚焦重跑 20 次通过，但旧实现确有调度竞态：已退出的 Child 的 stderr drain 超过前台 250 ms 就会被取消。现改为前台等待最多 250 ms，未完成时保留 drain 并返回带 `report_id` 的 `pending`；后台再等最多 2 秒，EOF 时标记 `complete`，仍无 EOF 或读取失败则停止并标记 `incomplete`，不把不完整尾部当作完整记录。自有 Child 回收状态和 stderr 收尾状态分开，已回收的 Child 不因等待 stderr 而阻止下一次启动。
 
 普通 Child 的测试仍严格要求最终 EOF 和完整白名单记录；确定性延迟调度测试要求 pending 后最终 complete，继承写端的测试要求前台有界返回并最终明确 incomplete。实际观察时先看 `child_exit.actual.stderr_state` 与 `report_id`；若为 pending，在「完整状态」的 `reaps` 中以相同 `report_id` 查 `finished`、`child_reaped`、`stderr_state`、`stderr_eof` 和 `stderr_diagnostics`。测试日志中的初始 child_exit 不会原地更新，不能把初始快照当最终结果。
+
+### Task 5 制品输入与构建边界
+
+协调端提供的内部包 `0.1.0-g0.4.0-internal.1` 已按 manifest SHA-256 `67cacf01ae14bd2efbdfc6d36c117c1f9b5fa6edf0e3399999843c6374ef07b2` 和上游 helper SHA-256 `83c9e8c44ed4550bfe292724a81e28973f894df9abcca738a4dc044dd00e982c` 固定；全部 SHA256SUMS、文件尺寸和 ad-hoc helper 签名均离线核对。上游 manifest 自报源码 commit `0cfe1309b9b29a54c025628f1fb60d49d7355649`、`dirty=true` 和 input SHA-256 `56ff0e5357bb7c0321272074a28866df2f14e6b6d2cee21f825e21de381734e2`，不将其描述为干净源码。构建脚本只接受该 candidate-2 pin，fixture 环境不能用于发包；实际包合同/schema 和 helper 将分别进入 Resources 与 Helpers。
+
+静态核对发现上游真实 `system.ping` 在几何样例投影之外增加 base protocol 的 `permission.trusted`。宿主先严格验证该字段及其余字段，然后按签认 schema 验证剩余投影，再独立调用 `permission.status`；fake Child 覆盖真实形态、字段缺失/错误/多余和错误修订。本轮未运行上游 helper 或启动宿主。包输入模式下 G0 Rust 测试 48 项通过，builder 测试 9 项通过；最终 .app 及签名/哈希以独立交付清单为准。

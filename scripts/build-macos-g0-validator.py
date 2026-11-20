@@ -9,18 +9,22 @@ G0_CONFIG = ROOT / 'src-tauri/tauri.g0.conf.json'
 DIAGNOSTIC_VERSION = '0.1.0-g0.3.1-directory-diagnostics.1'
 ROLE_DIAGNOSTIC_VERSION = '0.1.0-g0.3.1-directory-diagnostics.2'
 ANCESTRY_DIAGNOSTIC_VERSION = '0.1.0-g0.3.1-directory-diagnostics.3'
+CANDIDATE2_VERSION = '0.1.0-g0.4.0-internal.1'
+CANDIDATE2_MANIFEST_SHA = '67cacf01ae14bd2efbdfc6d36c117c1f9b5fa6edf0e3399999843c6374ef07b2'
+CANDIDATE2_HELPER_SHA = '83c9e8c44ed4550bfe292724a81e28973f894df9abcca738a4dc044dd00e982c'
 MANIFEST_PINS = {
     '0.1.0-g0.3.1': 'bf893204d2578c31f19872deef91e1b426caf7154ec2ab393e5653a9768f9cf1',
     DIAGNOSTIC_VERSION: '37bd4025043ac19f866c774e1313fdf96948c815a5147426354019e14aadfddc',
     ROLE_DIAGNOSTIC_VERSION: 'be4e6731a700cb52cad39bff434c258db3a038379f697624193b7ba7203c7212',
     ANCESTRY_DIAGNOSTIC_VERSION: 'cb9a6ed9675e6ab9e4b6362b8c0e0edd38b564d29d0236970905adfb4cf10a2a',
+    CANDIDATE2_VERSION: CANDIDATE2_MANIFEST_SHA,
 }
-# Populated only after the reviewed candidate-2 package is delivered and pinned.
-CANDIDATE2_MANIFEST_PINS = {}
+CANDIDATE2_MANIFEST_PINS = {CANDIDATE2_MANIFEST_SHA}
 DIAGNOSTIC_SCHEMA_PINS = {
     DIAGNOSTIC_VERSION: 'fa02c34bdc40e5c47d1ffc898bf3065cef9626a79e427c893c2030d83a623daa',
     ROLE_DIAGNOSTIC_VERSION: '0c91c7ea50df5129757c6bdbf64018cca18a59acc4bcec256f754febc9c21465',
     ANCESTRY_DIAGNOSTIC_VERSION: '814916892c9e4ef8d4ef9ca840ee287f991b0147640b03250ab0f4b807be9823',
+    CANDIDATE2_VERSION: '814916892c9e4ef8d4ef9ca840ee287f991b0147640b03250ab0f4b807be9823',
 }
 
 def sha(path: Path) -> str:
@@ -40,12 +44,29 @@ def validate_package(root: Path) -> dict:
     if MANIFEST_PINS.get(manifest.get('package_version')) != manifest_digest:
         raise ValueError('Provider package version does not match its manifest pin')
     if (manifest['redistribution'] != 'uipilot_internal_only'
-        or manifest['candidate_contract'] != 'g0-candidate-1'
+        or manifest['candidate_contract'] != ('g0-candidate-2' if manifest['package_version'] == CANDIDATE2_VERSION else 'g0-candidate-1')
         or manifest['features']['screenshot_probe_v1']['validation_stage'] != 'g0_pending'):
         raise ValueError('Unexpected integration permission or contract stage')
     if (set(manifest['file_sizes']) != set(manifest['files'])
         or manifest['files'].get('bin/mac-acc-provider') != manifest['binary']['sha256']):
         raise ValueError('Provider manifest inventories disagree')
+    if manifest['package_version'] == CANDIDATE2_VERSION:
+        feature = manifest['features']['screenshot_probe_v1']
+        if (manifest['binary']['sha256'] != CANDIDATE2_HELPER_SHA
+            or feature.get('contract_revision') != 'g0-candidate-2'
+            or feature.get('domain_id') != 'axwindow_rooted_v1'
+            or feature.get('association_policy') != 'reject_if_exclusions_v1'
+            or not manifest.get('geometry_implemented')):
+            raise ValueError('Candidate-2 metadata mismatch')
+        for name, digest in {
+            'contracts/g0-candidate-2/screenshot.schema.json': '7fae8c4204b1478c9ce5a3c28de56e5d324832775cc2f6512626eda5bbe89505',
+            'contracts/g0-candidate-2/examples.json': 'd6c423b35d3c1ba6d1235ca5f28fe89c3c3dc123efd751aef7ca926a795115a7',
+            'contracts/g0-candidate-2/negative-examples.json': '90c7c366a544fbaa16dc3080c15601959fb1f87ca73ec630a386c91a4c00f6cc',
+            'contracts/g0-candidate-2/d05-fixtures.json': '9ccc34039fb8433847587595a3f2b2f3147e6f15a414ed3ac3ca717c2c7cf432',
+            'contracts/g0-candidate-2/TASK3_MATERIALS_SHA256SUMS': 'dc5f5f221dc26f9ba765ab3fb72c8341965640c632c9ec4c0d8d1014b15045d3',
+        }.items():
+            if manifest['files'].get(name) != digest:
+                raise ValueError('Candidate-2 contract input mismatch: ' + name)
     diagnostics_schema = DIAGNOSTIC_SCHEMA_PINS.get(manifest['package_version'])
     if diagnostics_schema and manifest['files'].get('directory-diagnostics.schema.json') != diagnostics_schema:
         raise ValueError('Unexpected diagnostics schema for Provider version')
@@ -120,13 +141,21 @@ def build(provider: Path, output: Path) -> dict:
         env.setdefault('CARGO_HOME', str(cache / 'cargo'))
     env.setdefault('CARGO_TARGET_DIR', str(cache / 'target'))
     env['UIPILOT_G0_PROVIDER_PACKAGE'] = str(provider)
+    run(['codesign', '--verify', '--strict', '--verbose=2', provider / 'bin/mac-acc-provider'], env=env)
+    upstream_helper_signing = signing(provider / 'bin/mac-acc-provider', env)
+    if (upstream_helper_signing['identifier'] != 'dev.macacc.provider'
+        or upstream_helper_signing['signature'] != 'adhoc' or upstream_helper_signing['entitlements']):
+        raise ValueError('Unexpected upstream helper signature/entitlements')
     rust = run(['rustc', '-vV'], env=env)
     if 'host: aarch64-apple-darwin' not in rust:
         raise ValueError('Native arm64 Rust toolchain required')
     if int(run(['node', '-p', 'process.versions.node.split(".")[0]'], env=env)) < 22:
         raise ValueError('Node 22+ required')
     config = json.loads(G0_CONFIG.read_text())
-    if version == ANCESTRY_DIAGNOSTIC_VERSION:
+    if version == CANDIDATE2_VERSION:
+        config['productName'] = 'UiPilot G0 Candidate 2'
+        config['app']['windows'][0]['title'] = 'UiPilot · G0 Candidate 2 内部验证'
+    elif version == ANCESTRY_DIAGNOSTIC_VERSION:
         config['productName'] = 'UiPilot G0 Finder Ancestry Diagnostics'
         config['app']['windows'][0]['title'] = 'UiPilot · G0 访达归属诊断'
     elif version == ROLE_DIAGNOSTIC_VERSION:
@@ -171,20 +200,21 @@ def build(provider: Path, output: Path) -> dict:
             raise ValueError('Provider executable changed during copy')
         run(['codesign', '--force', '--sign', '-', '--identifier', 'dev.macacc.provider', '--timestamp=none', helper], env=env)
         helper_signing = signing(helper, env)
-        if helper_signing['identifier'] != 'dev.macacc.provider' or helper_signing['entitlements']:
+        if (helper_signing['identifier'] != 'dev.macacc.provider'
+            or helper_signing['signature'] != 'adhoc' or helper_signing['entitlements']):
             raise ValueError('Unexpected helper signature/entitlements')
         embedding = {
             'internal_only': True, 'redistribution': 'uipilot_internal_only',
-            'validation_stage': 'g0_pending', 'contract_revision': 'g0-candidate-1',
+            'validation_stage': 'g0_pending', 'contract_revision': 'g0-candidate-2',
             'source_commit': commit, 'source_dirty': False,
             'provider_source': manifest['source'], 'provider_package_version': manifest['package_version'],
             'upstream_manifest_sha256': manifest_sha256,
-            'upstream_helper_sha256': manifest['binary']['sha256'],
+            'upstream_helper_sha256': manifest['binary']['sha256'], 'upstream_helper_signing': upstream_helper_signing,
             'embedded_helper_sha256': sha(helper), 'embedded_helper_signing': helper_signing,
             'host_expected_identifier': 'com.uipilot.launcher',
             'helper_topology': 'ordinary Contents/Helpers/mac-acc-provider; docs/schema in Resources',
             'tcc_attribution': 'pending_real_host_user_observation',
-            'shutdown_policy': 'stdin EOF; wait 3s; owned Child SIGTERM; wait 1s; SIGKILL; 100ms reap grace then tracked background wait',
+            'shutdown_policy': 'stdin EOF; wait 3s; owned Child SIGTERM; wait 1s; SIGKILL; 100ms reap grace; stderr foreground 250ms then tracked background 2s',
         }
         (resources / 'embedding.json').write_text(json.dumps(embedding, ensure_ascii=False, indent=2) + '\n')
         # Inside out; no sandbox/inherit/AppleEvents/screen-capture/AX entitlements.
@@ -192,7 +222,8 @@ def build(provider: Path, output: Path) -> dict:
         run(['codesign', '--verify', '--deep', '--strict', app], env=env)
         run(['node', 'scripts/verify-macos-bundle.mjs', app], env=env)
         host_signing = signing(app, env)
-        if host_signing['identifier'] != 'com.uipilot.launcher' or host_signing['entitlements']:
+        if (host_signing['identifier'] != 'com.uipilot.launcher'
+            or host_signing['signature'] != 'adhoc' or host_signing['entitlements']):
             raise ValueError('Unexpected host signature/entitlements')
         info = plistlib.loads((contents / 'Info.plist').read_bytes())
         executable = contents / 'MacOS' / info['CFBundleExecutable']
@@ -222,7 +253,10 @@ def build(provider: Path, output: Path) -> dict:
             'For a delayed reap, wait for reaps[].finished in 完整状态 and read stderr_diagnostics.\n'
             'An empty list does not establish that the AX directory is complete.\n'
         ) if diagnostic else ''
-        if version == ANCESTRY_DIAGNOSTIC_VERSION:
+        if version == CANDIDATE2_VERSION:
+            diagnostic_notes = ('Candidate-2 internal validation only; Finder with excluded entries cannot produce a green box.\n'
+                'For a pending stderr report use report_id in 完整状态 / reaps and wait for finished; incomplete means EOF was not observed.\n')
+        elif version == ANCESTRY_DIAGNOSTIC_VERSION:
             diagnostic_notes += (
                 'Find directory.AXScrollArea.ancestry and copy the exact stage, kind and ancestry_class record.\n'
                 '复制日志 copies the test event list, including a normal child_exit report.\n'
@@ -236,7 +270,7 @@ def build(provider: Path, output: Path) -> dict:
             'Do not click the capture button until this first observation is confirmed.\n'
             'Only after explicit capture: opaque per-screen overlays intercept input; move probes, drag selects freely, Esc ends.\n'
             'Permissions are never requested automatically. Enable/revoke in System Settings only when the user chooses.\n'
-            'TCC responsible identity, overlay hit behavior and joint contract freeze remain g0_pending.\n'
+            'TCC responsible identity and native overlay behavior remain g0_pending.\n'
             'The normal screenshot feature/editor is not enabled. No Windows main was merged.\n'
             + diagnostic_notes + 'Source commit: ' + commit + '\nHost dirty: false\n'
             'See delivery.json for signing, hashes and exact metadata. Provider docs/permission/notices are inside Resources.\n'

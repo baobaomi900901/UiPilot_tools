@@ -21,7 +21,7 @@ if (!overlay) {
 
   const header = node('header')
   header.append(node('h1', 'UiPilot · G0 内部验证'))
-  header.append(node('p', 'g0-candidate-1 · g0_pending · 仅供内部验证'))
+  header.append(node('p', 'g0-candidate-2 · g0_pending · 仅供内部验证'))
   const toolbar = node('div')
   toolbar.className = 'g0-toolbar'
   const passive = node('button', '1. 被动握手')
