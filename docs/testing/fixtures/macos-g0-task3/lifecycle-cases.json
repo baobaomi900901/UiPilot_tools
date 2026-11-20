@@ -1,0 +1,718 @@
+{
+  "description": "Abstract host design replay. g is capture generation, s is sampling sequence, m is exact session-bound mask identity. Results are synthetic state, not runtime tests.",
+  "cases": [
+    {
+      "id": "L01",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "m1"
+        ]
+      ],
+      "expected": {
+        "phase": "ready",
+        "generation": 1,
+        "selection": "green"
+      }
+    },
+    {
+      "id": "L02",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "request",
+          1,
+          2
+        ],
+        [
+          "expect",
+          1,
+          "none"
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "m1"
+        ],
+        [
+          "publish",
+          1,
+          2,
+          "m1"
+        ]
+      ],
+      "expected": {
+        "phase": "ready",
+        "generation": 1,
+        "selection": "green"
+      }
+    },
+    {
+      "id": "L03",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "invalidate_auto",
+          1
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "m1"
+        ]
+      ],
+      "expected": {
+        "phase": "manual_only",
+        "generation": 1,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L04",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "invalidate_auto",
+          1
+        ],
+        [
+          "begin",
+          2
+        ],
+        [
+          "frame",
+          2
+        ],
+        [
+          "mask_ok",
+          2,
+          "m2"
+        ],
+        [
+          "request",
+          2,
+          1
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "m1"
+        ],
+        [
+          "expect",
+          2,
+          "none"
+        ],
+        [
+          "publish",
+          2,
+          1,
+          "m2"
+        ]
+      ],
+      "expected": {
+        "phase": "ready",
+        "generation": 2,
+        "selection": "green"
+      }
+    },
+    {
+      "id": "L05",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_fail",
+          1
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "m1"
+        ]
+      ],
+      "expected": {
+        "phase": "retired",
+        "generation": 1,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L06",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "mask_lost",
+          1
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "m1"
+        ]
+      ],
+      "expected": {
+        "phase": "retired",
+        "generation": 1,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L07",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "reused-label-other-window"
+        ],
+        [
+          "expect",
+          1,
+          "none"
+        ]
+      ],
+      "expected": {
+        "phase": "ready",
+        "generation": 1,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L08",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "close",
+          1
+        ],
+        [
+          "begin",
+          2
+        ],
+        [
+          "frame",
+          2
+        ],
+        [
+          "mask_ok",
+          2,
+          "m2"
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "m1"
+        ]
+      ],
+      "expected": {
+        "phase": "ready",
+        "generation": 2,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L09",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "ax_invalidate",
+          1
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "m1"
+        ]
+      ],
+      "expected": {
+        "phase": "ready",
+        "generation": 1,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L10",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "mask_replaced",
+          1,
+          "m1",
+          "m2"
+        ],
+        [
+          "expect_retired",
+          1
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "m1"
+        ]
+      ],
+      "expected": {
+        "phase": "retired",
+        "generation": 1,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L11",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "invalidate_auto",
+          1
+        ],
+        [
+          "publish",
+          1,
+          1,
+          "m1"
+        ],
+        [
+          "manual_drag",
+          1,
+          10,
+          10,
+          20,
+          20
+        ]
+      ],
+      "expected": {
+        "phase": "manual_only",
+        "generation": 1,
+        "selection": "manual"
+      }
+    },
+    {
+      "id": "L12",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "invalidate_auto",
+          1
+        ],
+        [
+          "manual_drag",
+          1,
+          90,
+          10,
+          40,
+          20
+        ]
+      ],
+      "expected": {
+        "phase": "manual_only",
+        "generation": 1,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L13",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "mask_lost",
+          1
+        ],
+        [
+          "manual_drag",
+          1,
+          10,
+          10,
+          20,
+          20
+        ]
+      ],
+      "expected": {
+        "phase": "retired",
+        "generation": 1,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L14",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "layout_lost",
+          1
+        ],
+        [
+          "manual_drag",
+          1,
+          10,
+          10,
+          20,
+          20
+        ]
+      ],
+      "expected": {
+        "phase": "retired",
+        "generation": 1,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L15",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "screen_permission_lost",
+          1
+        ],
+        [
+          "manual_drag",
+          1,
+          10,
+          10,
+          20,
+          20
+        ]
+      ],
+      "expected": {
+        "phase": "retired",
+        "generation": 1,
+        "selection": "none"
+      }
+    },
+    {
+      "id": "L16",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "ax_invalidate",
+          1
+        ],
+        [
+          "manual_drag",
+          1,
+          10,
+          10,
+          20,
+          20
+        ]
+      ],
+      "expected": {
+        "phase": "ready",
+        "generation": 1,
+        "selection": "manual"
+      }
+    },
+    {
+      "id": "L17",
+      "events": [
+        [
+          "begin",
+          1
+        ],
+        [
+          "frame",
+          1
+        ],
+        [
+          "mask_ok",
+          1,
+          "m1"
+        ],
+        [
+          "request",
+          1,
+          1
+        ],
+        [
+          "frame_lost",
+          1
+        ],
+        [
+          "manual_drag",
+          1,
+          10,
+          10,
+          20,
+          20
+        ]
+      ],
+      "expected": {
+        "phase": "retired",
+        "generation": 1,
+        "selection": "none"
+      }
+    }
+  ]
+}
