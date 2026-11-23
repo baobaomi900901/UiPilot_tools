@@ -109,7 +109,7 @@ pub fn evaluate<G: PackageModules>(
 }
 
 #[derive(Clone, Copy)]
-pub enum EntryPoint { Command, PanelAction }
+pub enum EntryPoint { Command, PanelAction, WindowAction }
 
 pub fn evaluate_cancellable<G: PackageModules>(
     graph: G,
@@ -187,7 +187,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
             )?;
             let (module, evaluated) = module.eval()?;
             evaluated.finish::<()>()?;
-            let handler: Function = module.get(match entry_point {EntryPoint::Command => "onCommand", EntryPoint::PanelAction => "onPanelAction"})?;
+            let handler: Function = module.get(match entry_point {EntryPoint::Command => "onCommand", EntryPoint::PanelAction => "onPanelAction", EntryPoint::WindowAction => "onWindowAction"})?;
             let promise: Promise = handler.call((input, api))?;
             let result: rquickjs::Value = promise.finish()?;
             ctx.json_stringify(result)?

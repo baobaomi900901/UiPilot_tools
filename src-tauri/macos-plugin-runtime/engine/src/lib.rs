@@ -65,6 +65,8 @@ struct Request {
     remaining_ms: u32,
     #[serde(default)]
     network_enabled: bool,
+    #[serde(default)]
+    window_action: bool,
 }
 
 #[derive(Deserialize)]
@@ -88,10 +90,12 @@ fn run(
     bounded_json::validate_bounded_mac_json(bytes, runtime_modules::MAX_MODULE_INIT_BYTES)?;
     let request: Request = serde_json::from_slice(bytes).ok()?;
     let (version, id, environment, entry_point) = match &request.invocation {
-        Invocation::Command(i) => (i.api_version, &i.request_id, &i.context, EntryPoint::Command),
+        Invocation::Command(i) if !request.window_action => (i.api_version, &i.request_id, &i.context, EntryPoint::Command),
+        Invocation::Command(_) => return None,
         Invocation::Panel(i) => {
             if !request_contract::valid_panel_action(&i.action) || !content_json::valid_json(&i.payload) { return None; }
-            (i.api_version, &i.request_id, &i.context, EntryPoint::PanelAction)
+            if request.window_action && i.image.is_some() {return None;}
+            (i.api_version, &i.request_id, &i.context, if request.window_action {EntryPoint::WindowAction} else {EntryPoint::PanelAction})
         }
     };
     if request.version != 1
@@ -153,7 +157,7 @@ fn run(
         entry_point,
     )
     .ok()?;
-    if matches!(entry_point, EntryPoint::PanelAction) {
+    if matches!(entry_point, EntryPoint::PanelAction | EntryPoint::WindowAction) {
         let envelope: Value = serde_json::from_str(&result).ok()?;
         let fields = envelope.as_object()?;
         if fields.len() != 2 || !fields.contains_key("data") || !content_json::valid_json(&envelope) { return None; }
@@ -305,6 +309,39 @@ mod service_tests {
         assert!(execute(&value).unwrap().contains("InvalidServiceRequestError"));
         value["invocation"]["input"] = json!("invalid mixed envelope");
         assert!(execute(&value).is_none());
+    }
+
+    #[test]
+    fn json_workbench_window_initializes_formats_saves_and_reopens() {
+        use std::{rc::Rc,cell::RefCell};
+        let mut wire=request();
+        wire["graph"]["modules"]["runtime.js"]=json!(include_str!("../../../../examples/public-plugins/com.uipilot.json-workbench/package/dist/runtime.js"));
+        let storage=Rc::new(RefCell::new(Value::Null));
+        let execute=|wire:&Value| {
+            let storage=storage.clone();
+            let result=run(&serde_json::to_vec(wire).unwrap(),||false,move |_,_,call| {
+                let value=match call {
+                    DataOperation::StorageGet(key) if key=="workbench.draft" => storage.borrow().clone(),
+                    DataOperation::StorageSet(key,value) if key=="workbench.draft" => { *storage.borrow_mut()=value;Value::Null },
+                    _=>panic!("unexpected operation"),
+                };
+                Ok(json!({"ok":true,"value":value}))
+            })?;
+            serde_json::from_str::<Value>(&result).ok()
+        };
+        let initial=wire.clone();
+        assert_eq!(execute(&initial).unwrap()["data"]["hasSaved"],false);
+        wire["windowAction"]=json!(true);
+        assert!(execute(&wire).is_none());
+        wire["invocation"].as_object_mut().unwrap().remove("input");
+        wire["invocation"]["action"]=json!("format");
+        wire["invocation"]["payload"]=json!({"text":"{\"a\":1}"});
+        assert_eq!(execute(&wire).unwrap()["data"]["formatted"],"{\n  \"a\": 1\n}");
+        wire["invocation"]["action"]=json!("save");
+        wire["invocation"]["payload"]=json!({"text":" 草稿🙂 ","expectedRevision":0});
+        assert_eq!(execute(&wire).unwrap()["data"]["revision"],1);
+        assert_eq!(execute(&wire).unwrap()["data"]["code"],"revision-conflict");
+        assert_eq!(execute(&initial).unwrap()["data"]["text"]," 草稿🙂 ");
     }
 
     #[test]
