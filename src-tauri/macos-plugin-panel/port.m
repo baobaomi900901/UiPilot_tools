@@ -153,8 +153,10 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     }
     if ([body isEqual:@"keys.leave"]) { [self close]; answer(@"true",nil); return; }
     if (body.length > 512) { answer(nil, @"invalidMessage"); return; }
-    NSData *data = [body dataUsingEncoding:NSUTF8StringEncoding];
-    uint32_t op = [body isEqual:@"ready"] ? UI_PANEL_READY : [body isEqual:@"take"] ? UI_PANEL_TAKE :
+    NSString *sharePrefix = [body hasPrefix:@"share.claim\n"] ? @"share.claim\n" :
+        [body hasPrefix:@"share.received\n"] ? @"share.received\n" : nil;
+    NSData *data = [(sharePrefix ? [body substringFromIndex:sharePrefix.length] : body) dataUsingEncoding:NSUTF8StringEncoding];
+    uint32_t op = sharePrefix ? ([sharePrefix isEqual:@"share.claim\n"] ? UI_PANEL_SHARE_CLAIM : UI_PANEL_SHARE_RECEIVED) : [body isEqual:@"ready"] ? UI_PANEL_READY : [body isEqual:@"take"] ? UI_PANEL_TAKE :
         [body isEqual:@"keys.ready"] ? UI_PANEL_KEYS_READY : [body isEqual:@"keys.take"] ? UI_PANEL_KEYS_TAKE : UI_PANEL_ACK;
     UIPanelReply *result = [self call:op data:data];
     if (!result || result.mime != UI_PANEL_JSON || !result.data) { answer(nil, @"expiredDocument"); return; }
@@ -207,7 +209,10 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     NSString *declared = keys.data ? [[NSString alloc] initWithData:keys.data encoding:NSUTF8StringEncoding] : nil;
     if (!([declared isEqual:@"true"] || [declared isEqual:@"false"])) { [port close]; return false; }
     NSString *key = [port.keyPrefix substringToIndex:port.keyPrefix.length-1];
-    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@)", port.bootstrap, key, declared];
+    UIPanelReply *receiver = [port call:UI_PANEL_SHARE_RECEIVER data:nil];
+    NSString *receives = receiver.data ? [[NSString alloc] initWithData:receiver.data encoding:NSUTF8StringEncoding] : nil;
+    if (!([receives isEqual:@"true"] || [receives isEqual:@"false"])) { [port close]; return false; }
+    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@,%@)", port.bootstrap, key, declared, receives];
     [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSURLComponents *components = [NSURLComponents new];
     components.scheme = scheme;

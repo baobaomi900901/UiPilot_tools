@@ -297,6 +297,11 @@ impl Shares {
         };
         true
     }
+    pub(super) fn claim_settled(&mut self, revision: u64, caller: &Document, request: &str, now: Instant) -> Option<Delivery> {
+        let id = self.active.as_ref()?.id;
+        self.target_ready(id, revision, caller, request, now);
+        self.claim(id, revision, caller, request, now)
+    }
     pub(crate) fn target_ready(
         &mut self,
         id: u64,

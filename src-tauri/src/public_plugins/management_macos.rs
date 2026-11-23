@@ -624,7 +624,7 @@ pub(crate) struct ManagementState {
     baidu: std::sync::OnceLock<super::runtime_data_macos::PrepareBaidu>,
     youdao: std::sync::OnceLock<super::runtime_data_macos::PrepareYoudao>,
     pub(super) panels: Mutex<super::panel_document_macos::PanelDocuments>,
-    shares: Arc<Mutex<super::share_macos::Shares>>,
+    pub(super) shares: Arc<Mutex<super::share_macos::Shares>>,
     inner: Mutex<Option<Management>>,
     secret_presence: Option<super::runtime_data_macos::SecretPresence>,
     secret_write: Option<SecretWrite>,
@@ -864,12 +864,20 @@ impl ManagementState {
         authority: Arc<super::webview_audio_guard::WebViewGuardAuthority>,
         guard: super::webview_audio_guard::WebViewGuardHandle,
         history: Option<&Arc<crate::clipboard_history::MacHistory>>,
+        opening: Option<&super::share_macos::Opening>,
     ) -> Result<super::share_macos::Document> {
         if !context.valid_shape() || session_epoch == 0 { return Err(Error::Stale); }
         self.with_epoch(root, epoch.clone(), |m| {
             let content = m.host.panel_content(root, history, &context.plugin_id, context.plugin_generation, revision)?;
-            self.panels.lock().map_err(|_| Error::Storage)?
-                .attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)
+            let mut panels = self.panels.lock().map_err(|_| Error::Storage)?;
+            let doc = panels.attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)?;
+            if let Some(opening) = opening {
+                if !self.shares.lock().is_ok_and(|mut shares| shares.attach_target(opening, revision, &doc, &context.request_id, std::time::Instant::now())) {
+                    panels.close_document(&doc);
+                    return Err(Error::Stale);
+                }
+            }
+            Ok(doc)
         })
     }
 
@@ -891,6 +899,8 @@ impl ManagementState {
     ) -> Result<super::share_macos::Choice> {
         self.with_epoch(root, epoch.clone(), |m| {
             let (revision, rows) = m.host.management_snapshot()?;
+            let panels = self.panels.lock().map_err(|_| Error::Storage)?;
+            panels.attached_entry(source).ok_or(Error::Stale)?;
             self.shares.lock().map_err(|_| Error::Storage)?
                 .begin(source, revision, &rows, payload).ok_or(Error::Stale)
         })

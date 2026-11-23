@@ -1,4 +1,4 @@
-((sessionKey, requiresKeys) => {
+((sessionKey, requiresKeys, receivesShares) => {
   'use strict'
   /*__PANEL_CONTEXT_ACTIONS__*/
   const channel = window.webkit.messageHandlers.uipilotPanel
@@ -15,7 +15,18 @@
     return value
   }
   let statusSequence = 0n, sessionEpoch
-  let settledRequest
+  let shareReceiver, settledRequest
+  const receiveShare = async requestId => {
+    const event = parse(await post('share.claim\n' + requestId))
+    if (!event || !active || settledRequest !== requestId) return
+    let accepted = false
+    try {
+      const result = shareReceiver?.(immutable(event))
+      if (result && typeof result.then === 'function') Promise.resolve(result).catch(() => {})
+      else accepted = !!result && ownKeys(result).length === 1 && result.accepted === true
+    } catch {}
+    if (active && settledRequest === requestId) await post('share.received\n' + stringify({ requestId, transferId: event.transferId, accepted }))
+  }
   const take = async () => {
     settledRequest = undefined
     if (!active || !updateHandler) return
@@ -34,6 +45,7 @@
           const notice = freeze({ sessionEpoch: update.sessionEpoch, requestId: update.requestId })
           if (parse(await post(stringify(notice))) && active && !queued) {
             settledRequest = notice.requestId
+            if (receivesShares) void receiveShare(notice.requestId).catch(() => {})
             if (readyHandler) { try { Promise.resolve(readyHandler(notice)).catch(() => {}) } catch {} }
           }
         } catch { /* A replacement can expire a pending take or acknowledgement. */ }
@@ -149,6 +161,13 @@
         void post('keys.leave').catch(() => {})
       }
     },
+    ...(receivesShares ? { share: freeze({
+      onReceive(handler) {
+        if (!active || shareReceiver || typeof handler !== 'function') throw new TypeError('one share receiver required')
+        shareReceiver = handler
+        return () => { if (shareReceiver === handler) shareReceiver = undefined }
+      },
+    }) } : {}),
     clipboardHistory: history,
     onReady(handler) {
       if (!active || everRegistered || readyHandler || typeof handler !== 'function') throw new TypeError('invalid ready handler')
@@ -167,5 +186,5 @@
   Object.defineProperty(window, '__UIPILOT_PANEL_TAKE__', { value: take })
   Object.defineProperty(window, '__UIPILOT_PANEL_KEYS__', { value: takeKeys })
   Object.defineProperty(window, '__UIPILOT_PANEL_HISTORY_CHANGED__', { value: refreshHistory })
-  window.addEventListener('pagehide', () => { active = false; actions.reset(); subscriber = cachedHistory = undefined; updateHandler = readyHandler = undefined }, { once: true })
+  window.addEventListener('pagehide', () => { active = false; actions.reset(); subscriber = cachedHistory = undefined; shareReceiver = updateHandler = readyHandler = undefined }, { once: true })
 })

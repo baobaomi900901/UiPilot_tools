@@ -6,7 +6,7 @@ const sharedMenu = ['context-actions-ui.js','panel-context-actions.js'].map(file
 const script = readFileSync(new URL('../src-tauri/macos-plugin-panel/bootstrap.js', import.meta.url), 'utf8').replace('/*__PANEL_CONTEXT_ACTIONS__*/', () => sharedMenu)
 const update = { sessionEpoch: '7', requestId: 'public-request-0000000000000001', data: { note: '示例' } }
 
-function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false) {
+function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false, receives = false) {
   const post = vi.fn(async (message: string) => {
     expect(message.startsWith('fixed-synthetic-key\n')).toBe(true)
     const payload = message.slice(message.indexOf('\n') + 1)
@@ -21,6 +21,7 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
     __UIPILOT_PANEL_KEYS__(): Promise<void>
     __UIPILOT_PANEL_HISTORY_CHANGED__(): Promise<void>
     uipilotPluginPanel: {
+      share?: {onReceive(handler:(event:{transferId:string,payload:{text:string}}) => unknown):() => void}
       setStatus(input:{message:string,tone?:string}):Promise<void>
       clipboardHistory: {list(input?: {query?: string}): Promise<{ revision: string, entries: unknown[] }>, onChanged(handler: (snapshot: {revision:string}) => void): () => void}
       onHostKey(callback: (event: {key:string}) => Promise<void> | void): () => void
@@ -28,7 +29,7 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
       onReady(callback: (value: unknown) => void): void
     }
   }
-  runInNewContext(`(${script})('fixed-synthetic-key',${keys})`, { window, document: {addEventListener:vi.fn()} })
+  runInNewContext(`(${script})('fixed-synthetic-key',${keys},${receives})`, { window, document: {addEventListener:vi.fn()} })
   return { window, events, post }
 }
 
@@ -177,4 +178,22 @@ it('waits for the declared key receiver and serializes two host-routed keys', as
   expect(seen.mock.calls.map(([event]) => event.key)).toEqual(['ArrowDown','Tab'])
   const plain = documentPort(async () => 'null')
   expect(() => plain.window.uipilotPluginPanel.onHostKey(() => {})).toThrow()
+})
+
+it.each([true, false])('acknowledges the selected document before sharing and requires a synchronous acceptance (%s)', async synchronous => {
+  const receipts: unknown[] = []
+  const event = {transferId:'17', payload:{text:'编辑后的文本'}}
+  const { window } = documentPort(async () => JSON.stringify(update), async payload => {
+    if (payload.startsWith('share.claim\n')) return JSON.stringify(event)
+    if (payload.startsWith('share.received\n')) receipts.push(JSON.parse(payload.split('\n')[1]))
+    return 'true'
+  }, false, true)
+  const receive = vi.fn((value: typeof event) => {
+    expect(Object.isFrozen(value.payload)).toBe(true)
+    return synchronous ? {accepted:true} : Promise.resolve({accepted:true})
+  })
+  window.uipilotPluginPanel.share!.onReceive(receive)
+  window.uipilotPluginPanel.onUpdate(() => {})
+  await vi.waitFor(() => expect(receipts).toEqual([{requestId:update.requestId,transferId:'17',accepted:synchronous}]))
+  expect(receive).toHaveBeenCalledOnce()
 })

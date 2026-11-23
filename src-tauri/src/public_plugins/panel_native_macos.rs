@@ -134,6 +134,26 @@ impl Endpoint {
             10 if bytes == b"keys.take" && panels.attached_entry(&self.doc).is_some() => {
                 Some((1, serde_json::to_vec(&panels.take_key(&self.doc)).ok()?))
             }
+            13 => Some((1, serde_json::to_vec(&panels.receiver_revision(&self.doc).is_some()).ok()?)),
+            14 => {
+                let request = std::str::from_utf8(bytes).ok()?;
+                let revision = panels.receiver_revision(&self.doc)?;
+                if !panels.settled(&self.doc, request) { return None; }
+                let delivery = self.host.shares.lock().ok()?.claim_settled(revision, &self.doc, request, std::time::Instant::now());
+                Some((1, serde_json::to_vec(&delivery).ok()?))
+            }
+            15 => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Received { request_id: String, transfer_id: String, accepted: bool }
+                let input: Received = serde_json::from_slice(bytes).ok()?;
+                let revision = panels.receiver_revision(&self.doc)?;
+                if !panels.settled(&self.doc, &input.request_id) { return None; }
+                let id = input.transfer_id.parse::<u64>().ok()?;
+                if id.to_string() != input.transfer_id { return None; }
+                self.host.shares.lock().ok()?.received(id, revision, &self.doc, &input.request_id, input.accepted, std::time::Instant::now())?;
+                Some((1, b"true".to_vec()))
+            }
             5 => {
                 panels.close_document(&self.doc);
                 Some((1, vec![]))

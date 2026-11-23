@@ -74,13 +74,14 @@ fn official_ocr_to_translation_preserves_edits_and_only_the_selected_document_cl
     assert!(shares
         .select(id, 1, &source, &target.plugin, "translate", now)
         .is_none());
-    assert!(shares.target_ready(id, 1, &target, "init", now));
-    assert!(!shares.target_ready(id, 1, &target, "init", now));
+    assert!(shares.claim_settled(1, &super::tests::target(), "init", now).is_none());
+    assert!(shares.claim_settled(1, &target, "previous", now).is_none());
     assert!(shares
         .claim(id, 1, &super::tests::target(), "init", now)
         .is_none());
     assert!(shares.claim(id, 1, &target, "previous", now).is_none());
-    let delivery = shares.claim(id, 1, &target, "init", now).unwrap();
+    let delivery = shares.claim_settled(1, &target, "init", now).unwrap();
+    assert!(shares.claim_settled(1, &target, "init", now).is_none());
     assert_eq!(delivery.payload.text, value);
     assert!(shares.claim(id, 1, &target, "init", now).is_none());
     assert_eq!(

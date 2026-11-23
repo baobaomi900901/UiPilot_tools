@@ -128,6 +128,12 @@ impl PanelDocuments {
         doc.status_sequence = n;
         Some(crate::panel_status::PanelStatusEvent { session_epoch:doc.epoch.to_string(), sequence:sequence.to_owned(), status })
     }
+    pub(super) fn receiver_revision(&self, caller: &Document) -> Option<u64> {
+        if !self.current(caller) { return None; }
+        let doc = self.active.as_ref()?;
+        doc.content.share_receiver.then_some(doc.revision)
+    }
+
     pub(super) fn needs_keys(&self, caller: &Document) -> Option<bool> {
         if !self.current(caller) { return None; }
         Some(!self.active.as_ref()?.content.host_keys.is_empty())
