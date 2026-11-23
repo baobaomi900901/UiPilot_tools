@@ -15,13 +15,27 @@
 // AX timeouts belong to the receiving AX object. Share one monotonic deadline
 // across all cross-process reads in each focus/capture check.
 static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
-static id attribute(id element,CFStringRef key,double deadline) {
+static id checkedAttribute(id element,CFStringRef key,double deadline,AXError *status) {
+    if (status) *status=kAXErrorCannotComplete;
     double remaining=deadline-now();
     if (remaining<=0 || AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)element,(float)remaining)!=kAXErrorSuccess) return nil;
     CFTypeRef value=NULL;
-    if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element,key,&value)!=kAXErrorSuccess) return nil;
+    AXError read=AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element,key,&value);
+    if (status) *status=read;
+    if (read!=kAXErrorSuccess) return nil;
     id result=CFBridgingRelease(value);
     return now()<=deadline ? result : nil;
+}
+static id attribute(id element,CFStringRef key,double deadline) {
+    return checkedAttribute(element,key,deadline,NULL);
+}
+static BOOL permitsText(id focus,double deadline) {
+    AXError status;
+    id subrole=checkedAttribute(focus,kAXSubroleAttribute,deadline,&status);
+    if (now()>deadline) return NO;
+    if (status==kAXErrorAttributeUnsupported || status==kAXErrorNoValue) return YES;
+    return status==kAXErrorSuccess && [subrole isKindOfClass:NSString.class] &&
+        ![subrole isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole];
 }
 static BOOL isElement(id value) {
     return value && CFGetTypeID((__bridge CFTypeRef)value)==AXUIElementGetTypeID();
@@ -60,9 +74,7 @@ int uipilot_selection_read(void *opaque,uint8_t *bytes,size_t capacity) {
         const double deadline=now()+0.15;
         UiSelectionTarget *target=(__bridge UiSelectionTarget *)opaque;
         if (!current(target,deadline)) return now()>deadline ? -5 : -2;
-        id subrole=attribute(target.focusedElement,kAXSubroleAttribute,deadline);
-        if (now()>deadline) return -5;
-        if ([subrole isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole]) return -1;
+        if (!permitsText(target.focusedElement,deadline)) return now()>deadline ? -5 : -1;
         id selection=attribute(target.focusedElement,kAXSelectedTextAttribute,deadline);
         if (now()>deadline) return -5;
         if (![selection isKindOfClass:NSString.class]) return -1;
