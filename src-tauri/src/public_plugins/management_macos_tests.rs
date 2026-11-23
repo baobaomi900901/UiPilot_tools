@@ -623,6 +623,9 @@ fn uncertain_commit_drops_poison_without_retry_and_explicit_reload_reads_actual_
         Err(Error::CommitUncertain)
     ));
     assert!(state.inner.lock().unwrap().is_none());
+    let last = state.with(&temp.0, |m| m.diagnostic(ID)).unwrap().last_operation.unwrap();
+    assert_eq!(last.phase, super::super::diagnostics::Phase::Persistence);
+    assert_eq!(last.state_commit_outcome, super::super::diagnostics::CommitOutcome::Unknown);
     let path = temp
         .0
         .join("plugin-management-v1/inventory/com.uipilot.inventory/plugins.json");
@@ -1043,4 +1046,21 @@ fn same_version_refresh_requires_staged_readiness_and_retains_original_install()
     let s = target(&mut m);
     assert!(matches!(m.selected(s, Some(&source)), Err(Error::RefreshVersionMismatch)));
     assert_eq!(m.list().unwrap().revision, revision);
+}
+
+#[test]
+fn diagnostic_noop_and_stale_revision_are_distinct_from_committed_writes() {
+    use super::super::diagnostics::{CommitOutcome, Phase};
+    let temp = Temp::new();
+    let mut m = Management::load(&temp.0).unwrap();
+    let current = temp.install(&mut m);
+    assert_eq!(m.enabled(ID, true, &current.revision).unwrap().revision, current.revision);
+    let noop = m.diagnostic(ID).unwrap().last_operation.unwrap();
+    assert_eq!((noop.phase, noop.state_commit_outcome, noop.error_code), (Phase::Complete, CommitOutcome::NotAttempted, None));
+    assert!(matches!(m.enabled(ID, false, "0"), Err(Error::Stale)));
+    let stale = m.diagnostic(ID).unwrap().last_operation.unwrap();
+    assert_eq!((stale.phase, stale.state_commit_outcome), (Phase::Validation, CommitOutcome::NotAttempted));
+    assert_eq!(stale.error_code, Some(super::super::PublicPluginManagementError::StaleInventory));
+    drop(m);
+    assert!(Management::load(&temp.0).unwrap().diagnostic(ID).unwrap().last_operation.is_none());
 }

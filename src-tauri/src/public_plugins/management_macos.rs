@@ -304,7 +304,7 @@ pub(crate) trait RuntimeInvalidation: Send + Sync {
 /// One authority belongs to the trusted main WebView. Its mutex serializes
 /// inventory mutations and request binding, never transport execution or a chooser.
 pub(crate) struct Management {
-    observations: super::diagnostics::Observations,
+    observations: Arc<super::diagnostics::Observations>,
     network_candidate: bool,
     secret_write_pending: Arc<AtomicBool>,
     epoch: Arc<()>,
@@ -316,10 +316,11 @@ pub(crate) struct Management {
     pending: Option<Pending>,
     selection: Option<Selection>,
 }
-fn record_persistence<T>(mut attempt: Option<super::diagnostics::Attempt<'_>>, result: &std::result::Result<T, LifecycleError>) {
+fn record_persistence(mut attempt: Option<super::diagnostics::Attempt<'_>>, result: &std::result::Result<bool, LifecycleError>) {
     use super::diagnostics::{phase, CommitOutcome, Phase};
     let (stage, outcome) = match result {
-        Ok(_) => (Phase::Complete, CommitOutcome::Committed),
+        Ok(true) => (Phase::Complete, CommitOutcome::Committed),
+        Ok(false) => (Phase::Complete, CommitOutcome::NotAttempted),
         Err(LifecycleError::CommitUncertain) => (Phase::Persistence, CommitOutcome::Unknown),
         Err(_) => (Phase::Persistence, CommitOutcome::NotCommitted),
     };
@@ -590,8 +591,15 @@ impl Management {
         self.list()
     }
     pub(crate) fn enabled(&mut self, id: &str, enabled: bool, expected: &str) -> Result<Snapshot> {
-        self.expected(expected)?;
-        let attempt = self.observations.start(id, super::diagnostics::Operation::Enable);
+        let observations = self.observations.clone();
+        let attempt = observations.start(id, super::diagnostics::Operation::Enable);
+        if let Err(error) = self.expected(expected) {
+            if let Some(attempt) = attempt { attempt.finish(&Err::<(), _>(match error {
+                Error::Stale => super::PublicPluginManagementError::StaleInventory,
+                _ => super::PublicPluginManagementError::Unavailable,
+            })); }
+            return Err(error);
+        }
         let result = self.host.set_enabled(id, enabled);
         record_persistence(attempt, &result);
         result?;
@@ -694,6 +702,7 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    observations: Arc<super::diagnostics::Observations>,
     pub(super) panel_runtime: std::sync::OnceLock<Weak<super::launcher_runtime_macos::LauncherRuntime>>,
     network_candidate: AtomicBool,
     pub(super) panel_status: std::sync::OnceLock<Arc<dyn Fn(crate::panel_status::PanelStatusEvent) -> bool + Send + Sync>>,
@@ -846,6 +855,7 @@ impl ManagementState {
         }
         if state.is_none() {
             let mut manager = Management::load(appdata)?;
+            manager.observations = self.observations.clone();
             manager.quicklinks = self.quicklinks(appdata)?;
             manager.secret_write_pending = self.secret_write_pending.clone();
             if let Some(prepare) = self.baidu.get() { manager.host.set_baidu(prepare.clone()); }
