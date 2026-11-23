@@ -11977,7 +11977,7 @@ it('keeps Mac paste-event image bytes and suspends normal launcher Enter until c
     expect(input.hasAttribute('aria-activedescendant')).toBe(false)
     expect(mounted.host.textContent).not.toContain('1 个结果')
     expect(macLauncherImage.clipboardSequence).not.toHaveBeenCalled()
-    expect(macLauncherImage.import).toHaveBeenCalledWith('paste-owner', expect.any(Number), { kind: 'bytes', mimeType: 'image/png', bytes: [43] })
+    expect(macLauncherImage.import).toHaveBeenCalledWith('paste-owner', expect.any(Number), { kind: 'bytes', mimeType: 'image/png', bytes: [43] }, undefined)
     expect(mounted.host.querySelector('img[alt="已粘贴图片"]')).not.toBeNull()
     expect(mounted.host.querySelector('#launcher-results [role="option"]')).toBeNull()
     const enter = () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))

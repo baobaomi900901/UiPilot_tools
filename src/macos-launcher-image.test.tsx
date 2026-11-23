@@ -11,7 +11,7 @@ function event(type: string, withFile = false) {
 }
 
 it('leaves text paste alone, keeps a good image after a bad paste, and releases it on exit', async () => {
-  const client = { clipboardSequence: vi.fn(async () => 42), import: vi.fn(async () => image), clear: vi.fn(async () => {}) }
+  const client = { commands: vi.fn(async () => []), clipboardSequence: vi.fn(async () => 42), import: vi.fn(async () => image), clear: vi.fn(async () => {}) }
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   const root = createRoot(document.createElement('div'))
   let current!: ReturnType<typeof useMacLauncherImage>
@@ -34,6 +34,13 @@ it('leaves text paste alone, keeps a good image after a bad paste, and releases 
   expect(current.image).toEqual(image)
   expect(client.clipboardSequence).not.toHaveBeenCalled()
   expect(client.import).toHaveBeenCalledTimes(1)
+  let finish!: (value: LauncherImagePreview) => void
+  client.import.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await act(async () => current.paste(png))
+  await act(async () => current.paste(event('image/png')))
+  await act(async () => finish({ ...image, id: 'obsolete' }))
+  expect(current.image).toEqual(image)
+  expect(client.commands).toHaveBeenCalledTimes(1)
   client.import.mockRejectedValueOnce('invalidImage')
   await act(async () => current.paste(png))
   expect(current.status).toContain('无法读取')

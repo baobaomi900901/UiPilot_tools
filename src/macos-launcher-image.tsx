@@ -13,7 +13,7 @@ export type ImagePasteSource = { kind: 'bytes'; mimeType: string; bytes: number[
 
 export interface MacLauncherImageClient {
   commands?(invocationId: string, sequence: number): Promise<{ pluginId: string; commandId: string; name: string }[]>
-  import(invocationId: string, sequence: number, source: ImagePasteSource): Promise<LauncherImagePreview>
+  import(invocationId: string, sequence: number, source: ImagePasteSource, displayedImageId?: string): Promise<LauncherImagePreview>
   clear(invocationId: string, sequence: number): Promise<void>
 }
 
@@ -24,7 +24,9 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
   const [image, setImage] = useState<LauncherImagePreview>()
   const [status, setStatus] = useState('')
   const active = useRef(false)
+  const displayed = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
+    displayed.current = undefined
     setImage(undefined)
     setStatus('')
     return () => {
@@ -53,9 +55,10 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
     }
     void read().then(source => {
       if (ticket !== sequence.current) return
-      return client.import(owner, ticket, source)
+      return client.import(owner, ticket, source, displayed.current)
     }).then(async result => {
       if (!result || ticket !== sequence.current) return
+      displayed.current = result.id
       setImage(result)
       setStatus('正在查找图片插件命令')
       try {
@@ -72,6 +75,8 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
   const clear = () => {
     if (!client || !owner) return
     const ticket = ++sequence.current
+    displayed.current = undefined
+    setImage(undefined)
     void client.clear(owner, ticket).then(() => {
       if (ticket !== sequence.current) return
       active.current = false
