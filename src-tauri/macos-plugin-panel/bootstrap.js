@@ -1,5 +1,6 @@
-(sessionKey => {
+((sessionKey, requiresKeys) => {
   'use strict'
+  /*__PANEL_CONTEXT_ACTIONS__*/
   const channel = window.webkit.messageHandlers.uipilotPanel
   const send = channel.postMessage.bind(channel)
   const post = payload => send(sessionKey + "\n" + payload)
@@ -13,7 +14,10 @@
     }
     return value
   }
+  let statusSequence = 0n, sessionEpoch
+  let settledRequest
   const take = async () => {
+    settledRequest = undefined
     if (!active || !updateHandler) return
     if (running) { queued = true; return }
     running = true
@@ -23,11 +27,14 @@
         try {
           const update = parse(await post('take'))
           if (!active || !update || !updateHandler) continue
+          sessionEpoch = update.sessionEpoch
+          actions.reset()
           await updateHandler(immutable(update))
           if (!active) return
           const notice = freeze({ sessionEpoch: update.sessionEpoch, requestId: update.requestId })
-          if (parse(await post(stringify(notice))) && active && !queued && readyHandler) {
-            try { Promise.resolve(readyHandler(notice)).catch(() => {}) } catch {}
+          if (parse(await post(stringify(notice))) && active && !queued) {
+            settledRequest = notice.requestId
+            if (readyHandler) { try { Promise.resolve(readyHandler(notice)).catch(() => {}) } catch {} }
           }
         } catch { /* A replacement can expire a pending take or acknowledgement. */ }
       } while (active && queued)
@@ -80,7 +87,57 @@
       return () => { if (subscriber === owner) subscriber = undefined }
     },
   })
+  let keyHandler, keyRegistered = false, readySent = false, keyRunning = false, keyQueued = false
+  const sendReady = () => {
+    if (!active || !updateHandler || readySent || (requiresKeys && !keyRegistered)) return
+    readySent = true
+    void post('ready').then(take).catch(() => {})
+  }
+  const takeKeys = async () => {
+    if (!active || !keyHandler) return
+    if (keyRunning) { keyQueued = true; return }
+    keyRunning = true
+    try {
+      do {
+        keyQueued = false
+        const next = parse(await post('keys.take'))
+        if (active && keyHandler && next) {
+          if (next.requestId === settledRequest) { try { await keyHandler(immutable(next.event)) } catch {} }
+          keyQueued = true
+        }
+      } while (active && keyHandler && keyQueued)
+    } finally { keyRunning = false }
+  }
+  const actions = installPanelContextActions({
+    document, window, getEpoch: () => sessionEpoch, createMenu: createContextActionsMenu, primaryModifier: 'meta',
+    invoke: () => Promise.reject(historyError('ExpiredPanelSession')),
+  })
+  document.addEventListener('keydown', event => { if (active && sessionEpoch) actions.handleKey(event) }, true)
   const api = {
+    onActions(provider) {
+      if (!active) throw historyError('ExpiredPanelSession')
+      return actions.register(provider)
+    },
+    async setStatus(input) {
+      if (!active) throw historyError('ExpiredPanelSession')
+      if (!input || typeof input !== 'object' || Array.isArray(input) || ownKeys(input).some(key => key !== 'message' && key !== 'tone')
+          || typeof input.message !== 'string' || input.message.length > 1024 || [...input.message].length > 512 || input.message.includes('\0')
+          || !['info','success','error'].includes(input.tone ?? 'info')) throw new TypeError('invalid panel status')
+      if (statusSequence >= 18446744073709551615n) throw historyError('ExpiredPanelSession')
+      try { await post('status\n' + stringify({sequence:String(++statusSequence),status:{message:input.message,tone:input.tone ?? 'info'}})) }
+      catch { throw historyError('ExpiredPanelSession') }
+      if (!active) throw historyError('ExpiredPanelSession')
+    },
+    onHostKey(handler) {
+      if (!active || !requiresKeys || keyHandler || typeof handler !== 'function') throw new TypeError('invalid host-key receiver')
+      keyHandler = handler
+      void post('keys.ready').then(() => { keyRegistered = true; sendReady() }).catch(() => {})
+      return () => {
+        if (keyHandler !== handler) return
+        keyHandler = undefined
+        void post('keys.leave').catch(() => {})
+      }
+    },
     clipboardHistory: history,
     onReady(handler) {
       if (!active || everRegistered || readyHandler || typeof handler !== 'function') throw new TypeError('invalid ready handler')
@@ -91,12 +148,13 @@
       if (!active || updateHandler || typeof handler !== 'function') throw new TypeError('invalid update handler')
       everRegistered = true
       updateHandler = handler
-      void post('ready').then(take).catch(() => {})
+      sendReady()
       return () => { if (updateHandler === handler) updateHandler = undefined }
     },
   }
   Object.defineProperty(window, 'uipilotPluginPanel', { value: freeze(api) })
   Object.defineProperty(window, '__UIPILOT_PANEL_TAKE__', { value: take })
+  Object.defineProperty(window, '__UIPILOT_PANEL_KEYS__', { value: takeKeys })
   Object.defineProperty(window, '__UIPILOT_PANEL_HISTORY_CHANGED__', { value: refreshHistory })
-  window.addEventListener('pagehide', () => { active = false; subscriber = cachedHistory = undefined; updateHandler = readyHandler = undefined }, { once: true })
+  window.addEventListener('pagehide', () => { active = false; actions.reset(); subscriber = cachedHistory = undefined; updateHandler = readyHandler = undefined }, { once: true })
 })

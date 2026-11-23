@@ -394,6 +394,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .register_youdao(std::sync::Arc::new(move |input, retire| credentials.prepare_youdao(input, retire))) {
         return Err("credential service already registered".into());
     }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    {
+        let app_handle = app.handle().clone();
+        let publish = std::sync::Arc::new(move |event| tauri::Emitter::emit_to(&app_handle,"main","uipilot-plugin-panel-status",event).is_ok());
+        if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().register_panel_status(publish) {
+            return Err("Panel status receiver already registered".into());
+        }
+    }
     crate::macos_apps::setup(app);
     #[cfg(feature = "macos-find-preview")]
     if crate::host_capabilities::mac_find_enabled() { crate::macos_find_host::setup(app)?; }

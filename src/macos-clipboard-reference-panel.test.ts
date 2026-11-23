@@ -1,0 +1,32 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { expect, it, vi } from 'vitest'
+
+it('starts the unchanged clipboard reference Panel and updates its actual rows through the Mac private port', async () => {
+  const pkg = 'examples/public-plugins/com.uipilot.clipboard-history/package/dist/'
+  const html = new DOMParser().parseFromString(readFileSync(pkg+'panel.html','utf8'),'text/html')
+  document.body.replaceChildren(...html.body.childNodes)
+  const menu = ['src/context-actions-ui.js','src/panel-context-actions.js'].map(file => readFileSync(file,'utf8')).join('\n').replaceAll('export function','function')
+  const script = readFileSync('src-tauri/macos-plugin-panel/bootstrap.js','utf8').replace('/*__PANEL_CONTEXT_ACTIONS__*/', () => menu)
+  const ops: string[] = []
+  const update = {sessionEpoch:'1',requestId:'public-request-0000000000000001',input:'',theme:'dark',data:{}}
+  let revision = '1'
+  Object.defineProperty(window,'webkit',{configurable:true,value:{messageHandlers:{uipilotPanel:{postMessage:async (message: string) => {
+    const op=message.slice('sample\n'.length)
+    ops.push(op)
+    if (op === 'take') return JSON.stringify(update)
+    if (op.startsWith('history.list\n')) return JSON.stringify({snapshot:{revision,entries:[{kind:'text',id:revision,capturedAt:'2026-11-24T01:00:00Z',textPreview:'sample '+revision}]}})
+    return 'true'
+  }}}}})
+  new Function('window','document','return (' + script + ')("sample",true)')(window,document)
+  const entry = '../examples/public-plugins/com.uipilot.clipboard-history/package/dist/panel.js'
+  await import(entry)
+  await vi.waitFor(() => expect(document.querySelector('#history-list')?.textContent).toContain('sample 1'))
+  await vi.waitFor(() => expect(ops).toContain(JSON.stringify({sessionEpoch:'1',requestId:update.requestId})))
+  expect(ops.some(op => op.startsWith('status\n'))).toBe(true)
+  expect(ops.indexOf('keys.ready')).toBeLessThan(ops.indexOf('ready'))
+  revision='2'
+  await (window as unknown as {__UIPILOT_PANEL_HISTORY_CHANGED__(): Promise<void>}).__UIPILOT_PANEL_HISTORY_CHANGED__()
+  expect(document.querySelector('#history-list')?.textContent).toContain('sample 2')
+  window.dispatchEvent(new Event('pagehide'))
+})

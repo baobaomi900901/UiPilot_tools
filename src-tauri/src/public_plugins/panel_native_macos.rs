@@ -5,7 +5,16 @@ use objc2::MainThreadMarker;
 use serde::Deserialize;
 use std::{ffi::c_void, panic::AssertUnwindSafe, ptr::NonNull, rc::Rc, sync::Arc};
 
-const SCRIPT: &[u8] = include_bytes!("../../macos-plugin-panel/bootstrap.js");
+fn script() -> String {
+    let shared = [
+        include_str!("../../../src/context-actions-ui.js"),
+        include_str!("../../../src/panel-context-actions.js"),
+    ]
+    .join("\n")
+    .replace("export function", "function");
+    include_str!("../../macos-plugin-panel/bootstrap.js")
+        .replace("/*__PANEL_CONTEXT_ACTIONS__*/", &shared)
+}
 type Receive = unsafe extern "C" fn(*mut c_void, u32, *const u8, usize);
 type Dispatch =
     unsafe extern "C" fn(*mut c_void, u32, *const u8, usize, *mut c_void, Option<Receive>) -> bool;
@@ -21,6 +30,7 @@ extern "C" {
         entry: *const u8,
         count: usize,
     ) -> bool;
+    fn uipilot_panel_wake_keys(port: *mut c_void, focus: bool) -> bool;
     fn uipilot_panel_wake(port: *mut c_void);
     fn uipilot_panel_history_signal(port: *mut c_void) -> *mut c_void;
     fn uipilot_panel_release_signal(signal: *mut c_void);
@@ -61,6 +71,22 @@ impl Endpoint {
             let result = self.host.history_scope(&self.doc).err().map(|e| e.code());
             return Some((1, serde_json::to_vec(&result).ok()?));
         }
+        if op == 11 {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Status {
+                sequence: String,
+                status: crate::panel_status::PanelStatus,
+            }
+            let input: Status = serde_json::from_slice(bytes).ok()?;
+            let event =
+                self.host
+                    .panels
+                    .lock()
+                    .ok()?
+                    .status(&self.doc, &input.sequence, input.status)?;
+            return (self.host.panel_status.get()?)(event).then(|| (1, b"true".to_vec()));
+        }
         let mut panels = self.host.panels.lock().ok()?;
         match op {
             1 => {
@@ -83,6 +109,13 @@ impl Endpoint {
                     .acknowledge(&self.doc, &ack.session_epoch, &ack.request_id)
                     .then(|| (1, b"true".to_vec()))
             }
+            8 => Some((1, serde_json::to_vec(&panels.needs_keys(&self.doc)?).ok()?)),
+            9 if bytes == b"keys.ready" && panels.key_receiver(&self.doc) => {
+                Some((1, b"true".to_vec()))
+            }
+            10 if bytes == b"keys.take" && panels.attached_entry(&self.doc).is_some() => {
+                Some((1, serde_json::to_vec(&panels.take_key(&self.doc)).ok()?))
+            }
             5 => {
                 panels.close_document(&self.doc);
                 Some((1, vec![]))
@@ -100,7 +133,10 @@ unsafe extern "C" fn dispatch(
     receive: Option<Receive>,
 ) -> bool {
     std::panic::catch_unwind(AssertUnwindSafe(|| {
-        if context.is_null() || len > 2048 || (len > 0 && bytes.is_null()) {
+        if context.is_null()
+            || len > if op == 11 { 4096 } else { 2048 }
+            || (len > 0 && bytes.is_null())
+        {
             return false;
         }
         // Main-thread callbacks borrow the port owner. Background reads hold their own retained Arc.
@@ -162,7 +198,8 @@ pub(super) struct PrivatePanel {
 }
 impl PrivatePanel {
     pub(super) fn inert(_: MainThreadMarker) -> Option<Self> {
-        let port = NonNull::new(unsafe { uipilot_panel_create(SCRIPT.as_ptr(), SCRIPT.len()) })?;
+        let script = script();
+        let port = NonNull::new(unsafe { uipilot_panel_create(script.as_ptr(), script.len()) })?;
         Some(Self {
             port,
             endpoint: None,
@@ -213,6 +250,25 @@ impl PrivatePanel {
             }
         }
         opened
+    }
+    pub(super) fn route_key(&self, input: super::panel_keys::HostKeyEnqueueInput) -> bool {
+        let Some(endpoint) = &self.endpoint else {
+            return false;
+        };
+        let focus = endpoint
+            .host
+            .panels
+            .lock()
+            .ok()
+            .and_then(|mut panels| panels.queue_key(&endpoint.doc, input));
+        let Some(focus) = focus else { return false };
+        if unsafe { uipilot_panel_wake_keys(self.port.as_ptr(), focus) } {
+            return true;
+        }
+        if let Ok(mut panels) = endpoint.host.panels.lock() {
+            panels.close_document(&endpoint.doc);
+        }
+        false
     }
     pub(super) fn wake(&self) {
         unsafe {
@@ -288,8 +344,22 @@ mod tests {
         first.message(5, b"").unwrap();
         assert_eq!(active.message(1, b"dist/panel.css").unwrap().0, 4);
         assert!(active.message(1, b"dist/runtime.js").is_none());
+        assert!(active.message(2, b"ready").is_none());
+        assert!(active.message(9, b"keys.ready").is_some());
         assert!(active.message(2, b"ready").is_some());
         assert_eq!(active.message(3, b"take").unwrap().1, b"null");
+        let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let received = reports.clone();
+        assert!(host.register_panel_status(Arc::new(move |event| {
+            received.lock().unwrap().push(event);
+            true
+        })));
+        let status = br#"{"sequence":"2","status":{"message":"saved","tone":"success"}}"#;
+        assert!(active.message(11, status).is_some());
+        assert!(active.message(11, status).is_none());
+        assert!(first.message(11, status).is_none());
+        assert_eq!(reports.lock().unwrap()[0].session_epoch, "2");
+        assert_eq!(reports.lock().unwrap()[0].status.message, "saved");
         let ctx = PluginRequestContext {
             plugin_id: "com.uipilot.demo-panel".into(),
             plugin_generation: 3,
@@ -311,6 +381,33 @@ mod tests {
                 .unwrap();
         assert!(active.message(4, &ack).is_some());
         assert!(active.message(4, &ack).is_none());
+        let chord = |seq, key: &str| {
+            serde_json::from_value(serde_json::json!({
+            "clientSequence":seq,"declaration":key,"key":key,"ctrlKey":false,"metaKey":false,"shiftKey":false,"altKey":false
+        })).unwrap()
+        };
+        {
+            let mut panels = host.panels.lock().unwrap();
+            assert!(panels.queue_key(&active.doc, chord(1, "Enter")).is_none());
+            assert!(panels
+                .queue_key(&active.doc, chord(1, "ArrowDown"))
+                .is_some());
+            assert!(panels
+                .queue_key(&active.doc, chord(1, "ArrowDown"))
+                .is_none());
+        }
+        let key: serde_json::Value =
+            serde_json::from_slice(&active.message(10, b"keys.take").unwrap().1).unwrap();
+        assert_eq!(key["event"]["key"], "ArrowDown");
+        assert_eq!(key["event"]["routeSequence"], "1");
+        assert_eq!(key["event"]["sessionEpoch"], "2");
+        assert!(host
+            .panels
+            .lock()
+            .unwrap()
+            .queue_key(&active.doc, chord(3, "ArrowDown"))
+            .is_none());
+        assert!(active.message(1, b"dist/panel.css").is_none());
         active.message(5, b"").unwrap();
         assert!(active.message(1, b"dist/panel.html").is_none());
     }

@@ -26,6 +26,7 @@ mod network;
 mod owner_cleanup;
 mod package;
 mod package_rules;
+pub(crate) mod panel_keys;
 pub(crate) mod panel_action;
 pub(crate) mod result_action;
 mod runtime;

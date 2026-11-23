@@ -3,6 +3,8 @@
 
 pub(crate) use crate::manifest;
 pub(crate) use manifest::PublicPackageError;
+#[path = "public_plugins/panel_keys.rs"]
+pub(crate) mod panel_keys;
 #[path = "public_plugins/data_scope.rs"]
 mod data_scope;
 #[path = "public_plugins/icon.rs"]

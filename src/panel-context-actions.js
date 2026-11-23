@@ -1,5 +1,5 @@
 // Host-only adapter, injected alongside the shared menu into the Panel document.
-export function installPanelContextActions({ document, window, getEpoch, invoke, createMenu }) {
+export function installPanelContextActions({ document, window, getEpoch, invoke, createMenu, primaryModifier = 'ctrl' }) {
   let provider = null
   let revision = 0
   const reportError = () => { void window.uipilotPluginPanel.setStatus({ message: '操作未完成，请重试', tone: 'error' }).catch(() => {}) }
@@ -30,9 +30,9 @@ export function installPanelContextActions({ document, window, getEpoch, invoke,
         await window.uipilotPluginPanel.focusHostInput()
         if (sessionEpoch === getEpoch() && captured === revision) await invoke('plugin_panel_actions_submit', { sessionEpoch, ticket })
       } })
-      if (source === 'content' && !global.some(action => action.shortcut === 'Ctrl+F')) global.push({ id: 'host-input', title: '返回主输入框', shortcut: 'Ctrl+F', icon: 'search', run: () => window.uipilotPluginPanel.focusHostInput() })
+      if (source === 'content' && typeof window.uipilotPluginPanel.focusHostInput === 'function' && !global.some(action => action.shortcut === 'Ctrl+F')) global.push({ id: 'host-input', title: '返回主输入框', shortcut: 'Ctrl+F', icon: 'search', run: () => window.uipilotPluginPanel.focusHostInput() })
       menu.open({ context, global }, {
-        origin,
+        origin, primaryModifier,
         restoreFocus: source === 'hostInput' ? () => { void window.uipilotPluginPanel.focusHostInput().catch(reportError) } : undefined,
       })
     } catch { reportError() }
@@ -47,7 +47,7 @@ export function installPanelContextActions({ document, window, getEpoch, invoke,
     reset() { revision++; menu.close(false) },
     handleKey(event) {
       if (menu.isOpen) { menu.handleKeydown(event); return true }
-      if (event.key.toLowerCase() === 'k' && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && !event.repeat) {
+      if (event.key.toLowerCase() === 'k' && (primaryModifier === 'meta' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) && !event.altKey && !event.shiftKey && !event.isComposing && !event.repeat) {
         event.preventDefault(); event.stopImmediatePropagation()
         open({ sessionEpoch: getEpoch(), source: 'content' }); return true
       }

@@ -23,6 +23,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
 @property(nonatomic, strong) WKUserContentController *controller;
 @property(nonatomic, strong) NSURL *entry;
 @property(nonatomic, copy) NSString *keyPrefix;
+@property(nonatomic, copy) NSString *bootstrap;
 @property(nonatomic, strong) WKNavigation *navigation;
 @property(nonatomic) void *context;
 @property(nonatomic) UiPanelDispatch dispatch;
@@ -105,7 +106,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     WKFrameInfo *frame = message.frameInfo;
     if (self.closed || !self.committed || !self.view || message.webView != self.view || controller != self.controller
         || message.world != WKContentWorld.pageWorld || !frame.isMainFrame || ![frame.request.URL isEqual:self.entry] || ![self.view.URL isEqual:self.entry]
-        || ![message.name isEqualToString:bridgeName] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > 1100 || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
+        || ![message.name isEqualToString:bridgeName] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > 4160 || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
         answer(nil, @"expiredDocument");
         return;
     }
@@ -143,9 +144,17 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         });
         return;
     }
+    if ([body hasPrefix:@"status\n"]) {
+        NSData *data = [[body substringFromIndex:@"status\n".length] dataUsingEncoding:NSUTF8StringEncoding];
+        UIPanelReply *result = data && data.length <= 4096 ? [self call:UI_PANEL_STATUS data:data] : nil;
+        if (result.mime == UI_PANEL_JSON) answer(@"true",nil); else answer(nil,@"ExpiredPanelSession");
+        return;
+    }
+    if ([body isEqual:@"keys.leave"]) { [self close]; answer(@"true",nil); return; }
     if (body.length > 512) { answer(nil, @"invalidMessage"); return; }
     NSData *data = [body dataUsingEncoding:NSUTF8StringEncoding];
-    uint32_t op = [body isEqual:@"ready"] ? UI_PANEL_READY : [body isEqual:@"take"] ? UI_PANEL_TAKE : UI_PANEL_ACK;
+    uint32_t op = [body isEqual:@"ready"] ? UI_PANEL_READY : [body isEqual:@"take"] ? UI_PANEL_TAKE :
+        [body isEqual:@"keys.ready"] ? UI_PANEL_KEYS_READY : [body isEqual:@"keys.take"] ? UI_PANEL_KEYS_TAKE : UI_PANEL_ACK;
     UIPanelReply *result = [self call:op data:data];
     if (!result || result.mime != UI_PANEL_JSON || !result.data) { answer(nil, @"expiredDocument"); return; }
     NSString *json = [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding];
@@ -161,7 +170,7 @@ void *uipilot_panel_create(const uint8_t *bytes, size_t count) {
     NSString *key = NSUUID.UUID.UUIDString;
     port.keyPrefix = [key stringByAppendingString:@"\n"];
     // Only the host-created document-start closure gets the key. No fetchable asset contains it.
-    script = [NSString stringWithFormat:@"(%@)('%@')", script, key];
+    port.bootstrap = script;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     config.allowsAirPlayForMediaPlayback = NO;
@@ -170,7 +179,7 @@ void *uipilot_panel_create(const uint8_t *bytes, size_t count) {
     port.controller = [WKUserContentController new];
     config.userContentController = port.controller;
     [port.controller addScriptMessageHandlerWithReply:port contentWorld:WKContentWorld.pageWorld name:bridgeName];
-    [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+
     [config setURLSchemeHandler:port forURLScheme:scheme];
     port.view = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:config];
     port.view.navigationDelegate = port;
@@ -193,6 +202,12 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     port.releaseContext = release;
     UIPanelReply *allowed = [port call:UI_PANEL_RESOURCE data:[path dataUsingEncoding:NSUTF8StringEncoding]];
     if (allowed.mime != UI_PANEL_HTML) { [port close]; return false; }
+    UIPanelReply *keys = [port call:UI_PANEL_KEYS_REQUIRED data:nil];
+    NSString *declared = keys.data ? [[NSString alloc] initWithData:keys.data encoding:NSUTF8StringEncoding] : nil;
+    if (!([declared isEqual:@"true"] || [declared isEqual:@"false"])) { [port close]; return false; }
+    NSString *key = [port.keyPrefix substringToIndex:port.keyPrefix.length-1];
+    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@)", port.bootstrap, key, declared];
+    [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSURLComponents *components = [NSURLComponents new];
     components.scheme = scheme;
     components.host = NSUUID.UUID.UUIDString.lowercaseString;
@@ -227,6 +242,14 @@ void uipilot_panel_history_changed(void *opaque) {
         if (![scope.data isEqualToData:[@"null" dataUsingEncoding:NSUTF8StringEncoding]]) return;
         [port.view callAsyncJavaScript:@"return await window.__UIPILOT_PANEL_HISTORY_CHANGED__()" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
     });
+}
+bool uipilot_panel_wake_keys(void *opaque, bool focus) {
+    if (!NSThread.isMainThread || !opaque) return false;
+    UIPanelPort *port = (__bridge UIPanelPort *)opaque;
+    if (port.closed || !port.committed || ![port.view.URL isEqual:port.entry] || !port.view.window) return false;
+    if (focus && ![port.view.window makeFirstResponder:port.view]) return false;
+    [port.view callAsyncJavaScript:@"return await window.__UIPILOT_PANEL_KEYS__()" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+    return true;
 }
 void uipilot_panel_wake(void *opaque) {
     if (!NSThread.isMainThread || !opaque) return;

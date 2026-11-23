@@ -194,6 +194,8 @@ pub(super) struct PanelContent {
     pub(super) plugin_id: String,
     pub(super) entry: String,
     pub(super) history: Option<Arc<crate::clipboard_history::PanelHistory>>,
+    pub(super) host_keys: Vec<super::manifest::PanelHostKeyDeclaration>,
+    pub(super) host_key_focus: super::manifest::PanelHostKeyFocus,
     files: BTreeMap<String, Vec<u8>>,
 }
 impl PanelContent {
@@ -207,7 +209,7 @@ impl PanelContent {
         let files = package.resources().filter(|(path, _)| {
             *path != manifest.runtime.entry && (*path == panel.entry || path.ends_with(".css") || path.ends_with(".js"))
         }).map(|(path, bytes)| (path.to_owned(), bytes.to_vec())).collect();
-        Ok(Self { plugin_id: manifest.plugin_id.clone(), entry: panel.entry.clone(), history: None, files })
+        Ok(Self { plugin_id: manifest.plugin_id.clone(), entry: panel.entry.clone(), history: None, host_keys: panel.canonical_host_keys(), host_key_focus: panel.host_key_focus(), files })
     }
     #[cfg(test)]
     pub(super) fn read(path: &Path, archive: bool, host: &PublicPluginHost) -> Result<Self> {

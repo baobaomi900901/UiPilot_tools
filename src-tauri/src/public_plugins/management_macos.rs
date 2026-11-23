@@ -612,6 +612,7 @@ impl Drop for PendingSecretWrite {
 #[derive(Default)]
 pub(crate) struct ManagementState {
     network_candidate: AtomicBool,
+    pub(super) panel_status: std::sync::OnceLock<Arc<dyn Fn(crate::panel_status::PanelStatusEvent) -> bool + Send + Sync>>,
     baidu: std::sync::OnceLock<super::runtime_data_macos::PrepareBaidu>,
     youdao: std::sync::OnceLock<super::runtime_data_macos::PrepareYoudao>,
     pub(super) panels: Mutex<super::panel_document_macos::PanelDocuments>,
@@ -629,6 +630,9 @@ pub(crate) struct ManagementState {
     pub(crate) before_reset_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl ManagementState {
+    pub(crate) fn register_panel_status(&self, publish: Arc<dyn Fn(crate::panel_status::PanelStatusEvent) -> bool + Send + Sync>) -> bool {
+        self.panel_status.set(publish).is_ok()
+    }
     pub(crate) fn register_baidu(&self, prepare: super::runtime_data_macos::PrepareBaidu) -> bool { self.baidu.set(prepare).is_ok() }
     pub(crate) fn register_youdao(&self, prepare: super::runtime_data_macos::PrepareYoudao) -> bool { self.youdao.set(prepare).is_ok() }
     pub(crate) fn enable_signed_network_candidate(&self) { self.network_candidate.store(true, Ordering::Release); }

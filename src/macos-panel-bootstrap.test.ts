@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { expect, it, vi } from 'vitest'
 
-const script = readFileSync(new URL('../src-tauri/macos-plugin-panel/bootstrap.js', import.meta.url), 'utf8')
+const sharedMenu = ['context-actions-ui.js','panel-context-actions.js'].map(file => readFileSync(new URL(file, import.meta.url),'utf8')).join('\n').replaceAll('export function','function')
+const script = readFileSync(new URL('../src-tauri/macos-plugin-panel/bootstrap.js', import.meta.url), 'utf8').replace('/*__PANEL_CONTEXT_ACTIONS__*/', () => sharedMenu)
 const update = { sessionEpoch: '7', requestId: 'public-request-0000000000000001', data: { note: '示例' } }
 
-function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true') {
+function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false) {
   const post = vi.fn(async (message: string) => {
     expect(message.startsWith('fixed-synthetic-key\n')).toBe(true)
     const payload = message.slice(message.indexOf('\n') + 1)
@@ -17,14 +18,17 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
     addEventListener: (key: string, fn: () => void) => events.set(key, fn),
   } as unknown as {
     __UIPILOT_PANEL_TAKE__(): Promise<void>
+    __UIPILOT_PANEL_KEYS__(): Promise<void>
     __UIPILOT_PANEL_HISTORY_CHANGED__(): Promise<void>
     uipilotPluginPanel: {
+      setStatus(input:{message:string,tone?:string}):Promise<void>
       clipboardHistory: {list(input?: {query?: string}): Promise<{ revision: string, entries: unknown[] }>, onChanged(handler: (snapshot: {revision:string}) => void): () => void}
+      onHostKey(callback: (event: {key:string}) => Promise<void> | void): () => void
       onUpdate(callback: (value: typeof update) => Promise<void> | void): () => void
       onReady(callback: (value: unknown) => void): void
     }
   }
-  runInNewContext(`(${script})('fixed-synthetic-key')`, { window })
+  runInNewContext(`(${script})('fixed-synthetic-key',${keys})`, { window, document: {addEventListener:vi.fn()} })
   return { window, events, post }
 }
 
@@ -34,7 +38,7 @@ it('delivers one frozen update to its own document and acknowledges only after i
   const { window, post } = documentPort(async () => JSON.stringify(update))
   const ready = vi.fn()
   const received = vi.fn(async payload => { expect(Object.isFrozen(payload.data)).toBe(true); await work })
-  expect(Object.keys(window.uipilotPluginPanel).sort()).toEqual(['clipboardHistory', 'onReady', 'onUpdate'])
+  expect(Object.keys(window.uipilotPluginPanel).sort()).toEqual(['clipboardHistory','onActions','onHostKey','onReady','onUpdate','setStatus'])
   window.uipilotPluginPanel.onReady(ready)
   window.uipilotPluginPanel.onUpdate(received)
   await vi.waitFor(() => expect(received).toHaveBeenCalledOnce())
@@ -147,4 +151,30 @@ it('keeps revisions monotonic across concurrent history reads and isolates filte
   for (const invalid of [3, [], {query:2}, {extra:true}]) {
     await expect(h.list(invalid as never)).rejects.toMatchObject({ name:'TypeError' })
   }
+})
+
+it('waits for the declared key receiver and serializes two host-routed keys', async () => {
+  let release!: () => void
+  const wait = new Promise<void>(resolve => {release = resolve})
+  const pending = ['ArrowDown','Tab']
+  const {window,post} = documentPort(async () => JSON.stringify(update), async op => {
+    if (op !== 'keys.take') return 'true'
+    const key = pending.shift()
+    return JSON.stringify(key ? {requestId:update.requestId,event:{key,sessionEpoch:'7'}} : null)
+  }, true)
+  const api = window.uipilotPluginPanel
+  api.onUpdate(() => {})
+  expect(post).not.toHaveBeenCalled()
+  const seen = vi.fn(async ({key}) => {if (key === 'ArrowDown') await wait})
+  api.onHostKey(seen)
+  await vi.waitFor(() => expect(post).toHaveBeenCalledWith('fixed-synthetic-key\nready'))
+  await vi.waitFor(() => expect(post.mock.calls.some(([s]) => s.includes(update.requestId))).toBe(true))
+  const running = window.__UIPILOT_PANEL_KEYS__()
+  await vi.waitFor(() => expect(seen).toHaveBeenCalledOnce())
+  await window.__UIPILOT_PANEL_KEYS__()
+  release()
+  await running
+  expect(seen.mock.calls.map(([event]) => event.key)).toEqual(['ArrowDown','Tab'])
+  const plain = documentPort(async () => 'null')
+  expect(() => plain.window.uipilotPluginPanel.onHostKey(() => {})).toThrow()
 })

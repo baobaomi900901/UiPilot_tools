@@ -28,6 +28,11 @@ struct Attached {
     generation: u64,
     revision: u64,
     ready: bool,
+    key_ready: bool,
+    status_sequence: u64,
+    client_sequence: u64,
+    route_sequence: u64,
+    keys: std::collections::VecDeque<(u64, super::panel_keys::HostKeyEnqueueInput)>,
     update: UpdateState,
 }
 
@@ -58,6 +63,11 @@ impl PanelDocuments {
             content,
             identity: identity.clone(),
             ready: false,
+            key_ready: false,
+            status_sequence: 0,
+            client_sequence: 0,
+            route_sequence: 0,
+            keys: Default::default(),
             update: UpdateState::Waiting,
             guard,
             authority,
@@ -110,6 +120,44 @@ impl PanelDocuments {
         if !self.current(doc) { return None; }
         Some(&self.active.as_ref()?.content.entry)
     }
+    pub(super) fn status(&mut self, caller: &Document, sequence: &str, status: crate::panel_status::PanelStatus) -> Option<crate::panel_status::PanelStatusEvent> {
+        if !self.current(caller) || !status.valid() { return None; }
+        let doc = self.active.as_mut()?;
+        let n: u64 = sequence.parse().ok()?;
+        if !doc.ready || n.to_string() != sequence || n <= doc.status_sequence { return None; }
+        doc.status_sequence = n;
+        Some(crate::panel_status::PanelStatusEvent { session_epoch:doc.epoch.to_string(), sequence:sequence.to_owned(), status })
+    }
+    pub(super) fn needs_keys(&self, caller: &Document) -> Option<bool> {
+        if !self.current(caller) { return None; }
+        Some(!self.active.as_ref()?.content.host_keys.is_empty())
+    }
+    pub(super) fn key_receiver(&mut self, caller: &Document) -> bool {
+        if self.needs_keys(caller) != Some(true) { return false; }
+        !std::mem::replace(&mut self.active.as_mut().unwrap().key_ready, true)
+    }
+    pub(super) fn queue_key(&mut self, caller: &Document, input: super::panel_keys::HostKeyEnqueueInput) -> Option<bool> {
+        if !self.current(caller) || !input.valid_chord() { return None; }
+        let doc = self.active.as_mut()?;
+        if !doc.ready || !doc.key_ready || !matches!(doc.update, UpdateState::Acknowledged(_))
+            || !doc.content.host_keys.contains(&input.declaration) || input.client_sequence <= doc.client_sequence { return None; }
+        if doc.client_sequence.checked_add(1) != Some(input.client_sequence) || input.client_sequence == u64::MAX {
+            self.close(); return None;
+        }
+        doc.client_sequence = input.client_sequence;
+        if doc.keys.len() >= 8 { return None; }
+        doc.route_sequence = doc.route_sequence.checked_add(1)?;
+        doc.keys.push_back((doc.route_sequence,input));
+        Some(doc.content.host_key_focus == super::manifest::PanelHostKeyFocus::Content)
+    }
+    pub(super) fn take_key(&mut self, caller: &Document) -> Option<serde_json::Value> {
+        if !self.current(caller) { return None; }
+        let doc = self.active.as_mut()?;
+        let UpdateState::Acknowledged(request) = &doc.update else { return None };
+        let (seq,input) = doc.keys.pop_front()?;
+        Some(serde_json::json!({"requestId":request,"event":{"key":input.key,"ctrlKey":input.ctrl_key,"metaKey":input.meta_key,"shiftKey":input.shift_key,
+            "altKey":input.alt_key,"sessionEpoch":doc.epoch.to_string(),"routeSequence":seq.to_string()}}))
+    }
     pub(super) fn ready(&mut self, caller: &Document) -> bool {
         if !self.current(caller) {
             return false;
@@ -117,6 +165,7 @@ impl PanelDocuments {
         let Some(doc) = self.active.as_mut() else {
             return false;
         };
+        if !doc.content.host_keys.is_empty() && !doc.key_ready { return false; }
         !std::mem::replace(&mut doc.ready, true)
     }
 
@@ -142,6 +191,7 @@ impl PanelDocuments {
         {
             return false;
         }
+        doc.keys.clear();
         doc.update = UpdateState::Queued(PluginPanelUpdate {
             request_id: context.request_id.clone(),
             input,
@@ -281,6 +331,8 @@ mod tests {
         assert!(enqueue(&mut panels, 1));
         assert!(panels.take_update(&doc).is_none());
         assert!(!panels.ready(&guessed));
+        assert!(!panels.ready(&doc));
+        assert!(panels.key_receiver(&doc));
         assert!(panels.ready(&doc));
         assert!(!panels.ready(&doc));
         assert!(panels.take_update(&guessed).is_none());
