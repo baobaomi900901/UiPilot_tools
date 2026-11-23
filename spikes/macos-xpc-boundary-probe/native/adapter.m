@@ -44,6 +44,12 @@ static BOOL exactPayload(xpc_object_t v) {
         // Includes interrupted, invalid, policy failures: no automatic retry.
         if (xpc_get_type(event)!=XPC_TYPE_DICTIONARY || p.host) { [p finish:NO]; return; }
         if (!probe_parse(event,"ping") || !exactPayload(event) || ![p.owner acceptFrom:original now:now()]) { [p finish:NO]; return; }
+#ifdef UIPILOT_FIXED_ENGINE_SERVICE
+        // The candidate receives the same fixed, authenticated handshake as the
+        // boundary probe. No byte from the peer is used as engine input.
+        extern bool uipilot_check_fixed_package(void);
+        if (!uipilot_check_fixed_package() || now() >= original.deadline) { [p finish:NO]; return; }
+#endif
         xpc_object_t reply=xpc_dictionary_create_reply(event);
         if (!reply) { [p finish:NO]; return; }
         probe_fill(reply,"pong");
