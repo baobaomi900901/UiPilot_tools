@@ -264,7 +264,7 @@ pub(crate) fn parse(
     value: Value,
 ) -> Result<Vec<PublicActionResult>, PluginRuntimeError> {
     let invalid = || PluginRuntimeError::InvalidOperation;
-    if !super::content_action::valid_json(&value) {
+    if !super::content_json::valid_json(&value) {
         return Err(invalid());
     }
     let envelope = value.as_object().ok_or_else(invalid)?;
@@ -561,7 +561,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test,windows))]
 mod lifecycle_tests {
     use super::*;
     use crate::{

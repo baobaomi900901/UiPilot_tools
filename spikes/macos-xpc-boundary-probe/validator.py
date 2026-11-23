@@ -86,33 +86,36 @@ def signed_bundle(bundle, binary, identifier, sandboxed):
     }
 
 
-def validate(app):
+def validate(app, *, engine_candidate=False):
+    host_id = "org.uipilot.probe.fixed-engine" if engine_candidate else HOST_ID
+    service_id = host_id + ".service"
     app = Path(app)
     safe_tree(app)
     services = app / "Contents/XPCServices"
     require(services.is_dir() and {entry.name for entry in services.iterdir()} == {SERVICE_NAME},
             "serviceLayout")
     service = services / SERVICE_NAME
-    host_info, host_binary = read_info(app, HOST_ID, "XpcBoundaryProbe", "APPL")
+    host_info, host_binary = read_info(app, host_id, "XpcBoundaryProbe", "APPL")
     require(host_info.get("LSBackgroundOnly") is True, "backgroundOnly")
-    service_info, service_binary = read_info(service, SERVICE_ID, "BoundaryService", "XPC!")
+    service_info, service_binary = read_info(service, service_id, "BoundaryService", "XPC!")
     xpc = service_info.get("XPCService")
     require(isinstance(xpc, dict) and set(xpc) == {"RunLoopType", "JoinExistingSession"}
             and xpc["RunLoopType"] == "dispatch_main" and xpc["JoinExistingSession"] is False,
             "serviceConfiguration")
-    inner = signed_bundle(service, service_binary, SERVICE_ID, True)
-    outer = signed_bundle(app, host_binary, HOST_ID, False)
+    inner = signed_bundle(service, service_binary, service_id, True)
+    outer = signed_bundle(app, host_binary, host_id, False)
     tool("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app))
     return {"status": "buildValidated", "serviceExecuted": False, "runtimeVerified": False,
             "host": outer, "service": inner}
 
 
 def main():
-    if len(sys.argv) != 2:
+    engine_candidate = sys.argv[2:] == ["--fixed-engine-candidate"]
+    if len(sys.argv) != 2 and not engine_candidate:
         print(json.dumps({"status": "rejected", "reason": "usage"}))
         return 2
     try:
-        report = validate(sys.argv[1])
+        report = validate(sys.argv[1], engine_candidate=engine_candidate)
     except InvalidBundle as error:
         report = {"status": "rejected", "reason": str(error)}
     except (OSError, ValueError, TypeError, AttributeError, plistlib.InvalidFileException):

@@ -69,6 +69,13 @@ pub(crate) struct MacSettingsStore {
     owners: Mutex<BTreeMap<String, Owner>>,
 }
 impl MacSettingsStore {
+    pub(super) fn purge_retired_owner(&self, id: &str) -> std::result::Result<(), ()> {
+        let mut owners = self.owners.lock().map_err(|_| ())?;
+        PrivateFile::remove_document(&self.root, id, super::private_file_macos::FileKind::Settings).map_err(|_| ())?;
+        owners.remove(id);
+        Ok(())
+    }
+
     pub(crate) fn load(root: &Path, gate: Arc<PluginDataCallGate>) -> Result<Self> {
         Ok(Self {
             root: PrivateRoot::open(root).map_err(|_| SettingsError::Storage)?,

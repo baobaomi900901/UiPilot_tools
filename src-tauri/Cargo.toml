@@ -27,6 +27,8 @@ macos-find-preview = [
 ]
 # For an isolated macOS permission-validation account; never implied by a normal build.
 macos-login-item-preview = []
+# Requires an explicit process flag and a validated product/service signature pair.
+macos-plugin-runtime-acceptance = []
 macos-g0-validator = ["dep:objc2-screen-capture-kit", "dep:objc2-core-graphics"]
 macos-find-system-qa = ["macos-find-preview"]
 macos-find-qa-probe = ["macos-find-system-qa"]
@@ -47,6 +49,9 @@ required-features = ["schema-generator"]
 name = "uipilot-everything-installer"
 path = "src/bin/uipilot-everything-installer/main.rs"
 required-features = ["installer-helper-build"]
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "=1.2.67"
 
 [build-dependencies]
 tauri-build = { version = "2.6.3", features = [] }
@@ -91,7 +96,7 @@ tauri-plugin-single-instance = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-graphics = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "CGImage"] }
 objc2-screen-capture-kit = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCScreenshotManager", "block2", "objc2-core-graphics", "objc2-core-foundation"] }
-image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
 base64 = "=0.22.1"
 core-foundation = "=0.10.1"
 security-framework-sys = { version = "=2.17.0", features = ["OSX_10_15"] }
@@ -151,6 +156,9 @@ windows = { version = "0.61.3", features = [
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+uipilot-macos-plugin-service = { path = "macos-plugin-runtime/engine" }
 
 [dev-dependencies]
 tauri = { version = "2.11.3", features = ["test"] }

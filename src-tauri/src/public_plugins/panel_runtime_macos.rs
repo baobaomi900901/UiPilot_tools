@@ -1,0 +1,472 @@
+//! One physical Panel action per document. Only the installed package's request
+//! binding can service the sandboxed handler; content never submits a graph.
+use super::*;
+use crate::public_plugins::{
+    content_json,
+    request_contract::{valid_panel_action, PluginPanelActionInvocation},
+    share_macos::Document,
+};
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::public_plugins) struct Action {
+    request_id: String,
+    action: String,
+    payload: Value,
+    #[serde(default)]
+    image_id: Option<String>,
+}
+pub(in crate::public_plugins) struct Permit {
+    control: Arc<Control>,
+    binding: std::sync::OnceLock<RuntimeDataBinding>,
+}
+impl Permit {
+    pub(in crate::public_plugins) fn cancel(&self) {
+        self.control.cancelled.store(true, Ordering::Release);
+        if let Some(binding) = self.binding.get() {
+            binding.revoke_admission();
+        }
+        self.control.changed.notify_all();
+    }
+    fn drain(&self) {
+        self.cancel();
+        let mut state = self.control.state.lock().unwrap();
+        while state.started && !state.finished {
+            state = self.control.changed.wait(state).unwrap();
+        }
+    }
+}
+struct Physical(Arc<Control>);
+impl Drop for Physical {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().finished = true;
+        self.0.changed.notify_all();
+    }
+}
+pub(in crate::public_plugins) struct TargetInitialization {
+    host: Arc<ManagementState>,
+    root: std::path::PathBuf,
+    epoch: ManagementEpoch,
+    pub(in crate::public_plugins) opening: super::super::share_macos::Opening,
+    pub(in crate::public_plugins) context: super::super::PluginRequestContext,
+    pub(in crate::public_plugins) revision: u64,
+    pub(in crate::public_plugins) theme: InvocationTheme,
+    pub(in crate::public_plugins) invoked_at: String,
+    pub(in crate::public_plugins) data: Value,
+}
+impl TargetInitialization {
+    pub(in crate::public_plugins) fn attach(
+        self,
+        session: u64,
+        authority: Arc<super::super::webview_audio_guard::WebViewGuardAuthority>,
+        guard: super::super::webview_audio_guard::WebViewGuardHandle,
+        history: Option<&Arc<crate::clipboard_history::MacHistory>>,
+    ) -> Option<Document> {
+        let doc = self
+            .host
+            .attach_guarded_panel(
+                &self.root,
+                &self.epoch,
+                &self.context,
+                self.revision,
+                session,
+                authority,
+                guard,
+                history,
+                Some(&self.opening),
+            )
+            .ok()?;
+        let mut panels = self.host.panels.lock().ok()?;
+        if !panels.queue_update(
+            &doc,
+            &self.context,
+            String::new(),
+            self.theme,
+            self.invoked_at.clone(),
+            self.data.clone(),
+        ) {
+            panels.close_document(&doc);
+            self.host.shares.lock().ok()?.document_closed(&doc);
+            return None;
+        }
+        Some(doc)
+    }
+}
+impl Drop for TargetInitialization {
+    fn drop(&mut self) {
+        if let Ok(mut shares) = self.host.shares.lock() {
+            shares.abort_opening(&self.opening);
+        }
+    }
+}
+pub(super) enum CommandDocument<'a> {
+    Selection(&'a Arc<()>,u64),
+    Share(&'a super::super::share_macos::Opening),
+    Window { plugin: &'a str, command: &'a str, revision: u64 },
+}
+pub(in crate::public_plugins) struct WindowInitialization {
+    host: Arc<ManagementState>,
+    root: std::path::PathBuf,
+    epoch: ManagementEpoch,
+    context: super::super::PluginRequestContext,
+    revision: u64,
+    update: super::super::window_document_macos::WindowUpdate,
+}
+impl WindowInitialization {
+    pub(in crate::public_plugins) fn attach(self, session:u64, authority:Arc<super::super::webview_audio_guard::WebViewGuardAuthority>,
+        guard:super::super::webview_audio_guard::WebViewGuardHandle) -> Option<Arc<super::super::window_document_macos::WindowDocument>> {
+        self.host.attach_guarded_window(&self.root,&self.epoch,&self.context,self.revision,session,authority,guard,self.update).ok()
+    }
+}
+#[derive(Clone, Copy)]
+enum ActionDocument<'a> {
+    Panel(&'a Document),
+    Window(&'a super::super::window_document_macos::WindowDocument),
+}
+impl LauncherRuntime {
+    /// Run the selected Panel command through the regular immutable package transport.
+    /// Only the native owner can consume this initialization when attaching the target.
+    pub(in crate::public_plugins) fn initialize_share_target(
+        &self,
+        root: &Path,
+        epoch: &ManagementEpoch,
+        opening: super::super::share_macos::Opening,
+        theme: InvocationTheme,
+    ) -> Option<TargetInitialization> {
+        if let Some((context, revision, invoked_at, data)) = self.run_content_command(root,epoch,CommandDocument::Share(&opening),"",theme) {
+            Some(TargetInitialization {
+                host: self.management.clone(),
+                root: root.to_owned(),
+                epoch: epoch.clone(),
+                opening,
+                context,
+                revision,
+                theme,
+                invoked_at,
+                data,
+            })
+        } else {
+            if let Ok(mut shares) = self.management.shares.lock() {
+                shares.abort_opening(&opening);
+            }
+            None
+        }
+    }
+    pub(super) fn run_content_command(&self, root:&Path, epoch:&ManagementEpoch, target:CommandDocument<'_>, input:&str, theme:InvocationTheme)
+        -> Option<(super::super::PluginRequestContext,u64,String,Value)> {
+
+            let transport = self.transport.as_ref().filter(|_| self.available())?;
+            let number = NEXT_REQUEST
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .ok()?
+                + 1;
+            let id = format!("public-request-{number:016x}");
+            let owner = Arc::new(());
+            let permit = Arc::new(Permit {
+                control: Arc::default(),
+                binding: Default::default(),
+            });
+            let binding = |installed: &super::super::lifecycle_macos::InstalledRequest| -> Result<super::super::lifecycle_macos::Retirement,LifecycleError> {
+                    permit
+                        .binding
+                        .set(installed.binding().clone())
+                        .map_err(|_| LifecycleError::Runtime)?;
+                    let weak = Arc::downgrade(&permit);
+                    if !installed
+                        .binding()
+                        .attach_service_retirement(Arc::new(move || {
+                            if let Some(p) = weak.upgrade() {
+                                p.cancel();
+                            }
+                        }))
+                    {
+                        return Err(LifecycleError::Runtime);
+                    }
+                    let weak = Arc::downgrade(&permit);
+                    Ok(Box::new(move || {
+                        if let Some(p) = weak.upgrade() {
+                            p.drain();
+                        }
+                        Ok(())
+                    }))
+                };
+            let (installed,revision,deadline) = match target {
+                CommandDocument::Selection(owner_id,revision)=>self.management.open_selected_translation(root,epoch,revision,&id,owner.clone(),||self.selection_current(owner_id),binding),
+                CommandDocument::Share(opening) => self.management.open_share_target(root,epoch,opening,&id,owner.clone(),binding),
+                CommandDocument::Window {plugin, command, revision} => self.management.open_window_command(root,epoch,plugin,command,revision,&id,owner.clone(),binding),
+            }.ok()?;
+            let invoked_at =
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let execute = || {
+                {
+                    let mut state = permit.control.state.lock().ok()?;
+                    if permit.control.cancelled.load(Ordering::Acquire)
+                        || Instant::now() >= deadline
+                    {
+                        return None;
+                    }
+                    state.started = true;
+                }
+                let _physical = Physical(permit.control.clone());
+                let package = installed.package().clone();
+                let invocation = PluginInvocation {
+                    api_version: 1,
+                    request_id: id.clone(),
+                    input: input.to_owned(),
+                    image: None,
+                    command_id: package
+                        .manifest()
+                        .legacy_command()
+                        .is_none()
+                        .then(|| match target { CommandDocument::Selection(..)=>"default".into(), CommandDocument::Share(o) => o.command_id.clone(), CommandDocument::Window {command,..} => command.to_owned() }),
+                    context: PluginInvocationEnvironment {
+                        platform: PluginInvocationPlatform::Macos,
+                        theme,
+                        invoked_at: invoked_at.clone(),
+                    },
+                };
+                let modules = package.runtime_modules().ok()?;
+                let reply = transport
+                    .run(
+                        RuntimeInput {
+                            invocation,
+                            package,
+                            modules,
+                            binding: installed.binding().clone(),
+                            deadline,
+                        },
+                        Cancellation(permit.control.clone()),
+                    )
+                    .ok()?;
+                let response: Value = serde_json::from_slice(&reply.raw).ok()?;
+                if !content_json::valid_json(&response)
+                    || response.as_object()?.len() != 2
+                    || response.get("requestId")?.as_str()? != id
+                {
+                    return None;
+                }
+                response.get("data").cloned()
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(execute))
+                .ok()
+                .flatten();
+            let current =
+                !permit.control.cancelled.load(Ordering::Acquire) && Instant::now() < deadline;
+            self.management.close_runtime(&owner).ok()?;
+            if !current || !self.management.runtime_epoch_current(epoch) {
+                return None;
+            }
+            if let CommandDocument::Share(opening) = target {
+                self.management.shares.lock().ok()?.opening_deadline(opening,revision,Instant::now())?;
+            }
+            Some((
+                installed.binding().context().clone(),
+                revision,
+                invoked_at,
+                result?,
+            ))
+    }
+    pub(in crate::public_plugins) fn initialize_window(&self, root:&Path, epoch:&ManagementEpoch, plugin:&str, command:&str, revision:u64, input:&str,
+        theme:InvocationTheme, instance_number:u8) -> Option<WindowInitialization> {
+        if input.len() > 65536 || instance_number != 1 { return None; }
+        let (context, revision, invoked_at, data) = self.run_content_command(root,epoch,CommandDocument::Window {plugin,command,revision},input,theme)?;
+        let update = super::super::window_document_macos::WindowUpdate {
+            request_id:context.request_id.clone(), input:input.to_owned(), platform:"macos", theme, invoked_at, instance_number, data,
+        };
+        Some(WindowInitialization {host:self.management.clone(),root:root.to_owned(),epoch:epoch.clone(),context,revision,update})
+    }
+    pub(in crate::public_plugins) fn panel_action(
+        &self,
+        doc: &Document,
+        input: Action,
+    ) -> Result<Value, &'static str> {
+        self.content_action(ActionDocument::Panel(doc), input)
+    }
+    pub(in crate::public_plugins) fn window_action(&self, doc: &super::super::window_document_macos::WindowDocument, input: Action) -> Result<Value, &'static str> {
+        if input.image_id.is_some() { return Err("InvalidWindowRequestError"); }
+        self.content_action(ActionDocument::Window(doc), input).map_err(|e| match e {
+            "InvalidPanelRequestError" => "InvalidWindowRequestError",
+            "PanelRequestCancelledError" => "WindowRequestCancelledError",
+            "PanelRequestTimeoutError" => "WindowRequestTimeoutError",
+            "InvalidPanelResponseError" => "InvalidWindowResponseError",
+            "ExpiredPanelSession" => "ExpiredWindowSessionError",
+            other => other,
+        })
+    }
+    fn content_action(&self, doc: ActionDocument<'_>, input: Action) -> Result<Value, &'static str> {
+        let transport = self
+            .transport
+            .as_ref()
+            .filter(|_| self.available())
+            .ok_or("ExpiredPanelSession")?;
+        if !valid_panel_action(&input.action)
+            || !content_json::valid_json(&input.payload)
+            || input
+                .image_id
+                .as_ref()
+                .is_some_and(|id| id.is_empty() || id.len() > 512 || id.contains('\0'))
+        {
+            return Err("InvalidPanelRequestError");
+        }
+        let permit = Arc::new(Permit {
+            control: Arc::default(),
+            binding: Default::default(),
+        });
+        let ((plugin, generation, revision, theme), images) = match doc {
+          ActionDocument::Panel(doc) => {
+            let mut panels = self
+                .management
+                .panels
+                .lock()
+                .map_err(|_| "ExpiredPanelSession")?;
+            (
+                panels.begin_action(doc, &input.request_id, &permit)?,
+                panels.images(doc),
+            )
+          }
+          ActionDocument::Window(doc) => {
+              doc.begin_action(&input.request_id, &permit)?;
+              ((doc.context.plugin_id.clone(),doc.context.plugin_generation,doc.revision,doc.theme),None)
+          }
+        };
+        if input
+            .image_id
+            .as_ref()
+            .is_some_and(|id| images.as_ref().is_none_or(|current| !current.matches(id)))
+        {
+            return Err("PanelRequestCancelledError");
+        }
+        let number = NEXT_REQUEST
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| "ExpiredPanelSession")?
+            + 1;
+        let request = format!("public-request-{number:016x}");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let owner = Arc::new(());
+        let receipt = self
+            .management
+            .open_content_runtime(
+                matches!(doc,ActionDocument::Window(_)),
+                &plugin,
+                generation,
+                revision,
+                owner.clone(),
+                &request,
+                deadline,
+                || !permit.control.cancelled.load(Ordering::Acquire),
+                |installed| {
+                    if permit.control.cancelled.load(Ordering::Acquire) {
+                        return Err(LifecycleError::Stale);
+                    }
+                    let binding = installed.binding();
+                    permit
+                        .binding
+                        .set(binding.clone())
+                        .map_err(|_| LifecycleError::Runtime)?;
+                    let weak = Arc::downgrade(&permit);
+                    if !binding.attach_service_retirement(Arc::new(move || {
+                        if let Some(p) = weak.upgrade() {
+                            p.cancel();
+                        }
+                    })) {
+                        return Err(LifecycleError::Runtime);
+                    }
+                    let weak = Arc::downgrade(&permit);
+                    Ok(Box::new(move || {
+                        if let Some(p) = weak.upgrade() {
+                            p.drain();
+                        }
+                        Ok(())
+                    }))
+                },
+            )
+            .map_err(|error| if matches!(error, super::super::management_macos::Error::Busy) { "WindowRequestBusyError" } else { "ExpiredPanelSession" })?;
+        let run = || {
+            let binding = receipt.binding();
+            let image = if let Some(id) = input.image_id.as_ref() {
+                let images = images.as_ref().ok_or("InvalidPanelRequestError")?;
+                Some(
+                    binding
+                        .attach_image(&images.images, &images.owner, id)
+                        .map_err(|_| "PanelRequestCancelledError")?,
+                )
+            } else {
+                None
+            };
+            {
+                let mut state = permit.control.state.lock().unwrap();
+                if permit.control.cancelled.load(Ordering::Acquire) {
+                    return Err("PanelRequestCancelledError");
+                }
+                state.started = true;
+            }
+            let _physical = Physical(permit.control.clone());
+            let invocation = PluginPanelActionInvocation {
+                api_version: 1,
+                request_id: request.clone(),
+                action: input.action,
+                payload: input.payload,
+                image,
+                context: PluginInvocationEnvironment {
+                    platform: PluginInvocationPlatform::Macos,
+                    theme,
+                    invoked_at: chrono::Utc::now()
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                },
+            };
+            let package = receipt.package().clone();
+            let modules = package
+                .runtime_modules()
+                .map_err(|_| "InvalidPanelResponseError")?;
+            let call = RuntimeInput {
+                    invocation,
+                    package,
+                    modules,
+                    binding: binding.clone(),
+                    deadline,
+                };
+            let cancel = Cancellation(permit.control.clone());
+            let result = match doc {
+                ActionDocument::Panel(_) => transport.panel(call,cancel),
+                ActionDocument::Window(_) => transport.window(call,cancel),
+            };
+            if permit.control.cancelled.load(Ordering::Acquire) {
+                return Err("PanelRequestCancelledError");
+            }
+            if Instant::now() >= deadline {
+                return Err("PanelRequestTimeoutError");
+            }
+            let envelope: Value =
+                serde_json::from_slice(&result.map_err(|_| "InvalidPanelResponseError")?.raw)
+                    .map_err(|_| "InvalidPanelResponseError")?;
+            if !content_json::valid_json(&envelope)
+                || envelope.as_object().is_none_or(|o| o.len() != 2)
+                || envelope.get("requestId").and_then(Value::as_str) != Some(&request)
+            {
+                return Err("InvalidPanelResponseError");
+            }
+            envelope
+                .get("data")
+                .cloned()
+                .ok_or("InvalidPanelResponseError")
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            .unwrap_or(Err("InvalidPanelResponseError"));
+        // Drain the service before releasing the physical slot. A late result cannot
+        // be published into another update or after the document is gone.
+        let valid = !permit.control.cancelled.load(Ordering::Acquire)
+            && match doc {
+                ActionDocument::Panel(doc) => self.management.panels.lock().is_ok_and(|p| p.settled(doc, &input.request_id)),
+                ActionDocument::Window(doc) => doc.active() && doc.context.request_id == input.request_id,
+            };
+        self.management
+            .close_runtime(&owner)
+            .map_err(|_| "ExpiredPanelSession")?;
+        if !valid {
+            return Err("PanelRequestCancelledError");
+        }
+        result
+    }
+}

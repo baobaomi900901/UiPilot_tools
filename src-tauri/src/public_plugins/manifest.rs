@@ -34,13 +34,9 @@ impl PublicPluginHost {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PublicPackageError {
-    InvalidPackage,
-    IncompatiblePlatform,
-    IncompatibleApi,
-    UnsupportedPermission,
-}
+#[path = "package_error.rs"]
+mod package_error;
+pub(crate) use package_error::PublicPackageError;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -135,12 +131,28 @@ pub(crate) enum PublicActivationMode {
     Submit,
 }
 
+impl PublicActivationMode {
+    pub(super) const fn request_timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(match self {
+            Self::Live => 5,
+            Self::Submit => 30,
+        })
+    }
+}
+
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum PublicOutputMode {
     MainResult,
     Window,
     Panel,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
+pub(crate) enum PublicInputCapability {
+    #[serde(rename = "image.ocr")]
+    ImageOcr,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -152,6 +164,8 @@ pub(crate) struct PublicCommandV1 {
     pub(crate) activation_mode: PublicActivationMode,
     pub(crate) output_mode: PublicOutputMode,
     pub(crate) input_required: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) input_capabilities: Vec<PublicInputCapability>,
     #[serde(default)]
     pub(crate) input_placeholder: Option<String>,
 }
@@ -240,6 +254,105 @@ pub(crate) struct PublicPanelV1 {
     )]
     #[schemars(schema_with = "present_panel_host_key_focus_schema")]
     pub(crate) host_key_focus: Option<PanelHostKeyFocus>,
+}
+
+pub(crate) const SHARE_MIN_HOST: [u32; 3] = [0, 22, 0];
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PublicShareReceiverV1 {
+    #[schemars(regex(pattern = "^[a-z][a-z0-9.-]{0,63}$"))]
+    pub(crate) id: String,
+    #[schemars(length(min = 1, max = 80))]
+    #[schemars(regex(pattern = r"^[^\u0000-\u001f\u007f-\u009f\ud800-\udfff]*$"))]
+    pub(crate) title: String,
+    pub(crate) command_id: String,
+    pub(crate) types: Vec<String>,
+    #[schemars(range(min = 1, max = 16384))]
+    pub(crate) max_bytes: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PublicShareV1 {
+    #[schemars(range(min = 1, max = 1))]
+    pub(crate) version: u32,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_share_source",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(schema_with = "present_share_source_schema")]
+    pub(crate) source: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_share_receivers",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(schema_with = "present_share_receivers_schema")]
+    pub(crate) receivers: Option<Vec<PublicShareReceiverV1>>,
+}
+
+fn deserialize_present_share_source<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
+}
+
+fn present_share_source_schema(_: &mut SchemaGenerator) -> Schema {
+    serde_json::json!({"const": true}).try_into().unwrap()
+}
+
+fn deserialize_present_share_receivers<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<PublicShareReceiverV1>>, D::Error> {
+    Vec::<PublicShareReceiverV1>::deserialize(deserializer).map(Some)
+}
+
+fn present_share_receivers_schema(generator: &mut SchemaGenerator) -> Schema {
+    let mut schema = Vec::<PublicShareReceiverV1>::json_schema(generator);
+    schema.insert("minItems".into(), 1.into());
+    schema.insert("maxItems".into(), 8.into());
+    schema
+}
+
+fn deserialize_present_share<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PublicShareV1>, D::Error> {
+    PublicShareV1::deserialize(deserializer).map(Some)
+}
+
+fn present_share_schema(generator: &mut SchemaGenerator) -> Schema {
+    generator.subschema_for::<PublicShareV1>()
+}
+
+impl PublicShareV1 {
+    fn valid(&self) -> bool {
+        self.version == 1
+            && self.source.is_none_or(|source| source)
+            && (self.source == Some(true)
+                || self
+                    .receivers
+                    .as_ref()
+                    .is_some_and(|receivers| !receivers.is_empty()))
+            && self.receivers.as_ref().is_none_or(|receivers| {
+                !receivers.is_empty()
+                    && receivers.len() <= 8
+                    && !has_duplicates(receivers.iter().map(|receiver| receiver.id.as_str()))
+                    && receivers.iter().all(|receiver| {
+                        valid_setting_key(&receiver.id)
+                            && !matches!(
+                                receiver.id.as_str(),
+                                "__proto__" | "prototype" | "constructor"
+                            )
+                            && (1..=80).contains(&receiver.title.chars().count())
+                            && !receiver.title.chars().any(char::is_control)
+                            && receiver.command_id == "default"
+                            && receiver.types == ["text/plain"]
+                            && (1..=16384).contains(&receiver.max_bytes)
+                    })
+            })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -528,6 +641,13 @@ pub(crate) struct PublicManifestV1 {
     )]
     #[schemars(schema_with = "present_network_schema")]
     pub(crate) network: Option<PublicNetworkV1>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_share",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(schema_with = "present_share_schema")]
+    pub(crate) share: Option<PublicShareV1>,
     pub(crate) permissions: Vec<PublicPermission>,
     #[serde(default)]
     pub(crate) settings: Vec<PublicSettingV1>,
@@ -593,6 +713,17 @@ pub(crate) fn public_manifest_v1_schema() -> schemars::Schema {
     ]));
     schema.as_object_mut().unwrap().get_mut("$defs").unwrap()["PublicNamedCommandV1"]
         ["properties"]["outputMode"] = serde_json::json!({"const": "mainResult"});
+    let defs = schema.as_object_mut().unwrap().get_mut("$defs").unwrap();
+    defs["PublicShareV1"]["anyOf"] = serde_json::json!([
+        {"required": ["source"], "properties": {"source": true}},
+        {"required": ["receivers"], "properties": {"receivers": true}}
+    ]);
+    defs["PublicShareReceiverV1"]["properties"]["id"]["not"] =
+        serde_json::json!({"enum": ["__proto__", "prototype", "constructor"]});
+    defs["PublicShareReceiverV1"]["properties"]["commandId"] =
+        serde_json::json!({"const": "default"});
+    defs["PublicShareReceiverV1"]["properties"]["types"] =
+        serde_json::json!({"const": ["text/plain"]});
     schema
 }
 
@@ -600,6 +731,12 @@ pub(super) fn parse_manifest(
     bytes: &[u8],
     host: &PublicPluginHost,
 ) -> Result<PublicManifestV1, PublicPackageError> {
+    parse_manifest_profile(bytes, host, false)
+}
+
+/// Internal macOS signed acceptance profile. The ordinary public validator
+/// always supplies false and retains the release's declared platform matrix.
+pub(crate) fn parse_manifest_profile(bytes: &[u8], host: &PublicPluginHost, mac_https_candidate: bool) -> Result<PublicManifestV1, PublicPackageError> {
     let wire: Value =
         serde_json::from_slice(bytes).map_err(|_| PublicPackageError::InvalidPackage)?;
     if wire.get("commands").is_some()
@@ -609,7 +746,7 @@ pub(super) fn parse_manifest(
     }
     let mut manifest: PublicManifestV1 =
         serde_json::from_slice(bytes).map_err(|_| PublicPackageError::InvalidPackage)?;
-    validate_manifest(&manifest, host)?;
+    validate_manifest(&manifest, host, mac_https_candidate)?;
     if let Some(network) = &mut manifest.network {
         network.https_hosts.sort_unstable();
         if let Some(credentials) = &mut network.credentials {
@@ -631,11 +768,19 @@ fn valid_command(command: &PublicCommandV1) -> bool {
                 .as_deref()
                 .is_some_and(nonempty_plain_text))
         && command.input_placeholder.as_deref().is_none_or(plain_text)
+        && !has_duplicates(command.input_capabilities.iter().copied())
+        && (command.input_capabilities.is_empty()
+            || (command.activation_mode == PublicActivationMode::Submit
+                && matches!(
+                    command.output_mode,
+                    PublicOutputMode::MainResult | PublicOutputMode::Panel
+                )))
 }
 
 fn validate_manifest(
     manifest: &PublicManifestV1,
     host: &PublicPluginHost,
+    mac_https_candidate: bool,
 ) -> Result<(), PublicPackageError> {
     if manifest.schema_version != 1
         || !valid_plugin_id(&manifest.plugin_id)
@@ -693,6 +838,7 @@ fn validate_manifest(
                     .iter()
                     .any(|host| !valid_https_host(host))
         })
+        || manifest.share.as_ref().is_some_and(|share| !share.valid())
         || has_duplicates(manifest.permissions.iter().copied())
         || manifest.settings.iter().any(|setting| !setting.validate())
         || has_duplicates(manifest.settings.iter().map(PublicSettingV1::key))
@@ -803,17 +949,70 @@ fn validate_manifest(
     }
     let minimum_host = parse_canonical_version(&manifest.minimum_host_version)
         .ok_or(PublicPackageError::InvalidPackage)?;
-    if manifest.permissions.iter().any(|p| p.is_host_service())
-        && (minimum_host < [0, 15, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+    if manifest.share.is_some()
+        && (minimum_host < SHARE_MIN_HOST
+            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || !manifest.legacy_command().is_some_and(|command| {
+                command.activation_mode == PublicActivationMode::Submit
+                    && command.output_mode == PublicOutputMode::Panel
+            })
+            || manifest.panel.is_none()
+            || !manifest.permissions.contains(&PublicPermission::UiPanel))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
-    if manifest.permissions.contains(&PublicPermission::SpeechSpeak) && (minimum_host < [0,18,0] || manifest.supported_platforms != [PublicPlatform::Windows]
-        || !manifest.permissions.contains(&PublicPermission::UiPanel) || manifest.panel.is_none()
-        || !manifest.legacy_command().is_some_and(|c| c.activation_mode == PublicActivationMode::Submit && c.output_mode == PublicOutputMode::Panel)) {
+    if manifest
+        .normalized_commands()
+        .any(|(_, command)| !command.input_capabilities.is_empty())
+        && (minimum_host < [0, 20, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+    {
         return Err(PublicPackageError::IncompatibleApi);
     }
-    if has_clipboard_history_copy && (minimum_host < [0, 17, 0] || manifest.supported_platforms != [PublicPlatform::Windows]) {
+    if manifest.normalized_commands().any(|(_, command)| {
+        !command.input_capabilities.is_empty() && command.output_mode == PublicOutputMode::Panel
+    }) && (minimum_host < [0, 21, 0]
+        || manifest.legacy_command().is_none()
+        || !manifest
+            .panel
+            .as_ref()
+            .is_some_and(|panel| panel.runtime_actions)
+        || !manifest.permissions.contains(&PublicPermission::UiPanel))
+    {
+        return Err(PublicPackageError::IncompatibleApi);
+    }
+    let scoped_actions=mac_https_candidate && host.platform==PublicPlatform::Macos && manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.runtime.result_actions && manifest.window.is_none() && manifest.panel.is_none()
+        && manifest.permissions.iter().all(|p|matches!(p,PublicPermission::ClipboardWrite|PublicPermission::UrlOpen))
+        && manifest.normalized_commands().all(|(_,c)|c.output_mode==PublicOutputMode::MainResult);
+    let scoped_https = mac_https_candidate && host.platform == PublicPlatform::Macos
+        && manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.legacy_command().is_some_and(|c| c.activation_mode == PublicActivationMode::Submit && c.output_mode == PublicOutputMode::MainResult)
+        && manifest.panel.is_none() && manifest.window.is_none() && !manifest.runtime.result_actions
+        && manifest.network.is_some();
+    let scoped_youdao = scoped_https && manifest.network.as_ref().is_some_and(|n| n.https_hosts.iter().any(|h| h == "openapi.youdao.com"))
+        && manifest.permissions.iter().filter(|p| p.is_host_service()).all(|p| *p == PublicPermission::CredentialsYoudaoTranslation);
+    if manifest.permissions.iter().any(|p| p.is_host_service())
+        && (minimum_host < [0, 15, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_youdao))
+    {
+        return Err(PublicPackageError::IncompatibleApi);
+    }
+    if manifest
+        .permissions
+        .contains(&PublicPermission::SpeechSpeak)
+        && (minimum_host < [0, 18, 0]
+            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || !manifest.permissions.contains(&PublicPermission::UiPanel)
+            || manifest.panel.is_none()
+            || !manifest.legacy_command().is_some_and(|c| {
+                c.activation_mode == PublicActivationMode::Submit
+                    && c.output_mode == PublicOutputMode::Panel
+            }))
+    {
+        return Err(PublicPackageError::IncompatibleApi);
+    }
+    if has_clipboard_history_copy
+        && (minimum_host < [0, 17, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+    {
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.api_version != 1
@@ -850,14 +1049,14 @@ fn validate_manifest(
     }
     if manifest.permissions.contains(&PublicPermission::UrlOpen)
         && (minimum_host < [0, 12, 0]
-            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_actions)
             || !manifest.runtime.result_actions)
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.runtime.result_actions
         && (minimum_host < [0, 10, 0]
-            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_actions)
             || manifest
                 .normalized_commands()
                 .any(|(_, c)| c.output_mode != PublicOutputMode::MainResult))
@@ -943,7 +1142,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform))
+        .any(|permission| !permission.is_available(host.platform) && !(scoped_actions && *permission==PublicPermission::UrlOpen) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }
@@ -1112,8 +1311,296 @@ mod schema_tests {
     }
 
     #[test]
+    fn share_manifest_contract() {
+        use serde_json::json;
+        let receiver = json!({"id":"translate-text", "title":"翻译文本", "commandId":"default", "types":["text/plain"], "maxBytes":8192});
+        let mut value = manifest(None);
+        value["minimumHostVersion"] = json!("0.22.0");
+        value["command"]["outputMode"] = json!("panel");
+        value["panel"] = json!({"entry":"dist/panel.html"});
+        value["permissions"] = json!(["ui.panel"]);
+        value["share"] = json!({"version":1,"source":true,"receivers":[receiver.clone()]});
+        let host = PublicPluginHost {
+            version: [0, 22, 0],
+            ..PublicPluginHost::current(PublicPlatform::Windows)
+        };
+        let parse = |v: &Value| parse_manifest(&serde_json::to_vec(v).unwrap(), &host);
+        for share in [
+            json!({"version":1,"source":true}),
+            json!({"version":1,"receivers":[receiver.clone()]}),
+            value["share"].clone(),
+        ] {
+            let mut valid = value.clone();
+            valid["share"] = share;
+            let parsed = parse(&valid).unwrap();
+            assert_eq!(parsed.normalized_commands().next().unwrap().0, "default");
+            assert!(parsed.legacy_command().is_some());
+            assert_eq!(
+                serde_json::to_value(parsed).unwrap()["share"],
+                valid["share"]
+            );
+        }
+        let mut boundary = value.clone();
+        boundary["share"]["receivers"] = json!((0..8)
+            .map(|i| {
+                let mut r = receiver.clone();
+                r["id"] = json!(format!("r{i}"));
+                r["title"] = json!("😀".repeat(80));
+                r["maxBytes"] = json!(if i == 0 { 1 } else { 16384 });
+                r
+            })
+            .collect::<Vec<_>>());
+        assert!(parse(&boundary).is_ok());
+        for (pointer, invalid) in [
+            ("/share", Value::Null),
+            ("/share", json!({"version":1})),
+            ("/share", json!({"source":true})),
+            ("/share", json!({"version":1,"source":true,"send":true})),
+            ("/share/version", json!(2)),
+            ("/share/version", Value::Null),
+            ("/share/source", json!(false)),
+            ("/share/source", Value::Null),
+            ("/share/receivers", Value::Null),
+            ("/share/receivers", json!([])),
+            (
+                "/share/receivers",
+                json!([receiver.clone(), receiver.clone()]),
+            ),
+            (
+                "/share/receivers",
+                json!((0..9)
+                    .map(|i| {
+                        let mut r = receiver.clone();
+                        r["id"] = json!(format!("r{i}"));
+                        r
+                    })
+                    .collect::<Vec<_>>()),
+            ),
+            ("/share/receivers/0", Value::Null),
+            (
+                "/share/receivers/0",
+                json!({"id":"r","title":"R","types":["text/plain"],"maxBytes":1}),
+            ),
+            (
+                "/share/receivers/0",
+                json!({"id":"r","title":"R","commandId":"default","types":["text/plain"],"maxBytes":1,"input":""}),
+            ),
+            ("/share/receivers/0/commandId", json!("translate")),
+            ("/minimumHostVersion", json!("0.21.0")),
+            ("/supportedPlatforms", json!(["windows", "macos"])),
+            ("/command/activationMode", json!("live")),
+            ("/panel", Value::Null),
+            ("/permissions", json!([])),
+        ] {
+            let mut invalid_value = value.clone();
+            *invalid_value.pointer_mut(pointer).unwrap() = invalid;
+            assert!(parse(&invalid_value).is_err(), "{pointer}: {invalid_value}");
+        }
+        for id in [
+            "",
+            "Upper",
+            "a/b",
+            "a_b",
+            "é",
+            &"a".repeat(65),
+            "__proto__",
+            "prototype",
+            "constructor",
+        ] {
+            let mut invalid = value.clone();
+            invalid["share"]["receivers"][0]["id"] = json!(id);
+            assert!(parse(&invalid).is_err(), "id {id}");
+        }
+        for title in [
+            "",
+            &"😀".repeat(81),
+            "a\n",
+            "a\t",
+            "a\0",
+            "a\u{7f}",
+            "a\u{85}",
+        ] {
+            let mut invalid = value.clone();
+            invalid["share"]["receivers"][0]["title"] = json!(title);
+            assert!(parse(&invalid).is_err(), "title {title:?}");
+        }
+        for types in [
+            Value::Null,
+            json!([]),
+            json!(["text/html"]),
+            json!(["text/plain", "text/plain"]),
+        ] {
+            let mut invalid = value.clone();
+            invalid["share"]["receivers"][0]["types"] = types;
+            assert!(parse(&invalid).is_err());
+        }
+        for max_bytes in [
+            Value::Null,
+            json!(0),
+            json!(-1),
+            json!(16385),
+            json!(1.5),
+            json!("8192"),
+        ] {
+            let mut invalid = value.clone();
+            invalid["share"]["receivers"][0]["maxBytes"] = max_bytes;
+            assert!(parse(&invalid).is_err());
+        }
+        for output in ["mainResult", "window"] {
+            let mut invalid = value.clone();
+            invalid["command"]["outputMode"] = json!(output);
+            invalid.as_object_mut().unwrap().remove("panel");
+            invalid["permissions"] = json!([]);
+            if output == "window" {
+                invalid["window"] = json!({"entry":"dist/window.html"});
+                invalid["permissions"] = json!(["ui.window"]);
+            }
+            assert!(parse(&invalid).is_err());
+        }
+        let mut named = value.clone();
+        let mut command = named.as_object_mut().unwrap().remove("command").unwrap();
+        command["id"] = json!("share");
+        command["outputMode"] = json!("mainResult");
+        named["commands"] = json!([command]);
+        named.as_object_mut().unwrap().remove("panel");
+        named["permissions"] = json!([]);
+        assert!(parse(&named).is_err());
+        let old_host = PublicPluginHost {
+            version: [0, 21, 0],
+            ..host
+        };
+        assert!(parse_manifest(&serde_json::to_vec(&value).unwrap(), &old_host).is_err());
+        let raw = serde_json::to_string(&value)
+            .unwrap()
+            .replace("\"source\":true", "\"source\":true,\"source\":true");
+        assert!(parse_manifest(raw.as_bytes(), &host).is_err());
+        let raw = serde_json::to_string(&value)
+            .unwrap()
+            .replace("翻译文本", "\\ud800");
+        assert!(parse_manifest(raw.as_bytes(), &host).is_err());
+        value.as_object_mut().unwrap().remove("share");
+        value["minimumHostVersion"] = json!("0.3.0");
+        assert!(parse(&value).is_ok());
+    }
+
+    #[test]
+    fn image_panel_capability_contract() {
+        let mut value = manifest(None);
+        value["minimumHostVersion"] = serde_json::json!("0.21.0");
+        value["command"]["inputCapabilities"] = serde_json::json!(["image.ocr"]);
+        value["command"]["outputMode"] = serde_json::json!("panel");
+        value["panel"] = serde_json::json!({"entry":"dist/panel.html", "runtimeActions":true});
+        value["permissions"] = serde_json::json!(["ui.panel"]);
+        let host = PublicPluginHost {
+            version: [0, 21, 0],
+            ..PublicPluginHost::current(PublicPlatform::Windows)
+        };
+        let parse = |v: &Value| parse_manifest(&serde_json::to_vec(v).unwrap(), &host);
+        assert!(parse(&value).is_ok());
+        for (pointer, invalid) in [
+            ("/minimumHostVersion", serde_json::json!("0.20.0")),
+            ("/panel/runtimeActions", serde_json::json!(false)),
+            ("/permissions", serde_json::json!([])),
+            ("/command/activationMode", serde_json::json!("live")),
+            (
+                "/supportedPlatforms",
+                serde_json::json!(["windows", "macos"]),
+            ),
+        ] {
+            let mut invalid_value = value.clone();
+            *invalid_value.pointer_mut(pointer).unwrap() = invalid;
+            assert!(parse(&invalid_value).is_err(), "{pointer}");
+        }
+        let mut named = value.clone();
+        let mut command = named.as_object_mut().unwrap().remove("command").unwrap();
+        command["id"] = serde_json::json!("ocr");
+        named["commands"] = serde_json::json!([command]);
+        assert!(parse(&named).is_err());
+        let old_host = PublicPluginHost {
+            version: [0, 20, 0],
+            ..host
+        };
+        assert!(parse_manifest(&serde_json::to_vec(&value).unwrap(), &old_host).is_err());
+    }
+
+    #[test]
+    fn image_ocr_capability_contract() {
+        let mut value = manifest(None);
+        value["minimumHostVersion"] = serde_json::json!("0.20.0");
+        value["command"]["inputCapabilities"] = serde_json::json!(["image.ocr"]);
+        let current_host = PublicPluginHost {
+            version: [0, 20, 0],
+            ..PublicPluginHost::current(PublicPlatform::Windows)
+        };
+        let parse_image =
+            |v: &Value| parse_manifest(&serde_json::to_vec(v).unwrap(), &current_host);
+        assert!(parse_image(&value).is_ok());
+        let mut multi = value.clone();
+        let mut command = multi.as_object_mut().unwrap().remove("command").unwrap();
+        command["id"] = serde_json::json!("ocr");
+        multi["commands"] = serde_json::json!([command]);
+        assert!(parse_image(&multi).is_ok());
+        for original in [&value, &multi] {
+            for (field, invalid) in [
+                ("inputCapabilities", serde_json::json!(["image.other"])),
+                (
+                    "inputCapabilities",
+                    serde_json::json!(["image.ocr", "image.ocr"]),
+                ),
+                ("activationMode", serde_json::json!("live")),
+                ("outputMode", serde_json::json!("panel")),
+                ("outputMode", serde_json::json!("window")),
+            ] {
+                let mut invalid_value = original.clone();
+                let command = if invalid_value.get("commands").is_some() {
+                    &mut invalid_value["commands"][0]
+                } else {
+                    &mut invalid_value["command"]
+                };
+                command[field] = invalid.clone();
+                if original.get("command").is_some() && field == "outputMode" {
+                    let output = invalid.as_str().unwrap();
+                    invalid_value[output] =
+                        serde_json::json!({"entry": format!("dist/{output}.html")});
+                    invalid_value["permissions"] = serde_json::json!([format!("ui.{output}")]);
+                }
+                assert!(parse_image(&invalid_value).is_err(), "{field}");
+            }
+            for (field, invalid) in [
+                ("minimumHostVersion", serde_json::json!("0.19.0")),
+                (
+                    "supportedPlatforms",
+                    serde_json::json!(["windows", "macos"]),
+                ),
+            ] {
+                let mut invalid_value = original.clone();
+                invalid_value[field] = invalid;
+                assert!(parse_image(&invalid_value).is_err(), "{field}");
+            }
+        }
+        let legacy = parse_image(&manifest(None)).unwrap();
+        assert!(legacy
+            .command_by_id("default")
+            .unwrap()
+            .input_capabilities
+            .is_empty());
+        assert!(serde_json::to_value(legacy).unwrap()["command"]
+            .get("inputCapabilities")
+            .is_none());
+        let old_host = PublicPluginHost {
+            version: [0, 19, 0],
+            ..current_host
+        };
+        assert_eq!(
+            parse_manifest(&serde_json::to_vec(&value).unwrap(), &old_host),
+            Err(PublicPackageError::IncompatibleApi)
+        );
+    }
+
+    #[test]
     fn speech_schema_artifact_matches_the_rust_generator() {
-        let mut generated = serde_json::to_string_pretty(&crate::public_plugin_manifest_schema()).unwrap();
+        let mut generated =
+            serde_json::to_string_pretty(&crate::public_plugin_manifest_schema()).unwrap();
         generated.push('\n');
         assert_eq!(
             generated,

@@ -2,7 +2,9 @@ use std::{fs, path::Path, sync::Arc};
 
 use sha2::{Digest, Sha256};
 
-use super::{PublicPackageError, PublicResource};
+use super::PublicPackageError;
+#[cfg(windows)]
+use super::PublicResource;
 
 pub(crate) const ALARM_PATH: &str = "assets/sounds/timer-alarm.wav";
 pub(crate) const ALARM_MIME: &str = "audio/wav";
@@ -47,6 +49,7 @@ impl ValidatedAlarmAsset {
     }
 }
 
+#[cfg(windows)]
 pub(super) fn prepare(
     root: &Path,
     resource: &PublicResource,
@@ -70,6 +73,11 @@ pub(super) fn prepare(
 }
 
 impl PreparedAlarmAsset {
+    #[cfg(target_os="macos")]
+    pub(super) fn from_snapshot(bytes:&[u8]) -> Result<Self,PublicPackageError> {
+        validate_wav(bytes)?;
+        Ok(Self { resource_sha256:lower_hex(&Sha256::digest(bytes)), bytes:Arc::from(bytes) })
+    }
     pub(super) fn activate(
         &self,
         plugin_id: &str,

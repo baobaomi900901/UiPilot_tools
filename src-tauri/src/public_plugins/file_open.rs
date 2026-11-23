@@ -156,7 +156,12 @@ pub(crate) fn read_selected(path: &std::path::Path) -> Result<OpenedText, FileOp
         .to_owned();
     read_bounded(name, file)
 }
-#[cfg(not(windows))]
+#[cfg(target_os="macos")]
+#[path = "file_open_macos.rs"]
+mod macos;
+#[cfg(target_os="macos")]
+pub(crate) use macos::read_selected;
+#[cfg(not(any(windows,target_os="macos")))]
 pub(crate) fn read_selected(_: &std::path::Path) -> Result<OpenedText, FileOpenError> {
     Err(FileOpenError::FileOpenUnsupportedError)
 }

@@ -10,7 +10,7 @@ use super::{
         PublicActivationMode, PublicManifestV1, PublicOutputMode, PublicPermission, PublicPlatform,
         PublicPluginHost, PublicSettingV1,
     },
-    package_macos::{read_archive, read_directory},
+    package_macos::{read_archive_profile, read_directory_profile},
     private_file_macos::{ensure_management_root, ensure_private_child},
     settings_values::reconcile_settings,
 };
@@ -32,8 +32,18 @@ pub(crate) enum Error {
     Stale,
     InvalidPackage,
     Unsupported,
+    IncompatiblePlatform,
+    IncompatibleApi,
+    UnsupportedPermission,
     ConsentRequired,
     InvalidSetting,
+    SecretStatusUnavailable,
+    SecretWriteUnavailable,
+    SecretWriteUncertain,
+    CleanupPending,
+    RefreshTargetMismatch,
+    RefreshVersionMismatch,
+    RuntimeNotReady,
     InvalidCommand,
     Conflict,
     Capacity,
@@ -43,9 +53,19 @@ pub(crate) enum Error {
 impl Error {
     pub(crate) fn code(self) -> &'static str {
         match self {
+            Self::RefreshTargetMismatch => "refreshTargetMismatch",
+            Self::RefreshVersionMismatch => "refreshVersionMismatch",
+            Self::RuntimeNotReady => "runtimeNotReady",
+            Self::CleanupPending => "pluginCleanupPending",
+            Self::SecretWriteUnavailable => "pluginSecretWriteUnavailable",
+            Self::SecretWriteUncertain => "pluginSecretWriteUncertain",
+            Self::SecretStatusUnavailable => "pluginSecretStatusUnavailable",
             Self::Storage => "pluginManagementStorage",
             Self::Stale => "pluginManagementStale",
             Self::InvalidPackage => "pluginManagementInvalidPackage",
+            Self::IncompatiblePlatform => "incompatiblePlatform",
+            Self::IncompatibleApi => "incompatibleApi",
+            Self::UnsupportedPermission => "unsupportedPermission",
             Self::Unsupported => "pluginManagementUnsupported",
             Self::ConsentRequired => "pluginManagementConsentRequired",
             Self::InvalidCommand => "pluginManagementInvalidCommand",
@@ -61,12 +81,14 @@ impl From<LifecycleError> for Error {
     fn from(error: LifecycleError) -> Self {
         match error {
             LifecycleError::Stale | LifecycleError::NotInstalled => Self::Stale,
+            LifecycleError::CleanupPending => Self::CleanupPending,
             LifecycleError::InvalidPackage => Self::InvalidPackage,
             LifecycleError::ConsentRequired => Self::ConsentRequired,
             LifecycleError::InvalidCommand => Self::InvalidCommand,
             LifecycleError::InvalidSetting => Self::InvalidSetting,
             LifecycleError::CommandConflict => Self::Conflict,
             LifecycleError::Capacity => Self::Capacity,
+            LifecycleError::Busy => Self::Busy,
             LifecycleError::CommitUncertain => Self::CommitUncertain,
             _ => Self::Storage,
         }
@@ -82,6 +104,8 @@ pub(crate) struct PermissionRow {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CommandRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hotkey: Option<String>,
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) default_name: String,
@@ -89,15 +113,30 @@ pub(crate) struct CommandRow {
     pub(crate) favorite: bool,
 }
 #[derive(Clone, Serialize)]
+pub(crate) struct SecretField {
+    pub(crate) key: String,
+    pub(crate) label: String,
+}
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) icon_url: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) cleanup_pending: bool,
     pub(crate) plugin_id: String,
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) version: String,
     pub(crate) enabled: bool,
     pub(crate) permissions: Vec<PermissionRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) https_hosts: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) network_credentials: Vec<super::manifest::PluginNetworkCredential>,
     pub(crate) settings: Vec<PublicSettingV1>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) secret_fields: Vec<SecretField>,
     pub(crate) values: BTreeMap<String, Value>,
     pub(crate) commands: Vec<CommandRow>,
 }
@@ -138,11 +177,15 @@ fn row(
     values: BTreeMap<String, Value>,
 ) -> PluginRow {
     PluginRow {
+        icon_url: None,
+        cleanup_pending: false,
         plugin_id: manifest.plugin_id.clone(),
         name: manifest.name.clone(),
         description: manifest.description.clone(),
         version: manifest.version.clone(),
         enabled,
+        network_credentials: manifest.network.as_ref().and_then(|n| n.credentials.clone()).unwrap_or_default(),
+        https_hosts: manifest.network.as_ref().map(|n| n.https_hosts.clone()).unwrap_or_default(),
         permissions: manifest
             .permissions
             .iter()
@@ -151,6 +194,7 @@ fn row(
                 granted: grants.contains(p),
             })
             .collect(),
+        secret_fields: Vec::new(),
         settings: manifest
             .settings
             .iter()
@@ -161,6 +205,7 @@ fn row(
         commands: manifest
             .normalized_commands()
             .map(|(id, cmd)| CommandRow {
+                hotkey: None,
                 id: id.into(),
                 name: cmd.default_name.clone(),
                 default_name: cmd.default_name.clone(),
@@ -172,8 +217,15 @@ fn row(
 }
 fn view(view: InstalledView) -> PluginRow {
     let mut row = row(&view.manifest, view.enabled, &view.grants, view.settings);
+    row.icon_url = view.icon_url;
+    row.cleanup_pending = view.cleanup_pending;
+    row.secret_fields = view.manifest.settings.iter().filter_map(|setting| match setting {
+        PublicSettingV1::Secret { key, label } => Some(SecretField { key: key.clone(), label: label.clone() }),
+        _ => None,
+    }).collect();
     for command in &mut row.commands {
         if let Some(preference) = view.commands.get(&command.id) {
+            command.hotkey = preference.hotkey.clone();
             command.name = preference.name(&command.default_name).into();
             command.name_override = preference.name_override.clone();
             command.favorite = preference.favorite;
@@ -181,7 +233,17 @@ fn view(view: InstalledView) -> PluginRow {
     }
     row
 }
+struct PendingReadiness(Arc<AtomicBool>);
+impl Drop for PendingReadiness {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+}
+// The resource URL carries only half of the random consent token.
+fn preview_icon_token(token: &str) -> String {
+    format!("public-prepare-{}-{}", &token[..16], &token[16..32])
+}
 struct Pending {
+    refresh: bool,
+    readiness: Option<PendingReadiness>,
     token: String,
     expires: Instant,
     prepared: PreparedInstall,
@@ -191,6 +253,7 @@ struct SelectionOwner {
 }
 #[derive(Clone)]
 pub(crate) struct Selection {
+    refresh_target: Option<String>,
     owner: Arc<SelectionOwner>,
     epoch: Arc<()>,
     revision: u64,
@@ -209,6 +272,49 @@ pub(crate) struct RuntimeCommand {
     pub(crate) favorite: bool,
     pub(crate) revision: String,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImageCommand {
+    pub(crate) runnable: bool,
+    pub(crate) disabled_reason: Option<&'static str>,
+    pub(crate) display_name: String,
+    #[serde(skip)]
+    pub(crate) baidu: bool,
+    #[serde(skip)]
+    favorite: bool,
+    pub(crate) plugin_id: String,
+    pub(crate) command_id: String,
+    pub(crate) name: String,
+}
+
+fn image_commands(rows: &[InstalledView]) -> Vec<ImageCommand> {
+    let mut result = Vec::new();
+    for row in rows {
+        if !row.enabled || row.cleanup_pending {
+            continue;
+        }
+        for (id, command) in row.manifest.normalized_commands() {
+            if command.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr) {
+                let baidu = row.manifest.permissions.contains(&PublicPermission::CredentialsBaiduOcr);
+                let disabled_reason = if row.manifest.permissions.iter().any(|p| !row.grants.contains(p)) {
+                    Some("请在设置中授予 OCR 所需权限")
+                } else if baidu && !row.manifest.network.as_ref().is_some_and(|n| n.https_hosts.iter().any(|h| h == "aip.baidubce.com")) {
+                    Some("请在设置中授权百度服务主机")
+                } else { None };
+                result.push(ImageCommand {
+                    disabled_reason, baidu, display_name: row.manifest.name.clone(),
+                    favorite: row.commands.get(id).is_some_and(|p| p.favorite),
+                    runnable: false,
+                    plugin_id: row.manifest.plugin_id.clone(), command_id: id.into(),
+                    name: row.commands.get(id).and_then(|p| p.name_override.clone()).unwrap_or_else(|| command.default_name.clone()),
+                });
+            }
+        }
+    }
+    result.sort_by(|a, b| b.favorite.cmp(&a.favorite).then_with(|| (&a.name, &a.plugin_id, &a.command_id).cmp(&(&b.name, &b.plugin_id, &b.command_id))));
+    result
+}
+
 pub(crate) trait RuntimeInvalidation: Send + Sync {
     fn invalidate_runtime(&self, retired: &ManagementEpoch);
 }
@@ -216,6 +322,9 @@ pub(crate) trait RuntimeInvalidation: Send + Sync {
 /// One authority belongs to the trusted main WebView. Its mutex serializes
 /// inventory mutations and request binding, never transport execution or a chooser.
 pub(crate) struct Management {
+    observations: Arc<super::diagnostics::Observations>,
+    network_candidate: bool,
+    secret_write_pending: Arc<AtomicBool>,
     epoch: Arc<()>,
     host: MacPluginLifecycle,
     appdata: PathBuf,
@@ -225,6 +334,24 @@ pub(crate) struct Management {
     pending: Option<Pending>,
     selection: Option<Selection>,
 }
+fn record_persistence(mut attempt: Option<super::diagnostics::Attempt<'_>>, result: &std::result::Result<bool, LifecycleError>) {
+    use super::diagnostics::{phase, CommitOutcome, Phase};
+    let (stage, outcome) = match result {
+        Ok(true) => (Phase::Complete, CommitOutcome::Committed),
+        Ok(false) => (Phase::Complete, CommitOutcome::NotAttempted),
+        Err(LifecycleError::CommitUncertain) => (Phase::Persistence, CommitOutcome::Unknown),
+        Err(_) => (Phase::Persistence, CommitOutcome::NotCommitted),
+    };
+    phase(&mut attempt, stage, outcome);
+    if let Some(attempt) = attempt {
+        attempt.finish(&result.as_ref().map(|_| ()).map_err(|e| match e {
+            LifecycleError::ConsentRequired => super::PublicPluginManagementError::PermissionDenied,
+            LifecycleError::CommandConflict => super::PublicPluginManagementError::NameConflict,
+            LifecycleError::Stale => super::PublicPluginManagementError::StaleInventory,
+            _ => super::PublicPluginManagementError::Unavailable,
+        }));
+    }
+}
 impl Management {
     fn load(appdata: &Path) -> Result<Self> {
         let base = ensure_management_root(appdata).map_err(|_| Error::Storage)?;
@@ -233,6 +360,9 @@ impl Management {
         let settings = ensure_private_child(&base, "settings").map_err(|_| Error::Storage)?;
         Ok(Self {
             epoch: Arc::new(()),
+            secret_write_pending: Arc::default(),
+            observations: Default::default(),
+            network_candidate: false,
             host: MacPluginLifecycle::load(&inventory, &storage, &settings)?,
             appdata: appdata.to_owned(),
             quicklinks: Arc::new(crate::quicklinks::QuicklinksStore::new(appdata.to_owned())),
@@ -240,6 +370,14 @@ impl Management {
             runtime_owner: None,
             pending: None,
             selection: None,
+        })
+    }
+    pub(crate) fn diagnostic(&mut self, id: &str) -> Result<super::diagnostics::DiagnosticReport> {
+        if !super::manifest::valid_plugin_id(id) { return Err(Error::InvalidPackage); }
+        Ok(super::diagnostics::DiagnosticReport {
+            schema_version: 1, host_version: env!("CARGO_PKG_VERSION").into(),
+            platform: PublicPlatform::Macos, plugin_id: id.into(), state: self.host.diagnostic_state(id),
+            last_operation: self.observations.latest(id),
         })
     }
     pub(crate) fn list(&mut self) -> Result<Snapshot> {
@@ -282,7 +420,18 @@ impl Management {
             plugins: rows.into_iter().map(view).collect(),
         })
     }
+    fn available_for_change(&self) -> Result<()> {
+        if self.secret_write_pending.load(Ordering::Acquire) { Err(Error::Busy) } else { Ok(()) }
+    }
+    fn secret_field(&mut self, id: &str, key: &str, revision: &str) -> Result<()> {
+        let snapshot = self.expected(revision)?;
+        let plugin = snapshot.plugins.iter().find(|p| p.plugin_id == id).ok_or(Error::Stale)?;
+        if plugin.cleanup_pending { return Err(Error::CleanupPending); }
+        if !plugin.secret_fields.iter().any(|f| f.key == key) { return Err(Error::InvalidSetting); }
+        Ok(())
+    }
     fn expected(&mut self, expected: &str) -> Result<Snapshot> {
+        self.available_for_change()?;
         let expected = revision(expected)?;
         let snapshot = self.list()?;
         if revision(&snapshot.revision)? != expected {
@@ -291,12 +440,21 @@ impl Management {
         Ok(snapshot)
     }
     pub(crate) fn reserve(&mut self, kind: SourceKind, expected: &str) -> Result<Selection> {
+        self.reserve_target(kind, expected, None)
+    }
+    pub(crate) fn reserve_target(&mut self, kind: SourceKind, expected: &str, refresh_target: Option<String>) -> Result<Selection> {
         let current = self.expected(expected)?;
+        if let Some(id) = &refresh_target {
+            if !matches!(kind, SourceKind::Directory) || !current.plugins.iter().any(|p| &p.plugin_id == id && !p.cleanup_pending) {
+                return Err(Error::RefreshTargetMismatch)
+            }
+        }
         if self.selection.is_some() {
             return Err(Error::Busy);
         }
         self.pending = None;
         let selection = Selection {
+            refresh_target,
             owner: Arc::new(SelectionOwner {
                 active: AtomicBool::new(true),
             }),
@@ -327,12 +485,14 @@ impl Management {
         };
         let host = PublicPluginHost::current(PublicPlatform::Macos);
         let package = match selection.kind {
-            SourceKind::Archive => read_archive(path, &host),
-            SourceKind::Directory => read_directory(path, &host),
+            SourceKind::Archive => read_archive_profile(path, &host, self.network_candidate),
+            SourceKind::Directory => read_directory_profile(path, &host, self.network_candidate),
         }
         .map_err(|error| match error {
             super::manifest::PublicPackageError::InvalidPackage => Error::InvalidPackage,
-            _ => Error::Unsupported,
+            super::manifest::PublicPackageError::IncompatiblePlatform => Error::IncompatiblePlatform,
+            super::manifest::PublicPackageError::IncompatibleApi => Error::IncompatibleApi,
+            super::manifest::PublicPackageError::UnsupportedPermission => Error::UnsupportedPermission,
         })?;
         let prepared = self.host.prepare_install(package)?;
         let manifest = prepared.package().manifest();
@@ -340,6 +500,20 @@ impl Management {
             .plugins
             .iter()
             .find(|p| p.plugin_id == manifest.plugin_id);
+        if let Some(target) = &selection.refresh_target {
+            use super::diagnostics::{Operation, Phase, CommitOutcome};
+            let failure = if &manifest.plugin_id != target {
+                Some((Error::RefreshTargetMismatch, super::PublicPluginManagementError::RefreshTargetMismatch))
+            } else if old.is_none_or(|row| row.version != manifest.version) {
+                Some((Error::RefreshVersionMismatch, super::PublicPluginManagementError::RefreshVersionMismatch))
+            } else { None };
+            if let Some((error, code)) = failure {
+                let mut attempt = self.observations.start(target, Operation::DevelopmentRefresh);
+                super::diagnostics::phase(&mut attempt, Phase::Validation, CommitOutcome::NotAttempted);
+                if let Some(attempt) = attempt { attempt.finish(&Err::<(), _>(code)); }
+                return Err(error);
+            }
+        }
         let grants = old
             .map(|p| {
                 p.permissions
@@ -372,6 +546,8 @@ impl Management {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
+        plugin.icon_url = prepared.package().resource(super::icon::ICON_PATH)
+            .map(|_| super::icon::prepared_url(&preview_icon_token(&token)));
         let preview = Preview {
             token: token.clone(),
             expected_revision: current.revision,
@@ -379,6 +555,8 @@ impl Management {
             required_permissions: prepared.required_permissions().iter().copied().collect(),
         };
         self.pending = Some(Pending {
+            refresh: selection.refresh_target.is_some(),
+            readiness: None,
             token,
             expires: Instant::now() + Duration::from_secs(300),
             prepared,
@@ -398,9 +576,16 @@ impl Management {
         expected: &str,
         approved: Vec<PublicPermission>,
     ) -> Result<Snapshot> {
-        if !self.pending.as_ref().is_some_and(|p| p.token == token) {
-            return Err(Error::Stale);
-        }
+        self.finish_commit(token, expected, approved, None)
+    }
+    fn finish_commit(&mut self, token: &str, expected: &str, approved: Vec<PublicPermission>,
+        readiness: Option<(&Arc<AtomicBool>, bool)>) -> Result<Snapshot> {
+        let pending = self.pending.as_ref().filter(|p| p.token == token).ok_or(Error::Stale)?;
+        if !match (&pending.readiness, readiness) {
+            (Some(lease),Some((active,_))) => Arc::ptr_eq(&lease.0,active) && active.load(Ordering::Acquire),
+            (None,None) => true,
+            _ => false,
+        } { return Err(Error::Busy); }
         // Consume even a failed matching attempt. An unknown token cannot consume
         // a different pending installation.
         let pending = self.pending.take().unwrap();
@@ -417,12 +602,34 @@ impl Management {
         if unique.len() != approved.len() {
             return Err(Error::ConsentRequired);
         }
-        self.host.commit_install(pending.prepared, &unique)?;
+        if unique != *pending.prepared.required_permissions() { return Err(Error::ConsentRequired); }
+        if pending.refresh && !readiness.is_some_and(|(_,ready)| ready) {
+            use super::diagnostics::{Operation, Phase, CommitOutcome};
+            let mut attempt = self.observations.start(&manifest.plugin_id, Operation::DevelopmentRefresh);
+            super::diagnostics::phase(&mut attempt, Phase::Readiness, CommitOutcome::NotAttempted);
+            if let Some(attempt) = attempt { attempt.finish(&Err::<(), _>(super::PublicPluginManagementError::RuntimeNotReady)); }
+            return Err(Error::RuntimeNotReady);
+        }
+        let operation = if pending.refresh { super::diagnostics::Operation::DevelopmentRefresh } else if old.is_some() { super::diagnostics::Operation::Replace } else { super::diagnostics::Operation::Prepare };
+        let mut attempt = self.observations.start(&manifest.plugin_id, operation);
+        let result = self.host.commit_prepared(pending.prepared, &unique, pending.refresh);
+        record_persistence(attempt.take(), &result);
+        result?;
         self.list()
     }
     pub(crate) fn enabled(&mut self, id: &str, enabled: bool, expected: &str) -> Result<Snapshot> {
-        self.expected(expected)?;
-        self.host.set_enabled(id, enabled)?;
+        let observations = self.observations.clone();
+        let attempt = observations.start(id, super::diagnostics::Operation::Enable);
+        if let Err(error) = self.expected(expected) {
+            if let Some(attempt) = attempt { attempt.finish(&Err::<(), _>(match error {
+                Error::Stale => super::PublicPluginManagementError::StaleInventory,
+                _ => super::PublicPluginManagementError::Unavailable,
+            })); }
+            return Err(error);
+        }
+        let result = self.host.set_enabled(id, enabled);
+        record_persistence(attempt, &result);
+        result?;
         self.list()
     }
     pub(crate) fn permission(
@@ -450,15 +657,28 @@ impl Management {
         &mut self,
         id: &str,
         command_id: &str,
-        preference: CommandPreference,
+        mut preference: CommandPreference,
         expected: &str,
     ) -> Result<Snapshot> {
         let current = self.expected(expected)?;
         let command = current.plugins.iter().find(|p| p.plugin_id == id)
             .and_then(|p| p.commands.iter().find(|c| c.id == command_id)).ok_or(Error::InvalidCommand)?;
+        preference.hotkey = command.hotkey.clone();
         self.check_quicklink_names(std::iter::once(preference.name_override.as_deref().unwrap_or(&command.default_name)))?;
         self.host
             .set_command_preference(id, command_id, preference)?;
+        self.list()
+    }
+    pub(crate) fn command_shortcut(&mut self,id:&str,cmd:&str,hotkey:Option<String>,expected:&str)->Result<Snapshot>{
+        let current=self.expected(expected)?;
+        let row=current.plugins.iter().find(|p|p.plugin_id==id && !p.cleanup_pending).ok_or(Error::Stale)?;
+        let command=row.commands.iter().find(|c|c.id==cmd).ok_or(Error::InvalidCommand)?;
+        if let Some(text)=hotkey.as_deref(){
+            let key=crate::macos_host::hotkey::chord_id(text).ok_or(Error::InvalidCommand)?;
+            if current.plugins.iter().any(|p|p.commands.iter().any(|c| (p.plugin_id!=id || c.id!=cmd) &&
+                c.hotkey.as_deref().and_then(crate::macos_host::hotkey::chord_id)==Some(key))) {return Err(Error::Conflict);}
+        }
+        self.host.set_command_preference(id,cmd,CommandPreference{hotkey,name_override:command.name_override.clone(),favorite:command.favorite})?;
         self.list()
     }
     /// Shared launcher favorite IPC only changes the named stable command.
@@ -474,6 +694,7 @@ impl Management {
             id,
             command_id,
             CommandPreference {
+                hotkey: None,
                 name_override: command.name_override.clone(),
                 favorite,
             },
@@ -482,6 +703,7 @@ impl Management {
         Ok(())
     }
     pub(crate) fn remove(&mut self, id: &str, expected: &str) -> Result<Snapshot> {
+        self.available_for_change()?;
         self.host.remove_expected(id, revision(expected)?)?;
         self.list()
     }
@@ -514,9 +736,30 @@ impl ManagementEpoch {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
+type SecretWrite = Arc<dyn Fn(&str, &str, Option<&crate::macos_keychain::SecretBytes>) -> Result<()> + Send + Sync>;
+struct PendingSecretWrite(Arc<AtomicBool>);
+impl Drop for PendingSecretWrite {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+}
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    pub(crate) timers:std::sync::OnceLock<Arc<super::timer_macos::Timers>>,
+    pub(crate) notifications:std::sync::OnceLock<Arc<super::notifications_macos::Notifications>>,
+    observations: Arc<super::diagnostics::Observations>,
+    pub(crate) panel_runtime: std::sync::OnceLock<Weak<super::launcher_runtime_macos::LauncherRuntime>>,
+    network_candidate: AtomicBool,
+    pub(super) panel_status: std::sync::OnceLock<Arc<dyn Fn(crate::panel_status::PanelStatusEvent) -> bool + Send + Sync>>,
+    baidu: std::sync::OnceLock<super::runtime_data_macos::PrepareBaidu>,
+    youdao: std::sync::OnceLock<super::runtime_data_macos::PrepareYoudao>,
+    pub(super) windows: Mutex<super::window_document_macos::WindowDocuments>,
+    pub(super) file_pickers: super::window_document_macos::FilePickers,
+    pub(super) panels: Mutex<super::panel_document_macos::PanelDocuments>,
+    pub(super) shares: Arc<Mutex<super::share_macos::Shares>>,
     inner: Mutex<Option<Management>>,
+    secret_presence: Option<super::runtime_data_macos::SecretPresence>,
+    secret_write: Option<SecretWrite>,
+    read_bearer: Option<super::network::macos::ReadBearer>,
+    secret_write_pending: Arc<AtomicBool>,
     quicklinks: Mutex<Option<(PathBuf, Arc<crate::quicklinks::QuicklinksStore>)>>,
     // Short ownership lock, never held over the management mutex or any IO.
     epoch: Mutex<Arc<()>>,
@@ -525,6 +768,96 @@ pub(crate) struct ManagementState {
     pub(crate) before_reset_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl ManagementState {
+    pub(crate) fn register_panel_status(&self, publish: Arc<dyn Fn(crate::panel_status::PanelStatusEvent) -> bool + Send + Sync>) -> bool {
+        self.panel_status.set(publish).is_ok()
+    }
+    pub(crate) fn register_baidu(&self, prepare: super::runtime_data_macos::PrepareBaidu) -> bool { self.baidu.set(prepare).is_ok() }
+    pub(crate) fn register_youdao(&self, prepare: super::runtime_data_macos::PrepareYoudao) -> bool { self.youdao.set(prepare).is_ok() }
+    pub(crate) fn enable_signed_network_candidate(&self) { self.network_candidate.store(true, Ordering::Release); }
+    pub(crate) fn with_secret_presence(presence: super::runtime_data_macos::SecretPresence) -> Self {
+        Self { secret_presence: Some(presence), ..Self::default() }
+    }
+    pub(crate) fn native() -> Self {
+        use crate::macos_keychain::{NativeKeychain, Owner, Vault};
+        let presence = |id: &str, key: &str| {
+            let vault: Vault<NativeKeychain> = Vault::new(NativeKeychain::default());
+            vault.authorize(Owner::Plugin(id.to_owned()))
+                .and_then(|token| vault.contains(&token, key))
+                .map_err(|_| super::runtime_data_macos::DataRuntimeError::Storage)
+        };
+        let write: SecretWrite = Arc::new(|id, key, value| {
+            let vault: Vault<NativeKeychain> = Vault::new(NativeKeychain::default());
+            let token = vault.authorize(Owner::Plugin(id.to_owned())).map_err(|_| Error::SecretWriteUnavailable)?;
+            let result = match value {
+                Some(bytes) => vault.write(&token, key, bytes),
+                None => vault.delete(&token, key).map(|_| ()),
+            };
+            result.map_err(|error| match error {
+                crate::macos_keychain::Error::MutationUnconfirmed => Error::SecretWriteUncertain,
+                _ => Error::SecretWriteUnavailable,
+            })
+        });
+        let read_bearer: super::network::macos::ReadBearer = Arc::new(|id, key| {
+            let vault: Vault<NativeKeychain> = Vault::new(NativeKeychain::default());
+            vault.authorize(Owner::Plugin(id.to_owned())).and_then(|token| vault.read(&token, key))
+                .map_err(|_| super::network::PluginNetworkErrorCode::CredentialUnavailable)
+        });
+        Self { read_bearer: Some(read_bearer), secret_write: Some(write), ..Self::with_secret_presence(Arc::new(presence)) }
+    }
+    pub(crate) fn secret_status(
+        &self, appdata: &Path, epoch: ManagementEpoch, id: &str, key: &str, revision: &str,
+    ) -> Result<bool> {
+        let validate = |m: &mut Management| m.secret_field(id, key, revision);
+        self.with_epoch(appdata, epoch.clone(), validate)?;
+        let probe = self.secret_presence.as_ref().ok_or(Error::SecretStatusUnavailable)?;
+        // Keychain may block. Never hold the management or epoch mutex during SecItemCopyMatching.
+        let result = probe(id, key).map_err(|_| Error::SecretStatusUnavailable);
+        self.with_epoch(appdata, epoch, validate)?;
+        result
+    }
+    pub(crate) fn change_secret(
+        &self, appdata: &Path, epoch: ManagementEpoch, id: &str, key: &str,
+        revision: &str, value: Option<&crate::macos_keychain::SecretBytes>,
+    ) -> Result<Snapshot> {
+        if value.is_some_and(|bytes| bytes.as_bytes().is_empty() || bytes.as_bytes().len() > 64 * 1024) {
+            return Err(Error::InvalidSetting);
+        }
+        let write = self.secret_write.as_ref().ok_or(Error::SecretWriteUnavailable)?;
+        let _reservation = self.with_epoch(appdata, epoch.clone(), |m| {
+            m.secret_field(id, key, revision)?;
+            // Only changed under the serial management lock. The guard remains
+            // live across reset and native IO and releases on every exit path.
+            m.secret_write_pending.store(true, Ordering::Release);
+            let guard = PendingSecretWrite(m.secret_write_pending.clone());
+            m.host.begin_secret_change(id, key)?;
+            Ok(guard)
+        })?;
+        let outcome = write(id, key, value);
+        // Generation retirement is durable even if the native operation fails.
+        // A lost caller cannot interpret that failure as a confirmed rollback.
+        let snapshot = self.with_epoch(appdata, epoch, |m| m.list()).map_err(|_| Error::SecretWriteUncertain)?;
+        outcome?;
+        Ok(snapshot)
+    }
+    pub(crate) fn purge(&self, appdata: &Path, epoch: ManagementEpoch, id: &str, revision_text: &str) -> Result<Snapshot> {
+        let expected = revision(revision_text)?;
+        let (_reservation, receipt, keys) = self.with_epoch(appdata, epoch.clone(), |m| {
+            m.available_for_change()?;
+            m.secret_write_pending.store(true, Ordering::Release);
+            let guard = PendingSecretWrite(m.secret_write_pending.clone());
+            let (receipt, keys) = m.host.begin_purge(id, expected)?;
+            Ok((guard, receipt, keys))
+        })?;
+        for key in keys {
+            if !self.current_epoch(&epoch.0) { return Err(Error::CleanupPending); }
+            let delete = self.secret_write.as_ref().ok_or(Error::CleanupPending)?;
+            delete(id, &key, None).map_err(|_| Error::CleanupPending)?;
+        }
+        self.with_epoch(appdata, epoch, |m| {
+            m.host.finish_purge(id, receipt)?;
+            m.list()
+        })
+    }
     pub(crate) fn quicklinks(&self, appdata: &Path) -> Result<Arc<crate::quicklinks::QuicklinksStore>> {
         let mut slot = self.quicklinks.lock().map_err(|_| Error::Storage)?;
         if let Some((root, store)) = slot.as_ref() {
@@ -535,6 +868,36 @@ impl ManagementState {
         Ok(store)
     }
 
+    pub(crate) fn commit_install(&self, root: &Path, epoch: ManagementEpoch, token: &str, revision: &str, approved: Vec<PublicPermission>) -> Result<Snapshot> {
+        enum Admission {
+            Complete(Snapshot),
+            Verify(Arc<super::launcher_runtime_macos::LauncherRuntime>, super::runtime_modules::RuntimeModuleGraph, (bool,bool,bool), Arc<AtomicBool>),
+        }
+        let admission = self.with_epoch(root, epoch.clone(), |m| {
+            m.expected(revision)?;
+            let pending = m.pending.as_mut().filter(|p| p.token == token && Instant::now() < p.expires).ok_or(Error::Stale)?;
+            let runtime = self.panel_runtime.get().and_then(Weak::upgrade).filter(|r| r.available());
+            if pending.refresh {
+                if let Some(runtime) = runtime {
+                    if pending.readiness.is_some() { return Err(Error::Busy); }
+                    let grants: BTreeSet<_> = approved.iter().copied().collect();
+                    if grants.len() != approved.len() || &grants != pending.prepared.required_permissions() { return Err(Error::ConsentRequired); }
+                    let graph = pending.prepared.package().runtime_modules().map_err(|_| Error::InvalidPackage)?;
+                    let active = Arc::new(AtomicBool::new(true));
+                    pending.readiness = Some(PendingReadiness(active.clone()));
+                    return Ok(Admission::Verify(runtime, graph, pending.prepared.package().readiness_profile(), active));
+                }
+            }
+            m.commit(token, revision, approved.clone()).map(Admission::Complete)
+        })?;
+        match admission {
+            Admission::Complete(snapshot) => Ok(snapshot),
+            Admission::Verify(runtime, graph, profile, active) => {
+                let ready = runtime.check_staged(token, &graph, profile, &active);
+                self.with_epoch(root, epoch, |m| m.finish_commit(token, revision, approved, Some((&active,ready))))
+            }
+        }
+    }
     pub(crate) fn epoch(&self) -> Result<ManagementEpoch> {
         Ok(ManagementEpoch(
             self.epoch.lock().map_err(|_| Error::Storage)?.clone(),
@@ -545,6 +908,20 @@ impl ManagementState {
             .lock()
             .ok()
             .is_some_and(|e| Arc::ptr_eq(&e, epoch))
+    }
+    pub(crate) fn package_icon(&self, appdata: &Path, path: &str) -> Option<Vec<u8>> {
+        let request = super::icon::parse_request_path(path)?;
+        self.with(appdata, |manager| match request {
+            super::icon::IconRequest::Installed { plugin_id, generation } =>
+                Ok(manager.host.installed_icon(&plugin_id, generation)?),
+            super::icon::IconRequest::Prepared { token } => {
+                manager.list()?;
+                Ok(manager.pending.as_ref()
+                    .filter(|pending| Instant::now() < pending.expires && preview_icon_token(&pending.token) == token)
+                    .and_then(|pending| pending.prepared.package().resource(super::icon::ICON_PATH))
+                    .map(<[u8]>::to_vec))
+            }
+        }).ok().flatten()
     }
     pub(crate) fn with<T>(
         &self,
@@ -565,10 +942,20 @@ impl ManagementState {
         }
         if state.is_none() {
             let mut manager = Management::load(appdata)?;
+            if let Some(host)=self.notifications.get(){manager.host.set_notifications(host.clone());}
+            manager.observations = self.observations.clone();
             manager.quicklinks = self.quicklinks(appdata)?;
+            manager.secret_write_pending = self.secret_write_pending.clone();
+            if let Some(prepare) = self.baidu.get() { manager.host.set_baidu(prepare.clone()); }
+            if let Some(prepare) = self.youdao.get() { manager.host.set_youdao(prepare.clone()); }
+            if let Some(reader) = &self.read_bearer { manager.host.set_read_bearer(reader.clone()); }
+            if let Some(presence) = &self.secret_presence {
+                manager.host.set_secret_presence(presence.clone());
+            }
             *state = Some(manager);
         }
         let manager = state.as_mut().unwrap();
+        manager.network_candidate = self.network_candidate.load(Ordering::Acquire);
         if !Arc::ptr_eq(&manager.epoch, &epoch.0) {
             manager.reset();
             manager.epoch = epoch.0.clone();
@@ -579,9 +966,18 @@ impl ManagementState {
         }
         // A close can retire ownership while an already-admitted disk operation
         // finishes. It never waits on this IO lock and never claims disk rollback.
+        let previous_revision = manager.host.revision();
         let result = operation(manager);
+        if manager.host.revision() != previous_revision && manager.pending.as_ref().is_some_and(|p| p.readiness.is_some()) {
+            manager.pending = None;
+        }
+        self.panels.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
+        self.windows.lock().map_err(|_|Error::Storage)?.inventory_changed(manager.host.revision());
+        self.shares.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
         let retired = !self.current_epoch(&epoch.0);
         if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
+            if let Ok(mut windows)=self.windows.lock(){windows.close();}
+            self.reset_shares();
             // Never retry a mutation. Release the poisoned controller/locks and
             // discard consent; the next explicit command may strictly reload
             // the actual durable document, including a completed uncertain write.
@@ -604,7 +1000,44 @@ impl ManagementState {
     pub(crate) fn selection_current(&self, selection: &Selection) -> bool {
         self.current_epoch(&selection.epoch) && selection.owner.active.load(Ordering::Acquire)
     }
+    pub(crate) fn register_timers(self:&Arc<Self>,timers:Arc<super::timer_macos::Timers>)->bool{
+        let weak=Arc::downgrade(self);
+        if timers.changed.set(Box::new(move |id|{
+            if let Some(host)=weak.upgrade() {
+                let doc=host.windows.lock().ok().and_then(|windows|windows.document(id));
+                if let Some(doc)=doc{doc.signal_timer();}
+            }
+        })).is_err(){return false;}
+        self.timers.set(timers).is_ok()
+    }
+    pub(crate) fn with_free_command_chord<T>(&self,root:&Path,key:u32,apply:impl FnOnce()->T)->Result<Option<T>> {
+        // An uninitialized inventory cannot hold a reservation. Retain its lock
+        // until the settings write finishes so a concurrent first import waits.
+        {
+            let inner=self.inner.lock().map_err(|_|Error::Storage)?;
+            if inner.is_none() && !root.join("plugin-management-v1").try_exists().map_err(|_|Error::Storage)? {
+                return Ok(Some(apply()));
+            }
+        }
+        self.with(root,|m| {
+            let held=m.list()?.plugins.iter().any(|p|p.commands.iter().any(|c|
+                c.hotkey.as_deref().and_then(crate::macos_host::hotkey::chord_id)==Some(key)));
+            Ok((!held).then(apply))
+        })
+    }
+    pub(crate) fn paste_capture_needed(&self) -> bool {
+        self.inner.try_lock().is_ok_and(|state| state.as_ref().is_some_and(|m| m.host.paste_capture_needed()))
+    }
+    pub(crate) fn reset_shares(&self) {
+        if let Ok(mut panels) = self.panels.lock() { panels.close(); }
+        if let Ok(mut shares) = self.shares.lock() { shares.reset(); }
+    }
     pub(crate) fn reset(&self) {
+        if let Ok(mut windows)=self.windows.lock(){windows.close();}
+        self.reset_page();
+    }
+    pub(crate) fn reset_page(&self) {
+        self.reset_shares();
         let retired = match self.epoch.lock() {
             Ok(mut epoch) => ManagementEpoch(std::mem::replace(&mut *epoch, Arc::new(()))),
             Err(_) => return,
@@ -638,6 +1071,118 @@ impl ManagementState {
     pub(crate) fn runtime_epoch_current(&self, epoch: &ManagementEpoch) -> bool {
         self.current_epoch(&epoch.0)
     }
+    /// Caller identities are supplied by a native Panel controller. No WebView IPC
+    /// accepts an identity, generation, or inventory revision supplied by a package.
+    pub(super) fn attach_guarded_window(&self,root:&Path,epoch:&ManagementEpoch,context:&super::request_contract::PluginRequestContext,
+        revision:u64,session:u64,authority:Arc<super::webview_audio_guard::WebViewGuardAuthority>,guard:super::webview_audio_guard::WebViewGuardHandle,
+        update:super::window_document_macos::WindowUpdate)->Result<Arc<super::window_document_macos::WindowDocument>>{
+        self.with_epoch(root,epoch.clone(),|m|{
+            let (content,storage)=m.host.window_content(&context.plugin_id,context.plugin_generation,revision,session)?;
+            self.windows.lock().map_err(|_|Error::Storage)?.attach(content,storage,context.clone(),revision,session,authority,guard,update).ok_or(Error::Stale)
+        })
+    }
+    pub(super) fn attach_guarded_panel(&self, root: &Path, epoch: &ManagementEpoch,
+        context: &super::request_contract::PluginRequestContext, revision: u64, session_epoch: u64,
+        authority: Arc<super::webview_audio_guard::WebViewGuardAuthority>,
+        guard: super::webview_audio_guard::WebViewGuardHandle,
+        history: Option<&Arc<crate::clipboard_history::MacHistory>>,
+        opening: Option<&super::share_macos::Opening>,
+    ) -> Result<super::share_macos::Document> {
+        if !context.valid_shape() || session_epoch == 0 { return Err(Error::Stale); }
+        self.with_epoch(root, epoch.clone(), |m| {
+            let content = m.host.panel_content(root, history, &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
+            let mut panels = self.panels.lock().map_err(|_| Error::Storage)?;
+            let doc = panels.attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)?;
+            if let Some(opening) = opening {
+                if !self.shares.lock().is_ok_and(|mut shares| shares.attach_target(opening, revision, &doc, &context.request_id, std::time::Instant::now())) {
+                    panels.close_document(&doc);
+                    return Err(Error::Stale);
+                }
+            }
+            Ok(doc)
+        })
+    }
+
+    pub(super) fn panel_clipboard_scope(&self, doc:&super::share_macos::Document)->std::result::Result<(bool,bool), &'static str>{
+        let _management=self.inner.lock().map_err(|_|"ExpiredPanelSession")?;
+        self.panels.lock().map_err(|_|"ExpiredPanelSession")?.clipboard(doc)
+    }
+    pub(super) fn history_scope(&self, caller: &super::share_macos::Document) -> std::result::Result<Arc<crate::clipboard_history::PanelHistory>, crate::clipboard_history::ClipboardHistoryBridgeError> {
+        self.panels.lock().map_err(|_| crate::clipboard_history::ClipboardHistoryBridgeError::Unavailable)?.history(caller)
+    }
+    pub(super) fn panel_history(&self, caller: &super::share_macos::Document, query: &str) -> std::result::Result<crate::clipboard_history::ClipboardHistorySnapshot, crate::clipboard_history::ClipboardHistoryBridgeError> {
+        let scope = self.history_scope(caller)?;
+        let snapshot = scope.list(query)?;
+        if !Arc::ptr_eq(&scope, &self.history_scope(caller)?) {
+            return Err(crate::clipboard_history::ClipboardHistoryBridgeError::ExpiredPanelSession);
+        }
+        Ok(snapshot)
+    }
+
+    pub(crate) fn begin_document_share(
+        &self, root: &Path, epoch: &ManagementEpoch, source: &super::share_macos::Document, request: &str,
+        payload: super::share_macos::Payload,
+    ) -> Result<super::share_macos::Choice> {
+        self.with_epoch(root, epoch.clone(), |m| {
+            let (revision, rows) = m.host.management_snapshot()?;
+            let panels = self.panels.lock().map_err(|_| Error::Storage)?;
+            if panels.share_request(source) != Some(request) { return Err(Error::Stale); }
+            self.shares.lock().map_err(|_| Error::Storage)?
+                .begin(source, revision, &rows, payload).ok_or(Error::Stale)
+        })
+    }
+    pub(crate) fn document_shares<T>(&self, root: &Path, epoch: &ManagementEpoch,
+        operation: impl FnOnce(&mut super::share_macos::Shares, u64) -> Option<T>) -> Result<T> {
+        self.with_epoch(root, epoch.clone(), |m| {
+            let (revision, _) = m.host.management_snapshot()?;
+            let mut shares = self.shares.lock().map_err(|_| Error::Storage)?;
+            operation(&mut shares, revision).ok_or(Error::Stale)
+        })
+    }
+    pub(crate) fn select_share_receiver(&self, root: &Path, epoch: &ManagementEpoch,
+        id: u64, source: &super::share_macos::Document, request: &str, plugin: &str, receiver: &str) -> Result<super::share_macos::Opening> {
+        let now = std::time::Instant::now();
+        let target = self.with_epoch(root, epoch.clone(), |manager| {
+            let (revision, _) = manager.host.management_snapshot()?;
+            let panels = self.panels.lock().map_err(|_| Error::Storage)?;
+            if panels.share_request(source) != Some(request) { return Err(Error::Stale); }
+            self.shares.lock().map_err(|_| Error::Storage)?.select(id, revision, source, plugin, receiver, now).ok_or(Error::Stale)
+        })?;
+        let shares = Arc::downgrade(&self.shares);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep_until((now + std::time::Duration::from_secs(30)).into()).await;
+            if let Some(shares) = shares.upgrade() {
+                if let Ok(mut shares) = shares.lock() { shares.expire(std::time::Instant::now()); }
+            }
+        });
+        Ok(target)
+    }
+
+    /// A metadata-only query from image mode. Empty installations stay empty on disk.
+    pub(crate) fn image_runtime_command(&self, root: &Path, epoch: &ManagementEpoch, plugin: &str, command: &str) -> Result<RuntimeCommand> {
+        self.with_epoch(root, epoch.clone(), |manager| {
+            manager.list()?;
+            let (_, rows) = manager.host.management_snapshot()?;
+            if !image_commands(&rows).iter().any(|item| item.plugin_id == plugin && item.command_id == command && item.disabled_reason.is_none()) {
+                return Err(Error::Stale);
+            }
+            manager.runtime_catalog.iter().find(|item| item.plugin_id == plugin && item.command_id == command).cloned().ok_or(Error::Unsupported)
+        })
+    }
+    pub(crate) fn installed_image_commands(&self, root: &Path, runtime_available: bool) -> Result<Vec<ImageCommand>> {
+        if !root.join("plugin-management-v1").try_exists().map_err(|_| Error::Storage)? {
+            return Ok(Vec::new());
+        }
+        self.with(root, |manager| {
+            manager.list()?;
+            let mut commands = image_commands(&manager.host.management_snapshot()?.1);
+            for item in &mut commands {
+                item.runnable = item.disabled_reason.is_none() && runtime_available && manager.runtime_catalog.iter().any(|command| command.plugin_id == item.plugin_id && command.command_id == item.command_id);
+            }
+            Ok(commands)
+        })
+    }
+
     /// Only an available, explicitly routed command reaches this lazy inventory
     /// read. Revalidate persisted snapshots; never follow original source paths.
     pub(crate) fn runtime_commands(
@@ -667,15 +1212,99 @@ impl ManagementState {
     }
     /// Installed metadata only. Never selects a Runtime adapter or opens a request.
     /// An empty launcher must not create an installation store on first launch.
-    pub(crate) fn unavailable_launcher_entries(
-        &self, appdata: &Path, query: &str,
+    pub(crate) fn launcher_entries(
+        &self, appdata: &Path, query: &str, main_results: bool,
     ) -> Result<Vec<crate::model::ResultItem>> {
         if !appdata.join("plugin-management-v1").try_exists().map_err(|_| Error::Storage)? {
             return Ok(Vec::new());
         }
         self.with(appdata, |manager| {
             let snapshot = manager.list()?;
-            Ok(unavailable_command_entries(&snapshot, query))
+            Ok(command_entries(&snapshot, query, if main_results { &manager.runtime_catalog } else { &[] }))
+        })
+    }
+    pub(super) fn with_selected_panel<T>(&self,root:&Path,epoch:&ManagementEpoch,context:&super::request_contract::PluginRequestContext,revision:u64,session:u64,
+        commit:impl FnOnce(&mut super::panel_document_macos::PanelDocuments,super::package_macos::PanelContent)->Option<T>)->Result<T>{
+        self.with_epoch(root,epoch.clone(),|m|{
+            if m.host.selection_panel_revision()?!=revision || context.plugin_id!="com.uipilot.translate"{return Err(Error::Stale);}
+            let content=m.host.panel_content(root,None,&context.plugin_id,context.plugin_generation,revision,session)?;
+            commit(&mut *self.panels.lock().map_err(|_|Error::Storage)?,content).ok_or(Error::Stale)
+        })
+    }
+    pub(super) fn selection_revision(&self,root:&Path,epoch:&ManagementEpoch)->Result<u64>{
+        self.with_epoch(root,epoch.clone(),|m|Ok(m.host.selection_panel_revision()?))
+    }
+    pub(super) fn open_selected_translation(&self,root:&Path,epoch:&ManagementEpoch,revision:u64,request:&str,owner:Arc<()>,
+        current:impl FnOnce()->bool,attach:impl FnOnce(&InstalledRequest)->std::result::Result<Retirement,LifecycleError>)->Result<(InstalledRequest,u64,Instant)>{
+        self.with_epoch(root,epoch.clone(),|manager|{
+            manager.available_for_change()?;
+            if manager.host.selection_panel_revision()?!=revision || !current(){return Err(Error::Stale);}
+            let deadline=Instant::now()+Duration::from_secs(30);
+            let installed=manager.host.open_request("com.uipilot.translate","default",request,deadline,attach)?;
+            manager.runtime_owner=Some(owner);
+            Ok((installed,revision,deadline))
+        })
+    }
+    pub(super) fn open_share_target(&self, root:&Path, epoch:&ManagementEpoch, opening:&super::share_macos::Opening,
+        request:&str, owner:Arc<()>, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement,LifecycleError>) -> Result<(InstalledRequest,u64,Instant)> {
+        self.with_epoch(root,epoch.clone(),|manager| {
+            manager.available_for_change()?;
+            let revision = manager.host.revision();
+            let deadline = self.shares.lock().map_err(|_|Error::Storage)?.opening_deadline(opening,revision,Instant::now()).ok_or(Error::Stale)?;
+            let installed = manager.host.open_request(&opening.plugin_id,&opening.command_id,request,deadline,|installed| {
+                if !installed.granted(PublicPermission::UiPanel) || installed.package().manifest().panel.is_none() {return Err(LifecycleError::Stale);}
+                attach(installed)
+            })?;
+            manager.runtime_owner = Some(owner);
+            Ok((installed,revision,deadline))
+        })
+    }
+    pub(super) fn open_window_command(&self, root:&Path, epoch:&ManagementEpoch, plugin:&str, command:&str, expected_revision:u64,
+        request:&str, owner:Arc<()>, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement,LifecycleError>) -> Result<(InstalledRequest,u64,Instant)> {
+        self.with_epoch(root,epoch.clone(),|manager| {
+            manager.available_for_change()?;
+            let revision = manager.host.revision();
+            if revision != expected_revision { return Err(Error::Stale); }
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let installed = manager.host.open_lane(Some(owner.clone()),plugin,command,request,deadline,|installed| {
+                let manifest = installed.package().manifest();
+                if !installed.granted(PublicPermission::UiWindow) || manifest.window.is_none()
+                    || !manifest.normalized_commands().any(|(id,c)|id == command && c.output_mode==PublicOutputMode::Window && c.activation_mode==PublicActivationMode::Submit) {
+                    return Err(LifecycleError::Stale);
+                }
+                attach(installed)
+            })?;
+            Ok((installed,revision,deadline))
+        })
+    }
+    pub(super) fn open_content_runtime(&self, window:bool, plugin:&str, generation:u64, revision:u64, owner:Arc<()>, request:&str,
+        deadline:Instant, current:impl FnOnce() -> bool, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement, LifecycleError>) -> Result<InstalledRequest> {
+        let epoch = self.epoch()?;
+        let mut state = self.inner.lock().map_err(|_| Error::Storage)?;
+        let manager = state.as_mut().ok_or(Error::Stale)?;
+        if (!window && (!self.current_epoch(&epoch.0) || !Arc::ptr_eq(&manager.epoch,&epoch.0))) || manager.host.revision() != revision { return Err(Error::Stale); }
+        manager.available_for_change()?;
+        if !current() { return Err(Error::Stale); }
+        let installed = manager.host.open_lane(window.then(||owner.clone()),plugin,"default",request,deadline, |installed| {
+            let manifest = installed.package().manifest();
+            let permitted = if window {
+                manifest.window.as_ref().is_some_and(|w| w.runtime_actions) && installed.granted(PublicPermission::UiWindow)
+            } else {
+                manifest.panel.as_ref().is_some_and(|p| p.runtime_actions) && installed.granted(PublicPermission::UiPanel)
+            };
+            if installed.binding().context().plugin_generation != generation || !permitted { return Err(LifecycleError::Stale); }
+            attach(installed)
+        })?;
+        if !window { manager.runtime_owner = Some(owner); }
+        Ok(installed)
+    }
+    pub(super) fn result_action_owner<T>(&self,root:&Path,epoch:&ManagementEpoch,owner:&Arc<()>,origin:&super::result_action::ResultActionOrigin,
+        operation:impl FnOnce(&mut MacPluginLifecycle)->Result<T>)->Result<T>{
+        self.with_epoch(root,epoch.clone(),|manager|{
+            manager.available_for_change()?;
+            if !manager.runtime_owner.as_ref().is_some_and(|current|Arc::ptr_eq(current,owner)) {return Err(Error::Stale);}
+            manager.host.result_owner(&origin.route,origin.requirements)?;
+            operation(&mut manager.host)
         })
     }
     pub(crate) fn open_runtime(
@@ -690,6 +1319,7 @@ impl ManagementState {
         attach: impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement, LifecycleError>,
     ) -> Result<InstalledRequest> {
         self.with_epoch(appdata, epoch.clone(), |manager| {
+            manager.available_for_change()?;
             if manager.appdata != appdata
                 || !manager.runtime_catalog.iter().any(|c| {
                     c.plugin_id == command.plugin_id
@@ -720,6 +1350,7 @@ impl ManagementState {
     pub(crate) fn close_runtime(&self, owner: &Arc<()>) -> Result<()> {
         let mut state = self.inner.lock().map_err(|_| Error::Storage)?;
         if let Some(manager) = state.as_mut() {
+            manager.host.close_window_owner(owner)?;
             if manager
                 .runtime_owner
                 .as_ref()
@@ -744,6 +1375,7 @@ impl ManagementState {
         admit: impl FnOnce() -> Option<T>,
     ) -> Result<T> {
         self.with_epoch(appdata, epoch, |manager| {
+            manager.available_for_change()?;
             if manager.appdata != appdata
                 || !manager
                     .runtime_owner
@@ -763,7 +1395,7 @@ impl ManagementState {
 #[path = "management_macos_tests.rs"]
 mod tests;
 
-fn unavailable_command_entries(snapshot: &Snapshot, query: &str) -> Vec<crate::model::ResultItem> {
+fn command_entries(snapshot: &Snapshot, query: &str, runtime_catalog: &[RuntimeCommand]) -> Vec<crate::model::ResultItem> {
     use crate::model::{LauncherResultActivation, ResultFavorite, ResultItem};
     let query = query.trim();
     if query.len() > 65_536 || query.contains('\0') { return Vec::new(); }
@@ -778,12 +1410,16 @@ fn unavailable_command_entries(snapshot: &Snapshot, query: &str) -> Vec<crate::m
                 query.is_empty() || command.name.contains(&query.to_lowercase()) || plugin.name.to_lowercase().contains(&query.to_lowercase())
             };
             if !matches { continue; }
+            let activation = runtime_catalog.iter().find(|r| r.plugin_id == plugin.plugin_id && r.command_id == command.id)
+                .and_then(|r| LauncherResultActivation::main_result_activation(r.plugin_id.clone(), r.command_id.clone(),
+                    r.name.clone(), if slash.is_some() { argument.trim().into() } else { String::new() }, r.favorite));
+            let subtitle = if activation.is_some() { plugin.name.clone() } else { format!("{} · 当前 Mac 版本暂不可运行", plugin.name) };
             rows.push(ResultItem {
                 result_id: String::new(), result_actions: None,
-                activation: LauncherResultActivation::UnavailablePlugin { plugin_id: plugin.plugin_id.clone(), command_id: command.id.clone(), favorite: command.favorite },
+                activation: activation.unwrap_or_else(|| LauncherResultActivation::UnavailablePlugin { plugin_id: plugin.plugin_id.clone(), command_id: command.id.clone(), favorite: command.favorite }),
                 title: format!("/{}", command.name),
-                subtitle: Some(format!("{} · 当前 Mac 版本暂不可运行", plugin.name)),
-                detail: None, icon: None, plugin_icon_url: None, icon_kind: None,
+                subtitle: Some(subtitle),
+                detail: None, icon: None, plugin_icon_url: plugin.icon_url.clone(), icon_kind: None,
                 favorite: ResultFavorite::public_plugin(plugin.plugin_id.clone(), command.id.clone(), command.favorite),
                 has_default_action: false,
             });
@@ -792,4 +1428,13 @@ fn unavailable_command_entries(snapshot: &Snapshot, query: &str) -> Vec<crate::m
     rows.sort_by(|a, b| b.favorite.as_ref().is_some_and(|f| f.favorite).cmp(&a.favorite.as_ref().is_some_and(|f| f.favorite)).then_with(|| a.title.cmp(&b.title)));
     rows.truncate(100);
     rows
+}
+
+#[cfg(test)]
+impl Management {
+    pub(crate) fn seed_candidate_panel(&mut self, package:super::package_macos::VerifiedPackage) { self.host.seed_candidate_panel(package); }
+    pub(crate) fn use_test_bearer(&mut self, reader: super::network::macos::ReadBearer) { self.host.set_read_bearer(reader); }
+    pub(crate) fn use_test_network(&mut self, broker: Arc<super::network::broker::PluginHttpsBroker>) {
+        self.host.use_test_network(broker);
+    }
 }

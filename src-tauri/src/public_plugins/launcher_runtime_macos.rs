@@ -1,5 +1,5 @@
 //! Host scheduling/data/publication wiring, not a production execution engine.
-//! Only tests can provide a transport. The normal constructor is closed and
+//! A signed acceptance build can explicitly select its native adapter. The default is closed and
 //! never discovers inventory, launches a process, or evaluates plugin source.
 use super::host_command_names::host_command_names;
 pub(crate) use super::request_contract::PluginInvocationTheme as InvocationTheme;
@@ -79,21 +79,28 @@ impl Error {
 struct TerminalResult {
     raw: Vec<u8>,
 }
-struct RuntimeInput {
-    invocation: PluginInvocation,
+struct RuntimeInput<I = PluginInvocation> {
+    invocation: I,
     package: VerifiedPackage,
     modules: super::runtime_modules::RuntimeModuleGraph,
     binding: RuntimeDataBinding,
     deadline: Instant,
 }
 trait RuntimeTransport: Send + Sync {
+    fn readiness(&self, _: &[u8], _: &AtomicBool) -> Option<Vec<u8>> { None }
+    fn action(&self, _:RuntimeInput<super::request_contract::PluginResultActionInvocation>,_:Cancellation)->Result<TerminalResult,Error>{Err(Error::Unavailable)}
+    fn window(&self, _: RuntimeInput<super::request_contract::PluginPanelActionInvocation>, _: Cancellation) -> Result<TerminalResult, Error> { Err(Error::Unavailable) }
+    fn panel(&self, _: RuntimeInput<super::request_contract::PluginPanelActionInvocation>, _: Cancellation) -> Result<TerminalResult, Error> { Err(Error::Unavailable) }
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error>;
 }
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[path = "xpc_runtime_macos.rs"]
+mod xpc;
 #[derive(Clone)]
 struct Cancellation(Arc<Control>);
 impl Cancellation {
     fn is_cancelled(&self) -> bool {
-        self.0.cancelled.load(Ordering::Acquire)
+        self.0.cancelled.load(Ordering::Acquire) || self.0.source.as_ref().is_some_and(|lease|!lease.live())
     }
     #[cfg(test)]
     fn wait(&self, timeout: Duration) -> bool {
@@ -114,9 +121,12 @@ struct RunLife {
 #[derive(Default)]
 struct Control {
     cancelled: AtomicBool,
+    source:Option<super::result_action::ResultActionLease>,
     state: Mutex<RunLife>,
     changed: Condvar,
 }
+#[path="launcher_actions_macos.rs"]
+mod actions;
 struct ActiveRun {
     identity: Arc<()>,
     management_epoch: ManagementEpoch,
@@ -188,14 +198,29 @@ pub(crate) struct LauncherRuntime {
     transport: Option<Arc<dyn RuntimeTransport>>,
     registered: AtomicBool,
     lane: Mutex<Lane>,
+    selection:Mutex<Arc<()>>,
     timeout: Duration,
     #[cfg(test)]
     before_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
+#[path = "panel_runtime_macos.rs"]
+pub(super) mod panel;
+#[path="selection_macos.rs"]
+pub(super) mod selection;
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
 impl LauncherRuntime {
     pub(crate) fn closed(management: Arc<ManagementState>, registry: ResultRegistry) -> Arc<Self> {
-        Self::construct(management, registry, None, Duration::from_secs(30))
+        Self::construct(management, registry, None, PublicActivationMode::Submit.request_timeout())
+    }
+    pub(crate) fn for_host(management: Arc<ManagementState>, registry: ResultRegistry) -> Arc<Self> {
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-runtime-acceptance"))
+            && std::env::args_os().count() == 2 && crate::plugin_runtime_preflight() {
+            management.enable_signed_network_candidate();
+            return Self::construct(management, registry, Some(Arc::new(xpc::SignedAcceptance)),
+                                   PublicActivationMode::Submit.request_timeout());
+        }
+        Self::closed(management, registry)
     }
     fn construct(
         management: Arc<ManagementState>,
@@ -210,6 +235,7 @@ impl LauncherRuntime {
             transport,
             registered: AtomicBool::new(false),
             lane: Mutex::new(Lane::default()),
+            selection:Default::default(),
             timeout,
             #[cfg(test)]
             before_open: Mutex::new(None),
@@ -219,6 +245,7 @@ impl LauncherRuntime {
             management.register_runtime(Arc::downgrade(&hook)),
             Ordering::Release,
         );
+        if runtime.available() { let _ = management.panel_runtime.set(Arc::downgrade(&runtime)); }
         runtime
     }
     #[cfg(test)]
@@ -230,6 +257,30 @@ impl LauncherRuntime {
     ) -> Arc<Self> {
         Self::construct(management, registry, Some(transport), timeout)
     }
+    #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
+    pub(super) fn local_service(management:Arc<ManagementState>) -> Arc<Self> {
+        struct Local;
+        impl RuntimeTransport for Local {
+            fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> { xpc::readiness_local(frame, active) }
+            fn run(&self,i:RuntimeInput,c:Cancellation)->Result<TerminalResult,Error>{xpc::test_engine_port(i,c)}
+            fn action(&self,i:RuntimeInput<super::request_contract::PluginResultActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
+                xpc::test_engine_action(i,c).map(|(r,_)|r)
+            }
+            fn window(&self,i:RuntimeInput<super::request_contract::PluginPanelActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
+                xpc::test_engine_marked(i,c,true).map(|(response,_)|response)
+            }
+            fn panel(&self,i:RuntimeInput<super::request_contract::PluginPanelActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
+                xpc::test_engine_port_measured(i,c).map(|(response,_)|response)
+            }
+        }
+        Self::with_transport(management,crate::result_registry::ResultRegistries::default().main().clone(),Arc::new(Local),Duration::from_secs(30))
+    }
+    pub(super) fn check_staged(&self, token: &str, graph: &super::runtime_modules::RuntimeModuleGraph, profile: (bool,bool,bool), active: &AtomicBool) -> bool {
+        let Some(transport) = self.transport.as_ref().filter(|_| self.available() && active.load(Ordering::Acquire)) else { return false };
+        let Ok(frame) = serde_json::to_vec(&serde_json::json!({"version":1,"readiness":token,"graph":graph,"panelActions":profile.0,"windowActions":profile.1,"resultActions":profile.2,"remainingMs":5000})) else { return false };
+        frame.len() <= super::runtime_modules::MAX_MODULE_INIT_BYTES && transport.readiness(&frame, active)
+            .is_some_and(|bytes| bytes == serde_json::json!({"ready":token}).to_string().as_bytes()) && active.load(Ordering::Acquire)
+    }
     pub(crate) fn available(&self) -> bool {
         self.transport.is_some() && self.registered.load(Ordering::Acquire)
     }
@@ -239,6 +290,7 @@ impl LauncherRuntime {
             if lane.last_invocation.is_some_and(|last| id <= last) {
                 return;
             }
+            self.expire_selection();
             lane.last_invocation = Some(id);
             lane.invocation = Some(id);
             lane.sequence = 0;
@@ -293,6 +345,7 @@ impl LauncherRuntime {
             }
             lane.sequence = sequence;
             lane.admission = Arc::new(());
+            self.expire_selection();
             lane.admission_epoch = Some(epoch.clone());
             (lane.admission.clone(), lane.active.take())
         };
@@ -486,12 +539,33 @@ impl LauncherRuntime {
         if !self.current(&admission, &epoch) {
             return Ok(Route::Stale);
         }
+        self.run_command(appdata, &epoch, admission, invocation, sequence, command, input, submit, theme, None)
+    }
+
+    pub(crate) fn route_image(&self, appdata: &Path, invocation: u64, sequence: u64, theme: InvocationTheme,
+        images: &crate::macos_launcher_image_session::Images, display: &str, plugin_id: &str, command_id: &str,
+    ) -> Result<Route, Error> {
+        if !self.available() { return Ok(Route::NotHandled); }
+        let epoch = self.management.epoch().map_err(|_| Error::Unavailable)?;
+        let Some(admission) = self.admit_query(invocation, sequence, &epoch) else { return Ok(Route::Stale); };
+        let command = match self.management.image_runtime_command(appdata, &epoch, plugin_id, command_id) {
+            Ok(command) => command,
+            Err(super::management_macos::Error::Stale | super::management_macos::Error::Unsupported) => return Ok(Route::Stale),
+            Err(_) => return Err(Error::Storage),
+        };
+        self.run_command(appdata, &epoch, admission, invocation, sequence, command, "", true, theme, Some((images, display)))
+    }
+
+    fn run_command(&self, appdata: &Path, epoch: &ManagementEpoch, admission: Arc<()>, invocation: u64, sequence: u64,
+        command: super::management_macos::RuntimeCommand, input: &str, submit: bool, theme: InvocationTheme,
+        image: Option<(&crate::macos_launcher_image_session::Images, &str)>,
+    ) -> Result<Route, Error> {
         let number = NEXT_REQUEST
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| Error::Unavailable)?
             + 1;
         let request_id = format!("public-request-{number:016x}");
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + self.timeout.min(command.mode.request_timeout());
         let identity = Arc::new(());
         let mut active = None;
         #[cfg(test)]
@@ -535,6 +609,10 @@ impl LauncherRuntime {
                     publication_owner: Arc::new(owner),
                     control: Arc::new(Control::default()),
                 });
+                let weak = Arc::downgrade(&run);
+                if !run.binding.attach_service_retirement(Arc::new(move || {
+                    if let Some(run) = weak.upgrade() { run.signal(); }
+                })) { return Err(LifecycleError::Runtime); }
                 lane.active = Some(run.clone());
                 active = Some(run.clone());
                 Ok(Box::new(move || {
@@ -571,15 +649,27 @@ impl LauncherRuntime {
             close_later(self.management.clone(), identity);
             return Err(Error::Unavailable);
         }
-        let command_context = submit.then(|| MainResultCommandContext {
+        let command_context = (image.is_none() && (submit || installed.package().manifest().runtime.result_actions)).then(|| MainResultCommandContext {
             plugin_id: command.plugin_id.clone(),
             command_id: command.command_id.clone(),
             command_label: command.name.clone(),
             argument: input.into(),
         });
+        let image = if let Some((images, id)) = image {
+            match run.binding.attach_image(images, &invocation.to_string(), id) {
+                Ok(descriptor) => Some(descriptor),
+                Err(_) => {
+                    drop(running);
+                    run.signal();
+                    close_later(self.management.clone(), identity);
+                    return Ok(Route::Stale);
+                }
+            }
+        } else { None };
         let wire = PluginInvocation {
+            image,
             api_version: 1,
-            command_id: command.multi.then_some(command.command_id),
+            command_id: (command.multi || installed.package().manifest().runtime.result_actions).then_some(command.command_id.clone()),
             request_id,
             input: input.into(),
             context: PluginInvocationEnvironment {
@@ -625,6 +715,15 @@ impl LauncherRuntime {
                 return Err(error);
             }
         };
+        if installed.package().manifest().runtime.result_actions {
+            let context=command_context.ok_or(Error::InvalidResult)?;
+            let route=super::PublicPluginRoute{result_publication:None,plugin_id:context.plugin_id,command_id:context.command_id,
+                command_label:context.command_label,input:context.argument,generation:installed.binding().context().plugin_generation,
+                revision:command.revision,theme,icon_url:None};
+            let result=self.publish_actions(&run,&installed,route,&terminal.raw);
+            if result.is_err(){run.signal();close_later(self.management.clone(),identity);}
+            return result;
+        }
         let prepared = match self
             .publisher
             .prepare(&run.publication_owner, &terminal.raw)
@@ -697,6 +796,7 @@ impl LauncherRuntime {
 }
 impl RuntimeInvalidation for LauncherRuntime {
     fn invalidate_runtime(&self, retired: &ManagementEpoch) {
+        self.expire_selection();
         let old = {
             let mut lane = self.lane.lock().unwrap();
             if lane

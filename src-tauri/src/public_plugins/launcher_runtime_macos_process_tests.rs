@@ -133,6 +133,38 @@ fn nested_entry(temp: &Temp, source: &str) -> PathBuf {
 
 #[test]
 #[ignore = "requires the separately built diagnostic QuickJS helper"]
+fn installed_handler_receives_only_declared_secret_presence() {
+    let temp = Temp::new();
+    temp.edit(|manifest| manifest["settings"].as_array_mut().unwrap()
+        .push(json!({"type":"secret","key":"token","label":"Token"})));
+    nested_entry(&temp, r#"
+        export async function onCommand(inv, api) {
+            const status = await api.settings.isSecretConfigured('token');
+            let denied = 0;
+            try { await api.settings.get('token'); } catch { denied++; }
+            try { await api.settings.isSecretConfigured('greeting'); } catch { denied++; }
+            return {requestId: inv.requestId, results: [{id:'presence', title:typeof status + ':' + status + ':' + denied}]};
+        }
+    "#);
+    let state = Arc::new(ManagementState::with_secret_presence(Arc::new(|id, key| {
+        assert_eq!((id, key), (ID, "token"));
+        Ok(true)
+    })));
+    temp.install(&state);
+    let registry = registry();
+    let probe = QuickJsProbe::new(None);
+    let runtime = LauncherRuntime::with_transport(state.clone(), registry.clone(), probe.clone(), Duration::from_secs(5));
+    start(&runtime, &registry);
+    let Route::Published(response) = launch(&runtime, &temp.0, 1, "/settings-demo", true).unwrap()
+    else { panic!("installed command did not publish") };
+    assert_eq!(response.items[0].title, "boolean:true:2");
+    let report = probe.take_report();
+    assert_eq!((report.data_calls, report.replies), (3, 3));
+    drain(&runtime, &state);
+}
+
+#[test]
+#[ignore = "requires the separately built diagnostic QuickJS helper"]
 fn module_imports_use_the_installed_snapshot_and_real_data_service() {
     let temp = Temp::new();
     let package = nested_entry(

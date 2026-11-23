@@ -146,6 +146,31 @@ fn drain(runtime: &LauncherRuntime, state: &ManagementState) {
 }
 
 #[test]
+fn installed_command_mode_caps_the_deadline_sent_to_the_transport() {
+    for (mode, submit, seconds) in [("live", false, 5), ("submit", true, 30)] {
+        let temp = Temp::new();
+        temp.edit(|manifest| manifest["command"]["activationMode"] = json!(mode));
+        let state = Arc::new(ManagementState::default());
+        temp.install(&state);
+        let registry = registry();
+        let (sender, receiver) = mpsc::channel();
+        let fake = Arc::new(Fake(move |input: RuntimeInput, _: Cancellation| {
+            sender.send(input.deadline).unwrap();
+            Ok(completion(&input, "done"))
+        }));
+        let runtime = LauncherRuntime::with_transport(
+            state, registry.clone(), fake, Duration::from_secs(60),
+        );
+        start(&runtime, &registry);
+        let before = Instant::now();
+        launch(&runtime, &temp.0, 1, "/settings-demo hello", submit).unwrap();
+        let deadline = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+        let budget = Duration::from_secs(seconds);
+        assert!(before + budget <= deadline && deadline <= Instant::now() + budget);
+    }
+}
+
+#[test]
 fn closed_factory_and_available_noncommands_do_not_load_inventory_or_consume_app_sequence() {
     let temp = Temp::new();
     let state = Arc::new(ManagementState::default());
@@ -933,6 +958,7 @@ fn renamed_favorite_catalog_and_dispatch_keep_the_original_command_identity() {
     state.with(&temp.0, |m| {
         let revision = m.list()?.revision;
         m.command_preference(ID, "default", super::super::management_macos::CommandPreference {
+            hotkey: None,
             name_override: Some("mac-settings".into()), favorite: true,
         }, &revision)?;
         Ok(())
@@ -974,4 +1000,512 @@ fn invalid_module_source_never_enters_transport_and_retires_binding() {
     start(&runtime, &registry);
     assert!(matches!(launch(&runtime, &temp.0, 1, "/settings-demo", true), Err(Error::Unavailable)));
     drain(&runtime, &state);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn service_abi_and_real_installed_port_share_only_owned_settings_and_storage() {
+    let temp = Temp::new();
+    temp.edit(|m| m["settings"].as_array_mut().unwrap().push(json!({"type":"secret","key":"token","label":"Token"})));
+    fs::write(temp.0.join("package/runtime.js"), r#"
+        export async function onCommand(i, api) {
+            const greeting = await api.settings.get('greeting');
+            const has = await api.settings.isSecretConfigured('token');
+            let before = await api.storage.get('count') ?? 0;
+            await api.storage.set('count', before + 1);
+            await api.storage.set('scratch', 'ok');
+            await api.storage.remove('scratch');
+            const empty = await api.storage.get('scratch');
+            return {requestId:i.requestId, results:[{id:'out', title:[greeting,has,before,empty===null].join('|')}]};
+        }"#).unwrap();
+    let state = Arc::new(ManagementState::with_secret_presence(Arc::new(|id, key| {
+        assert_eq!((id, key), (ID, "token")); Ok(true)
+    })));
+    temp.install(&state);
+    let registry = registry();
+    let runtime = LauncherRuntime::with_transport(state.clone(), registry.clone(), Arc::new(Fake(xpc::test_engine_port)), Duration::from_secs(5));
+    start(&runtime, &registry);
+    for (sequence, suffix) in [(1, "|true|0|true"), (2, "|true|1|true")] {
+        let Route::Published(response) = launch(&runtime, &temp.0, sequence, "/settings-demo", true).unwrap() else { panic!("missing result") };
+        assert!(response.items[0].title.ends_with(suffix));
+    }
+    drain(&runtime, &state);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn service_port_accepts_large_values_to_quota_and_more_than_diagnostic_call_count() {
+    let temp = Temp::new();
+    fs::write(temp.0.join("package/runtime.js"), r#"
+        export async function onCommand(i, api) {
+            for (let n = 0; n < 40; n++) await api.settings.get('greeting');
+            const text = 'a'.repeat(8192);
+            await api.storage.set('v', text);
+            if (await api.storage.get('v') !== text) throw Error('small roundtrip');
+            const limit = 5*1024*1024 - 8; // JSON values map {"v":""} has 8 bytes of overhead.
+            const full = 'b'.repeat(limit);
+            await api.storage.set('v', full);
+            let rejected = 0;
+            for (const excess of [1, 8192]) {
+                try { await api.storage.set('v', full + 'c'.repeat(excess)); }
+                catch { rejected++; }
+            }
+            const retained = await api.storage.get('v');
+            await api.storage.remove('v');
+            return {requestId:i.requestId, results:[{id:'quota', title:[retained.length,retained===full,rejected].join('|')}]};
+        }"#).unwrap();
+    let state = Arc::new(ManagementState::default());
+    temp.install(&state);
+    let registry = registry();
+    let runtime = LauncherRuntime::with_transport(state.clone(), registry.clone(), Arc::new(Fake(xpc::test_engine_port)), Duration::from_secs(30));
+    start(&runtime, &registry);
+    let Route::Published(result) = launch(&runtime, &temp.0, 1, "/settings-demo", true).unwrap() else { panic!("missing result") };
+    assert_eq!(result.items[0].title, format!("{}|true|2", 5 * 1024 * 1024 - 8));
+    drain(&runtime, &state);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn official_demo_http_uses_the_product_service_port_and_offline_host_broker() {
+    use super::super::{manifest::{PublicPluginHost,PublicPlatform}, package_macos::read_directory, runtime_data_macos::{RuntimeDataHost,NetworkAccess}, network::macos::offline_broker};
+    let dir = Temp::new();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("examples/public-plugins/com.uipilot.demo-http/package").canonicalize().unwrap();
+    let windows = PublicPluginHost { platform:PublicPlatform::Windows,version:[0,22,0],api_version:1 };
+    let package = read_directory(&source,&windows).unwrap();
+    assert!(read_directory(&source,&PublicPluginHost::current(PublicPlatform::Macos)).is_err());
+    let hosts = &package.manifest().network.as_ref().unwrap().https_hosts;
+    for item in ["storage","settings"] {
+        fs::create_dir(dir.0.join(item)).unwrap();
+        fs::set_permissions(dir.0.join(item), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut host = RuntimeDataHost::load(&dir.0.join("storage"),&dir.0.join("settings")).unwrap();
+    let (broker,requests) = offline_broker(vec![(207,b"offline response".to_vec()),(200,b"offline get".to_vec())]);
+    host.use_test_network(broker);
+    for (n, (query,title,granted)) in [("post synthetic","POST 207",true),("get synthetic","GET 200",true),("denied","NetworkTargetDeniedError",true),("protected","InvalidNetworkRequestError",true),("get","PermissionDeniedError",false)].into_iter().enumerate() {
+        let request_id = format!("public-request-{n:016x}");
+        let context = super::super::request_contract::PluginRequestContext { plugin_id:package.manifest().plugin_id.clone(), plugin_generation:1, request_id:request_id.clone() };
+        let deadline = Instant::now()+Duration::from_secs(10);
+        let binding = host.open_installed_request(context,&[],&Default::default(),if granted { NetworkAccess::Granted(hosts, &[]) } else { NetworkAccess::Denied },Default::default(),deadline,|| Ok(())).unwrap();
+        let input = RuntimeInput { invocation:serde_json::from_value(json!({"apiVersion":1,"requestId":request_id,"input":query,"context":{"platform":"macos","theme":"dark","invokedAt":"2026-11-24T00:00:00Z"}})).unwrap(),
+            modules:package.runtime_modules().unwrap(),package:package.clone(),binding,deadline };
+        let response = xpc::test_engine_port(input,Cancellation(Arc::new(Control::default()))).unwrap();
+        let response: Value = serde_json::from_slice(&response.raw).unwrap();
+        assert_eq!(response["results"][0]["title"],title, "{response:?}");
+        if n==0 { assert_eq!(response["results"][0]["detail"],"offline response"); }
+    }
+    let sent = requests();
+    assert_eq!(sent.len(),2);
+    assert_eq!(sent[1],("httpbin.org".into(),"/get?text=synthetic".into(),vec![]));
+    assert_eq!(sent[0],("httpbin.org".into(),"/anything".into(),br#"{"text":"synthetic"}"#.to_vec()));
+    host.close(|| Ok(())).unwrap();
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn signed_candidate_consent_and_revocation_reach_the_normal_launcher_without_network_io() {
+    use super::super::manifest::PublicPermission;
+    let temp = Temp::new();
+    temp.edit(|m| {
+        m["permissions"]=json!(["network.https"]);
+        m["network"]=json!({"httpsHosts":["httpbin.org"]});
+        m["command"]["activationMode"]=json!("submit");
+        m["minimumHostVersion"]=json!("0.3.2");
+    });
+    fs::write(temp.0.join("package/runtime.js"),include_bytes!("../../../examples/public-plugins/com.uipilot.demo-http/package/dist/runtime.js")).unwrap();
+    let state=Arc::new(ManagementState::default());
+    state.with(&temp.0, |m| {
+        let rev=m.list()?.revision;
+        let selection=m.reserve(SourceKind::Directory,&rev)?;
+        assert!(m.selected(selection,Some(&temp.0.join("package"))).is_err());
+        Ok(())
+    }).unwrap();
+    state.enable_signed_network_candidate(); // Substitute only the external signing preflight in this test.
+    temp.install(&state);
+    let registry=registry();
+    let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
+    start(&runtime,&registry);
+    let Route::Published(first)=launch(&runtime,&temp.0,1,"/settings-demo denied",true).unwrap() else {panic!("no result")};
+    assert_eq!(first.items[0].title,"NetworkTargetDeniedError");
+    state.with(&temp.0,|m| {
+        let snapshot=m.list()?;
+        assert_eq!(snapshot.plugins[0].https_hosts,["httpbin.org"]);
+        m.permission(ID,PublicPermission::NetworkHttps,false,&snapshot.revision)?;
+        Ok(())
+    }).unwrap();
+    let Route::Published(second)=launch(&runtime,&temp.0,2,"/settings-demo denied",true).unwrap() else {panic!("no result")};
+    assert_eq!(second.items[0].title,"PermissionDeniedError");
+    drain(&runtime,&state);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+#[ignore = "requires the Windows-derived candidate archive from prepare-macos-https-acceptance.mjs"]
+fn signed_https_acceptance_archive_uses_normal_import_and_launcher_with_offline_https() {
+    let archive=PathBuf::from(std::env::var_os("UIPILOT_TEST_HTTPS_ARCHIVE").expect("supply the generated archive")).canonicalize().unwrap();
+    let temp=Temp::new();
+    let state=Arc::new(ManagementState::default());
+    state.enable_signed_network_candidate();
+    let (broker, sent)=super::super::network::macos::offline_broker(vec![(200,b"offline signed candidate fixture".to_vec())]);
+    state.with(&temp.0, |m| {
+        let rev=m.list()?.revision;
+        let selection=m.reserve(SourceKind::Archive,&rev)?;
+        let preview=m.selected(selection,Some(&archive))?.unwrap();
+        assert_eq!(preview.plugin.plugin_id,"com.uipilot.qa-macos-https");
+        assert_eq!(preview.plugin.https_hosts,["httpbin.org"]);
+        assert_eq!(preview.required_permissions,[super::super::manifest::PublicPermission::NetworkHttps]);
+        m.commit(&preview.token,&preview.expected_revision,preview.required_permissions)?;
+        m.use_test_network(broker);
+        Ok(())
+    }).unwrap();
+    let registry=registry();
+    let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
+    start(&runtime,&registry);
+    let Route::Published(response)=launch(&runtime,&temp.0,1,"/qa-macos-https get",true).unwrap() else {panic!("no result")};
+    assert_eq!(response.items[0].title,"GET 200");
+    assert_eq!(sent(),[("httpbin.org".into(),"/get".into(),vec![])]);
+    drain(&runtime,&state);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+fn youdao_fixture(temp: &Temp) -> (Arc<ManagementState>, impl Fn()) {
+    fs::write(temp.0.join("package/plugin.json"), include_bytes!("../../../tests/fixtures/public-plugins/macos-youdao/plugin.json")).unwrap();
+    fs::write(temp.0.join("package/runtime.js"), include_bytes!("../../../tests/fixtures/public-plugins/macos-youdao/runtime.js")).unwrap();
+    let state=Arc::new(ManagementState::default());
+    state.enable_signed_network_candidate();
+    let (prepare,disable)=crate::credentials::macos::synthetic_youdao(&temp.0);
+    assert!(state.register_youdao(prepare));
+    (state,disable)
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn host_youdao_uses_only_the_configured_keychain_record_and_retires_derived_actions() {
+    let temp=Temp::new();
+    let (state, disable) = youdao_fixture(&temp);
+    let (broker, sent)=super::super::network::macos::offline_broker(vec![(200,br#"{"errorCode":"0","translation":["translated fixture"],"secret":"never expose"}"#.to_vec())]);
+    temp.install(&state);
+    state.with(&temp.0,|m|{
+        let installed=m.list()?;
+        let permission=super::super::manifest::PublicPermission::CredentialsYoudaoTranslation;
+        assert!(installed.plugins[0].permissions.iter().any(|p|p.permission==permission && !p.granted));
+        m.permission("com.uipilot.qa-macos-youdao",permission,true,&installed.revision)?;
+        m.use_test_network(broker); Ok(())
+    }).unwrap();
+    let registry=registry();
+    let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
+    start(&runtime,&registry);
+    let Route::Published(response)=launch(&runtime,&temp.0,1,"/qa-macos-youdao hello",true).unwrap() else {panic!("no result")};
+    assert_eq!(response.items[0].title,"translated fixture");
+    let calls=sent(); assert_eq!(calls.len(),1);
+    assert_eq!((&*calls[0].0,&*calls[0].1),("openapi.youdao.com","/api"));
+    let form=url::form_urlencoded::parse(&calls[0].2).collect::<std::collections::BTreeMap<_,_>>();
+    assert_eq!(form["q"],"hello"); assert_eq!(form["appKey"],"synthetic-id");
+    assert_eq!(form["sign"].len(),64);
+    assert!(!String::from_utf8_lossy(&calls[0].2).contains("synthetic-secret"));
+    assert!(response.items[0].has_default_action);
+    assert!(registry.resolve(&response.request_id,&response.items[0].result_id).is_ok());
+    disable();
+    assert!(registry.resolve(&response.request_id,&response.items[0].result_id).is_err());
+    assert!(runtime.copy_result(&temp.0,&response.request_id,&response.items[0].result_id,|_,_| panic!("revoked action")).is_err());
+    let Route::Published(next)=launch(&runtime,&temp.0,2,"/qa-macos-youdao hello",true).unwrap() else {panic!("no result")};
+    assert_eq!(next.items[0].title,"CredentialDisabledError");
+    state.with(&temp.0,|m| {
+        let rev=m.list()?.revision;
+        m.permission("com.uipilot.qa-macos-youdao",super::super::manifest::PublicPermission::CredentialsYoudaoTranslation,false,&rev)?;
+        Ok(())
+    }).unwrap();
+    let Route::Published(denied)=launch(&runtime,&temp.0,3,"/qa-macos-youdao hello",true).unwrap() else {panic!("no result")};
+    assert_eq!(denied.items[0].title,"ServicePermissionDeniedError");
+    assert!(sent().is_empty());
+    drain(&runtime,&state);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn credential_disable_during_translation_discards_even_a_transport_that_replies_after_cancel() {
+    let temp=Temp::new();
+    let (state,disable)=youdao_fixture(&temp);
+    let (broker, slow)=super::super::network::macos::tests::late_broker();
+    temp.install(&state);
+    state.with(&temp.0,|m|{
+        let rev=m.list()?.revision;
+        m.permission("com.uipilot.qa-macos-youdao",super::super::manifest::PublicPermission::CredentialsYoudaoTranslation,true,&rev)?;
+        m.use_test_network(broker);Ok(())
+    }).unwrap();
+    let registry=registry();
+    let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(10));
+    start(&runtime,&registry);
+    let rt=runtime.clone(); let path=temp.0.clone();
+    let job=thread::spawn(move || launch(&rt,&path,1,"/qa-macos-youdao hello",true));
+    tauri::async_runtime::block_on(async { tokio::time::timeout(Duration::from_secs(4),slow.started.notified()).await.unwrap(); });
+    disable();
+    slow.resume.notify_one();
+    assert!(matches!(job.join().unwrap(),Ok(Route::Stale)));
+    drain(&runtime,&state);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn image_descriptor_and_sdk_call_cross_the_service_abi_without_transmitting_pixels() {
+    use super::super::{manifest::{PublicPluginHost,PublicPlatform}, package_macos::read_directory, runtime_data_macos::{RuntimeDataHost,NetworkAccess,ServiceAccess}, network::macos::offline_broker, PluginRequestContext};
+    let dir = Temp::new();
+    fs::write(dir.0.join("package/runtime.js"), r#"export async function onCommand(i,api) {
+      if (Object.keys(i.image).sort().join() !== 'byteLength,height,id,mimeType,width' || !Object.isFrozen(i.image))
+        throw Error('descriptor');
+      const result = await api.services.baidu.ocr({imageId:i.image.id});
+      return {requestId:i.requestId,results:[{id:'line',title:result.text}]};
+    }"#).unwrap();
+    let package = read_directory(&dir.0.join("package"), &PublicPluginHost::current(PublicPlatform::Macos)).unwrap();
+    for name in ["settings","storage"] {
+        fs::create_dir(dir.0.join(name)).unwrap();
+        fs::set_permissions(dir.0.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut host=RuntimeDataHost::load(&dir.0.join("storage"),&dir.0.join("settings")).unwrap();
+    let (broker,sent)=offline_broker(vec![(200, br#"{"access_token":"abc","scope":"brain_ocr","expires_in":9}"#.to_vec()),(200, br#"{"words_result":[{"words":"fixture recognized"}]}"#.to_vec())]);
+    host.use_test_network(broker);
+    let (prepare,_) = crate::credentials::macos::synthetic_baidu(&dir.0);
+    host.prepare_baidu = Some(Arc::new(prepare));
+    let id = "public-request-0000000000000123";
+    let ctx=PluginRequestContext{plugin_id:ID.into(),plugin_generation:1,request_id:id.into()};
+    let deadline=Instant::now()+Duration::from_secs(10);
+    let binding=host.open_installed_request(ctx,&[],&Default::default(),NetworkAccess::Granted(&["aip.baidubce.com".into()], &[]),ServiceAccess{ocr_command:true,baidu_granted:true,..Default::default()},deadline,||Ok(())).unwrap();
+    assert!(binding.attach_service_retirement(Arc::new(|| {})));
+    let images = crate::macos_launcher_image_session::Images::default();
+    let shown=images.synthetic_display(1);
+    let image=binding.attach_image(&images,"1",&shown).unwrap();
+    assert_ne!(image.id,shown);
+    let invocation=serde_json::from_value(json!({"image":image,"apiVersion":1,"requestId":id,"input":"","context":{"platform":"macos","theme":"dark","invokedAt":"2026-11-24T00:00:00Z"}})).unwrap();
+    let input=RuntimeInput{invocation,modules:package.runtime_modules().unwrap(),package,binding,deadline};
+    let response=xpc::test_engine_port(input,Cancellation(Arc::new(Control::default()))).unwrap();
+    let value:Value=serde_json::from_slice(&response.raw).unwrap();
+    assert_eq!(value["results"][0]["title"],"fixture recognized");
+    assert_eq!(sent().len(),2);
+    host.close(||Ok(())).unwrap();
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn both_reference_bearer_scripts_use_installed_consent_and_exact_owner_after_reopen() {
+    use super::super::{manifest::PublicPermission, network::macos::offline_broker};
+    for (name, key, target, title) in [
+        ("auth-check", "test-token", "httpbun.com", "认证成功（HTTP 200）"),
+        ("demo-credentials", "api-token", "api.example.com", "HTTP 200"),
+    ] {
+        let temp = Temp::new();
+        let id = format!("com.uipilot.{name}");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins").join(&id).join("package");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(root.join("plugin.json")).unwrap()).unwrap();
+        assert_eq!(manifest["supportedPlatforms"], json!(["windows"]));
+        manifest["supportedPlatforms"] = json!(["macos"]);
+        manifest["runtime"]["entry"] = json!("runtime.js");
+        temp.edit(|m| *m = manifest);
+        fs::copy(root.join("dist/runtime.js"),temp.0.join("package/runtime.js")).unwrap();
+        let first = ManagementState::default();
+        first.enable_signed_network_candidate();
+        temp.install(&first);
+        drop(first);
+        let state = Arc::new(ManagementState::default());
+        state.enable_signed_network_candidate();
+        let (broker, sent) = offline_broker(vec![(200,b"synthetic response".to_vec())]);
+        let owner = id.clone();
+        let reads = Arc::new(AtomicU64::new(0));
+        let counted = reads.clone();
+        state.with(&temp.0, |m| {
+            let inventory = m.list()?;
+            assert_eq!(inventory.plugins[0].network_credentials[0].host, target);
+            assert_eq!(inventory.plugins[0].network_credentials[0].setting_key,key);
+            m.use_test_bearer(Arc::new(move |plugin, setting| {
+                assert_eq!((plugin,setting),(owner.as_str(),key));
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(crate::macos_keychain::SecretBytes::new(b"sample-token".to_vec())))
+            }));
+            m.use_test_network(broker);
+            Ok(())
+        }).unwrap();
+        let registry=registry();
+        let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
+        start(&runtime,&registry);
+        let query = format!("/{name} request");
+        let Route::Published(ok)=launch(&runtime,&temp.0,1,&query,true).unwrap() else {panic!("missing command")};
+        assert_eq!(ok.items[0].title,title);
+        assert_eq!(sent()[0].0,target);
+        state.with(&temp.0, |m| {
+            let rev=m.list()?.revision;
+            m.permission(&id,PublicPermission::NetworkHttps,false,&rev)?;
+            Ok(())
+        }).unwrap();
+        let Route::Published(denied)=launch(&runtime,&temp.0,2,&query,true).unwrap() else {panic!("missing command")};
+        assert_eq!(denied.items[0].title,"PermissionDeniedError");
+        assert_eq!(reads.load(Ordering::SeqCst),2);
+        assert!(sent().is_empty());
+        drain(&runtime,&state);
+    }
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn released_ocr_document_action_reaches_the_fixed_offline_provider_with_its_original() {
+    use super::super::{manifest::{PublicPluginHost,PublicPlatform},package_macos::PanelContent,request_contract::PluginRequestContext,
+        webview_audio_guard::{NativeNavigation,WebViewGuardAuthority,WebViewGuardError,WebViewGuardOwner,complete_bootstrap}};
+    struct Navigation;
+    impl NativeNavigation for Navigation {fn navigate(&mut self)->Result<(),WebViewGuardError>{Ok(())}}
+    let temp = Temp::new();
+    let root = temp.0.join("ocr");
+    let dist = root.join("dist");
+    fs::create_dir_all(&dist).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/public-plugins");
+    fs::copy(fixtures.join("macos-share/ocr.json"),root.join("plugin.json")).unwrap();
+    for name in ["panel.html","panel.js","providers.js","runtime.js","panel-model.js"] {
+        fs::copy(fixtures.join("macos-ocr").join(name),dist.join(name)).unwrap();
+    }
+    let package = PanelContent::released_fixture(&root,false,&PublicPluginHost{platform:PublicPlatform::Windows,version:[0,22,0],api_version:1}).unwrap();
+    let host = Arc::new(ManagementState::default());
+    let (prepare,_)=crate::credentials::macos::synthetic_baidu(&temp.0);
+    assert!(host.register_baidu(Arc::new(prepare)));
+    let (broker, sent)=super::super::network::macos::offline_broker(vec![(200,br#"{"access_token":"fixture","scope":"brain_ocr","expires_in":9}"#.to_vec()),(200,br#"{"words_result":[{"words":"first"},{"words":"second"}]}"#.to_vec())]);
+    host.with(&temp.0,|m|{m.seed_candidate_panel(package); m.use_test_network(broker); Ok(())}).unwrap();
+    let runtime = LauncherRuntime::local_service(host.clone());
+    let authority=Arc::new(WebViewGuardAuthority::default());
+    let context=PluginRequestContext{plugin_id:"com.uipilot.ocr".into(),plugin_generation:1,request_id:"public-request-000000000000000a".into()};
+    let guard=authority.issue(WebViewGuardOwner::Content{label:"isolated-panel".into(),plugin_id:context.plugin_id.clone(),session_generation:12}).unwrap();
+    complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+    let doc=host.attach_guarded_panel(&temp.0,&host.epoch().unwrap(),&context,1,12,authority,guard,None,None).unwrap();
+    let images = {
+        let mut p=host.panels.lock().unwrap();
+        assert!(p.key_receiver(&doc));
+        assert!(p.ready(&doc));
+        assert!(p.queue_update(&doc,&context,String::new(),InvocationTheme::Dark,"2026-11-24T00:00:00Z".into(),json!({})));
+        p.take_update(&doc).unwrap();
+        drop(p);
+        let attempt=|| serde_json::from_value(json!({"requestId":context.request_id,"action":"recognize","payload":null})).unwrap();
+        assert_eq!(runtime.panel_action(&doc,attempt()),Err("PanelRequestBusyError"));
+        let mut p=host.panels.lock().unwrap();
+        assert!(p.acknowledge(&doc,"12",&context.request_id));
+        let chord=serde_json::from_value(json!({"declaration":"Enter","key":"Enter","clientSequence":1,"ctrlKey":false,"metaKey":false,"shiftKey":false,"altKey":false})).unwrap();
+        p.queue_key(&doc,chord).unwrap();
+        p.take_key(&doc).unwrap();
+        assert!(!p.finish_key(&doc,&context.request_id,"2"));
+        drop(p);
+        assert_eq!(runtime.panel_action(&doc,attempt()),Err("PanelRequestBusyError"));
+        let mut p=host.panels.lock().unwrap();
+        assert!(p.finish_key(&doc,&context.request_id,"1"));
+        p.images(&doc).unwrap()
+    };
+    let launcher=crate::macos_launcher_image_session::Images::default();
+    let display=launcher.synthetic_display(1);
+    images.replace(launcher.confirmed("1",&display)).unwrap();
+    launcher.reset(None);
+    let action=|id:&str|serde_json::from_value(json!({"requestId":context.request_id,"action":"recognize","imageId":id,"payload":{"providerId":"baidu"}})).unwrap();
+    assert_eq!(runtime.panel_action(&doc,action(&display)),Err("PanelRequestCancelledError"));
+    assert!(sent().is_empty());
+    assert_eq!(runtime.panel_action(&doc,action("panel-image-12-2")).unwrap(),json!({"ok":true,"text":"first\nsecond","lines":["first","second"]}));
+    let calls=sent();
+    assert_eq!(calls.len(),2);
+    assert!(calls.iter().all(|call|call.0=="aip.baidubce.com"));
+    let (delayed, slow)=super::super::network::macos::tests::late_broker();
+    host.with(&temp.0,|m|{m.use_test_network(delayed);Ok(())}).unwrap();
+    let first = action("panel-image-12-2");
+    let rt=runtime.clone();
+    let document=doc.clone();
+    let job=thread::spawn(move || rt.panel_action(&document,first));
+    tauri::async_runtime::block_on(async {tokio::time::timeout(Duration::from_secs(3),slow.started.notified()).await.unwrap()});
+    assert_eq!(runtime.panel_action(&doc,action("panel-image-12-2")),Err("PanelRequestBusyError"));
+    images.replace(None).unwrap();
+    slow.resume.notify_one();
+    assert_eq!(job.join().unwrap(),Err("PanelRequestCancelledError"));
+    assert_eq!(runtime.panel_action(&doc,action("panel-image-12-2")),Err("PanelRequestCancelledError"));
+    host.panels.lock().unwrap().close();
+    assert_eq!(runtime.panel_action(&doc,action("panel-image-12-2")),Err("ExpiredPanelSession"));
+    assert!(sent().is_empty());
+}
+
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[test]
+fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
+    let temp=Temp::new();
+    let host=Arc::new(ManagementState::default());
+    let runtime=LauncherRuntime::local_service(host.clone());
+    let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.text-snippet/package").canonicalize().unwrap();
+    let package=super::super::package_macos::PanelContent::released_fixture(&path,false,&crate::manifest::PublicPluginHost::current(crate::manifest::PublicPlatform::Windows)).unwrap();
+    host.with(&temp.0,|m|{m.seed_candidate_panel(package);Ok(())}).unwrap();
+    start(&runtime,&runtime.registry);
+    let Route::Published(response)=launch(&runtime,&temp.0,1,"/text-snippet https://example.org/a?q=1",true).unwrap() else{panic!("expected action rows")};
+    let row=&response.items[0];
+    let menu=row.result_actions.as_ref().unwrap();
+    assert_eq!(menu.actions.iter().map(|a|a.title.as_str()).collect::<Vec<_>>(),["复制","保存为最新片段","在浏览器打开","粘贴到原应用"]);
+    let metadata=serde_json::to_value(menu).unwrap().to_string();
+    assert!(!metadata.contains("https://") && !metadata.contains("payload") && !metadata.contains("expectedRevision"));
+    assert_eq!(menu.default_action_id.as_ref(),Some(&menu.actions[0].action_id));
+    assert!(runtime.registry.resolve_with_ticket(&response.request_id,&row.result_id).is_err());
+    use super::super::result_action::{ExecuteResultActionRequest,ResultActionOutcome,ResultActionErrorCode};
+    let select=|response:&SearchResponse,index:usize|{
+        let row=&response.items[0];
+        ExecuteResultActionRequest{request_id:response.request_id.clone(),result_id:row.result_id.clone(),action_id:row.result_actions.as_ref().unwrap().actions[index].action_id.clone()}
+    };
+    let paste=select(&response,3);
+    assert_eq!(runtime.paste_invocation(&paste),Some(1));
+    let rejected=runtime.execute_with_paste(&temp.0,&paste,|_,_|panic!(),|_,_|panic!(),|_,_|Err(ResultActionErrorCode::PasteInputBusy));
+    assert!(matches!(rejected,ResultActionOutcome::Failed{code:ResultActionErrorCode::PasteInputBusy,source_consumed:false}));
+    let open=select(&response,2);
+    assert!(matches!(runtime.execute_action(&temp.0,&open,|_,_|panic!(),|url,admit|{assert_eq!(url,"https://example.org/a?q=1");admit()}),ResultActionOutcome::UrlOpened));
+    assert!(matches!(runtime.execute_action(&temp.0,&open,|_,_|panic!(),|_,admit|admit()),ResultActionOutcome::Failed{code:ResultActionErrorCode::ActionAlreadyExecuted,..}));
+    let Route::Published(fresh)=launch(&runtime,&temp.0,2,"/text-snippet save me",true).unwrap() else{panic!()};
+    let save=select(&fresh,1);
+    let ResultActionOutcome::ResultsUpdated{response:saved}=runtime.execute_action(&temp.0,&save,|_,_|panic!(),|_,_|panic!()) else{panic!("action failed")};
+    assert_ne!(saved.request_id,fresh.request_id);
+    let Route::Published(latest)=launch(&runtime,&temp.0,3,"/latest-snippet",true).unwrap() else{panic!()};
+    assert_eq!(latest.items[0].detail.as_deref(),Some("save me"));
+    let copy=select(&latest,0);
+    assert!(matches!(runtime.execute_action(&temp.0,&copy,|text,admit|{assert_eq!(text,"save me");admit()},|_,_|panic!()),ResultActionOutcome::Copied));
+    let Route::Published(to_paste)=launch(&runtime,&temp.0,4,"/text-snippet 再次🙂",true).unwrap() else{panic!()};
+    let paste=select(&to_paste,2);
+    let attempt=||runtime.execute_with_paste(&temp.0,&paste,|_,_|panic!(),|_,_|panic!(),|text,claim| {
+        assert_eq!(text,"再次🙂"); if !claim(){return Err(ResultActionErrorCode::StaleRequest);} Ok(())
+    });
+    assert!(matches!(attempt(),ResultActionOutcome::PasteSent));
+    assert!(matches!(attempt(),ResultActionOutcome::Failed{source_consumed:true,..}));
+    runtime.retire_actions(&latest.request_id);
+    assert!(matches!(runtime.execute_action(&temp.0,&copy,|_,_|panic!(),|_,_|panic!()),ResultActionOutcome::Failed{code:ResultActionErrorCode::StaleRequest,..}));
+
+}
+
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[test]
+fn signed_result_actions_require_exact_consent_and_reopen_through_normal_management(){
+    use super::super::result_action::*;
+    use super::super::manifest::PublicPermission;
+    let temp=Temp::new();
+    temp.edit(|m|{
+        m["permissions"]=json!(["url.open"]);
+        m["runtime"]["resultActions"]=json!(true);
+        m["minimumHostVersion"]=json!("0.12.0");
+        m["command"]["activationMode"]=json!("submit");
+    });
+    fs::write(temp.0.join("package/runtime.js"),"export async function onCommand(i){return {requestId:i.requestId,results:[{id:'one',title:'Link',actions:[{id:'open',title:'Open',type:'openUrl',url:'https://example.org/'}]}]}};export async function onAction(i){return {requestId:i.requestId,results:[]}}").unwrap();
+    let state=Arc::new(ManagementState::default());
+    state.with(&temp.0,|m|{
+        let rev=m.list()?.revision;
+        let select=m.reserve(SourceKind::Directory,&rev)?;
+        assert!(m.selected(select,Some(&temp.0.join("package"))).is_err());Ok(())
+    }).unwrap();
+    state.enable_signed_network_candidate();
+    temp.install(&state);
+    drop(state);
+    let state=Arc::new(ManagementState::default());
+    state.enable_signed_network_candidate();
+    let runtime=LauncherRuntime::local_service(state.clone());
+    start(&runtime,&runtime.registry);
+    let Route::Published(first)=launch(&runtime,&temp.0,1,"/settings-demo test",true).unwrap() else{panic!()};
+    let row=&first.items[0];
+    let request=ExecuteResultActionRequest{request_id:first.request_id.clone(),result_id:row.result_id.clone(),action_id:row.result_actions.as_ref().unwrap().actions[0].action_id.clone()};
+    let outcome=runtime.execute_action(&temp.0,&request,|_,_|panic!(),|_,admit|{
+        state.with(&temp.0,|m|{
+            let rev=m.list()?.revision;
+            m.permission(ID,PublicPermission::UrlOpen,false,&rev)?;
+            Ok(())
+        }).unwrap();
+        assert!(!admit());false
+    });
+    assert!(matches!(outcome,ResultActionOutcome::Failed{source_consumed:false,..}));
+    assert!(matches!(launch(&runtime,&temp.0,2,"/settings-demo test",true),Err(Error::PermissionDenied)));
 }

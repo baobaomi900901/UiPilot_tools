@@ -1,3 +1,5 @@
+import { TranslationSelectionHotkey } from './translation-selection-hotkey'
+import { useMacLauncherImage } from './macos-launcher-image'
 import { bindMacTextNavigation } from './macos-text-navigation'
 import { isPrimaryShortcut, primaryModifierPressed, primaryShortcutLabel } from './platform-shortcuts'
 import { MacPluginManagement, type MacPluginManagementHandle, type MacPluginManagementStatus, type MacPluginCommandTarget } from './macos-plugin-management'
@@ -83,6 +85,7 @@ export interface LauncherViewProps {
 interface BoundInputProps extends Omit<InputProps, 'onChange' | 'value'> {
   core: LauncherCore
   control: ControlKey
+  consumeText?: (record: import('./protocol').ClassifiedTextRecord) => boolean
   value: string
   onBound?: (input: HTMLInputElement) => void
   onUnbound?: (input: HTMLInputElement) => void
@@ -101,8 +104,10 @@ type QuicklinksUiStatus = {
   tone: 'success' | 'error'
 }
 
-function BoundInput({ core, control, value, onBound, onUnbound, onBindingFailed, ...props }: BoundInputProps) {
+function BoundInput({ core, control, consumeText, value, onBound, onUnbound, onBindingFailed, ...props }: BoundInputProps) {
   const ref = useRef<InputRef>(null)
+  const consume = useRef(consumeText)
+  useLayoutEffect(() => { consume.current = consumeText }, [consumeText])
   useLayoutEffect(() => {
     const input = ref.current?.input
     if (!input) {
@@ -128,7 +133,7 @@ function BoundInput({ core, control, value, onBound, onUnbound, onBindingFailed,
     }
     try {
       unbindKeys = bindCompositionKeys(input)
-      unbind = bindNativeTextInput(input, control, core.text)
+      unbind = bindNativeTextInput(input, control, record => { if (!consume.current?.(record)) core.text(record) })
       onBound?.(input)
       return cleanup
     } catch {
@@ -346,6 +351,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const selectedPublicPlugin = publicPluginDetail?.plugin ?? null
   const [quicklinksStatus, setQuicklinksStatus] = useState<QuicklinksUiStatus | null>(null)
   const colorScheme = resolveUiColorScheme(snapshot.theme, systemDark)
+  const imagePaste = useMacLauncherImage(core.capabilities.platform === 'macos' ? core.client.macLauncherImage : undefined,
+    snapshot.view === 'launcher' && !snapshot.mainResultCommand && !snapshot.file && !snapshot.panel ? snapshot.invocationId : undefined, core.submitMacImage, core.resetMacImageSearch, snapshot.queryControlValue)
   const queryRef = useRef<HTMLInputElement | null>(null)
   const mainResultInputRef = useRef<HTMLInputElement | null>(null)
   const panelInputRef = useRef<HTMLInputElement | null>(null)
@@ -685,6 +692,18 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   }, [clearQuicklinksStatus, quicklinks])
 
   useLayoutEffect(() => {
+    const input = panelInputRef.current
+    if (core.capabilities.platform !== 'macos' || !panel || panel.closePending || !input) return
+    const hide = (event: Event) => {
+      if (!input.isConnected || input.disabled || input.dataset.panelEpoch !== panel.sessionEpoch) return
+      event.preventDefault()
+      core.requestHide()
+    }
+    input.addEventListener('uipilot-panel-hide', hide)
+    return () => input.removeEventListener('uipilot-panel-hide', hide)
+  }, [core, panel?.sessionEpoch, panel?.suffixControl, panel?.closePending])
+
+  useLayoutEffect(() => {
     if (!panel?.focusRequestId || panel.closePending) return
     const input = panelInputRef.current
     let focused = false
@@ -868,8 +887,10 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     }
   }, [activeFileIndex, file, snapshot.view])
 
-  const statusResult = snapshot.results[snapshot.selectedIndex]
-  const launcherResultsActive = snapshot.view === 'launcher' && !file && !panelActive
+  const imageMode = Boolean(imagePaste.image || imagePaste.capturing) && imagePaste.resultsSequence !== snapshot.querySequence
+  const visibleResults = imageMode ? [] : snapshot.results
+  const statusResult = visibleResults[snapshot.selectedIndex]
+  const launcherResultsActive = snapshot.view === 'launcher' && !file && !panelActive && !imageMode
   const resultOperation = launcherResultsActive && statusResult && !snapshot.resultActionRerun
     ? statusResult.actions
       ? statusResult.defaultActionTitle ?? (statusResult.actions.length ? '选择动作' : '')
@@ -885,10 +906,11 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     (snapshot.view === 'settings' && activeSettingsTab === 'credentials'
       ? credentialStatus.message : '') ||
     snapshot.shownNotice ||
-    snapshot.status ||
+    imagePaste.status ||
+    (!imageMode && snapshot.status) ||
     (panel ? panel.feedback?.status.message : '') ||
-    (snapshot.view === 'launcher' && !panelActive && snapshot.results.length
-      ? `${snapshot.results.length} 个结果`
+    (snapshot.view === 'launcher' && !panelActive && visibleResults.length
+      ? `${visibleResults.length} 个结果`
       : '')
   const messageBadgeCount = snapshot.messageCenter.status === 'unavailable'
     ? '!'
@@ -956,7 +978,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       </span>
     </Tooltip>
   )
-  const indexedLauncherResults = snapshot.results.map((item, index) => ({ item, index }))
+  const indexedLauncherResults = visibleResults.map((item, index) => ({ item, index }))
   const hasLauncherQuery = snapshot.queryControlValue !== ''
   const isApplicationResult = ({ item }: (typeof indexedLauncherResults)[number]) =>
     item.favorite === undefined && item.iconKind === undefined && item.pluginIconUrl === undefined
@@ -984,6 +1006,10 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       ].filter(({ results }) => results.length > 0)
 
   const queryKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (imageMode && ['Enter', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      if (!composing(event)) event.preventDefault()
+      return
+    }
     if (
       event.key === 'Tab' &&
       snapshot.file &&
@@ -1496,9 +1522,9 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               aria-label={`${mainResultCommand.commandLabel} argument`}
               aria-autocomplete="list"
               aria-controls="launcher-results"
-              aria-expanded={snapshot.results.length > 0}
+              aria-expanded={visibleResults.length > 0}
               aria-activedescendant={
-                snapshot.selectedIndex >= 0 ? `launcher-result-${snapshot.results[snapshot.selectedIndex]?.key}` : undefined
+                statusResult ? `launcher-result-${statusResult.key}` : undefined
               }
               autoComplete="off"
               disabled={!snapshot.invocationId || snapshot.view !== 'launcher'}
@@ -1520,26 +1546,32 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         ) : (
           <>
             <label className="visually-hidden" htmlFor={`launcher-query-${snapshot.queryControl}`}>
-              搜索应用
+              {imagePaste.image ? '筛选图片插件命令' : '搜索应用'}
             </label>
             <BoundInput
               core={core}
               control={snapshot.queryControl}
-              value={snapshot.queryControlValue}
+              value={imagePaste.image ? imagePaste.query : snapshot.queryControlValue}
+              consumeText={record => {
+                if (!imagePaste.image) return false
+                if ('value' in record) imagePaste.filter(record.value)
+                return true
+              }}
               id={`launcher-query-${snapshot.queryControl}`}
               name={`launcher-query-${snapshot.queryControl}`}
-              placeholder="搜索应用"
+              placeholder={imagePaste.image ? "筛选图片插件命令" : "搜索应用"}
               autoComplete="off"
               spellCheck={false}
               disabled={!snapshot.invocationId || snapshot.view !== 'launcher'}
               role="combobox"
               aria-autocomplete="list"
               aria-controls="launcher-results"
-              aria-expanded={snapshot.results.length > 0}
+              aria-expanded={visibleResults.length > 0}
               aria-activedescendant={
-                snapshot.selectedIndex >= 0 ? `launcher-result-${snapshot.results[snapshot.selectedIndex]?.key}` : undefined
+                statusResult ? `launcher-result-${statusResult.key}` : undefined
               }
               suffix={settingsControl}
+              onPaste={imagePaste.paste}
               onKeyDown={queryKeyDown}
               onBound={reportQueryBound}
               onBindingFailed={reportFailed}
@@ -1549,9 +1581,18 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       </div>
 
       <div className="launcher-results-region">
-        <Spin spinning={snapshot.searchPending} size="small">
+        {imagePaste.image && <div className="launcher-image-preview">
+          <img src={imagePaste.image.previewDataUrl} alt="已粘贴图片" />
+          <span>{imagePaste.image.width} × {imagePaste.image.height}</span>
+          <button type="button" onClick={imagePaste.clear}>清除图片</button>
+          {imagePaste.commands.map(command => <button key={JSON.stringify([command.pluginId, command.commandId])} type="button"
+            disabled={!command.runnable || Boolean(command.disabledReason) || imagePaste.status === '正在识别图片'} onClick={() => void imagePaste.run(command)}>
+            /{command.name}{command.disabledReason ? ` · ${command.disabledReason}` : command.runnable ? '' : ' · 当前 Mac 版本暂不可运行'}
+          </button>)}
+        </div>}
+        <Spin spinning={!imageMode && snapshot.searchPending} size="small">
         <div className="launcher-result-surface">
-          {snapshot.commandHint ? <div className="command-hint">{snapshot.commandHint}</div> : null}
+          {!imageMode && snapshot.commandHint ? <div className="command-hint">{snapshot.commandHint}</div> : null}
           <div
             id="launcher-results"
             className="result-list"
@@ -1731,6 +1772,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
             value={panel.suffix}
             id={`launcher-panel-suffix-${panel.suffixControl}`}
             name={`launcher-panel-suffix-${panel.suffixControl}`}
+            data-panel-epoch={panel.sessionEpoch}
             aria-label={`${panel.commandLabel} argument`}
             placeholder={panel.inputPlaceholder}
             autoComplete="off"
@@ -2117,6 +2159,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               />
             </Form.Item>
             {core.capabilities.platform === 'macos' && <MacHotkeyStatusNotice read={core.client.macosHotkeyStatus} revision={hotkeyStatusRevision} />}
+            {core.capabilities.macSelectionShortcutSettings && <Form.Item label="划词翻译"><TranslationSelectionHotkey platform="macos" client={core.client} disabled={locked} onRecordingPhase={handleHotkeyRecordingPhase} /></Form.Item>}
             {core.capabilities.screenshot && <>
               <Form.Item label="截图快捷键" htmlFor="settings-screenshot-hotkey" help={settings.screenshotHotkeyStatus === 'unavailable' ? '快捷键不可用，请重新录制或清除后重试。' : settings.screenshotHotkeyStatus === 'active' ? '已启用' : '未设置'}>
                 <HotkeyRecorderInput
@@ -2237,7 +2280,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const pluginSettingsPanel = (
     <OverlayScrollbarsComponent className="settings-tab-panel settings-plugin-panel" options={settingsScrollbarOptions}>
       <div className="settings-scroll-content">
-        {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setMacPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={(plugin, revision, hotkeyRevision) => { setPublicPluginRemovalOutcome(null); setPublicPluginDetail({ plugin, revision, hotkeyRevision, session: ++detailSession.current }) }} />}
+        {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement commandShortcuts={core.capabilities.macPluginCommandShortcutSettings} onRecordingPhase={handleHotkeyRecordingPhase} mainResults={core.capabilities.macPluginMainResults} ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setMacPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={(plugin, revision, hotkeyRevision) => { setPublicPluginRemovalOutcome(null); setPublicPluginDetail({ plugin, revision, hotkeyRevision, session: ++detailSession.current }) }} />}
         {showLegacyPluginInventory ? (
         <section className="plugin-inventory" aria-labelledby="plugin-inventory-title">
         <div className="plugin-inventory-header">
@@ -2513,7 +2556,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               key: 'permissions', label: '权限', children: (
                 <OverlayScrollbarsComponent className="settings-tab-panel" options={settingsScrollbarOptions}>
                   <div className="settings-scroll-content">
-                    <PluginPermissionsPanel client={core.client} active={snapshot.view === 'settings' && activeSettingsTab === 'permissions' && !publicPluginDetail && !builtinFeatureDetail} />
+                    <PluginPermissionsPanel mac={core.capabilities.platform === 'macos'} client={core.client} active={snapshot.view === 'settings' && activeSettingsTab === 'permissions' && !publicPluginDetail && !builtinFeatureDetail} />
                   </div>
                 </OverlayScrollbarsComponent>
               ),

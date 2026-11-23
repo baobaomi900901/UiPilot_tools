@@ -2,7 +2,7 @@
 mod placement;
 
 #[path = "macos_hotkey.rs"]
-mod hotkey;
+pub(crate) mod hotkey;
 
 #[path = "macos_window_spaces.rs"]
 mod window_spaces;
@@ -159,7 +159,7 @@ pub(crate) fn hide_if_current(app: &AppHandle, id: u64) -> Result<(), ()> {
     let state = app.state::<Mutex<Presentation>>();
     if !state.lock().expect("presentation state").owns(id) { return Ok(()); }
     let window = app.get_webview_window("main").ok_or(())?;
-    crate::macos_plugin_management::reset(app);
+    crate::macos_plugin_management::hide_page(app);
     window.hide().map_err(|_| ())?;
     state.lock().expect("presentation state").retire(id);
     crate::macos_apps::end_invocation(app);
@@ -211,6 +211,7 @@ fn present(app: &AppHandle, id: u64) {
     let Some(window) = app.get_webview_window("main") else { return; };
     let state = app.state::<Mutex<Presentation>>();
     if !state.lock().expect("presentation state").begin_present(id) { return; }
+    crate::macos_apps::prepare_paste_target(app, id);
     if let Err(error) = position_on_active_display(&window) {
         eprintln!("UiPilot: could not position launcher: {error}");
     }
@@ -383,7 +384,44 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let settings = SettingsStore::load(&app.path().app_data_dir()?)?;
     app.manage(settings);
+    let messages=std::sync::Arc::new(crate::macos_messages::Messages::load(&app.path().app_data_dir()?));
+    app.manage(messages.clone());
+    let credentials = std::sync::Arc::new(crate::credentials::macos::Store::new(app.path().app_data_dir()?, crate::macos_keychain::NativeKeychain::default() as crate::macos_keychain::NativeKeychain));
+    app.manage(credentials.clone());
+    let ocr_credentials = credentials.clone();
+    if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()
+        .register_baidu(std::sync::Arc::new(move |retire| ocr_credentials.prepare_baidu_ocr(retire))) {
+        return Err("OCR credential service already registered".into());
+    }
+    if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()
+        .register_youdao(std::sync::Arc::new(move |input, retire| credentials.prepare_youdao(input, retire))) {
+        return Err("credential service already registered".into());
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    {
+        let app_handle = app.handle().clone();
+        extern "C" { fn uipilot_panel_bind_main_webview(view:*mut std::ffi::c_void); }
+        if let Some(main) = app.get_webview_window("main") {
+            main.with_webview(|webview| unsafe { uipilot_panel_bind_main_webview(webview.inner()); })?;
+        }
+        let publish = std::sync::Arc::new(move |event| tauri::Emitter::emit_to(&app_handle,"main","uipilot-plugin-panel-status",event).is_ok());
+        if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().register_panel_status(publish) {
+            return Err("Panel status receiver already registered".into());
+        }
+    }
     crate::macos_apps::setup(app);
+    let app_handle=app.handle().clone();
+    let notifications=crate::public_plugins::notifications_macos::Notifications::new(messages,move |event,name,text| {
+        crate::macos_messages::present(name,text);
+        let _=tauri::Emitter::emit_to(&app_handle,"main","message-center://state-changed",event);
+    });
+    let plugins=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>();
+    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.available()) && notifications.start() {
+        if let Some(timers)=crate::public_plugins::timer_macos::Timers::native(notifications.clone()){
+            let _=plugins.inner().register_timers(timers);
+        }
+        let _=plugins.notifications.set(notifications);
+    }
     #[cfg(feature = "macos-find-preview")]
     if crate::host_capabilities::mac_find_enabled() { crate::macos_find_host::setup(app)?; }
     let open = MenuItem::with_id(app, "show", "显示 UiPilot", true, None::<&str>)?;
@@ -418,6 +456,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(not(feature = "macos-g0-validator"))]
 pub fn run() {
     tauri::Builder::default()
+        .register_uri_scheme_protocol("uipilot-public-plugin", |ctx, request| {
+            let app = ctx.app_handle();
+            let bytes = (ctx.webview_label() == "main" && request.method() == tauri::http::Method::GET
+                && request.uri().authority().is_some_and(|a| a.as_str() == "localhost")
+                && request.uri().query().is_none()).then(|| {
+                    app.try_state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()?
+                        .package_icon(&app.path().app_data_dir().ok()?, request.uri().path())
+                }).flatten();
+            tauri::http::Response::builder().status(if bytes.is_some() { 200 } else { 404 })
+                .header("Content-Type", "image/png").header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff").body(bytes.unwrap_or_default()).unwrap()
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(crate::webview_reload_guard::init())
         .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("local-navigation")
@@ -426,7 +476,8 @@ pub fn run() {
             .build())
         .manage(hotkey::LauncherHotkey::default())
         .manage(Mutex::new(Presentation::default()))
-        .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::default()))
+        .manage(crate::macos_launcher_image_session::Images::default())
+        .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::native()))
         .invoke_handler(tauri::generate_handler![
             crate::macos_builtin_management::list_macos_builtin_features,
             crate::macos_builtin_management::set_macos_builtin_enabled,
@@ -437,13 +488,31 @@ pub fn run() {
             crate::macos_plugin_management::set_macos_plugin_enabled,
             crate::macos_plugin_management::set_macos_plugin_permission,
             crate::macos_plugin_management::save_macos_plugin_settings,
+            crate::macos_plugin_management::purge_macos_plugin,
+            crate::macos_plugin_management::change_macos_plugin_secret,
+            crate::macos_messages::get_message_summary,
+            crate::macos_messages::open_message_center,
+            crate::macos_messages::read_message_center,
+            crate::macos_messages::clear_messages,
+            crate::macos_plugin_management::get_macos_plugin_diagnostics,
+            crate::macos_plugin_management::copy_macos_plugin_diagnostics,
+            crate::macos_plugin_management::get_macos_plugin_secret_status,
+            crate::macos_launcher_image_session::list_macos_launcher_image_commands,
+            crate::credentials::macos::list_credentials,
+            crate::credentials::macos::add_credential,
+            crate::credentials::macos::delete_credential,
+            crate::credentials::macos::set_credential_enabled,
+            crate::credentials::macos::save_credential,
+            crate::macos_launcher_image_session::import_macos_launcher_image,
+            crate::macos_launcher_image_session::clear_macos_launcher_image,
             crate::macos_plugin_management::save_macos_plugin_command,
             crate::macos_plugin_management::set_plugin_favorite,
             crate::macos_plugin_management::remove_macos_plugin,
             crate::host_capabilities::get_host_capabilities, load_settings, set_theme_preference,
-            hide_launcher, set_settings_pinned, set_web_search_engine, hotkey::save_hotkey, hotkey::set_hotkey_recording, hotkey::get_launcher_hotkey_status,
+            hide_launcher, set_settings_pinned, set_web_search_engine, hotkey::save_hotkey, hotkey::set_hotkey_recording, hotkey::get_launcher_hotkey_status, hotkey::get_translation_selection_settings, hotkey::set_translation_selection_hotkey,
             get_macos_login_item, set_macos_login_item, open_macos_login_item_settings,
             crate::macos_apps::search_apps, crate::macos_apps::execute_result,
+            crate::macos_apps::execute_result_action,crate::macos_apps::retire_result_actions,
             set_builtin_feature_favorite,
             crate::macos_quicklinks::list_quicklinks, crate::macos_quicklinks::save_quicklink,
             crate::macos_quicklinks::delete_quicklink, crate::macos_quicklinks::choose_quicklink_icon,
@@ -472,16 +541,19 @@ pub fn run() {
             let state = window.state::<Mutex<Presentation>>();
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    crate::macos_plugin_management::reset(window.app_handle());
                     let guard = state.lock().expect("presentation state");
-                    if guard.quitting { return; }
+                    if guard.quitting { drop(guard); crate::macos_plugin_management::reset(window.app_handle()); return; }
                     let visible = guard.visible;
                     drop(guard);
                     api.prevent_close();
                     if let Some(id) = visible { let _ = hide_if_current(window.app_handle(), id); }
                 }
-                tauri::WindowEvent::Focused(true) => state.lock().expect("presentation state").observe_focus(),
+                tauri::WindowEvent::Focused(true) => {
+                    if let Some(t)=window.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().timers.get(){t.focus(true);}
+                    state.lock().expect("presentation state").observe_focus();
+                }
                 tauri::WindowEvent::Focused(false) => {
+                    if let Some(t)=window.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().timers.get(){t.focus(false);}
                     let id = state.lock().expect("presentation state").focused;
                     if let Some(id) = id {
                         recheck_focus(window.app_handle(), id, Duration::from_millis(70));
@@ -498,6 +570,8 @@ pub fn run() {
                 tauri::RunEvent::Reopen { .. } => show(app),
                 tauri::RunEvent::ExitRequested { code, api, .. } => {
                     crate::macos_apps::end_invocation(app);
+                    if let Some(t)=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().timers.get(){t.shutdown();}
+                    if let Some(n)=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().notifications.get(){n.shutdown();}
                     #[cfg(not(feature = "macos-find-preview"))]
                     let _ = (code, &api);
                     app.state::<Mutex<Presentation>>().lock().expect("presentation state").quitting = true;

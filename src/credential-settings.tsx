@@ -18,6 +18,8 @@ const services: Record<CredentialService, { name: string; fields: { key: string;
   deepseek: { name: 'DeepSeek', fields: [{ key: 'apiKey', label: 'API Key' }], hint: '使用 DeepSeek 官方 API（https://api.deepseek.com）模型列表接口验证认证，不验证余额或生成额度。' },
 }
 const errors: Record<string, string> = {
+  keychainLocked: '钥匙串已锁定，无法确认凭据状态。请解锁后重试。', keychainUnavailable: '钥匙串不可用，无法确认凭据状态。',
+  credentialWriteUnconfirmed: '无法确认钥匙串更改，请重新验证或删除此配置。',
   invalidInput: '请检查名称和必填凭据。', staleInventory: '配置已变化，已刷新列表。请核对后重新保存。',
   notConfigured: '请先验证并保存凭据，再启用此配置。', credentialUnavailable: '已保存的凭据不可用，请重新填写。',
   invalidCredentials: '凭据验证未通过，请检查后重试。', networkFailed: '无法连接验证服务，请检查网络后重试。',
@@ -79,6 +81,8 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
   }, [client, publish])
   useEffect(() => {
     live.current = true; epoch.current++; current.current = null; setInventory(null); busy.current = false; setPending(false)
+    setSelected(null); setName(''); setOriginalName(''); setValues({}); setRemoving(null); setLeaveAction(null)
+    setNotice({ message: '', tone: 'default' })
     void reload()
     return () => { live.current = false; epoch.current++; readSequence.current++ }
   }, [reload])
@@ -135,7 +139,7 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
       const code = Object.prototype.hasOwnProperty.call(errors, suppliedCode) ? suppliedCode : ''
       setNotice({ message: errors[code] ?? '操作未完成，请刷新配置后重试。', tone: 'error' })
       // Reconcile a failed/uncertain write before another mutation uses its revision.
-      if (code === 'staleInventory' || code === 'storageFailed' || !errors[code]) await reload()
+      if (code === 'staleInventory' || code === 'storageFailed' || ['keychainLocked', 'keychainUnavailable', 'credentialWriteUnconfirmed'].includes(code) || !errors[code]) await reload()
     } finally {
       if (live.current && owner === epoch.current) { busy.current = false; setPending(false) }
     }
@@ -181,7 +185,7 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
             placeholder={item?.configured ? '已保存，留空保留原值' : `请输入 ${label}`} onChange={(event) => { setValues((previous) => ({ ...previous, [key]: event.target.value })); setNotice({ message: '', tone: 'default' }) }} />
         </Form.Item>)}
         <p className="credential-hint">{services[selected].hint}</p>
-        <p className="credential-hint">{item?.configured ? '已保存的凭据不会回填。留空保留原值，输入新值可替换。' : '验证通过后才保存到本机。'}此配置不会自动授予插件网络权限。</p>
+        <p className="credential-hint">{item?.needsReview ? '上次更改的结果待确认。请重新填写后验证，或删除配置。' : item?.configured ? '已保存的凭据不会回填。留空保留原值，输入新值可替换。' : '验证通过后才保存到本机。'}此配置不会自动授予插件网络权限。</p>
         {!item && !loading ? <p className="credential-error" role="alert">此配置已被删除，请返回列表。</p> : null}
         <div className="credential-save"><Button type="primary" loading={pending} disabled={locked || !canSave} onClick={save}>验证并保存</Button></div>
       </Form>
@@ -200,7 +204,7 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
           <header className="credential-group-heading"><h3>{group.label}<span> / {group.english}</span></h3></header>
           <ul>{entries.map((entry) => <li className="credential-row" key={entry.service}>
             <span className={`credential-provider-icon is-${entry.service}`} aria-hidden>{entry.service === 'deepseek' ? <BrainCircuit size={17} /> : entry.service === 'baiduOcr' ? <ScanText size={17} /> : <Languages size={17} />}</span>
-            <button className="credential-name" type="button" data-credential-service={entry.service} title={`${entry.name} · ${services[entry.service].name}${entry.configured ? '' : ' · 尚未配置'}`} disabled={locked} onClick={() => open(entry)}>{entry.name}</button>
+            <button className="credential-name" type="button" data-credential-service={entry.service} title={`${entry.name} · ${services[entry.service].name}${entry.needsReview ? ' · 凭据状态待确认' : entry.configured ? '' : ' · 尚未配置'}`} disabled={locked} onClick={() => open(entry)}>{entry.name}</button>
             <Tooltip title={entry.configured ? '控制此配置是否可供使用' : '请先验证并保存凭据'}><Switch size="small" aria-label={`启用${entry.name}`} aria-description={entry.configured ? undefined : '请先验证并保存凭据'} disabled={locked || !entry.configured} checked={entry.enabled} onChange={(enabled) => {
               if (client && current.current) void mutate(() => client.setEnabled({ service: entry.service, enabled, expectedRevision: current.current!.revision }), enabled ? '已启用配置' : '已停用配置')
             }} /></Tooltip>

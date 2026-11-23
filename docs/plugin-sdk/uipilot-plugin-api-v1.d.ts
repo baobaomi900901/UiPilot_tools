@@ -14,11 +14,23 @@ export interface PluginInvocation {
    * getter is exposed to plugins; ordinary command input uses the same contract.
    */
   input: string
+  /** Windows Host 0.20.0+: explicitly pasted image for an image.ocr command.
+   * Opaque request-bound authority; never a path or a clipboard getter.
+   */
+  readonly image?: Readonly<PluginImageInput>
   context: {
     platform: 'windows' | 'macos'
     theme: 'dark' | 'light'
     invokedAt: string
   }
+}
+
+export interface PluginImageInput {
+  readonly id: string
+  readonly mimeType: string
+  readonly width: number
+  readonly height: number
+  readonly byteLength: number
 }
 
 export type PluginNetworkRequestBody =
@@ -197,6 +209,15 @@ export interface PluginYoudaoTranslationResponse {
  readonly unchanged: boolean
 }
 export interface PluginServicesApi {
+ readonly baidu: {
+  /** Windows image.ocr: Host 0.20.0+ submit/mainResult, or Host 0.21.0+
+   * single-command submit/panel Runtime action with ui.panel and runtimeActions.
+   * Requires current
+   * credentials.baiduOcr, network.https and aip.baidubce.com authorization.
+   * Only the invocation image ID is accepted; no credentials reach the plugin.
+   */
+  ocr(input: Readonly<PluginBaiduOcrInput>): Promise<Readonly<PluginBaiduOcrResponse>>
+ }
  readonly youdao: {
   /** Legacy mainResult remains supported. Host 0.18.0+ also permits legacy
    * submit+panel Runtime actions with ui.panel granted and panel.runtimeActions.
@@ -207,6 +228,13 @@ export interface PluginServicesApi {
    */
   translate(input: Readonly<PluginYoudaoTranslationInput>): Promise<Readonly<PluginYoudaoTranslationResponse>>
  }
+}
+export interface PluginBaiduOcrInput {
+ readonly imageId: string
+}
+export interface PluginBaiduOcrResponse {
+ readonly text: string
+ readonly lines: readonly string[]
 }
 export type PluginServiceErrorName = PluginNetworkErrorName
  | 'InvalidServiceRequestError' | 'ServicePermissionDeniedError'
@@ -282,8 +310,25 @@ export type PluginHandler = (
   api: Readonly<UiPilotPluginApiV1>,
 ) => Promise<PluginResponse>
 
-export interface PluginPanelRequest { action: string; payload: JsonValue }
+/** Windows Host 0.21.0+: bounded display preview; recognition uses the original snapshot. */
+export interface PanelImageSnapshot extends PluginImageInput {
+  /** PNG, longest edge <=512px, encoded bytes <=40KiB. */
+  readonly previewDataUrl: string
+}
+export interface PluginPanelImageChangedEvent {
+  readonly sessionEpoch: U64Decimal
+  readonly revision: U64Decimal
+  readonly image: Readonly<PanelImageSnapshot> | null
+}
+export interface PluginPanelRequest {
+  action: string
+  payload: JsonValue
+  /** Host 0.21.0+: current Panel image reference; nonempty, no NUL, at most 512 UTF-8 bytes. */
+  imageId?: string
+}
 export interface PluginPanelActionInvocation {
+  /** Host 0.21.0+: request-bound reference, distinct from the Panel snapshot ID. */
+  readonly image?: Readonly<PluginImageInput>
   apiVersion: 1
   requestId: string
   action: string
@@ -399,6 +444,28 @@ export interface PluginPanelUpdate {
   data: JsonValue
 }
 
+export interface PluginSharePayload {
+  readonly type: 'text/plain'
+  readonly text: string
+}
+
+export interface PluginShareReceiveEvent {
+  readonly version: 1
+  readonly transferId: string
+  readonly receiverId: string
+  readonly sessionEpoch: U64Decimal
+  readonly payload: PluginSharePayload
+}
+
+export interface UiPilotPluginPanelShareApiV1 {
+  /** One synchronous source provider. Null disables sharing; text is preserved. */
+  onSource(provider: () => PluginSharePayload | null): () => void
+  /** Register before first onUpdate. Synchronously accept into memory, then
+   * schedule business work separately. Promise returns are invalid.
+   */
+  onReceive(handler: (event: PluginShareReceiveEvent) => Readonly<{ accepted: boolean }>): () => void
+}
+
 export interface UiPilotPluginPanelStorageApiV1 {
   get(key: string): Promise<JsonValue | null>
   set(key: string, value: JsonValue): Promise<void>
@@ -512,6 +579,15 @@ export interface UiPilotPluginPanelSpeechApiV1 {
 }
 
 export interface UiPilotPluginPanelApiV1 {
+  /** Windows Host 0.22.0+: explicitly declared source/receiver capability. */
+  readonly share?: Readonly<UiPilotPluginPanelShareApiV1>
+  /** Windows Host 0.21.0+ image Panel only. Register before first onUpdate.
+   * Latest snapshot after Ready, then on revision changes; event <=64KiB.
+   * Unsubscribe/teardown invalidates queued delivery. All fields are deeply frozen.
+   */
+  onImageChanged?(handler: (event: Readonly<PluginPanelImageChangedEvent>) => void | Promise<void>): () => void
+  /** Current session only; publishes an empty image revision. Old session: ExpiredPanelSession. */
+  readonly clearImage?: () => Promise<void>
   /** Host 0.16.0+. One synchronous provider, evaluated before the menu takes focus.
    * Up to 12 actions per group. Return null while a plugin modal owns focus.
    * Session/input updates invalidate open actions. Callbacks must also guard object identity.

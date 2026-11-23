@@ -1,8 +1,13 @@
 #pragma once
 #import <Foundation/Foundation.h>
 #import <xpc/xpc.h>
+#ifdef UIPILOT_FIXED_ENGINE_CANDIDATE
+#define PROBE_HOST_ID "org.uipilot.probe.fixed-engine"
+#define PROBE_SERVICE_ID "org.uipilot.probe.fixed-engine.service"
+#else
 #define PROBE_HOST_ID "org.uipilot.probe.xpc-boundary"
 #define PROBE_SERVICE_ID "org.uipilot.probe.xpc-boundary.service"
+#endif
 #define PROBE_REQUEST "public-request-0123456789abcdef"
 #define PROBE_PAYLOAD "uipilot-fixed-probe"
 bool probe_parse(xpc_object_t value, const char *kind);

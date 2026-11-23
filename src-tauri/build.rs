@@ -33,6 +33,32 @@ fn main() {
     if helper_build {
         return;
     }
+    #[cfg(target_os = "macos")]
+    {
+        for file in ["paste.m","selection.m","speech.m", "timer_audio.m", "notification.m", "host.m", "identity.m", "identity.h", "product.h", "exit_watch.c", "exit_watch.h"] {
+            println!("cargo:rerun-if-changed=macos-plugin-runtime/{file}");
+        }
+        let mut build = cc::Build::new();
+        if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_RUNTIME_ACCEPTANCE").is_some() {
+            cc::Build::new().file("macos-plugin-runtime/exit_watch.c").compile("uipilot_runtime_exit_watch");
+            build.define("UIPILOT_RUNTIME_ACCEPTANCE", None);
+            for file in ["port.m", "port.h", "bootstrap.js"] {
+                println!("cargo:rerun-if-changed=macos-plugin-panel/{file}");
+            }
+            cc::Build::new().file("macos-plugin-panel/port.m")
+                .flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=15.7.4").compile("uipilot_panel_port");
+            println!("cargo:rustc-link-lib=framework=WebKit");
+            println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
+        }
+        println!("cargo:rustc-link-lib=framework=ApplicationServices");
+        println!("cargo:rustc-link-lib=framework=AVFAudio");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
+        build.files(["macos-plugin-runtime/paste.m","macos-plugin-runtime/selection.m","macos-plugin-runtime/speech.m","macos-plugin-runtime/timer_audio.m","macos-plugin-runtime/notification.m", "macos-plugin-runtime/identity.m", "macos-plugin-runtime/host.m"])
+            .flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=15.7.4").compile("uipilot_runtime_identity");
+        println!("cargo:rustc-link-lib=framework=Carbon");
+        println!("cargo:rustc-link-lib=framework=Security");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "g0_status", "g0_directory", "g0_copy_logs", "g0_clear_logs", "g0_passive", "g0_begin", "g0_overlay_info", "g0_overlay_ready", "g0_end",
@@ -46,6 +72,14 @@ fn main() {
             "set_macos_plugin_enabled",
             "set_macos_plugin_permission",
             "save_macos_plugin_settings",
+            "purge_macos_plugin",
+            "change_macos_plugin_secret",
+            "get_macos_plugin_diagnostics",
+            "copy_macos_plugin_diagnostics",
+            "get_macos_plugin_secret_status",
+            "list_macos_launcher_image_commands",
+            "import_macos_launcher_image",
+            "clear_macos_launcher_image",
             "save_macos_plugin_command",
             "remove_macos_plugin",
 

@@ -69,3 +69,39 @@ it('queues builtin reads behind in-flight writes across page lifetimes', async (
   finish(builtins); await write; expect(await read).toEqual(builtins)
   expect(invoke.mock.calls.map(c => c[0])).toEqual(['set_macos_builtin_enabled', 'list_macos_builtin_features'])
 })
+
+it('accepts secret labels alone and requires a boolean presence reply', async () => {
+  const field = { key: 'token', label: 'Token' }
+  const secretRow = { ...plugin, secretFields: [field] }
+  expect(parseMacPluginSnapshot({ ...snapshot, plugins: [secretRow] })).not.toBeNull()
+  for (const row of [
+    { ...secretRow, secretFields: [{ ...field, value: 'plaintext' }] },
+    { ...secretRow, secretFields: [{ ...field, key: 'greeting' }] },
+    { ...secretRow, values: { token: 'plaintext' } },
+  ]) expect(parseMacPluginSnapshot({ ...snapshot, plugins: [row] })).toBeNull()
+  const invoke = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce('false')
+  const client = createMacPluginManagementClient(invoke)
+  const input = { pluginId: plugin.pluginId, key: 'token', expectedRevision: snapshot.revision }
+  expect(await client.secretStatus!(input)).toBe(false)
+  expect(invoke).toHaveBeenCalledWith('get_macos_plugin_secret_status', { input })
+  await expect(client.secretStatus!(input)).rejects.toBe('pluginSecretStatusUnavailable')
+})
+
+it('only accepts a cleanup receipt with disabled configuration and no remaining grants', () => {
+  const pending = { ...plugin, cleanupPending: true }
+  expect(parseMacPluginSnapshot({ ...snapshot, plugins: [pending] })).not.toBeNull()
+  for (const p of [
+    { ...pending, cleanupPending: 'true' }, { ...pending, enabled: true },
+    { ...pending, permissions: [{ permission: 'clipboard.write', granted: true }] },
+  ]) expect(parseMacPluginSnapshot({ ...snapshot, plugins: [p] })).toBeNull()
+})
+
+it('requires an exact nonempty network host scope for candidate package consent', () => {
+  const p = { ...plugin, permissions: [{ permission: 'network.https', granted: false }], httpsHosts: ['api.example.com'] }
+  const preview = { token: 'review', expectedRevision: '1', plugin: p, requiredPermissions: ['network.https'] }
+  expect(parseMacPluginPreview(preview)?.plugin.httpsHosts).toEqual(['api.example.com'])
+  for (const httpsHosts of [undefined, [], ['api.example.com', 'api.example.com'], ['https://api.example.com'], ['*.example.com']]) {
+    expect(parseMacPluginPreview({ ...preview, plugin: { ...p, httpsHosts } })).toBeNull()
+  }
+  expect(parseMacPluginPreview({ ...preview, requiredPermissions: ['network.https', 'network.https'] })).toBeNull()
+})

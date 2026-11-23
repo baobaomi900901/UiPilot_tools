@@ -12,6 +12,7 @@ extern "C" {
 type Dictionary = CFDictionary<CFString, CFType>;
 pub(crate) trait NativeCalls: Send + Sync {
     fn copy(&self, query: &Dictionary) -> (i32, Option<CFType>);
+    fn contains(&self, query: &Dictionary) -> i32;
     fn update(&self, query: &Dictionary, values: &Dictionary) -> i32;
     fn add(&self, query: &Dictionary) -> i32;
     fn delete(&self, query: &Dictionary) -> i32;
@@ -19,6 +20,9 @@ pub(crate) trait NativeCalls: Send + Sync {
 #[derive(Default)]
 pub(crate) struct SecurityCalls;
 impl NativeCalls for SecurityCalls {
+    fn contains(&self, query: &Dictionary) -> i32 {
+        unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), std::ptr::null_mut()) }
+    }
     fn copy(&self, query: &Dictionary) -> (i32, Option<CFType>) {
         let mut raw = std::ptr::null();
         let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut raw) };
@@ -60,6 +64,14 @@ fn failure(status: i32, mutation: bool) -> Error {
     }
 }
 impl<C: NativeCalls> Backend for NativeKeychain<C> {
+    fn contains(&self, address: &Address) -> Result<bool> {
+        let dictionary = CFDictionary::from_CFType_pairs(&query(address));
+        match self.calls.contains(&dictionary) {
+            0 => Ok(true),
+            -25300 => Ok(false),
+            status => Err(failure(status, false)),
+        }
+    }
     fn get(&self, address: &Address, max_bytes: usize) -> Result<Option<SecretBytes>> {
         let mut values = query(address);
         values.push((unsafe { constant(kSecReturnData) }, CFBoolean::true_value().into_CFType()));
@@ -121,6 +133,10 @@ mod tests {
         fn status(&self, name: &'static str) -> i32 { self.seen.lock().unwrap().push(name); self.statuses.lock().unwrap().pop_front().unwrap() }
     }
     impl NativeCalls for Calls {
+        fn contains(&self, query: &Dictionary) -> i32 {
+            verify_query(query, false, false);
+            self.status("contains")
+        }
         fn copy(&self, query: &Dictionary) -> (i32, Option<CFType>) {
             verify_query(query, false, true);
             (self.status("get"), Some(CFData::from_buffer(&self.value).into_CFType()))
@@ -145,6 +161,15 @@ mod tests {
         backend.put(&address(), &SecretBytes::new(b"synthetic".to_vec())).unwrap();
         assert!(backend.delete(&address()).unwrap()); assert!(!backend.delete(&address()).unwrap());
         assert_eq!(*backend.calls.seen.lock().unwrap(), ["get", "update", "update", "add", "delete", "delete"]);
+    }
+    #[test]
+    fn presence_never_requests_password_bytes_and_only_not_found_is_false() {
+        let backend = backend(&[0, -25300, -25308, -34018]);
+        assert_eq!(backend.contains(&address()), Ok(true));
+        assert_eq!(backend.contains(&address()), Ok(false));
+        assert_eq!(backend.contains(&address()), Err(Error::InteractionRequired));
+        assert_eq!(backend.contains(&address()), Err(Error::Unavailable));
+        assert_eq!(*backend.calls.seen.lock().unwrap(), ["contains"; 4]);
     }
     #[test]
     fn update_failures_never_add_delete_retry_or_fall_back() {

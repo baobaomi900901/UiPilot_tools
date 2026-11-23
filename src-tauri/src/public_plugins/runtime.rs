@@ -1059,6 +1059,7 @@ mod tests {
     #[test]
     fn invocation_legacy_keys_are_exact_and_new_wire_includes_selected_command() {
         let mut invocation = PluginInvocation {
+                    image: None,
             command_id: None,
             api_version: 1,
             request_id: "host-request".into(),

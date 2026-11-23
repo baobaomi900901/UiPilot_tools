@@ -172,17 +172,17 @@ impl std::fmt::Debug for NativeHttpsRequest {
             .field("hostname", &self.hostname)
             .field("addresses", &self.addresses)
             .field("method", &self.method)
-            .field("path_and_query", &self.path_and_query)
+            .field("path_and_query", &"<redacted>")
             .field("headers", &headers)
             .field("sensitive_headers", &sensitive_headers)
-            .field("body", &self.body)
+            .field("body_bytes", &self.body.len())
             .field("max_response_body_bytes", &self.max_response_body_bytes)
             .field("deadline", &self.deadline)
             .finish()
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub(super) struct NativeHttpsResponse {
     pub(super) status: u16,
     pub(super) headers: Vec<(String, Vec<u8>)>,
@@ -431,6 +431,32 @@ impl Drop for AbortOnDrop {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debug_redacts_service_token_credentials_and_image_body() {
+        let request = super::NativeHttpsRequest {
+            hostname: "aip.baidubce.com".into(),
+            addresses: Vec::new(),
+            method: hyper::Method::POST,
+            path_and_query: "/rest/2.0/ocr/v1/general_basic?access_token=synthetic-access-secret".into(),
+            headers: Vec::new(),
+            sensitive_headers: Vec::new(),
+            body: b"client_id=synthetic-api-secret&client_secret=synthetic-client-secret&image=synthetic-image-data".to_vec(),
+            max_response_body_bytes: 1024,
+            deadline: tokio::time::Instant::now(),
+        };
+        let debug = format!("{request:?}");
+        for sensitive in [
+            "synthetic-access-secret",
+            "synthetic-api-secret",
+            "synthetic-client-secret",
+            "synthetic-image-data",
+        ] {
+            assert!(!debug.contains(sensitive));
+        }
+        assert!(!debug.contains("access_token="));
+        assert!(!debug.contains(&format!("{:?}", request.body)));
+    }
+
     use std::{
         future::{poll_fn, Future},
         io,
@@ -660,20 +686,11 @@ mod tests {
             tokio::task::yield_now().await;
         }
 
-        let second = tokio::spawn({
-            let resolver = resolver.clone();
-            async move {
-                resolver
-                    .resolve(
-                        "second.example.com",
-                        443,
-                        Instant::now() + Duration::from_secs(5),
-                        &CancellationToken::new(),
-                    )
-                    .await
-            }
-        });
-        tokio::task::yield_now().await;
+        let (polled, queued) = oneshot::channel();
+        let second = tokio::spawn(resolve_after_first_poll(
+            resolver.clone(), "second.example.com".into(), CancellationToken::new(), polled,
+        ));
+        queued.await.unwrap();
         first_cancel.cancel();
         assert_eq!(first.await.unwrap(), Err(DnsResolveError::Cancelled));
 
@@ -1164,5 +1181,11 @@ mod tests {
         let received = String::from_utf8(seen.recv().await.unwrap()).unwrap();
         assert!(received.contains("authorization: Bearer synthetic-tls-token\r\n"));
         server.await.unwrap();
+    }
+}
+
+impl std::fmt::Debug for NativeHttpsResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NativeHttpsResponse(<redacted>)")
     }
 }

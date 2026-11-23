@@ -16,13 +16,23 @@ mod settings;
 #[cfg(target_os = "macos")]
 mod clipboard_history;
 #[cfg(target_os = "macos")]
+mod panel_status;
+#[cfg(target_os="macos")]
+mod panel_effects;
+#[cfg(target_os = "macos")]
 mod macos_keychain;
+#[cfg(target_os = "macos")]
+mod credentials;
+#[cfg(target_os = "macos")]
+mod translation_languages;
 #[cfg(target_os = "macos")]
 mod quick_evaluation;
 #[cfg(target_os = "macos")]
 mod macos_quick_evaluation;
 #[cfg(target_os = "macos")]
 mod macos_builtin_management;
+#[cfg(target_os = "macos")]
+mod macos_messages;
 #[cfg(target_os = "macos")]
 mod web_search;
 #[cfg(target_os = "macos")]
@@ -53,6 +63,10 @@ mod macos_command_tap;
 mod macos_host;
 #[cfg(target_os = "macos")]
 mod macos_plugin_management;
+#[cfg(target_os = "macos")]
+mod macos_launcher_image;
+#[cfg(target_os = "macos")]
+mod macos_launcher_image_session;
 #[cfg(all(target_os = "macos", not(feature = "macos-g0-validator")))]
 pub use macos_host::run;
 #[cfg(all(target_os = "macos", feature = "macos-g0-validator"))]
@@ -95,3 +109,11 @@ pub fn qa_shared_workspace_identity() -> Result<String, &'static str> {
 }
 #[cfg(all(target_os = "macos", feature = "macos-find-preview"))]
 mod macos_find_host;
+
+
+/// Local eligibility check for the actual signed host and its embedded service.
+#[cfg(target_os = "macos")]
+pub fn plugin_runtime_preflight() -> bool {
+    unsafe extern "C" { fn uipilot_runtime_host_preflight() -> bool; }
+    unsafe { uipilot_runtime_host_preflight() }
+}

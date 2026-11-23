@@ -1,0 +1,199 @@
+//! A panel borrows the collector's already-authorized plugin epoch. Reading a
+//! snapshot cannot create a grant or open a second store for the same plugin.
+use super::{
+    macos_history::{AccessToken, CopyToken, HistoryError, MacHistory},
+    ClipboardHistoryBridgeError as Error, ClipboardHistorySnapshot,
+};
+use std::{path::Path, sync::Arc};
+
+pub(crate) struct PanelHistory {
+    history: Arc<MacHistory>,
+    token: AccessToken,
+    copy: Option<CopyToken>,
+}
+impl PanelHistory {
+    pub(crate) fn bind(
+        history: &Arc<MacHistory>,
+        root: &Path,
+        plugin: &str,
+        copy_granted: bool,
+    ) -> Option<Self> {
+        let token = history.existing_panel_access(root, plugin)?;
+        Some(Self {
+            history: history.clone(),
+            copy: if copy_granted {
+                history.existing_panel_copy(&token)
+            } else {
+                None
+            },
+            token,
+        })
+    }
+    pub(crate) fn copy(
+        &self,
+        id: &str,
+        current: &dyn Fn() -> bool,
+    ) -> Result<(), super::ClipboardHistoryPasteError> {
+        use super::{
+            macos_copy::{copy_panel_record, prepare_request, CopyError, CopyPurpose},
+            ClipboardHistoryPasteError as E,
+        };
+        if !current() {
+            return Err(E::ExpiredPanelSession);
+        }
+        let token = self.copy.as_ref().ok_or(E::PermissionDenied)?;
+        prepare_request(&self.history, token, id, CopyPurpose::ExplicitCopy)
+            .and_then(|request| copy_panel_record(&self.history, request, current))
+            .map(|_| ())
+            .map_err(|error| match error {
+                _ if !current() => E::ExpiredPanelSession,
+                CopyError::PermissionDenied => E::PermissionDenied,
+                CopyError::RecordNotFound => E::RecordNotFound,
+                CopyError::RecordUnavailable => E::RecordUnavailable,
+                _ => E::ClipboardWriteFailed,
+            })
+    }
+    pub(crate) fn watch(&self, handler: &Arc<dyn Fn() + Send + Sync>) {
+        self.token.watch_panel(handler);
+    }
+    pub(crate) fn current(&self) -> bool {
+        self.token.current()
+    }
+    pub(crate) fn mutate(&self, doc: &crate::panel_effects::EffectLease, remove: Option<&str>) -> Result<(), Error> {
+        self.history.mutate_panel(&self.token, doc, remove)
+            .map_err(|error| match error {
+                HistoryError::PermissionDenied | HistoryError::Stopped => Error::PermissionDenied,
+                _ => Error::Unavailable,
+            })?.ok_or(Error::ExpiredPanelSession)
+    }
+    pub(crate) fn list(&self, query: &str) -> Result<ClipboardHistorySnapshot, Error> {
+        self.history
+            .snapshot(&self.token, Some(query))
+            .map_err(|e| match e {
+                HistoryError::InvalidQuery => Error::InvalidQuery,
+                HistoryError::PermissionDenied | HistoryError::Stopped => Error::PermissionDenied,
+                HistoryError::Storage => Error::Unavailable,
+            })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_sample_panel_history<T>(
+    plugin: &str,
+    run: impl FnOnce(&Path, &Arc<MacHistory>) -> T,
+) -> T {
+    use super::macos_observer::ClipboardEvent;
+    let temp = super::macos_store::tests::Temp::new();
+    let history = Arc::new(MacHistory::open(&temp.0).unwrap());
+    history.authorize("com.test.unrelated").unwrap();
+    history
+        .ingest_unbound_for_test(
+            &ClipboardEvent::synthetic_text("private other history"),
+            history.bind_capture().unwrap(),
+        )
+        .unwrap();
+    history.authorize(plugin).unwrap();
+    let event =
+        ClipboardEvent::synthetic_text(&format!("{} distinguishable match", "sample ".repeat(100)));
+    history
+        .ingest_unbound_for_test(&event, history.bind_capture().unwrap())
+        .unwrap();
+    run(&temp.0, &history)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::macos_observer::ClipboardEvent;
+    use super::*;
+    #[test]
+    fn deleting_and_clearing_only_change_the_authorized_store_and_publish_new_revisions() {
+        let id = "com.test.owner";
+        with_sample_panel_history(id, |root, history| {
+            let own = PanelHistory::bind(history, root, id, false).unwrap();
+            let other = PanelHistory::bind(history, root, "com.test.unrelated", false).unwrap();
+            let doc = crate::panel_effects::EffectLease::new();
+            let before = own.list("").unwrap();
+            let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = seen.clone();
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || { count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); });
+            own.watch(&wake);
+            own.mutate(&doc, Some(&before.entries[0].id())).unwrap();
+            let removed = own.list("").unwrap();
+            assert!(removed.entries.is_empty());
+            assert_ne!(removed.revision, before.revision);
+            own.mutate(&doc, Some(&before.entries[0].id())).unwrap();
+            assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+            history.ingest_unbound_for_test(&ClipboardEvent::synthetic_text("temporary"), history.bind_capture().unwrap()).unwrap();
+            let other_before = other.list("").unwrap();
+            own.mutate(&doc, None).unwrap();
+            assert!(own.list("").unwrap().entries.is_empty());
+            assert_eq!(other_before, other.list("").unwrap());
+            assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 3);
+            history.revoke(id).unwrap();
+            assert_eq!(own.mutate(&doc, None), Err(Error::PermissionDenied));
+        });
+    }
+
+    #[test]
+    fn live_collection_and_panel_share_the_store_and_never_upgrade_a_revoked_read() {
+        let id = "com.test.owner";
+        with_sample_panel_history(id, |root, history| {
+            let old = PanelHistory::bind(history, root, id, false).unwrap();
+            assert!(PanelHistory::bind(history, root, "com.test.missing", false).is_none());
+            assert!(PanelHistory::bind(history, &root.join("different"), id, false).is_none());
+            let changed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = changed.clone();
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+            old.watch(&wake);
+            let batch = history.bind_capture().unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| assert_eq!(old.list("match").unwrap().entries.len(), 1));
+                history
+                    .ingest_unbound_for_test(&ClipboardEvent::synthetic_text("additional"), batch)
+                    .unwrap();
+            });
+            assert_eq!(old.list("").unwrap().entries.len(), 2);
+            assert_eq!(changed.load(std::sync::atomic::Ordering::SeqCst), 1);
+            history.revoke(id).unwrap();
+            assert_eq!(old.list(""), Err(Error::PermissionDenied));
+            history.authorize(id).unwrap();
+            assert_eq!(old.list(""), Err(Error::PermissionDenied));
+            assert_eq!(
+                PanelHistory::bind(history, root, id, false)
+                    .unwrap()
+                    .list("")
+                    .unwrap()
+                    .entries
+                    .len(),
+                2
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+    use crate::clipboard_history::ClipboardHistoryPasteError as E;
+
+    #[test]
+    fn panel_copy_requires_both_existing_grants_and_does_not_revive_an_old_epoch() {
+        let id = "com.test.owner";
+        with_sample_panel_history(id, |root, history| {
+            let read = history.authorize(id).unwrap();
+            let also_read_only = PanelHistory::bind(history, root, id, true).unwrap();
+            assert_eq!(also_read_only.copy("1", &|| true), Err(E::PermissionDenied));
+            let copy = history.authorize_copy(&read).unwrap();
+            let denied = PanelHistory::bind(history, root, id, false).unwrap();
+            assert_eq!(denied.copy("1", &|| true), Err(E::PermissionDenied));
+            let allowed = PanelHistory::bind(history, root, id, true).unwrap();
+            assert_eq!(allowed.copy("1", &|| false), Err(E::ExpiredPanelSession));
+            assert_eq!(allowed.copy("missing", &|| true), Err(E::RecordNotFound));
+            history.revoke_copy(&copy).unwrap();
+            assert_eq!(allowed.copy("1", &|| true), Err(E::PermissionDenied));
+            assert!(allowed.list("").is_ok());
+        });
+    }
+}

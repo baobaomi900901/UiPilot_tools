@@ -325,3 +325,24 @@ fn fixture_path() -> PathBuf {
         .find(|path| path.is_dir())
         .expect("tracked repository fixture")
 }
+
+#[test]
+fn panel_document_uses_confirmed_snapshot_after_the_original_archive_is_replaced_and_removed() {
+    let temp = Temp::new();
+    let source = temp.0.join("reference.uipilot-plugin");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../examples/public-plugins/com.uipilot.demo-panel/package")
+        .canonicalize().unwrap();
+    let reference = directory_tree(&root).unwrap();
+    let files: Vec<_> = reference.resources.into_iter().collect();
+    fs::write(&source, zip_bytes(&files)).unwrap();
+    let tree = archive_tree(&source).unwrap();
+    let windows = PublicPluginHost::current(super::super::manifest::PublicPlatform::Windows);
+    let manifest = parse_manifest_profile(&tree.resources["plugin.json"], &windows, false).unwrap();
+    // Fixture represents a future accepted Panel snapshot; production install remains closed.
+    let installed = tree.seal_package(manifest).unwrap();
+    fs::write(&source, b"replacement").unwrap();
+    fs::remove_file(&source).unwrap();
+    let content = PanelContent::from_installed(&installed).unwrap();
+    assert_eq!(content.resource(&content.entry).unwrap().1, fs::read(root.join(&content.entry)).unwrap());
+}

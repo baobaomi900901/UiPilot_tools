@@ -69,6 +69,12 @@ pub fn validate_launcher_invocation(value: &serde_json::Value, request_id: &str)
 #[path = "../../../src-tauri/src/public_plugins/runtime_modules.rs"]
 pub mod runtime_modules;
 
+impl uipilot_plugin_runtime_engine::PackageModules for runtime_modules::RuntimeModuleGraph {
+    fn entry(&self) -> &str { self.entry() }
+    fn source(&self, name: &str) -> Option<&str> { self.source(name) }
+    fn resolve(&self, base: &str, name: &str) -> Option<String> { self.resolve(base, name) }
+}
+
 /// Initialization has its own byte allowance; storage and RPC keep their limits.
 pub fn validate_module_init_json(bytes: &[u8]) -> Result<(), ()> {
     storage_document::validate_bounded_mac_json(bytes, runtime_modules::MAX_MODULE_INIT_BYTES)

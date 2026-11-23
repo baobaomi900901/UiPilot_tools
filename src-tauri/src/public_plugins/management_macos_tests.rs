@@ -42,6 +42,15 @@ impl Temp {
         .unwrap();
         Self(root)
     }
+    fn set_test_secret(&self, declared: bool, version: &str) {
+        let path = self.0.join("package/plugin.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest["version"] = json!(version);
+        let settings = manifest["settings"].as_array_mut().unwrap();
+        settings.retain(|setting| setting["key"] != "token");
+        if declared { settings.push(json!({"type":"secret","key":"token","label":"Token"})); }
+        fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    }
     fn add_permission(&self) {
         let path = self.0.join("package/plugin.json");
         let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -98,7 +107,7 @@ fn tracked_reference_packages_respect_the_current_management_boundary() {
                 manager.cancel(&preview.token).unwrap();
                 previewed.insert(name.to_owned());
             }
-            Err(Error::Unsupported) => {
+            Err(Error::IncompatiblePlatform | Error::IncompatibleApi | Error::UnsupportedPermission) => {
                 assert!(manager.pending.is_none());
                 rejected.insert(name.to_owned());
             }
@@ -310,6 +319,221 @@ fn dialog_cancellation_and_secret_metadata_never_write_or_expose_secret_values()
 }
 
 #[test]
+fn secret_status_checks_current_inventory_and_never_probes_an_ordinary_or_foreign_key() {
+    let temp = Temp::new();
+    let path = temp.0.join("package/plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["settings"].as_array_mut().unwrap().push(json!({"type":"secret","key":"token","label":"Access token"}));
+    fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let state = ManagementState::with_secret_presence(Arc::new(move |id, key| {
+        assert_eq!((id, key), (ID, "token"));
+        seen.fetch_add(1, Ordering::SeqCst);
+        Ok(true)
+    }));
+    let installed = state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+    let rev = installed.revision.as_str();
+    assert_eq!(installed.plugins[0].secret_fields[0].label, "Access token");
+    let check = |id, key, rev| state.secret_status(&temp.0, state.epoch().unwrap(), id, key, rev);
+    assert_eq!(check(ID, "greeting", rev), Err(Error::InvalidSetting));
+    assert_eq!(check("com.test.other", "token", rev), Err(Error::Stale));
+    assert_eq!(check(ID, "token", "0"), Err(Error::Stale));
+    assert_eq!(check(ID, "token", rev), Ok(true));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn explicit_secret_write_clear_and_retain_uninstall_never_persist_value_in_inventory() {
+    use crate::macos_keychain::SecretBytes;
+    let temp = Temp::new();
+    temp.set_test_secret(true, "1.0.0");
+    let saved = Arc::new(Mutex::new(None));
+    let presence = saved.clone();
+    let write = saved.clone();
+    let state = ManagementState {
+        secret_write: Some(Arc::new(move |id, key, value| {
+            assert_eq!((id, key), (ID, "token"));
+            *write.lock().unwrap() = value.map(|v| v.as_bytes().to_vec());
+            Ok(())
+        })),
+        ..ManagementState::with_secret_presence(Arc::new(move |id, key| {
+            assert_eq!((id, key), (ID, "token"));
+            Ok(presence.lock().unwrap().is_some())
+        }))
+    };
+    let install = || state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+    let change = |key, rev, bytes| state.change_secret(&temp.0, state.epoch().unwrap(), ID, key, rev, bytes);
+    let status = |rev| state.secret_status(&temp.0, state.epoch().unwrap(), ID, "token", rev);
+    let initial = install();
+    let value = SecretBytes::new(b"synthetic-private-value".to_vec());
+    assert!(matches!(change("greeting", &initial.revision, Some(&value)), Err(Error::InvalidSetting)));
+    let confirmed = change("token", &initial.revision, Some(&value)).unwrap();
+    assert_ne!(confirmed.revision, initial.revision);
+    assert!(matches!(change("token", &initial.revision, None), Err(Error::Stale)));
+    assert!(status(&confirmed.revision).unwrap());
+    temp.set_test_secret(false, "1.0.1");
+    let upgraded = install();
+    assert_eq!(status(&upgraded.revision), Err(Error::InvalidSetting));
+    let path = temp.0.join("plugin-management-v1/inventory/com.uipilot.inventory/plugins.json");
+    let inventory = fs::read_to_string(path).unwrap();
+    assert!(!inventory.contains("synthetic-private-value"));
+    assert_eq!(serde_json::from_str::<Value>(&inventory).unwrap()["secretKeys"][ID], json!(["token"]));
+    state.with(&temp.0, |m| m.remove(ID, &upgraded.revision)).unwrap();
+    temp.set_test_secret(true, "1.0.2");
+    let reinstalled = install();
+    assert!(status(&reinstalled.revision).unwrap());
+    let cleared = change("token", &reinstalled.revision, None).unwrap();
+    assert!(!status(&cleared.revision).unwrap());
+}
+
+#[test]
+fn purge_receipt_survives_restart_and_cleans_historical_keys_and_exact_owner_files() {
+    let temp = Temp::new();
+    temp.set_test_secret(true, "1.0.0");
+    let secret_value = crate::macos_keychain::SecretBytes::new(b"synthetic".to_vec());
+    let stored = Arc::new(Mutex::new(BTreeSet::<String>::new()));
+    let fail_delete = Arc::new(AtomicBool::new(true));
+    let make_state = || {
+        let stored = stored.clone();
+        let fail = fail_delete.clone();
+        ManagementState { secret_write: Some(Arc::new(move |id, key, value| {
+            assert_eq!(id, ID);
+            if value.is_some() { stored.lock().unwrap().insert(key.to_owned()); }
+            else {
+                if fail.swap(false, Ordering::SeqCst) { return Err(Error::SecretWriteUncertain); }
+                stored.lock().unwrap().remove(key);
+            }
+            Ok(())
+        })), ..ManagementState::default() }
+    };
+    let state = make_state();
+    let rev = state.with(&temp.0, |m| Ok(temp.install(m).revision)).unwrap();
+    state.change_secret(&temp.0, state.epoch().unwrap(), ID, "token", &rev, Some(&secret_value)).unwrap();
+    temp.set_test_secret(false, "1.0.1");
+    let rev = state.with(&temp.0, |m| Ok(temp.install(m).revision)).unwrap();
+    let base = temp.0.join("plugin-management-v1");
+    let private_document = |owner: &str, kind: &str| {
+        let directory = base.join(kind).join(owner);
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = directory.join(format!("{kind}.json"));
+        fs::write(&path, b"private fixture").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    };
+    let storage = private_document(ID, "storage");
+    let settings = private_document(ID, "settings");
+    let other = private_document("com.test.other", "storage");
+    assert!(matches!(state.purge(&temp.0, state.epoch().unwrap(), ID, &rev), Err(Error::CleanupPending)));
+    drop(state);
+    let state = make_state();
+    let loaded = state.with(&temp.0, |m| m.list()).unwrap();
+    let pending = &loaded.plugins[0];
+    assert!(pending.cleanup_pending && !pending.enabled);
+    assert!(matches!(state.with(&temp.0, |m| m.enabled(ID, true, &loaded.revision)), Err(Error::CleanupPending)));
+    assert!(matches!(state.with(&temp.0, |m| m.remove(ID, &loaded.revision)), Err(Error::CleanupPending)));
+    assert!(state.with(&temp.0, |m| {
+        let selection = m.reserve(SourceKind::Directory, &loaded.revision)?;
+        m.selected(selection, Some(&temp.0.join("package")))
+    }).is_err());
+    let cleaned = state.purge(&temp.0, state.epoch().unwrap(), ID, &loaded.revision).unwrap();
+    assert!(cleaned.plugins.is_empty());
+    assert!(!storage.exists() && !settings.exists() && other.exists());
+    assert!(stored.lock().unwrap().is_empty());
+    let ledger = fs::read_to_string(base.join("inventory/com.uipilot.inventory/plugins.json")).unwrap();
+    assert!(!ledger.contains(ID));
+}
+#[test]
+fn purge_refuses_a_substituted_private_document_and_retries_only_after_explicit_action() {
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    let rev = state.with(&temp.0, |m| Ok(temp.install(m).revision)).unwrap();
+    let directory = temp.0.join("plugin-management-v1/storage").join(ID);
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = temp.0.join("outside-fixture");
+    fs::write(&marker, b"keep").unwrap();
+    let link = directory.join("storage.json");
+    symlink(&marker, &link).unwrap();
+    assert!(matches!(state.purge(&temp.0, state.epoch().unwrap(), ID, &rev), Err(Error::CleanupPending)));
+    assert!(link.is_symlink());
+    assert_eq!(fs::read(&marker).unwrap(), b"keep");
+    fs::remove_file(link).unwrap();
+    let fresh = state.with(&temp.0, |m| m.list()).unwrap();
+    assert!(fresh.plugins[0].cleanup_pending);
+    assert!(state.purge(&temp.0, state.epoch().unwrap(), ID, &fresh.revision).unwrap().plugins.is_empty());
+}
+
+#[test]
+fn secret_mutation_reservation_survives_reset_and_reports_uncertain_native_outcome() {
+    use std::{sync::mpsc, thread};
+    let temp = Temp::new();
+    temp.set_test_secret(true, "1.0.0");
+    let (entered, started) = mpsc::channel();
+    let (release, finish) = mpsc::channel();
+    let finish = Mutex::new(finish);
+    let state = Arc::new(ManagementState {
+        secret_write: Some(Arc::new(move |_, _, _| {
+            entered.send(()).unwrap();
+            finish.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        })),
+        ..ManagementState::default()
+    });
+    let initial = state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+    let writer = state.clone();
+    let root = temp.0.clone();
+    let task = thread::spawn(move || writer.change_secret(&root, writer.epoch().unwrap(), ID, "token", &initial.revision, None));
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    state.reset();
+    let revision = state.with(&temp.0, |m| Ok(m.list()?.revision)).unwrap();
+    assert!(matches!(state.with(&temp.0, |m| m.remove(ID, &revision)), Err(Error::Busy)));
+    assert!(matches!(state.change_secret(&temp.0, state.epoch().unwrap(), ID, "token", &revision, None), Err(Error::Busy)));
+    release.send(()).unwrap();
+    assert!(matches!(task.join().unwrap(), Err(Error::SecretWriteUncertain)));
+    state.with(&temp.0, |m| m.remove(ID, &revision)).unwrap();
+}
+
+#[test]
+fn blocked_secret_status_allows_list_remove_and_reset_and_discards_the_late_result() {
+    use std::{sync::mpsc, thread};
+    for reset_epoch in [false, true] {
+        let temp = Temp::new();
+        let path = temp.0.join("package/plugin.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest["settings"].as_array_mut().unwrap().push(json!({"type":"secret","key":"token","label":"Token"}));
+        fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let state = Arc::new(ManagementState::with_secret_presence(Arc::new(move |_, _| {
+            entered_tx.send(()).unwrap();
+            release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(true)
+        })));
+        let installed = state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+        let read_state = state.clone();
+        let root = temp.0.clone();
+        let read = thread::spawn(move || read_state.secret_status(&root, read_state.epoch().unwrap(), ID, "token", &installed.revision));
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let root = temp.0.clone();
+        let change = thread::spawn(move || {
+            let revision = state.with(&root, |m| Ok(m.list()?.revision)).unwrap();
+            if reset_epoch { state.reset(); }
+            else { state.with(&root, |m| m.remove(ID, &revision)).unwrap(); }
+            done_tx.send(()).unwrap();
+        });
+        let progressed = done_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+        release_tx.send(()).unwrap();
+        change.join().unwrap();
+        assert_eq!(read.join().unwrap(), Err(Error::Stale));
+        assert!(progressed);
+    }
+}
+
+#[test]
 fn close_retires_immediately_while_management_io_mutex_is_occupied() {
     use std::{sync::mpsc, thread};
     let temp = Temp::new();
@@ -373,7 +597,7 @@ fn valid_other_platform_package_is_unsupported_not_corrupt() {
     let selection = m.reserve(SourceKind::Directory, "0").unwrap();
     assert!(matches!(
         m.selected(selection, Some(&temp.0.join("package"))),
-        Err(Error::Unsupported)
+        Err(Error::IncompatiblePlatform)
     ));
     assert!(m.list().unwrap().plugins.is_empty());
 }
@@ -399,6 +623,9 @@ fn uncertain_commit_drops_poison_without_retry_and_explicit_reload_reads_actual_
         Err(Error::CommitUncertain)
     ));
     assert!(state.inner.lock().unwrap().is_none());
+    let last = state.with(&temp.0, |m| m.diagnostic(ID)).unwrap().last_operation.unwrap();
+    assert_eq!(last.phase, super::super::diagnostics::Phase::Persistence);
+    assert_eq!(last.state_commit_outcome, super::super::diagnostics::CommitOutcome::Unknown);
     let path = temp
         .0
         .join("plugin-management-v1/inventory/com.uipilot.inventory/plugins.json");
@@ -469,18 +696,23 @@ fn command_preferences_follow_ids_across_rename_reopen_upgrade_and_removal() {
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let mut m = Management::load(&temp.0).unwrap();
     let first = temp.install(&mut m);
-    let saved = m.command_preference(ID, "upper", CommandPreference { name_override: Some("mac-upper".into()), favorite: true }, &first.revision).unwrap();
+    let configured=m.command_shortcut(ID,"upper",Some("Meta+K".into()),&first.revision).unwrap();
+    assert_eq!(configured.plugins[0].commands[0].hotkey.as_deref(),Some("Meta+K"));
+    assert!(matches!(m.command_shortcut(ID,"lower",Some("Super+K".into()),&configured.revision),Err(Error::Conflict)));
+    assert!(matches!(m.command_shortcut(ID,"upper",None,&first.revision),Err(Error::Stale)));
+    let saved = m.command_preference(ID, "upper", CommandPreference { hotkey: None, name_override: Some("mac-upper".into()), favorite: true }, &configured.revision).unwrap();
+    assert_eq!(saved.plugins[0].commands[0].hotkey.as_deref(),Some("Meta+K"));
     assert_eq!(saved.plugins[0].commands[0].name, "mac-upper");
     assert!(saved.plugins[0].commands[0].favorite);
     assert_eq!(saved.plugins[0].commands[1].name, "demo-lower");
     assert!(!saved.plugins[0].commands[1].favorite);
-    let rows = unavailable_command_entries(&saved, "");
+    let rows = command_entries(&saved, "", &[]);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].title, "/mac-upper");
     assert!(rows[0].favorite.as_ref().unwrap().favorite);
     assert_eq!(rows[1].title, "/demo-lower");
     assert!(!rows[1].favorite.as_ref().unwrap().favorite);
-    let lower = unavailable_command_entries(&saved, "/demo-lower hello");
+    let lower = command_entries(&saved, "/demo-lower hello", &[]);
     assert_eq!(lower.len(), 1);
     assert!(!lower[0].favorite.as_ref().unwrap().favorite);
 
@@ -490,6 +722,10 @@ fn command_preferences_follow_ids_across_rename_reopen_upgrade_and_removal() {
     drop(m);
     let mut m = Management::load(&temp.0).unwrap();
     assert_eq!(m.list().unwrap().plugins[0].commands[0].name, "mac-upper");
+    let restored=m.list().unwrap();
+    assert_eq!(restored.plugins[0].commands[0].hotkey.as_deref(),Some("Meta+K"));
+    let cleared=m.command_shortcut(ID,"upper",None,&restored.revision).unwrap();
+    assert!(cleared.plugins[0].commands[0].hotkey.is_none());
     manifest["version"] = json!("1.0.1");
     manifest["commands"][0]["defaultName"] = json!("new-upper");
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
@@ -516,7 +752,7 @@ fn invalid_or_conflicting_command_changes_never_mutate_the_inventory() {
     let mut m = Management::load(&temp.0).unwrap();
     let installed = temp.install(&mut m);
     for name in ["", "Bad", "/test", "two words", "find", "web-search"] {
-        let error = m.command_preference(ID, "default", CommandPreference { name_override: Some(name.into()), favorite: true }, &installed.revision).err().unwrap();
+        let error = m.command_preference(ID, "default", CommandPreference { hotkey: None, name_override: Some(name.into()), favorite: true }, &installed.revision).err().unwrap();
         assert!(matches!(error, Error::InvalidCommand | Error::Conflict));
         let unchanged = m.list().unwrap();
         assert_eq!(unchanged.revision, installed.revision);
@@ -529,7 +765,7 @@ fn invalid_or_conflicting_command_changes_never_mutate_the_inventory() {
     manifest["pluginId"] = json!("com.test.second"); manifest["command"]["defaultName"] = json!("second");
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let current = temp.install(&mut m);
-    assert!(matches!(m.command_preference(ID, "default", CommandPreference { name_override: Some("second".into()), favorite: false }, &current.revision), Err(Error::Conflict)));
+    assert!(matches!(m.command_preference(ID, "default", CommandPreference { hotkey: None, name_override: Some("second".into()), favorite: false }, &current.revision), Err(Error::Conflict)));
     assert_eq!(m.list().unwrap().revision, current.revision);
 }
 
@@ -537,17 +773,18 @@ fn invalid_or_conflicting_command_changes_never_mutate_the_inventory() {
 fn closed_runtime_catalog_reflects_installed_command_favorites_renames_and_disable_on_reopen() {
     let temp = Temp::new();
     let state = ManagementState::default();
-    assert!(state.unavailable_launcher_entries(&temp.0, "").unwrap().is_empty());
+    assert!(state.launcher_entries(&temp.0, "", false).unwrap().is_empty());
     assert!(!temp.0.join("plugin-management-v1").exists());
     {
         let mut manager = Management::load(&temp.0).unwrap();
         let installed = temp.install(&mut manager);
         manager.command_preference(ID, "default", CommandPreference {
+            hotkey: None,
             name_override: Some("mac-demo".into()), favorite: true,
         }, &installed.revision).unwrap();
     }
     for query in ["", "/", "/mac", "/mac-demo", "/mac-demo hello", "普通设置"] {
-        let rows = state.unavailable_launcher_entries(&temp.0, query).unwrap();
+        let rows = state.launcher_entries(&temp.0, query, false).unwrap();
         assert_eq!(rows.len(), 1, "{query}");
         assert_eq!(rows[0].title, "/mac-demo");
         assert!(rows[0].favorite.as_ref().unwrap().favorite);
@@ -556,17 +793,20 @@ fn closed_runtime_catalog_reflects_installed_command_favorites_renames_and_disab
         assert!(rows[0].subtitle.as_ref().unwrap().contains("暂不可运行"));
         assert!(matches!(&rows[0].activation, crate::model::LauncherResultActivation::UnavailablePlugin { plugin_id, command_id, favorite: true } if plugin_id == ID && command_id == "default"));
     }
+    let runnable = state.launcher_entries(&temp.0, "", true).unwrap();
+    assert!(matches!(&runnable[0].activation, crate::model::LauncherResultActivation::MainResultActivation {
+        plugin_id, command_id, command_label, favorite: true, .. } if plugin_id == ID && command_id == "default" && command_label == "mac-demo"));
     for query in ["/settings-demo", "/mac hello", "/find", "unknown"] {
-        assert!(state.unavailable_launcher_entries(&temp.0, query).unwrap().is_empty(), "{query}");
+        assert!(state.launcher_entries(&temp.0, query, false).unwrap().is_empty(), "{query}");
     }
     state.with(&temp.0, |m| m.favorite(ID, "default", false)).unwrap();
-    assert!(!state.unavailable_launcher_entries(&temp.0, "").unwrap()[0].favorite.as_ref().unwrap().favorite);
+    assert!(!state.launcher_entries(&temp.0, "", false).unwrap()[0].favorite.as_ref().unwrap().favorite);
     state.with(&temp.0, |m| { let revision = m.list()?.revision; m.enabled(ID, false, &revision)?; Ok(()) }).unwrap();
-    assert!(state.unavailable_launcher_entries(&temp.0, "").unwrap().is_empty());
+    assert!(state.launcher_entries(&temp.0, "", false).unwrap().is_empty());
     state.with(&temp.0, |m| { let revision = m.list()?.revision; m.enabled(ID, true, &revision)?; Ok(()) }).unwrap();
-    assert_eq!(state.unavailable_launcher_entries(&temp.0, "").unwrap().len(), 1);
+    assert_eq!(state.launcher_entries(&temp.0, "", false).unwrap().len(), 1);
     state.with(&temp.0, |m| { let revision = m.list()?.revision; m.remove(ID, &revision)?; Ok(()) }).unwrap();
-    assert!(state.unavailable_launcher_entries(&temp.0, "").unwrap().is_empty());
+    assert!(state.launcher_entries(&temp.0, "", false).unwrap().is_empty());
 }
 
 #[test]
@@ -587,6 +827,7 @@ fn package_toggle_survives_reload_and_preserves_each_command_settings_and_denied
     let mut manager = Management::load(&temp.0).unwrap();
     let installed = temp.install(&mut manager);
     let named = manager.command_preference(ID, "upper", CommandPreference {
+        hotkey: None,
         name_override: Some("mac-upper".into()), favorite: true,
     }, &installed.revision).unwrap();
     let saved = manager.settings(ID, &BTreeMap::from([("greeting".into(), json!("Mac test"))]), &named.revision).unwrap();
@@ -596,7 +837,7 @@ fn package_toggle_survives_reload_and_preserves_each_command_settings_and_denied
     drop(manager);
 
     let state = ManagementState::default();
-    assert!(state.unavailable_launcher_entries(&temp.0, "/").unwrap().is_empty());
+    assert!(state.launcher_entries(&temp.0, "/", false).unwrap().is_empty());
     drop(state);
     let mut manager = Management::load(&temp.0).unwrap();
     let loaded = manager.list().unwrap();
@@ -612,7 +853,7 @@ fn package_toggle_survives_reload_and_preserves_each_command_settings_and_denied
     let mut manager = Management::load(&temp.0).unwrap();
     assert_eq!(serde_json::to_value(&manager.list().unwrap().plugins[0]).unwrap(), expected);
     drop(manager);
-    let rows = ManagementState::default().unavailable_launcher_entries(&temp.0, "/").unwrap();
+    let rows = ManagementState::default().launcher_entries(&temp.0, "/", false).unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().any(|row| row.title == "/mac-upper" && row.favorite.as_ref().unwrap().favorite));
     assert!(rows.iter().any(|row| row.title == "/demo-lower" && !row.favorite.as_ref().unwrap().favorite));
@@ -635,7 +876,7 @@ fn quicklinks_and_plugin_commands_share_both_sides_of_namespace() {
     }
     let link = m.save_quicklink(quicklink_input("shared-link")).unwrap().unwrap();
     let revision = m.list().unwrap().revision;
-    assert!(matches!(m.command_preference(ID, "default", CommandPreference { name_override: Some("shared-link".into()), favorite: true }, &revision), Err(Error::Conflict)));
+    assert!(matches!(m.command_preference(ID, "default", CommandPreference { hotkey: None, name_override: Some("shared-link".into()), favorite: true }, &revision), Err(Error::Conflict)));
     assert_eq!(m.list().unwrap().plugins[0].commands[0].name, "settings-demo");
     drop(m);
     let mut reopened = Management::load(&temp.0).unwrap();
@@ -665,4 +906,251 @@ fn lazy_quicklink_catalog_is_shared_with_mutations_without_creating_inventory() 
     state.with(&temp.0, |m| { m.save_quicklink(quicklink_input("shared"))?.unwrap(); Ok(()) }).unwrap();
     assert_eq!(catalog.list().items.len(), 1);
     assert!(state.quicklinks(&temp.0.join("other")).is_err());
+}
+
+#[test]
+fn image_discovery_reads_only_eligible_installed_command_metadata() {
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    assert!(state.installed_image_commands(&temp.0, false).unwrap().is_empty());
+    assert!(!temp.0.join("plugin-management-v1").exists());
+
+    // The Mac 0.19 installer still rejects image-capable packages. Exercise
+    // catalog selection independently with the same manifest shape as 0.22.
+    let mut manifest: Value = serde_json::from_slice(&fs::read(temp.0.join("package/plugin.json")).unwrap()).unwrap();
+    manifest["command"]["inputCapabilities"] = json!(["image.ocr"]);
+    manifest["permissions"] = json!(["clipboard.write"]);
+    let mut row = InstalledView {
+        icon_url: None,
+        manifest: serde_json::from_value(manifest).unwrap(),
+        enabled: true, cleanup_pending: false, grants: BTreeSet::new(), settings: BTreeMap::new(), commands: BTreeMap::new(),
+    };
+    assert_eq!(image_commands(std::slice::from_ref(&row))[0].disabled_reason, Some("请在设置中授予 OCR 所需权限"));
+    row.grants.insert(PublicPermission::ClipboardWrite);
+    assert_eq!(image_commands(std::slice::from_ref(&row))[0].command_id, "default");
+    row.cleanup_pending = true;
+    assert!(image_commands(std::slice::from_ref(&row)).is_empty());
+    row.cleanup_pending = false;
+    row.enabled = false;
+    assert!(image_commands(std::slice::from_ref(&row)).is_empty());
+}
+
+#[test]
+fn signed_network_candidate_requires_new_host_consent_and_unsigned_reopen_preserves_management() {
+    let temp=Temp::new();
+    let path=temp.0.join("package/plugin.json");
+    let set_hosts=|hosts:Value| {
+        let mut m:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["permissions"]=json!(["network.https"]);
+        m["network"]=json!({"httpsHosts":hosts});
+        m["command"]["activationMode"]=json!("submit");
+        m["minimumHostVersion"]=json!("0.3.2");
+        fs::write(&path,serde_json::to_vec(&m).unwrap()).unwrap();
+    };
+    set_hosts(json!(["api.example.com"]));
+    let mut manager=Management::load(&temp.0).unwrap();
+    manager.network_candidate=true;
+    let first=temp.preview(&mut manager);
+    assert_eq!(first.required_permissions,[PublicPermission::NetworkHttps]);
+    manager.commit(&first.token,&first.expected_revision,first.required_permissions).unwrap();
+    set_hosts(json!(["api.example.com","new.example.com"]));
+    let changed=temp.preview(&mut manager);
+    assert_eq!(changed.plugin.https_hosts,["api.example.com","new.example.com"]);
+    assert_eq!(changed.required_permissions,[PublicPermission::NetworkHttps]);
+    assert!(manager.commit(&changed.token,&changed.expected_revision,vec![]).is_err());
+    drop(manager);
+    let mut manager=Management::load(&temp.0).unwrap();
+    let snapshot=manager.list().unwrap();
+    assert_eq!(snapshot.plugins[0].https_hosts,["api.example.com"]);
+    manager.permission(ID,PublicPermission::NetworkHttps,false,&snapshot.revision).unwrap();
+}
+
+#[test]
+fn changed_bearer_mapping_on_existing_hosts_requires_fresh_consent() {
+    let temp=Temp::new();
+    let path=temp.0.join("package/plugin.json");
+    let configure=|key:&str, host:&str| {
+        let mut m:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["minimumHostVersion"]=json!("0.4.0");
+        m["command"]["activationMode"]=json!("submit");
+        m["permissions"]=json!(["network.https"]);
+        m["settings"]=json!([{"type":"secret","key":"a","label":"A"},{"type":"secret","key":"b","label":"B"}]);
+        m["network"]=json!({"httpsHosts":["one.example.com","two.example.com"],"credentials":[{"id":"ref","settingKey":key,"host":host,"type":"bearer"}]});
+        fs::write(&path,serde_json::to_vec(&m).unwrap()).unwrap();
+    };
+    let mut manager=Management::load(&temp.0).unwrap();
+    manager.network_candidate=true;
+    configure("a","one.example.com");
+    temp.install(&mut manager);
+    for (key, host) in [("b","one.example.com"),("b","two.example.com")] {
+        configure(key,host);
+        let proposal=temp.preview(&mut manager);
+        assert_eq!(proposal.required_permissions,[PublicPermission::NetworkHttps]);
+        assert!(manager.commit(&proposal.token,&proposal.expected_revision,vec![]).is_err());
+        let snapshot=temp.install(&mut manager);
+        assert_eq!(snapshot.plugins[0].network_credentials[0].setting_key,key);
+        assert_eq!(snapshot.plugins[0].network_credentials[0].host,host);
+    }
+    assert!(temp.preview(&mut manager).required_permissions.is_empty());
+}
+
+#[test]
+fn archive_and_directory_choosers_distinguish_platform_api_permissions_and_corruption() {
+    use std::io::Write;
+    let temp=Temp::new();
+    let mut manager=Management::load(&temp.0).unwrap();
+    let original=Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.auth-check/package").canonicalize().unwrap();
+    let generated=temp.0.join("package");
+    let qa=fs::read(generated.join("plugin.json")).unwrap();
+    for (dir, expected) in [
+        (&original,"incompatiblePlatform"), (&generated,"incompatibleApi"),
+        (&generated,"unsupportedPermission"), (&generated,"pluginManagementInvalidPackage"),
+    ] {
+        if dir == &generated {
+            let mut m:Value=serde_json::from_slice(&qa).unwrap();
+            match expected {
+                "incompatibleApi" => m["minimumHostVersion"]=json!("99.0.0"),
+                "unsupportedPermission" => {
+                    m["minimumHostVersion"]=json!("0.4.0");
+                    m["permissions"]=json!(["network.https"]);
+                    m["network"]=json!({"httpsHosts":["api.example.com"]});
+                },
+                _ => { m.as_object_mut().unwrap().remove("pluginId"); },
+            }
+            fs::write(generated.join("plugin.json"),serde_json::to_vec(&m).unwrap()).unwrap();
+        }
+        let archive=temp.0.join("qa.uipilot-plugin");
+        let mut writer=zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let names=&["plugin.json","dist/runtime.js","icon.png","runtime.js"];
+        for name in names {
+            if let Ok(bytes)=fs::read(dir.join(name)) {
+                writer.start_file(*name,zip::write::SimpleFileOptions::default()).unwrap();
+                writer.write_all(&bytes).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+        for (kind, path) in [(SourceKind::Archive,&archive), (SourceKind::Directory,dir)] {
+            let selection=manager.reserve(kind,"0").unwrap();
+            assert_eq!(manager.selected(selection,Some(path)).err().unwrap().code(),expected);
+            assert!(manager.pending.is_none());
+            assert!(manager.list().unwrap().plugins.is_empty());
+        }
+    }
+    fs::write(generated.join("plugin.json"),qa).unwrap();
+    assert_eq!(temp.preview(&mut manager).plugin.plugin_id,ID);
+}
+
+#[test]
+fn same_version_refresh_requires_staged_readiness_and_retains_original_install() {
+    let temp = Temp::new();
+    let mut m = Management::load(&temp.0).unwrap();
+    let revision = temp.install(&mut m).revision;
+    let original = m.host.diagnostic_state(ID);
+    let source = temp.0.join("package");
+    let target = |m: &mut Management| m.reserve_target(SourceKind::Directory, &revision, Some(ID.into())).unwrap();
+    let s = target(&mut m);
+    let p = m.selected(s, Some(&source)).unwrap().unwrap();
+    assert!(matches!(m.commit(&p.token, &revision, p.required_permissions), Err(Error::RuntimeNotReady)));
+    assert_eq!(m.host.diagnostic_state(ID), original);
+    let report = m.diagnostic(ID).unwrap().preview().unwrap();
+    assert!(report.contains("runtimeNotReady") && report.contains("notAttempted"));
+    temp.set_test_secret(false, "1.2.3");
+    let s = target(&mut m);
+    assert!(matches!(m.selected(s, Some(&source)), Err(Error::RefreshVersionMismatch)));
+    assert_eq!(m.list().unwrap().revision, revision);
+}
+
+#[test]
+fn diagnostic_noop_and_stale_revision_are_distinct_from_committed_writes() {
+    use super::super::diagnostics::{CommitOutcome, Phase};
+    let temp = Temp::new();
+    let mut m = Management::load(&temp.0).unwrap();
+    let current = temp.install(&mut m);
+    assert_eq!(m.enabled(ID, true, &current.revision).unwrap().revision, current.revision);
+    let noop = m.diagnostic(ID).unwrap().last_operation.unwrap();
+    assert_eq!((noop.phase, noop.state_commit_outcome, noop.error_code), (Phase::Complete, CommitOutcome::NotAttempted, None));
+    assert!(matches!(m.enabled(ID, false, "0"), Err(Error::Stale)));
+    let stale = m.diagnostic(ID).unwrap().last_operation.unwrap();
+    assert_eq!((stale.phase, stale.state_commit_outcome), (Phase::Validation, CommitOutcome::NotAttempted));
+    assert_eq!(stale.error_code, Some(super::super::PublicPluginManagementError::StaleInventory));
+    drop(m);
+    assert!(Management::load(&temp.0).unwrap().diagnostic(ID).unwrap().last_operation.is_none());
+}
+
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[test]
+fn refresh_service_checks_the_immutable_graph_without_invoking_its_handler() {
+    let temp = Temp::new();
+    let state = Arc::new(ManagementState::default());
+    let _transport = super::super::launcher_runtime_macos::LauncherRuntime::local_service(state.clone());
+    let initial = state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+    let source = temp.0.join("package");
+    let entry = source.join("runtime.js");
+    let preview = |revision: &str| state.with(&temp.0, |m| {
+        let s=m.reserve_target(SourceKind::Directory, revision, Some(ID.into()))?;
+        Ok(m.selected(s, Some(&source))?.unwrap())
+    }).unwrap();
+    fs::write(&entry,"export async function onCommand() { throw Error('never invoked'); }").unwrap();
+    let p=preview(&initial.revision);
+    fs::write(&entry,"export const onCommand = 123;").unwrap();
+    let updated=state.commit_install(&temp.0,state.epoch().unwrap(),&p.token,&p.expected_revision,p.required_permissions).unwrap();
+    assert_ne!(initial.revision,updated.revision);
+    let p=preview(&updated.revision);
+    assert!(matches!(state.commit_install(&temp.0,state.epoch().unwrap(),&p.token,&p.expected_revision,p.required_permissions),Err(Error::RuntimeNotReady)));
+    assert_eq!(state.with(&temp.0, |m| m.list()).unwrap().revision,updated.revision);
+}
+
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[test]
+fn cancel_staged_refresh_while_evaluating_invalidates_its_lease() {
+    let temp = Temp::new();
+    let state = Arc::new(ManagementState::default());
+    let _transport = super::super::launcher_runtime_macos::LauncherRuntime::local_service(state.clone());
+    let revision = state.with(&temp.0, |m| Ok(temp.install(m).revision)).unwrap();
+    let source = temp.0.join("package");
+    fs::write(source.join("runtime.js"),"while (true) {} export function onCommand() {}").unwrap();
+    let p = state.with(&temp.0, |m| {
+        let s = m.reserve_target(SourceKind::Directory, &revision, Some(ID.into()))?;
+        Ok(m.selected(s, Some(&source))?.unwrap())
+    }).unwrap();
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| state.commit_install(&temp.0, state.epoch().unwrap(), &p.token, &revision, vec![]));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let stopped = state.with(&temp.0, |m| {
+                if m.pending.as_ref().is_some_and(|p| p.readiness.is_some()) {
+                    m.cancel(&p.token)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            }).unwrap();
+            if stopped { break; }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(matches!(pending.join().unwrap(), Err(Error::Stale)));
+    });
+    assert_eq!(state.with(&temp.0, |m| m.list()).unwrap().revision, revision);
+}
+
+#[test]
+fn installed_icon_uses_the_immutable_verified_package_and_exact_generation() {
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    let png = include_bytes!("../../../examples/public-plugins/com.uipilot.demo-return/package/icon.png");
+    let source = temp.0.join("package/icon.png");
+    fs::write(&source, png).unwrap();
+    let preview = state.with(&temp.0, |manager| Ok(temp.preview(manager))).unwrap();
+    let url = preview.plugin.icon_url.as_deref().unwrap();
+    let preview_path = url.strip_prefix("uipilot-public-plugin://localhost").unwrap();
+    assert_eq!(state.package_icon(&temp.0, preview_path).as_deref(), Some(png.as_slice()));
+    state.with(&temp.0, |manager| manager.cancel(&preview.token)).unwrap();
+    assert!(state.package_icon(&temp.0, preview_path).is_none());
+    let snapshot = state.with(&temp.0, |manager| Ok(temp.install(manager))).unwrap();
+    let url = snapshot.plugins[0].icon_url.as_ref().unwrap();
+    let path = url.strip_prefix("uipilot-public-plugin://localhost").unwrap();
+    fs::remove_file(source).unwrap();
+    assert_eq!(state.package_icon(&temp.0, path).as_deref(), Some(png.as_slice()));
+    assert!(state.package_icon(&temp.0, &path.replace("/1/icon.png", "/999/icon.png")).is_none());
+    assert!(state.package_icon(&temp.0, &path.replace("icon.png", "plugin.json")).is_none());
 }

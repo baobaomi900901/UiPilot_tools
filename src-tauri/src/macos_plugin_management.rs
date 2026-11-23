@@ -4,7 +4,7 @@ pub(crate) use crate::public_plugins::management_macos::ManagementState;
 use crate::{
     host_capabilities::require_main,
     public_plugins::management_macos::{
-        Error, Management, Preview, Selection, Snapshot, SourceKind,
+        Error, Management, ManagementEpoch, Preview, Selection, Snapshot, SourceKind,
     },
 };
 use block2::RcBlock;
@@ -23,6 +23,19 @@ use std::{
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tokio::sync::oneshot;
+use crate::public_plugins::diagnostics::{copy_report, DiagnosticReport};
+#[tauri::command]
+pub(crate) async fn get_macos_plugin_diagnostics(window: WebviewWindow, input: String) -> Result<DiagnosticReport, &'static str> {
+    work(&window, move |management| management.diagnostic(&input)).await
+}
+#[tauri::command]
+pub(crate) async fn copy_macos_plugin_diagnostics(window: WebviewWindow, input: DiagnosticReport) -> Result<(), &'static str> {
+    require_main(&window)?;
+    if input.platform != crate::manifest::PublicPlatform::Macos { return Err(FAILED); }
+    tauri::async_runtime::spawn_blocking(move || copy_report(&input, |text| {
+        crate::clipboard_history::copy_host_text(&text, || true).map(|_| ()).map_err(|_| ())
+    })).await.map_err(|_| FAILED)?.map_err(|_| FAILED)
+}
 const FAILED: &str = "pluginManagementUnavailable";
 static DIALOG_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DIALOG_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -35,6 +48,12 @@ async fn work<T: Send + 'static>(
     window: &WebviewWindow,
     operation: impl FnOnce(&mut Management) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, &'static str> {
+    state_work(window, move |state, root, epoch| state.with_epoch(root, epoch, operation)).await
+}
+async fn state_work<T: Send + 'static>(
+    window: &WebviewWindow,
+    operation: impl FnOnce(&ManagementState, &std::path::Path, ManagementEpoch) -> Result<T, Error> + Send + 'static,
+) -> Result<T, &'static str> {
     require_main(window)?;
     let app = window.app_handle();
     let state = app
@@ -45,9 +64,7 @@ async fn work<T: Send + 'static>(
     let epoch = state.epoch().map_err(Error::code)?;
     let root = app.path().app_data_dir().map_err(|_| FAILED)?;
     tauri::async_runtime::spawn_blocking(move || {
-        state
-            .with_epoch(&root, epoch, operation)
-            .map_err(Error::code)
+        operation(&state, &root, epoch).map_err(Error::code)
     })
     .await
     .map_err(|_| FAILED)?
@@ -55,6 +72,7 @@ async fn work<T: Send + 'static>(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PrepareInput {
+    refresh_target: Option<String>,
     kind: SourceKind,
     expected_revision: String,
 }
@@ -94,12 +112,73 @@ pub(crate) struct SettingsInput {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ShortcutChange {
+    #[serde(deserialize_with="Option::<String>::deserialize")]
+    hotkey: Option<String>
+}
+#[test]
+fn only_an_explicit_null_clears_a_plugin_shortcut() {
+    assert!(serde_json::from_str::<ShortcutChange>("{}").is_err());
+    assert!(serde_json::from_str::<ShortcutChange>(r#"{"hotkey":null}"#).unwrap().hotkey.is_none());
+    assert!(serde_json::from_str::<CommandInput>(r#"{"pluginId":"com.test.notes","commandId":"default","nameOverride":null,"favorite":true,"expectedRevision":"1"}"#).unwrap().shortcut.is_none());
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CommandInput {
+    shortcut: Option<ShortcutChange>,
     plugin_id: String,
     command_id: String,
     name_override: Option<String>,
     favorite: bool,
     expected_revision: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SecretStatusInput {
+    plugin_id: String,
+    key: String,
+    expected_revision: String,
+}
+#[tauri::command]
+pub(crate) async fn purge_macos_plugin(window: WebviewWindow, input: RemoveInput) -> Result<Snapshot, &'static str> {
+    require_main(&window)?;
+    state_work(&window, move |state, root, epoch| {
+        state.purge(root, epoch, &input.plugin_id, &input.expected_revision)
+    }).await
+}
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum SecretChange {
+    Set { value: String },
+    Clear {},
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SecretChangeInput {
+    plugin_id: String,
+    key: String,
+    expected_revision: String,
+    change: SecretChange,
+}
+#[tauri::command]
+pub(crate) async fn change_macos_plugin_secret(window: WebviewWindow, input: SecretChangeInput) -> Result<Snapshot, &'static str> {
+    require_main(&window)?;
+    let value = match input.change {
+        SecretChange::Set { value } => Some(crate::macos_keychain::SecretBytes::new(value.into_bytes())),
+        SecretChange::Clear {} => None,
+    };
+    state_work(&window, move |state, root, epoch| {
+        state.change_secret(root, epoch, &input.plugin_id, &input.key, &input.expected_revision, value.as_ref())
+    }).await
+}
+#[tauri::command]
+pub(crate) async fn get_macos_plugin_secret_status(
+    window: WebviewWindow, input: SecretStatusInput,
+) -> Result<bool, &'static str> {
+    require_main(&window)?;
+    state_work(&window, move |state, root, epoch| {
+        state.secret_status(root, epoch, &input.plugin_id, &input.key, &input.expected_revision)
+    }).await
 }
 #[tauri::command]
 pub(crate) async fn save_macos_plugin_command(
@@ -107,11 +186,17 @@ pub(crate) async fn save_macos_plugin_command(
     input: CommandInput,
 ) -> Result<Snapshot, &'static str> {
     require_main(&window)?;
+    let app=window.app_handle().clone();
     work(&window, move |m| {
+        if let Some(change)=input.shortcut {
+            if change.hotkey.as_deref().is_some_and(|text| !crate::macos_host::hotkey::command_key_available(&app,text)) {return Err(Error::Conflict);}
+            return m.command_shortcut(&input.plugin_id,&input.command_id,change.hotkey,&input.expected_revision);
+        }
         m.command_preference(
             &input.plugin_id,
             &input.command_id,
             crate::public_plugins::management_macos::CommandPreference {
+                hotkey: None,
                 name_override: input.name_override,
                 favorite: input.favorite,
             },
@@ -152,7 +237,7 @@ pub(crate) async fn prepare_macos_plugin_install(
 ) -> Result<Option<Preview>, &'static str> {
     require_main(&window)?;
     let selection = work(&window, move |m| {
-        m.reserve(input.kind, &input.expected_revision)
+        m.reserve_target(input.kind, &input.expected_revision, input.refresh_target)
     })
     .await?;
     let picked = choose(&window, input.kind, selection.clone()).await;
@@ -183,12 +268,8 @@ pub(crate) async fn commit_macos_plugin_install(
     input: CommitInput,
 ) -> Result<Snapshot, &'static str> {
     require_main(&window)?;
-    work(&window, move |m| {
-        m.commit(
-            &input.token,
-            &input.expected_revision,
-            input.approved_permissions,
-        )
+    state_work(&window, move |state, root, epoch| {
+        state.commit_install(root, epoch, &input.token, &input.expected_revision, input.approved_permissions)
     })
     .await
 }
@@ -365,10 +446,12 @@ async fn choose_panel(window: &WebviewWindow, kind: Option<SourceKind>, current:
 /// Trusted host close/quit hook: clear pending consent/selection, without loading
 /// data. Cancellation belongs to the original panel; late callbacks cannot take
 /// a subsequent panel. No installation or filesystem cleanup is performed here.
-pub(crate) fn reset(app: &AppHandle) {
+pub(crate) fn reset(app: &AppHandle) { retire_page(app,true); }
+pub(crate) fn hide_page(app: &AppHandle) { retire_page(app,false); }
+fn retire_page(app: &AppHandle, shutdown:bool) {
     let generation = DIALOG_GENERATION.fetch_add(1, Ordering::AcqRel);
     if let Some(state) = app.try_state::<Arc<ManagementState>>() {
-        state.reset();
+        if shutdown {state.reset();} else {state.reset_page();}
     }
     let _ = app.run_on_main_thread(move || {
         let panel = PANEL.with_borrow_mut(|p| take_generation(p, generation));
@@ -422,6 +505,16 @@ mod tests {
             serde_json::json!({"pluginId":"a.b","expectedRevision":"0","deleteData":true})
         )
         .is_err());
+    }
+    #[test]
+    fn secret_changes_have_distinct_set_and_clear_shapes() {
+        use serde_json::json;
+        for valid in [json!({"operation":"set","value":"synthetic"}),json!({"operation":"clear"})] {
+            assert!(serde_json::from_value::<SecretChange>(valid).is_ok());
+        }
+        for invalid in [json!({"operation":"clear","value":"synthetic"}),json!({"operation":"set"}),json!({"operation":"set","value":null})] {
+            assert!(serde_json::from_value::<SecretChange>(invalid).is_err());
+        }
     }
     #[test]
     fn old_completion_and_delayed_reset_never_take_a_new_native_panel() {

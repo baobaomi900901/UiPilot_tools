@@ -1,0 +1,548 @@
+//! The independent Window shares native resource, navigation, frame checks and
+//! media proof with the Panel, with a distinct origin and an exact Window port.
+use super::*;
+use crate::public_plugins::{
+    file_open::FileOpenError,
+    window_document_macos::{StorageOperation, WindowDocument},
+};
+use serde_json::json;
+use std::{os::unix::ffi::OsStringExt, path::PathBuf};
+extern "C" {
+    fn uipilot_window_timer_changed(signal:*mut c_void);
+    fn uipilot_window_document_closed(signal:*mut c_void);
+    fn uipilot_window_create(script: *const u8, len: usize) -> *mut c_void;
+    fn uipilot_window_pick_text(
+        signal: *mut c_void,
+        context: *mut c_void,
+        complete: unsafe extern "C" fn(*mut c_void, i32, *const u8, usize),
+    ) -> bool;
+    fn uipilot_window_finish_picker(signal: *mut c_void, focus: bool);
+}
+trait Picker: Send + Sync {
+    fn choose(&self) -> Result<Option<PathBuf>, FileOpenError>;
+    fn finish(&self, focus: bool);
+}
+impl Picker for HistorySignal {
+    fn choose(&self) -> Result<Option<PathBuf>, FileOpenError> {
+        type Reply = Result<Option<PathBuf>, FileOpenError>;
+        unsafe extern "C" fn complete(
+            context: *mut c_void,
+            status: i32,
+            bytes: *const u8,
+            len: usize,
+        ) {
+            let tx = unsafe { Box::from_raw(context.cast::<std::sync::mpsc::Sender<Reply>>()) };
+            let result = match status {
+                0 => Ok(None),
+                1 if !bytes.is_null() && len > 0 && len < libc::PATH_MAX as usize => {
+                    let raw = unsafe { std::slice::from_raw_parts(bytes, len) };
+                    Ok(Some(PathBuf::from(std::ffi::OsString::from_vec(
+                        raw.to_vec(),
+                    ))))
+                }
+                _ => Err(FileOpenError::FileOpenFailedError),
+            };
+            let _ = tx.send(result);
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Reply>();
+        let context = Box::into_raw(Box::new(tx));
+        if !unsafe { uipilot_window_pick_text(self.0.as_ptr(), context.cast(), complete) } {
+            drop(unsafe { Box::from_raw(context) });
+            return Err(FileOpenError::FileOpenFailedError);
+        }
+        rx.recv().map_err(|_| FileOpenError::FileOpenFailedError)?
+    }
+    fn finish(&self, focus: bool) {
+        unsafe { uipilot_window_finish_picker(self.0.as_ptr(), focus) };
+    }
+}
+struct WindowEndpoint {
+    host: Arc<ManagementState>,
+    doc: Arc<WindowDocument>,
+    picker: Box<dyn Picker>,
+}
+impl PrivateEndpoint for WindowEndpoint {
+    fn limit(op: u32) -> usize {
+        match op {
+            28 => crate::public_plugins::storage_document::limits::VALUE_FRAME,
+            30 => 65_792,
+            32 => 4096,
+            _ => 1024,
+        }
+    }
+    fn route(&self, op: u32, input: &[u8]) -> Option<(u32, Vec<u8>)> {
+        if op == 5 {
+            self.doc.close();
+            return Some((1, vec![]));
+        }
+        if !self.doc.current() {
+            return None;
+        }
+        let reply = match op {
+            1 => {
+                let (mime, bytes) = self.doc.resource(std::str::from_utf8(input).ok()?)?;
+                return Some((
+                    match mime {
+                        "text/html" => 2,
+                        "text/javascript" => 3,
+                        "text/css" => 4,
+                        _ => return None,
+                    },
+                    bytes.to_vec(),
+                ));
+            }
+            3 => serde_json::to_value(self.doc.take()?).ok()?,
+            4 if self.doc.acknowledge(std::str::from_utf8(input).ok()?) => json!(true),
+            27 => json!({"title":self.doc.content.title,"files":self.doc.content.files_declared,"actions":self.doc.content.actions && self.host.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.available())}),
+            28 => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Call {
+                    request_id: String,
+                    op: StorageOperation,
+                }
+                let call: Call = serde_json::from_slice(input).ok()?;
+                match self.doc.storage(&call.request_id, call.op) {
+                    Ok(value) => json!({"data":value}),
+                    Err(error) => json!({"error":error}),
+                }
+            }
+            29 => {
+                let request = std::str::from_utf8(input).ok()?;
+                let result = self.doc.open_text(
+                    request,
+                    &self.host.file_pickers,
+                    || self.picker.choose(),
+                    |focus| self.picker.finish(focus),
+                );
+                match result {
+                    Ok(value) => json!({"data":value}),
+                    Err(error) => json!({"error":error}),
+                }
+            }
+            30 => {
+                let runtime = self.host.panel_runtime.get().and_then(std::sync::Weak::upgrade)?;
+                let action = serde_json::from_slice::<serde_json::Value>(input).ok()
+                    .filter(|v|v.as_object().is_some_and(|o| o.len()==3 && o.contains_key("requestId") && o.contains_key("action") && o.contains_key("payload")))
+                    .and_then(|v|serde_json::from_value(v).ok()).ok_or("InvalidWindowRequestError");
+                match action.and_then(|action|runtime.window_action(&self.doc, action)) {
+                    Ok(data) => json!({"data":data}), Err(error) => json!({"error":error}),
+                }
+            }
+            31 => json!(true),
+            32 => {
+                #[derive(Deserialize)]
+                #[serde(rename_all="camelCase",deny_unknown_fields)]
+                struct TimerRequest {request_id:String, op:crate::public_plugins::timer_macos::TimerCall}
+                let result=serde_json::from_slice::<TimerRequest>(input).map_err(|_|"InvalidTimerInput")
+                    .and_then(|r|self.doc.timer(&r.request_id,r.op,self.host.timers.get().map(Arc::as_ref)));
+                match result {Ok(state)=>json!({"data":state}), Err(error)=>json!({"error":error})}
+            }
+            _ => return None,
+        };
+        Some((1, serde_json::to_vec(&reply).ok()?))
+    }
+}
+impl HistorySignal {
+    fn timer_changed(&self) { unsafe { uipilot_window_timer_changed(self.0.as_ptr()) } }
+    fn close_window(&self) { unsafe { uipilot_window_document_closed(self.0.as_ptr()) } }
+}
+pub(in crate::public_plugins) struct PrivateWindow {
+    port: NonNull<c_void>,
+    endpoint: Option<Arc<WindowEndpoint>>,
+    instance: Rc<()>,
+}
+impl PrivateWindow {
+    pub(in crate::public_plugins) fn inert(_: MainThreadMarker) -> Option<Self> {
+        let script = include_str!("../../macos-plugin-panel/window.js")
+            .replace("/*__WINDOW_JSON__*/", include_str!("panel_action_json.js"));
+        let port = NonNull::new(unsafe { uipilot_window_create(script.as_ptr(), script.len()) })?;
+        Some(Self {
+            port,
+            endpoint: None,
+            instance: Rc::new(()),
+        })
+    }
+    pub(in crate::public_plugins) fn open_initialized(&mut self, host:Arc<ManagementState>, initialization:crate::public_plugins::launcher_runtime_macos::panel::WindowInitialization,
+        session:u64, authority:Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>, proof:&NativeMediaProof) -> bool {
+        if self.endpoint.is_some() || !proof.instance.ptr_eq(&Rc::downgrade(&self.instance))
+            || unsafe { uipilot_panel_view(self.port.as_ptr()) } != proof.view.as_ptr() { return false; }
+        let Some(doc) = initialization.attach(session,authority,proof.guard.clone()) else { return false; };
+        if self.open(host,doc.clone(),proof) { return true; }
+        doc.close(); false
+    }
+    fn open(
+        &mut self,
+        host: Arc<ManagementState>,
+        doc: Arc<WindowDocument>,
+        proof: &NativeMediaProof,
+    ) -> bool {
+        if self.endpoint.is_some()
+            || !proof.instance.ptr_eq(&Rc::downgrade(&self.instance))
+            || unsafe { uipilot_panel_view(self.port.as_ptr()) } != proof.view.as_ptr()
+            || !doc.guarded(&proof.guard)
+        {
+            return false;
+        }
+        let Some(signal) =
+            NonNull::new(unsafe { uipilot_panel_history_signal(self.port.as_ptr()) }).map(HistorySignal)
+        else {
+            return false;
+        };
+        let Some(retirement) = NonNull::new(unsafe { uipilot_panel_history_signal(self.port.as_ptr()) }).map(HistorySignal) else { return false };
+        if !doc.notify_on_close(Box::new(move || retirement.close_window())) { return false; }
+        let Some(timer)=NonNull::new(unsafe{uipilot_panel_history_signal(self.port.as_ptr())}).map(HistorySignal) else{return false};
+        if doc.timer_signal.set(Box::new(move ||timer.timer_changed())).is_err(){return false;}
+        let entry = doc.content.entry.clone();
+        let end = self.endpoint.insert(Arc::new(WindowEndpoint {
+            host,
+            doc,
+            picker: Box::new(signal),
+        }));
+        unsafe {
+            uipilot_panel_open(
+                self.port.as_ptr(),
+                Arc::as_ptr(end).cast_mut().cast(),
+                dispatch::<WindowEndpoint>,
+                retain_endpoint::<WindowEndpoint>,
+                release_endpoint::<WindowEndpoint>,
+                entry.as_ptr(),
+                entry.len(),
+            )
+        }
+    }
+}
+impl Drop for PrivateWindow {
+    fn drop(&mut self) {
+        unsafe { uipilot_panel_close(self.port.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::public_plugins::{
+        lifecycle_macos::tests::Temp,
+        manifest::{PublicPlatform, PublicPluginHost},
+        package_macos::PanelContent,
+        request_contract::{PluginInvocationTheme, PluginRequestContext},
+        webview_audio_guard::{
+            complete_bootstrap, NativeNavigation, WebViewGuardAuthority, WebViewGuardError,
+            WebViewGuardOwner,
+        },
+        window_document_macos::WindowUpdate,
+    };
+    use serde_json::Value;
+    use std::{
+        fs,
+        path::Path,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    struct Navigation;
+    impl NativeNavigation for Navigation {
+        fn navigate(&mut self) -> Result<(), WebViewGuardError> {
+            Ok(())
+        }
+    }
+    struct FakePicker {
+        path: Option<PathBuf>,
+        choose: Arc<dyn Fn() + Send + Sync>,
+        focus: Arc<AtomicU64>,
+    }
+    impl Picker for FakePicker {
+        fn choose(&self) -> Result<Option<PathBuf>, FileOpenError> {
+            (self.choose)();
+            Ok(self.path.clone())
+        }
+        fn finish(&self, focus: bool) {
+            if focus {
+                self.focus.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    #[test]
+    fn isolated_window_resources_storage_picker_and_replacement_use_the_same_owner() {
+        let temp = Temp::new();
+        let root = temp.root();
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let package = root.join("workbench");
+        fs::create_dir_all(package.join("dist")).unwrap();
+        let fixtures = project.join("tests/fixtures/public-plugins/macos-window/json-workbench");
+        fs::copy(fixtures.join("plugin.json"), package.join("plugin.json")).unwrap();
+        fs::copy(
+            fixtures.join("window.html"),
+            package.join("dist/window.html"),
+        )
+        .unwrap();
+        for name in ["runtime.js", "window.js", "window.css"] {
+            fs::copy(
+                project
+                    .join("examples/public-plugins/com.uipilot.json-workbench/package/dist")
+                    .join(name),
+                package.join("dist").join(name),
+            )
+            .unwrap();
+        }
+        let sealed = PanelContent::released_fixture(
+            &package,
+            false,
+            &PublicPluginHost {
+                platform: PublicPlatform::Windows,
+                version: [0, 22, 0],
+                api_version: 1,
+            },
+        )
+        .unwrap();
+        let host = Arc::new(ManagementState::default());
+        host.with(root, |m| {
+            m.seed_candidate_panel(sealed);
+            Ok(())
+        })
+        .unwrap();
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        let _runtime = crate::public_plugins::launcher_runtime_macos::LauncherRuntime::local_service(host.clone());
+        fs::remove_dir_all(&package).unwrap();
+        let context = PluginRequestContext {
+            plugin_id: "com.uipilot.json-workbench".into(),
+            plugin_generation: 1,
+            request_id: "public-request-0000000000000001".into(),
+        };
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        let attach = |session: u64| {
+            let guard = authority
+                .issue(WebViewGuardOwner::Content {
+                    label: format!("fixture-{session}"),
+                    plugin_id: context.plugin_id.clone(),
+                    session_generation: session,
+                })
+                .unwrap();
+            complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
+            let update = WindowUpdate {
+                request_id: context.request_id.clone(),
+                input: "selected".into(),
+                platform: "macos",
+                theme: PluginInvocationTheme::Light,
+                instance_number: 1,
+                invoked_at: "2026-11-24T00:00:00Z".into(),
+                data: json!({"ok":true}),
+            };
+            host.attach_guarded_window(
+                root,
+                &host.epoch().unwrap(),
+                &context,
+                1,
+                session,
+                authority.clone(),
+                guard,
+                update,
+            )
+            .unwrap()
+        };
+        let doc = attach(1);
+        let file = root.join("chosen.json");
+        fs::write(&file, "\u{feff}  文本🙂\n").unwrap();
+        let focus = Arc::new(AtomicU64::new(0));
+        let endpoint =
+            |doc: Arc<WindowDocument>, path, choose: Arc<dyn Fn() + Send + Sync>| WindowEndpoint {
+                host: host.clone(),
+                doc,
+                picker: Box::new(FakePicker {
+                    path,
+                    choose,
+                    focus: focus.clone(),
+                }),
+            };
+        let first = endpoint(doc.clone(), Some(file.clone()), Arc::new(|| {}));
+        let call = |end: &WindowEndpoint, op, bytes: &[u8]| {
+            serde_json::from_slice::<Value>(&end.route(op, bytes).unwrap().1).unwrap()
+        };
+        let get = serde_json::to_vec(
+            &json!({"requestId":context.request_id,"op":{"operation":"get","key":"draft"}}),
+        )
+        .unwrap();
+        let set=serde_json::to_vec(&json!({"requestId":context.request_id,"op":{"operation":"set","key":"draft","value":"私有值"}})).unwrap();
+        assert_eq!(first.route(1, b"dist/window.html").unwrap().0, 2);
+        assert!(first.route(1, b"dist/runtime.js").is_none());
+        assert_eq!(call(&first, 28, &get)["data"], Value::Null);
+        assert_eq!(call(&first, 28, &set)["error"], "ExpiredWindowSessionError");
+        assert_eq!(call(&first, 3, b"")["instanceNumber"], 1);
+        assert!(first.route(4, b"stale").is_none());
+        assert_eq!(call(&first, 4, context.request_id.as_bytes()), true);
+        assert_eq!(call(&first, 28, &set)["data"], Value::Null);
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        {
+            assert_eq!(call(&first,27,b"")["actions"], true);
+            let run = |action,payload| call(&first,30,&serde_json::to_vec(&json!({"requestId":context.request_id,"action":action,"payload":payload})).unwrap());
+            assert_eq!(run("format",json!({"text":"[1]"}))["data"]["formatted"],"[\n  1\n]");
+            assert_eq!(run("save",json!({"text":"原文🙂","expectedRevision":0}))["data"]["revision"],1);
+            assert_eq!(run("save",json!({"text":"迟到","expectedRevision":0}))["data"]["code"],"revision-conflict");
+        }
+        let selected = call(&first, 29, context.request_id.as_bytes());
+        assert_eq!(
+            selected["data"],
+            json!({"name":"chosen.json","text":"  文本🙂\n","byteLength":16})
+        );
+        assert!(!selected.to_string().contains(root.to_str().unwrap()));
+        assert_eq!(focus.load(Ordering::Relaxed), 1);
+        let replaced = endpoint(attach(2), None, Arc::new(|| {}));
+        assert!(first.route(28, &get).is_none());
+        assert_eq!(call(&replaced, 28, &get)["data"], "私有值");
+        call(&replaced, 3, b"");
+        call(&replaced, 4, context.request_id.as_bytes());
+        assert_eq!(
+            call(&replaced, 29, context.request_id.as_bytes())["data"],
+            Value::Null
+        );
+        let doc2 = replaced.doc.clone();
+        let retire = doc2.clone();
+        let stale = endpoint(doc2, Some(file), Arc::new(move || retire.close()));
+        assert_eq!(
+            call(&stale, 29, context.request_id.as_bytes())["error"],
+            "ExpiredWindowSessionError"
+        );
+        assert_eq!(focus.load(Ordering::Relaxed), 2);
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        {
+            let init = _runtime.initialize_window(root,&host.epoch().unwrap(),&context.plugin_id,"default",1,"",PluginInvocationTheme::Light,1).unwrap();
+            let guard = authority.issue(WebViewGuardOwner::Content {label:"reopened".into(),plugin_id:context.plugin_id.clone(),session_generation:3}).unwrap();
+            complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+            let reopened = init.attach(3,authority.clone(),guard).unwrap();
+            let update = reopened.take().unwrap();
+            assert_eq!(update.data["text"],"原文🙂");
+            assert_eq!(update.data["revision"],1);
+            assert!(reopened.acknowledge(&update.request_id));
+        }
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    #[test]
+    fn separate_windows_can_run_while_one_handler_is_in_flight() {
+        use crate::public_plugins::{launcher_runtime_macos::LauncherRuntime,window_document_macos::StorageOperation};
+        use std::time::{Duration,Instant};
+        let temp=Temp::new();
+        let root=temp.root();
+        let host=Arc::new(ManagementState::default());
+        let runtime=LauncherRuntime::local_service(host.clone());
+        let authority=Arc::new(WebViewGuardAuthority::default());
+        let profile=PublicPluginHost {platform:PublicPlatform::Windows,version:[0,22,0],api_version:1};
+        let ids=["com.test.window-a","com.test.window-b"];
+        for id in ids {
+            let pkg=root.join(id);
+            fs::create_dir_all(pkg.join("dist")).unwrap();
+            let mut manifest:Value=serde_json::from_str(include_str!("../../../tests/fixtures/public-plugins/macos-window/json-workbench/plugin.json")).unwrap();
+            manifest["pluginId"]=json!(id);
+            fs::write(pkg.join("plugin.json"),manifest.to_string()).unwrap();
+            fs::write(pkg.join("dist/window.html"),"<html></html>").unwrap();
+            fs::write(pkg.join("dist/runtime.js"),r#"
+                export async function onCommand(i){return {requestId:i.requestId,data:null}}
+                export async function onWindowAction(i,api){
+                    if(i.action==='hold') { await api.storage.set('started',true); while(true){} }
+                    await api.storage.set('last',i.payload);
+                    return {requestId:i.requestId,data:i.payload}
+                }
+            "#).unwrap();
+            let sealed=PanelContent::released_fixture(&pkg,false,&profile).unwrap();
+            host.with(root,|m| {m.seed_candidate_panel(sealed);Ok(())}).unwrap();
+        }
+        let open=|id:&str,session| {
+            let init=runtime.initialize_window(root,&host.epoch().unwrap(),id,"default",2,"",PluginInvocationTheme::Dark,1).unwrap();
+            let guard=authority.issue(WebViewGuardOwner::Content {label:format!("window-{session}"),plugin_id:id.into(),session_generation:session}).unwrap();
+            complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+            let doc=init.attach(session,authority.clone(),guard).unwrap();
+            let update=doc.take().unwrap();
+            assert!(doc.acknowledge(&update.request_id));
+            doc
+        };
+        let a=open(ids[0],1);
+        let action=|doc:&WindowDocument,name:&str| runtime.window_action(doc,serde_json::from_value(json!({
+            "requestId":doc.context.request_id,"action":name,"payload":"界面"
+        })).unwrap());
+        std::thread::scope(|scope| {
+            let in_flight=scope.spawn(||action(&a,"hold"));
+            let until=Instant::now()+Duration::from_secs(4);
+            while a.storage(&a.context.request_id,StorageOperation::Get{key:"started".into()}).unwrap()!=json!(true) {
+                assert!(Instant::now()<until && !in_flight.is_finished());
+                std::thread::yield_now();
+            }
+            assert_eq!(action(&a,"echo"),Err("WindowRequestBusyError"));
+            let b=open(ids[1],2);
+            host.reset_page(); // Hiding the main launcher retires its request owners only.
+            assert_eq!(action(&b,"echo"),Ok(json!("界面")));
+            assert!(!in_flight.is_finished());
+            a.close();
+            assert_eq!(in_flight.join().unwrap(),Err("WindowRequestCancelledError"));
+            assert_eq!(action(&b,"echo"),Ok(json!("界面")));
+        });
+    }
+
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    #[test]
+    fn released_pomodoro_survives_window_close_and_claims_once_after_a_continuous_clock_jump() {
+        use crate::public_plugins::{launcher_runtime_macos::LauncherRuntime,notifications_macos::Notifications,timer_macos::Timers,timers::Clock};
+        struct Time(AtomicU64);
+        impl Clock for Time {fn now_ms(&self)->u64{self.0.load(Ordering::Acquire)}}
+        let temp=Temp::new();
+        let root=temp.root();
+        let host=Arc::new(ManagementState::default());
+        let events=Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed=events.clone();
+        let notices=Notifications::new(Arc::new(crate::macos_messages::Messages::load(root)),move |_,_,text|observed.lock().unwrap().push(text.to_owned()));
+        assert!(host.notifications.set(notices.clone()).is_ok());
+        let clock=Arc::new(Time(AtomicU64::new(10_000)));
+        let timers=Timers::new(clock.clone(),notices);
+        struct Speaker(std::sync::mpsc::Sender<bool>);
+        impl crate::public_plugins::timer_audio_macos::Output for Speaker {
+            fn start(&mut self,bytes:&[u8])->bool{
+                assert_eq!(bytes,include_bytes!("../../../examples/public-plugins/com.uipilot.pomodoro/package/assets/sounds/timer-alarm.wav"));
+                self.0.send(true).unwrap();
+                true
+            }
+            fn stop(&mut self){self.0.send(false).unwrap();}
+        }
+        let (send,receive)=std::sync::mpsc::channel();
+        timers.attach_output(Box::new(Speaker(send)));
+        assert!(host.register_timers(timers.clone()));
+        let runtime=LauncherRuntime::local_service(host.clone());
+        let pkg=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("examples/public-plugins/com.uipilot.pomodoro/package");
+        let sealed=PanelContent::released_fixture(&pkg,false,&PublicPluginHost{platform:PublicPlatform::Windows,version:[0,22,0],api_version:1}).unwrap();
+        host.with(root,|m|{m.seed_candidate_panel(sealed);Ok(())}).unwrap();
+        let authority=Arc::new(WebViewGuardAuthority::default());
+        let id="com.uipilot.pomodoro";
+        let open=|session|{
+            let init=runtime.initialize_window(root,&host.epoch().unwrap(),id,"default",1,"离线计时完成",PluginInvocationTheme::Dark,1).unwrap();
+            let guard=authority.issue(WebViewGuardOwner::Content{label:format!("pomodoro-{session}"),plugin_id:id.into(),session_generation:session}).unwrap();
+            complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+            let doc=init.attach(session,authority.clone(),guard).unwrap();
+            assert!(doc.resource("assets/sounds/timer-alarm.wav").is_none());
+            let update=doc.take().unwrap();
+            assert_eq!(update.data["completionMessage"],"离线计时完成");
+            let endpoint=WindowEndpoint{host:host.clone(),doc,picker:Box::new(FakePicker{path:None,choose:Arc::new(||{}),focus:Default::default()})};
+            (endpoint,update.request_id)
+        };
+        let (first,rid)=open(1);
+        let timer=|end:&WindowEndpoint,rid:&str,op:Value|{
+            let bytes=serde_json::to_vec(&json!({"requestId":rid,"op":op})).unwrap();
+            serde_json::from_slice::<Value>(&end.route(32,&bytes).unwrap().1).unwrap()
+        };
+        let start=json!({"operation":"start","input":{"durationMs":600_000,"completionMessage":"离线计时完成"}});
+        assert_eq!(timer(&first,&rid,json!({"operation":"getState"}))["data"]["phase"],"idle");
+        assert_eq!(timer(&first,&rid,start.clone())["error"],"ExpiredWindowSessionError");
+        assert!(first.doc.acknowledge(&rid));
+        assert_eq!(timer(&first,&rid,start)["data"]["phase"],"running");
+        clock.0.fetch_add(60_000,Ordering::AcqRel);
+        assert_eq!(timer(&first,&rid,json!({"operation":"stop"}))["data"]["remainingMs"],540_000);
+        assert_eq!(timer(&first,&rid,json!({"operation":"start"}))["data"]["phase"],"running");
+        first.doc.close();
+        clock.0.fetch_add(3_600_000,Ordering::AcqRel);
+        timers.wake_test(); timers.wake_test();
+        assert_eq!(*events.lock().unwrap(),vec!["离线计时完成".to_owned()]);
+        assert!(receive.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
+        timers.focus(true);
+        assert!(!receive.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
+        let (second,rid)=open(2);
+        assert_eq!(timer(&second,&rid,json!({"operation":"getState"}))["data"]["phase"],"fired");
+        assert!(second.doc.acknowledge(&rid));
+        assert_eq!(timer(&second,&rid,json!({"operation":"reset"}))["data"]["phase"],"idle");
+        timers.shutdown();
+    }
+
+}

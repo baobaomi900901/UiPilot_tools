@@ -33,7 +33,7 @@ struct Scan {
 
 impl MacApplications {
     fn new(cache: AppCache, registry: ResultRegistry, management: Arc<ManagementState>) -> Self {
-        let runtime = LauncherRuntime::closed(management.clone(), registry.clone());
+        let runtime = LauncherRuntime::for_host(management.clone(), registry.clone());
         Self {
             cache: Arc::new(cache),
             currency: std::sync::OnceLock::new(),
@@ -65,6 +65,10 @@ impl MacApplications {
     }
 }
 
+pub(crate) fn plugin_main_results_available(window: &WebviewWindow) -> bool {
+    window.try_state::<Arc<MacApplications>>().is_some_and(|service| service.runtime.available())
+}
+
 pub(crate) fn setup(app: &mut tauri::App) {
     let registries = Arc::new(ResultRegistries::default());
     let management = app.state::<Arc<ManagementState>>().inner().clone();
@@ -74,7 +78,15 @@ pub(crate) fn setup(app: &mut tauri::App) {
     service.refresh();
 }
 
+#[path="macos_paste.rs"]
+mod paste;
+pub(crate) fn prepare_paste_target(app:&AppHandle,id:u64) {
+    let service=app.state::<Arc<MacApplications>>();
+    paste::begin(id,service.runtime.available() && service.management.paste_capture_needed());
+}
 pub(crate) fn begin_invocation(app: &AppHandle, id: u64) {
+    app.state::<Arc<ManagementState>>().reset_shares();
+    app.state::<crate::macos_launcher_image_session::Images>().reset(Some(id));
     let service = app.state::<Arc<MacApplications>>();
     service.registry.on_show(id.to_string());
     service.runtime.begin_invocation(id);
@@ -82,6 +94,9 @@ pub(crate) fn begin_invocation(app: &AppHandle, id: u64) {
 }
 
 pub(crate) fn end_invocation(app: &AppHandle) {
+    paste::end();
+    app.state::<Arc<ManagementState>>().reset_shares();
+    app.state::<crate::macos_launcher_image_session::Images>().reset(None);
     let service = app.state::<Arc<MacApplications>>();
     service.registry.hide_and_clear();
     service.runtime.invalidate_current();
@@ -118,11 +133,15 @@ impl From<RegistryError> for Error {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+pub(crate) struct ImageCommandTarget { plugin_id: String, command_id: String }
+
 #[tauri::command]
 pub(crate) async fn search_apps(
     window: WebviewWindow, query: String, invocation_id: String, query_sequence: u64, submit: Option<bool>,
     completion_origin: Option<CompletionOrigin>, stable_command_target: Option<serde_json::Value>,
-    stable_builtin_target: Option<serde_json::Value>,
+    stable_builtin_target: Option<serde_json::Value>, image_id: Option<String>, image_command: Option<ImageCommandTarget>,
 ) -> Result<Option<SearchResponse>, Error> {
     require_main(&window).map_err(|_| Error::caller())?;
     if stable_command_target.is_some() || stable_builtin_target.is_some() {
@@ -130,6 +149,20 @@ pub(crate) async fn search_apps(
     }
     let app = window.app_handle();
     let service = app.state::<Arc<MacApplications>>();
+    if image_id.is_some() || image_command.is_some() {
+        let (Some(display), Some(target)) = (image_id, image_command) else { return Err(Error::stale()); };
+        if submit != Some(true) || completion_origin.is_some() || !service.runtime.available() { return Err(Error::stale()); }
+        let id = invocation_id.parse::<u64>().map_err(|_| Error::stale())?;
+        if id.to_string() != invocation_id { return Err(Error::stale()); }
+        let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
+        let theme = runtime_theme(app.state::<SettingsStore>().snapshot().theme, window.theme().ok());
+        let runtime = service.runtime.clone(); let host = app.clone();
+        let route = tauri::async_runtime::spawn_blocking(move || {
+            let images = host.state::<crate::macos_launcher_image_session::Images>();
+            runtime.route_image(&root, id, query_sequence, theme, images.inner(), &display, &target.plugin_id, &target.command_id)
+        }).await.map_err(|_| Error::unavailable())?.map_err(plugin_query_error)?;
+        return match route { Route::Published(result) => Ok(Some(result)), _ => Ok(None) };
+    }
     if completion_origin.is_some() && !service.runtime.available() {
         return Err(Error { code: "searchUnavailable", message: "此平台未启用命令搜索" });
     }
@@ -166,14 +199,15 @@ pub(crate) async fn search_apps(
             |intent| async move { currency.resolve(intent).await }).await);
     }
     if let Some(response) = quick_query(&service, token, &query) { return Ok(response); }
-    let plugins = if !service.runtime.available() {
+    let plugins = {
+        let available = service.runtime.available();
         let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
         let management = service.management.clone();
         let catalog_query = query.clone();
-        tauri::async_runtime::spawn_blocking(move || management.unavailable_launcher_entries(&root, &catalog_query))
+        tauri::async_runtime::spawn_blocking(move || management.launcher_entries(&root, &catalog_query, available))
             .await.map_err(|_| Error::unavailable())?
             .map_err(|_| Error { code: "searchUnavailable", message: "无法读取插件命令，请在设置中刷新插件列表" })?
-    } else { Vec::new() };
+    };
     let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
     let links = service.management.quicklinks(&root).map_err(|_| Error::unavailable())?;
     let links = tauri::async_runtime::spawn_blocking(move || links.list()).await.map_err(|_| Error::unavailable())?;
@@ -417,6 +451,25 @@ fn finish_host_action(app: &AppHandle, service: &Arc<MacApplications>, owner: Ma
     });
 }
 
+#[tauri::command]
+pub(crate) async fn execute_result_action(window:WebviewWindow,request:crate::public_plugins::result_action::ExecuteResultActionRequest)->Result<crate::public_plugins::result_action::ResultActionOutcome,Error>{
+    require_main(&window).map_err(|_|Error::caller())?;
+    let runtime=window.state::<Arc<MacApplications>>().runtime.clone();
+    let root=window.app_handle().path().app_data_dir().map_err(|_|Error::unavailable())?;
+    if let Some(id)=runtime.paste_invocation(&request) {
+        return paste::execute(window,runtime,root,request,id).await;
+    }
+    tauri::async_runtime::spawn_blocking(move || runtime.execute_action(&root,&request,
+        |text,admit|crate::clipboard_history::copy_host_text(text,admit).is_ok(),
+        |url,admit|crate::macos_browser_open::open_url(url,admit).is_ok()
+    )).await.map_err(|_|Error::unavailable())
+}
+#[tauri::command]
+pub(crate) fn retire_result_actions(window:WebviewWindow,request:crate::public_plugins::result_action::RetireResultActionsRequest)->Result<(),Error>{
+    require_main(&window).map_err(|_|Error::caller())?;
+    window.state::<Arc<MacApplications>>().runtime.retire_actions(&request.request_id);
+    Ok(())
+}
 #[tauri::command]
 pub(crate) async fn execute_result(window: WebviewWindow, request_id: String, result_id: String) -> Result<serde_json::Value, serde_json::Value> {
     #[cfg(feature = "macos-find-preview")]

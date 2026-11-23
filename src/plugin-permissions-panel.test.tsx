@@ -195,3 +195,22 @@ it('shows history copy as a separate searchable grant', async () => {
   await click(switches(host)[0])
   expect(write).toHaveBeenCalledExactlyOnceWith({ pluginId: 'test.plugin', permission: 'clipboard.history.copy', granted: true, expectedInventoryRevision: '1' })
 })
+
+it('uses the installed Mac inventory and confirms the exact network binding before granting',async()=>{
+  const list=vi.fn(async()=>({revision:'7',plugins:[{pluginId:'com.test.mac',name:'Mac 插件',enabled:false,
+    commands:[{id:'main',name:'mac-test',defaultName:'mac-test'}],permissions:[{permission:'network.https',granted:false}],
+    httpsHosts:['example.org'],networkCredentials:[{id:'bearer',settingKey:'token',host:'example.org',type:'bearer'}],secretFields:[{key:'token',label:'访问口令'}]}]}))
+  const permission=vi.fn(async()=>({}))
+  const winList=vi.fn(),winWrite=vi.fn(),winListen=vi.fn()
+  const client={macPluginManagement:{list,permission},listPublicPlugins:winList,setPublicPluginPermissionAccess:winWrite,listenPublicPluginPermissionsChanged:winListen} as unknown as LauncherClient
+  const host=document.createElement('div');document.body.append(host)
+  const root=createRoot(host);cleanups.push(()=>root.unmount())
+  await act(async()=>root.render(<PluginPermissionsPanel mac client={client} active />))
+  await click(switches(host)[0])
+  expect(permission).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('example.org')
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('访问口令')
+  await click(button('确认开启网络访问'))
+  expect(permission).toHaveBeenCalledExactlyOnceWith({pluginId:'com.test.mac',permission:'network.https',granted:true,expectedRevision:'7'})
+  expect(winList).not.toHaveBeenCalled();expect(winWrite).not.toHaveBeenCalled();expect(winListen).not.toHaveBeenCalled()
+})

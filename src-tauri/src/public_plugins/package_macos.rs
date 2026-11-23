@@ -4,7 +4,7 @@
 use super::{
     icon,
     manifest::{
-        parse_manifest, PublicManifestV1, PublicOutputMode, PublicPackageError, PublicPluginHost,
+        parse_manifest_profile, PublicManifestV1, PublicOutputMode, PublicPackageError, PublicPluginHost,
     },
     package_rules::*,
     storage_document::validate_mac_json,
@@ -36,6 +36,11 @@ pub(super) struct VerifiedPackage {
     encoded: Vec<u8>,
 }
 impl VerifiedPackage {
+    pub(super) fn readiness_profile(&self) -> (bool, bool, bool) {
+        let manifest = self.manifest();
+        (manifest.panel.as_ref().is_some_and(|p| p.runtime_actions),
+         manifest.window.as_ref().is_some_and(|w| w.runtime_actions),manifest.runtime.result_actions)
+    }
     pub(super) fn runtime_modules(&self) -> Result<super::runtime_modules::RuntimeModuleGraph> {
         super::runtime_modules::RuntimeModuleGraph::new(
             &self.manifest.runtime.entry,
@@ -105,34 +110,7 @@ impl Tree {
         }
         Ok(())
     }
-    fn finish(self, host: &PublicPluginHost) -> Result<VerifiedPackage> {
-        if self
-            .resources
-            .keys()
-            .any(|p| self.directories.contains_key(&fold_path(p)))
-        {
-            return Err(PublicPackageError::InvalidPackage);
-        }
-        let manifest_bytes = self
-            .resources
-            .get("plugin.json")
-            .ok_or(PublicPackageError::InvalidPackage)?;
-        validate_mac_json(manifest_bytes).ok_or(PublicPackageError::InvalidPackage)?;
-        let manifest = parse_manifest(manifest_bytes, host)?;
-        if manifest.runtime.result_actions
-            || manifest.window.is_some()
-            || manifest.panel.is_some()
-            || manifest
-                .normalized_commands()
-                .any(|(_, c)| c.output_mode != PublicOutputMode::MainResult)
-        {
-            return Err(PublicPackageError::UnsupportedPermission);
-        }
-        if !self.resources.contains_key(&manifest.runtime.entry)
-            || self.resources.contains_key("assets/sounds/timer-alarm.wav")
-        {
-            return Err(PublicPackageError::InvalidPackage);
-        }
+    fn validate_assets(&self) -> Result<()> {
         for (path, bytes) in &self.resources {
             match validate_package_resource_path(path)? {
                 "image/png" => {
@@ -149,6 +127,40 @@ impl Tree {
                 _ => {}
             }
         }
+        Ok(())
+    }
+    fn finish(self, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
+        if self
+            .resources
+            .keys()
+            .any(|p| self.directories.contains_key(&fold_path(p)))
+        {
+            return Err(PublicPackageError::InvalidPackage);
+        }
+        let manifest_bytes = self
+            .resources
+            .get("plugin.json")
+            .ok_or(PublicPackageError::InvalidPackage)?;
+        validate_mac_json(manifest_bytes).ok_or(PublicPackageError::InvalidPackage)?;
+        let manifest = parse_manifest_profile(manifest_bytes, host, mac_https_candidate)?;
+        if (manifest.runtime.result_actions && !mac_https_candidate)
+            || manifest.window.is_some()
+            || manifest.panel.is_some()
+            || manifest
+                .normalized_commands()
+                .any(|(_, c)| c.output_mode != PublicOutputMode::MainResult)
+        {
+            return Err(PublicPackageError::UnsupportedPermission);
+        }
+        if !self.resources.contains_key(&manifest.runtime.entry)
+            || self.resources.contains_key("assets/sounds/timer-alarm.wav")
+        {
+            return Err(PublicPackageError::InvalidPackage);
+        }
+        self.seal_package(manifest)
+    }
+    fn seal_package(self, manifest: PublicManifestV1) -> Result<VerifiedPackage> {
+        self.validate_assets()?;
         let directories: Vec<String> = self
             .directories
             .into_values()
@@ -179,6 +191,85 @@ impl Tree {
             resources: self.resources,
             encoded,
         })
+    }
+}
+/// Owned content for the private Panel document controller. This type cannot be
+/// installed, restored as an executable package, or used as a Runtime module graph.
+struct ViewAssets(BTreeMap<String,Vec<u8>>);
+impl ViewAssets {
+    fn from_installed(package:&VerifiedPackage,entry:&str)->Result<Self> {
+        let runtime=&package.manifest().runtime.entry;
+        if package.resource(entry).is_none() || package.resource(runtime).is_none() {return Err(PublicPackageError::InvalidPackage);}
+        Ok(Self(package.resources().filter(|(path,_)| *path!=runtime && (*path==entry || path.ends_with(".css") || path.ends_with(".js")))
+            .map(|(path,bytes)|(path.to_owned(),bytes.to_vec())).collect()))
+    }
+    fn resource(&self,path:&str)->Option<(&'static str,&[u8])> {
+        Some((validate_package_resource_path(path).ok()?,self.0.get(path)?))
+    }
+}
+pub(super) struct WindowContent {
+    pub(super) title:String,
+    pub(super) plugin_id:String,
+    pub(super) entry:String,
+    pub(super) actions:bool,
+    pub(super) files_declared:bool,
+    pub(super) files_granted:bool,
+    pub(super) alarm:Option<super::alarm_asset::ValidatedAlarmAsset>,
+    assets:ViewAssets,
+}
+impl WindowContent {
+    pub(super) fn from_installed(package:&VerifiedPackage,files_granted:bool,timer_granted:bool,generation:u64)->Result<Self>{
+        let manifest=package.manifest();
+        let window=manifest.window.as_ref().ok_or(PublicPackageError::UnsupportedPermission)?;
+        let declared=manifest.permissions.contains(&super::manifest::PublicPermission::TimerControl);
+        let bytes=package.resource(super::alarm_asset::ALARM_PATH);
+        if declared != bytes.is_some(){return Err(PublicPackageError::InvalidPackage);}
+        let alarm=bytes.map(super::alarm_asset::PreparedAlarmAsset::from_snapshot).transpose()?
+            .filter(|_|timer_granted).map(|a|a.activate(&manifest.plugin_id,generation,generation,package.digest()));
+        Ok(Self{alarm,title:manifest.name.clone(),plugin_id:manifest.plugin_id.clone(),entry:window.entry.clone(),actions:window.runtime_actions,
+            files_declared:manifest.permissions.contains(&super::manifest::PublicPermission::FilesOpenText),files_granted,
+            assets:ViewAssets::from_installed(package,&window.entry)?})
+    }
+    pub(super) fn resource(&self,path:&str)->Option<(&'static str,&[u8])>{self.assets.resource(path)}
+}
+pub(super) struct PanelContent {
+    pub(super) plugin_id: String,
+    pub(super) entry: String,
+    pub(super) speech_declared: bool,
+    pub(super) speech_granted: bool,
+    pub(super) clipboard_declared: bool,
+    pub(super) clipboard_granted: bool,
+    pub(super) storage: Option<Arc<super::storage::WindowStorage>>,
+    pub(super) history: Option<Arc<crate::clipboard_history::PanelHistory>>,
+    pub(super) runtime_actions: bool,
+    pub(super) image_input: bool,
+    pub(super) share_source: bool,
+    pub(super) share_receiver: bool,
+    pub(super) host_keys: Vec<super::manifest::PanelHostKeyDeclaration>,
+    pub(super) host_key_focus: super::manifest::PanelHostKeyFocus,
+    files: ViewAssets,
+}
+impl PanelContent {
+    // Only the host's inventory can provide an installed, immutable package.
+    pub(super) fn from_installed(package: &VerifiedPackage) -> Result<Self> {
+        let manifest = package.manifest();
+        let panel = manifest.panel.as_ref().ok_or(PublicPackageError::UnsupportedPermission)?;
+        let files=ViewAssets::from_installed(package,&panel.entry)?;
+        Ok(Self { plugin_id: manifest.plugin_id.clone(), entry: panel.entry.clone(), speech_declared:manifest.permissions.contains(&super::manifest::PublicPermission::SpeechSpeak),speech_granted:false, clipboard_declared:manifest.permissions.contains(&super::manifest::PublicPermission::ClipboardWrite), clipboard_granted:false, storage: None, history: None, runtime_actions:panel.runtime_actions, image_input: panel.runtime_actions && manifest.legacy_command().is_some_and(|c| c.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr)), share_source: manifest.share.as_ref().is_some_and(|s| s.source == Some(true)), share_receiver: manifest.share.as_ref().and_then(|s| s.receivers.as_ref()).is_some_and(|r| !r.is_empty()), host_keys: panel.canonical_host_keys(), host_key_focus: panel.host_key_focus(), files })
+    }
+    #[cfg(test)]
+    pub(super) fn released_fixture(path: &Path, archive:bool, host:&PublicPluginHost) -> Result<VerifiedPackage> {
+        let tree = if archive { archive_tree(path)? } else { directory_tree(path)? };
+        let manifest = parse_manifest_profile(tree.resources.get("plugin.json").ok_or(PublicPackageError::InvalidPackage)?, host, false)?;
+        tree.seal_package(manifest)
+    }
+    #[cfg(test)]
+    pub(super) fn read(path: &Path, archive: bool, host: &PublicPluginHost) -> Result<Self> {
+        Self::from_installed(&Self::released_fixture(path,archive,host)?)
+    }
+
+    pub(super) fn resource(&self, path: &str) -> Option<(&'static str, &[u8])> {
+        self.files.resource(path)
     }
 }
 fn seal(directories: &[String], resources: &BTreeMap<String, Vec<u8>>) -> String {
@@ -223,7 +314,7 @@ pub(super) fn restore_snapshot(bytes: &[u8], host: &PublicPluginHost) -> Result<
             Some(checked(STANDARD.decode(resource.base64))?),
         )?;
     }
-    let verified = tree.finish(host)?;
+    let verified = tree.finish(host, true)?;
     if verified.digest() != snapshot.digest {
         return Err(PublicPackageError::InvalidPackage);
     }
@@ -352,6 +443,12 @@ fn scan(directory: Arc<File>, prefix: &str, tree: &mut Tree, held: &mut Vec<Held
     Ok(())
 }
 pub(super) fn read_directory(path: &Path, host: &PublicPluginHost) -> Result<VerifiedPackage> {
+    read_directory_profile(path, host, false)
+}
+pub(super) fn read_directory_profile(path: &Path, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
+    directory_tree(path)?.finish(host, mac_https_candidate)
+}
+fn directory_tree(path: &Path) -> Result<Tree> {
     let root = Arc::new(File::from(checked(
         crate::atomic_file::open_data_directory(path, false),
     )?));
@@ -379,9 +476,15 @@ pub(super) fn read_directory(path: &Path, host: &PublicPluginHost) -> Result<Ver
     if stamp(&named)? != before {
         return Err(PublicPackageError::InvalidPackage);
     }
-    tree.finish(host)
+    Ok(tree)
 }
 pub(super) fn read_archive(path: &Path, host: &PublicPluginHost) -> Result<VerifiedPackage> {
+    read_archive_profile(path, host, false)
+}
+pub(super) fn read_archive_profile(path: &Path, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
+    archive_tree(path)?.finish(host, mac_https_candidate)
+}
+fn archive_tree(path: &Path) -> Result<Tree> {
     if path.extension().and_then(|s| s.to_str()) != Some("uipilot-plugin") {
         return Err(PublicPackageError::InvalidPackage);
     }
@@ -463,10 +566,39 @@ pub(super) fn read_archive(path: &Path, host: &PublicPluginHost) -> Result<Verif
         }
         tree.insert(&raw, Some(bytes))?;
     }
-    tree.finish(host)
+    Ok(tree)
 }
 #[cfg(test)]
 thread_local! {static BEFORE_VALIDATE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=std::cell::RefCell::new(None);}
 #[cfg(test)]
 #[path = "package_macos_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod panel_content_tests {
+    use super::*;
+    use crate::manifest::PublicPlatform;
+
+    #[test]
+    fn content_reads_original_panel_assets_without_admitting_the_windows_package() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/public-plugins/com.uipilot.demo-panel/package")
+            .canonicalize().unwrap();
+        let windows = PublicPluginHost::current(PublicPlatform::Windows);
+        let mac = PublicPluginHost::current(PublicPlatform::Macos);
+        assert!(PanelContent::read(&path, false, &mac).is_err());
+        let content = PanelContent::read(&path, false, &windows).unwrap();
+        assert_eq!(content.plugin_id, "com.uipilot.demo-panel");
+        assert_eq!(content.entry, "dist/panel.html");
+        for (relative, mime) in [
+            ("dist/panel.html","text/html"),
+            ("dist/panel.js","text/javascript"),
+            ("dist/panel.css","text/css")
+        ] {
+            assert_eq!(content.resource(relative),Some((mime,std::fs::read(path.join(relative)).unwrap().as_slice())));
+        }
+        assert!(content.resource("plugin.json").is_none());
+        assert!(content.resource("dist/runtime.js").is_none());
+        assert!(read_directory(&path, &windows).is_err());
+    }
+}

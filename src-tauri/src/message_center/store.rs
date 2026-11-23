@@ -1,5 +1,4 @@
 use std::{
-    fs,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -7,7 +6,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-use crate::atomic_file::{commit_with_backup, read_optional, AtomicFileError, AtomicPaths};
+use crate::atomic_file::{commit_with_backup, AtomicFileError, AtomicPaths};
 
 const MESSAGE_SCHEMA: u32 = 1;
 const MAX_MESSAGES: usize = 100;
@@ -137,6 +136,13 @@ pub(super) struct MessageStore {
 }
 
 impl MessageStore {
+    #[cfg(target_os="macos")]
+    pub(super) fn open_mac(root: &Path) -> std::io::Result<Self> {
+        let paths=AtomicPaths::open(root,"messages.json")?;
+        let state=load_session(&paths);
+        Ok(Self { paths,state:Mutex::new(state),committer:Arc::new(AtomicMessageCommitter),clock:Arc::new(SystemMessageClock) })
+    }
+    #[cfg(windows)]
     pub(super) fn load(root: &Path) -> Self {
         Self::load_with(
             root,
@@ -145,13 +151,14 @@ impl MessageStore {
         )
     }
 
+    #[cfg(windows)]
     pub(super) fn load_with(
         root: &Path,
         committer: Arc<dyn MessageCommitter>,
         clock: Arc<dyn MessageClock>,
     ) -> Self {
         let paths = AtomicPaths::new(root, "messages.json");
-        let state = if fs::create_dir_all(root).is_err() {
+        let state = if std::fs::create_dir_all(root).is_err() {
             StoreSession::Unavailable
         } else {
             load_session(&paths)
@@ -314,12 +321,12 @@ impl MessageStore {
 }
 
 fn load_session(paths: &AtomicPaths) -> StoreSession {
-    let current = read_candidate(paths.current());
+    let current = read_candidate(paths,paths.current());
     if let Candidate::Valid(ready) = current {
         return StoreSession::Ready(ready);
     }
 
-    let backup = read_candidate(paths.backup());
+    let backup = read_candidate(paths,paths.backup());
     if let Candidate::Valid(ready) = backup {
         return StoreSession::Ready(ready);
     }
@@ -334,8 +341,12 @@ fn load_session(paths: &AtomicPaths) -> StoreSession {
     }
 }
 
-fn read_candidate(path: &Path) -> Candidate {
-    match read_optional(path) {
+fn read_candidate(_paths: &AtomicPaths,path: &Path) -> Candidate {
+    #[cfg(windows)]
+    let read=crate::atomic_file::read_optional(path);
+    #[cfg(target_os="macos")]
+    let read=_paths.read_optional_bounded(path,1024 * 1024);
+    match read {
         Ok(None) => Candidate::Missing,
         Ok(Some(raw)) => match parse_document(&raw) {
             Some(document) => Candidate::Valid(ReadyStore {

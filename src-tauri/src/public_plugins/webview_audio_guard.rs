@@ -158,6 +158,23 @@ impl WebViewGuardAuthority {
             .is_some_and(|record| record.token == guard.token)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn guarded_content(
+        &self,
+        guard: &WebViewGuardHandle,
+        plugin: &str,
+        generation: u64,
+    ) -> bool {
+        let Ok(current) = self.current_by_label.lock() else { return false };
+        current.get(guard.owner.label()).is_some_and(|record| {
+            record.phase == GuardPhase::Navigated && record.token == guard.token
+                && Arc::ptr_eq(&record.instance, &guard.instance)
+                && matches!(&record.owner, WebViewGuardOwner::Content {
+                    plugin_id, session_generation, ..
+                } if plugin_id == plugin && *session_generation == generation)
+        })
+    }
+
     pub(super) fn revoke(&self, guard: &WebViewGuardHandle) -> bool {
         let Ok(mut current) = self.current_by_label.lock() else {
             return false;

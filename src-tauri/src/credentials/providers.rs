@@ -6,6 +6,7 @@ use reqwest::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+#[cfg(windows)]
 use windows::{
     core::PCWSTR,
     Win32::Security::Cryptography::{
@@ -136,6 +137,7 @@ fn build_request(
         .build()
         .map_err(|_| Error::invalid_input())
 }
+#[cfg(windows)]
 fn md5_hex(bytes: &[u8]) -> Result<String, Error> {
     let mut algorithm = BCRYPT_ALG_HANDLE::default();
     unsafe {
@@ -152,6 +154,19 @@ fn md5_hex(bytes: &[u8]) -> Result<String, Error> {
     let result = unsafe { BCryptHash(algorithm, None, bytes, &mut digest) }.ok();
     let closed = unsafe { BCryptCloseAlgorithmProvider(algorithm, 0) }.ok();
     result.and(closed).map_err(|_| Error::validation())?;
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+#[cfg(target_os = "macos")]
+fn md5_hex(bytes: &[u8]) -> Result<String, Error> {
+    // Baidu's translation API requires the MD5 signature over these exact bytes.
+    unsafe extern "C" {
+        fn CC_MD5(data: *const std::ffi::c_void, len: u32, digest: *mut u8) -> *mut u8;
+    }
+    let length = u32::try_from(bytes.len()).map_err(|_| Error::invalid_input())?;
+    let mut digest = [0u8; 16];
+    if unsafe { CC_MD5(bytes.as_ptr().cast(), length, digest.as_mut_ptr()) }.is_null() {
+        return Err(Error::validation());
+    }
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 fn validate_response(service: Service, status: u16, bytes: &[u8]) -> Result<(), Error> {

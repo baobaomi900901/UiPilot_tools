@@ -10,10 +10,13 @@ mod storage_document;
 #[allow(dead_code)]
 mod call_session;
 mod request_contract;
+mod content_json;
+pub(crate) use request_contract::PluginPanelUpdate;
 mod main_result_contract;
 mod runtime_error;
 mod delayed_messages;
 pub(crate) mod diagnostics;
+mod diagnostic_types;
 pub(crate) mod file_open;
 mod icon;
 mod manifest;
@@ -24,6 +27,7 @@ mod network;
 mod owner_cleanup;
 mod package;
 mod package_rules;
+pub(crate) mod panel_keys;
 pub(crate) mod panel_action;
 pub(crate) mod result_action;
 mod runtime;
@@ -1306,6 +1310,7 @@ impl PublicPluginService {
             PluginRequestOwner::Command(_) => (
                 "command",
                 serde_json::to_value(PluginInvocation {
+                    image: None,
                     command_id: self.manager()?.invocation_command_id(request)?,
                     api_version: 1,
                     request_id: request.context.request_id.clone(),

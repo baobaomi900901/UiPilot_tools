@@ -163,6 +163,7 @@ export function createContextActionsMenu(document, onError = () => {}) {
     const own = { root, origin, selection, ...options }
     current = own
     const enabled = []
+    const activate = []
     let activeIndex = -1
     const select = (index, focus = true) => {
       if (!enabled.length) return
@@ -192,15 +193,18 @@ export function createContextActionsMenu(document, onError = () => {}) {
         if (action.disabledReason) { const reason = document.createElement('small'); reason.textContent = action.disabledReason; label.append(reason) }
         button.append(label)
         if (action.shortcut) { const shortcut = document.createElement('kbd'); shortcut.textContent = action.shortcut; button.append(shortcut) }
-        button.addEventListener('click', () => {
+        const run = event => {
           if (current !== own || action.disabledReason) return
+          if (action.id === 'host-share' && options.requireTrustedShare && event?.isTrusted !== true) return
           close(true, true)
           try { Promise.resolve(action.run()).catch(onError) } catch { onError() }
-        })
+        }
+        button.addEventListener('click', run)
         content.append(button)
         if (!action.disabledReason) {
           const index = enabled.length
           enabled.push(button)
+          activate.push(action.id === 'host-share' && options.requireTrustedShare ? run : () => button.click())
           button.addEventListener('focus', () => select(index, false))
           button.addEventListener('pointermove', () => select(index, false))
         }
@@ -220,7 +224,7 @@ export function createContextActionsMenu(document, onError = () => {}) {
         event.preventDefault()
         if (!enabled.length) return
         const index = activeIndex
-        if (key === 'Enter' || key === ' ') { if (index >= 0 && !event.repeat) enabled[index].click(); return }
+        if (key === 'Enter' || key === ' ') { if (index >= 0 && !event.repeat) activate[index](event); return }
         const next = key === 'Home' ? 0 : key === 'End' ? enabled.length - 1 : (index + (key === 'ArrowUp' || key === 'Tab' && event.shiftKey ? -1 : 1) + enabled.length) % enabled.length
         select(next)
       } else if (event.ctrlKey || event.metaKey || event.altKey) event.preventDefault()

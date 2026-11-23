@@ -8,6 +8,10 @@ pub(crate) struct HostCapabilities {
     platform: &'static str,
     plugins: bool,
     plugin_management: bool,
+    mac_plugin_permissions: bool,
+    mac_plugin_command_shortcut_settings: bool,
+    mac_selection_shortcut_settings: bool,
+    mac_plugin_main_results: bool,
     files: bool,
     screenshot: bool,
     messages: bool,
@@ -80,10 +84,18 @@ pub(crate) fn require_find(window: &WebviewWindow) -> Result<(), &'static str> {
 pub(crate) fn get_host_capabilities(window: WebviewWindow) -> Result<HostCapabilities, &'static str> {
     require_main(&window)?;
     let windows = cfg!(windows);
+    #[cfg(target_os = "macos")]
+    let mac_plugin_main_results = crate::macos_apps::plugin_main_results_available(&window);
+    #[cfg(not(target_os = "macos"))]
+    let mac_plugin_main_results = false;
     Ok(HostCapabilities {
         version: 1, platform: if windows { "windows" } else { "macos" },
+        mac_plugin_permissions: cfg!(target_os = "macos"),
+        mac_plugin_command_shortcut_settings: cfg!(target_os = "macos"),
+        mac_selection_shortcut_settings: cfg!(target_os = "macos"),
+        mac_plugin_main_results,
         plugin_management: cfg!(target_os = "macos"),
-        plugins: windows, files: windows || mac_find_enabled(), screenshot: windows, messages: windows, credentials: windows,
+        plugins: windows, files: windows || mac_find_enabled(), screenshot: windows, messages: windows || cfg!(target_os = "macos"), credentials: windows || cfg!(target_os = "macos"),
         login_items: cfg!(all(target_os = "macos", feature = "macos-login-item-preview")),
         quicklinks: true, web_search: true, builtin_features: windows, command_hotkeys: windows, autostart: windows, double_tap: cfg!(any(windows, target_os = "macos")),
     })

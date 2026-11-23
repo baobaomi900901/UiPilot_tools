@@ -22,12 +22,7 @@ use super::{
 };
 use super::settings_values::{public_definition, reconcile_settings, stored_value, validate_updates};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum PublicPluginFault {
-    RuntimeUnavailable,
-    ConsecutiveFailures,
-}
+pub(crate) use super::diagnostic_types::PublicPluginFault;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct EffectivePluginConfig {

@@ -35,6 +35,20 @@ it('requires explicit installation confirmation with exactly the prepared permis
   expect(client.commit).toHaveBeenCalledWith({ token: 'token-1', expectedRevision: '12', approvedPermissions: ['clipboard.write'] })
   expect(onStatusChange).toHaveBeenLastCalledWith({ message: '插件已安装，配置已保存；当前暂不能运行。', tone: 'success' })
 })
+it('discards an unrelated directory preview and lets the user select the current plugin again', async () => {
+  const { client, onStatusChange } = await render()
+  await select()
+  client.prepare.mockResolvedValueOnce({ token: 'wrong', expectedRevision: '12',
+    plugin: { ...row, pluginId: 'com.test.other' }, requiredPermissions: [] })
+  await click('从开发目录更新')
+  expect(client.cancel).toHaveBeenCalledWith({ token: 'wrong' })
+  expect(client.commit).not.toHaveBeenCalled()
+  expect(onStatusChange).toHaveBeenLastCalledWith({ message: expect.stringContaining('插件 ID'), tone: 'error' })
+  await click('从开发目录更新')
+  expect(client.prepare).toHaveBeenCalledWith({ kind: 'directory', expectedRevision: '12' })
+  await click('确认替换')
+  expect(client.commit).toHaveBeenCalledOnce()
+})
 it('moves focus only among visible plugin rows and preserves input method and modifier keys', async () => {
   const client = fixture()
   client.list.mockResolvedValueOnce({ ...snapshot, plugins: [row, { ...row, pluginId: 'com.test.second', name: '第二个插件' }, { ...row, pluginId: 'com.test.third', name: '第三个插件' }] })
@@ -387,4 +401,173 @@ it('does not optimistically toggle or repeat a failed builtin write until an exp
   await click('刷新插件列表')
   expect(button('启用内置功能：快速链接').disabled).toBe(false)
   expect(client.builtinEnabled).toHaveBeenCalledTimes(1)
+})
+
+it('checks a declared secret only on explicit request and distinguishes an unavailable status', async () => {
+  const client = Object.assign(fixture(), { secretStatus: vi.fn().mockRejectedValueOnce('pluginSecretStatusUnavailable').mockResolvedValueOnce(false) })
+  client.list.mockResolvedValueOnce({ ...snapshot, plugins: [{ ...row, secretFields: [{ key: 'token', label: '访问令牌' }] }] })
+  const { onStatusChange } = await render(client)
+  await select()
+  expect(client.secretStatus).not.toHaveBeenCalled()
+  await click('检查密钥状态：访问令牌')
+  expect(onStatusChange).toHaveBeenLastCalledWith({ message: '无法确认钥匙串中的密钥状态。', tone: 'error' })
+  await click('检查密钥状态：访问令牌')
+  expect(client.secretStatus).toHaveBeenCalledWith({ pluginId: row.pluginId, key: 'token', expectedRevision: snapshot.revision })
+  expect(onStatusChange).toHaveBeenLastCalledWith({ message: '访问令牌：未配置。', tone: 'default' })
+})
+
+it('sends a new masked value only on save and clears only after confirmation', async () => {
+  const updated = { ...snapshot, revision: '13', plugins: [{ ...row, secretFields: [{ key: 'token', label: '令牌' }] }] }
+  const client = Object.assign(fixture(), {
+    secretStatus: vi.fn(async () => false), changeSecret: vi.fn(async () => updated),
+  })
+  client.list.mockResolvedValueOnce({ ...updated, revision: '12' })
+  await render(client)
+  await select()
+  await click('设置密钥：令牌')
+  expect(button('保存密钥').disabled).toBe(true)
+  const editor = document.querySelector<HTMLInputElement>('#mac-plugin-secret')!
+  expect(editor.type).toBe('password')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(editor, 'synthetic-test')
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(client.changeSecret).not.toHaveBeenCalled()
+  await click('保存密钥')
+  expect(client.changeSecret).toHaveBeenCalledWith({ pluginId: row.pluginId, key: 'token', expectedRevision: '12', change: { operation: 'set', value: 'synthetic-test' } })
+  await click('清除密钥：令牌')
+  expect(client.changeSecret).toHaveBeenCalledTimes(1)
+  await click('确认清除')
+  expect(client.changeSecret).toHaveBeenLastCalledWith({ pluginId: row.pluginId, key: 'token', expectedRevision: '13', change: { operation: 'clear' } })
+  expect(document.body.textContent).not.toContain('synthetic-test')
+})
+
+it.each(['设置密钥：令牌', '清除密钥：令牌'])('discards the original %s dialog before opening another plugin with the same secret key', async action => {
+  const first = { ...row, secretFields: [{ key: 'token', label: '令牌' }] }
+  const other = { ...first, name: '另一个插件', pluginId: 'com.test.second' }
+  const client = Object.assign(fixture(), { secretStatus: vi.fn(), changeSecret: vi.fn() })
+  client.list.mockResolvedValueOnce({ ...snapshot, plugins: [first, other] })
+  await render(client)
+  await select()
+  await click(action)
+  if (action.startsWith('设置')) {
+    const editor = document.querySelector<HTMLInputElement>('#mac-plugin-secret')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(editor, 'original-owner-only')
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  await act(async () => root.render(<MacPluginManagement client={client} initialTarget={{ pluginId: other.pluginId, commandId: 'default' }} />))
+  expect(host.querySelector('.mac-plugin-detail h2')?.textContent).toBe(other.name)
+  // Ant Design may keep a closing shell mounted for its animation.
+  const staleSubmit = button(action.startsWith('设置') ? '保存密钥' : '确认清除')
+  if (staleSubmit) await act(async () => staleSubmit.click())
+  expect(client.changeSecret).not.toHaveBeenCalled()
+  await click('设置密钥：令牌')
+  expect(document.querySelector<HTMLInputElement>('#mac-plugin-secret')?.value).toBe('')
+})
+
+it('requires an explicit full uninstall choice and discards its confirmation when a new command opens', async () => {
+  const other = { ...row, pluginId: 'com.test.other', name: '另一个插件' }
+  const client = Object.assign(fixture(), { purge: vi.fn(async () => ({ revision: '13', plugins: [] })) })
+  client.list.mockResolvedValueOnce({ ...snapshot, plugins: [row, other] })
+  await render(client); await select(); await click('移除插件')
+  const checkbox = () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  expect(checkbox().checked).toBe(false)
+  await act(async () => checkbox().click())
+  const original = button('确认全部卸载')
+  await act(async () => root.render(<MacPluginManagement client={client} initialTarget={{ pluginId: other.pluginId, commandId: 'default' }} />))
+  await act(async () => original.click())
+  expect(client.purge).not.toHaveBeenCalled()
+  expect(client.remove).not.toHaveBeenCalled()
+  await click('移除插件')
+  expect(checkbox().checked).toBe(false)
+  await act(async () => checkbox().click())
+  const confirm = button('确认全部卸载')
+  await act(async () => { confirm.click(); confirm.click() })
+  expect(client.purge).toHaveBeenCalledTimes(1)
+  expect(client.purge).toHaveBeenCalledWith({ pluginId: other.pluginId, expectedRevision: '12' })
+})
+it('shows a pending cleanup after refresh and offers only an explicit full cleanup retry', async () => {
+  const client = Object.assign(fixture(), { purge: vi.fn(async () => ({ revision: '14', plugins: [] })) })
+  client.list.mockResolvedValueOnce({ revision: '13', plugins: [{ ...row, cleanupPending: true }] })
+  await render(client)
+  expect(host.textContent).toContain('待清理')
+  expect(button('启用插件：设置示例').disabled).toBe(true)
+  await select()
+  expect(button('保存启动名称')).toBeUndefined()
+  expect(client.purge).not.toHaveBeenCalled()
+  await click('继续清理')
+  expect(document.querySelector('input[type="checkbox"]')).toBeNull()
+  await click('确认全部卸载')
+  expect(client.purge).toHaveBeenCalledWith({ pluginId: row.pluginId, expectedRevision: '13' })
+  expect(client.remove).not.toHaveBeenCalled()
+})
+
+it('displays every requested HTTPS host before the user grants network access', async () => {
+  const client = fixture()
+  const plugin: MacPluginRow = { ...row, httpsHosts: ['api.example.com', 'new.example.com'], networkCredentials: [{ id: 'service', settingKey: 'api-token', host: 'new.example.com', type: 'bearer' }], permissions: [{ permission: 'network.https', granted: false }] }
+  const prepare: MacPluginManagementClient['prepare'] = async () => ({ token: 'scope', expectedRevision: '12', plugin, requiredPermissions: ['network.https'] })
+  await act(async () => root.render(<MacPluginManagement client={{ ...client, prepare }} />))
+  await click('导入插件包')
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('允许通过 HTTPS 访问 api.example.com、new.example.com')
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('将密钥 api-token 以 Bearer 方式发送至 new.example.com（引用 service）')
+  expect(client.commit).not.toHaveBeenCalled()
+  await click('确认替换')
+  expect(client.commit).toHaveBeenCalledWith({ token: 'scope', expectedRevision: '12', approvedPermissions: ['network.https'] })
+})
+
+it.each([
+  ['导入插件包','incompatiblePlatform','未声明支持 macOS'],
+  ['导入开发目录','incompatibleApi','宿主版本或插件 API'],
+  ['导入插件包','unsupportedPermission','尚不支持的权限'],
+  ['导入开发目录','pluginManagementInvalidPackage','检查插件包是否完整'],
+])('keeps the picker usable after %s reports %s', async (action, code, detail) => {
+  const {client,onStatusChange}=await render()
+  client.prepare.mockRejectedValueOnce(code)
+  await click(action)
+  expect(onStatusChange).toHaveBeenLastCalledWith({message:expect.stringContaining(detail),tone:'error'})
+  expect(client.commit).not.toHaveBeenCalled()
+  await click(action)
+  expect(button('确认替换')).toBeDefined()
+})
+
+it('copies the exact diagnostic preview after the inventory revision changes', async () => {
+  const report = { schemaVersion: 1, hostVersion: '0.19.0', platform: 'macos', pluginId: row.pluginId,
+    state: { status: 'installed', packageVersion: row.version, generation: '1', inventoryRevision: '12', enabled: false, fault: null }, lastOperation: null } as const
+  const client = { ...fixture(), diagnose: vi.fn(async () => report), copyDiagnostic: vi.fn(async () => {}) }
+  await render(client); await select(); await click('查看诊断')
+  const preview = host.querySelector<HTMLTextAreaElement>('[aria-label="诊断 JSON 预览"]')!
+  expect(preview.value).toBe(JSON.stringify(report, null, 2))
+  await input('问候', 'private-value'); await click('保存设置'); await click('复制此诊断')
+  expect(client.copyDiagnostic).toHaveBeenCalledWith(report)
+  expect(client.diagnose).toHaveBeenCalledTimes(1)
+  expect(preview.value).not.toContain('private-value')
+})
+
+it('binds same-version reloading to the selected plugin and keeps the detail usable after readiness refusal', async () => {
+  const client = fixture()
+  client.prepare.mockResolvedValue({token:'token-1', expectedRevision:'12', plugin:row, requiredPermissions:[]})
+  client.commit.mockRejectedValue('runtimeNotReady')
+  const {onStatusChange} = await render(client)
+  await select(); await click('重新载入')
+  expect(client.prepare).toHaveBeenCalledWith({kind:'directory', expectedRevision:'12', refreshTarget:row.pluginId})
+  await click('检查就绪状态')
+  expect(onStatusChange.mock.lastCall?.[0].message).toContain('已保留原安装')
+  expect(button('重新载入').disabled).toBe(false)
+})
+
+it('shows a suspended command shortcut and clears only the selected command at its captured revision',async()=>{
+  const client=fixture()
+  const upper={...row.commands[0],id:'upper',hotkey:'Meta+K'}
+  const lower={...row.commands[0],id:'lower',hotkey:'Meta+L'}
+  const configured={...snapshot,plugins:[{...row,commands:[upper,lower]}]}
+  client.list.mockResolvedValue(configured)
+  client.command.mockResolvedValue({...configured,revision:'13',plugins:[{...row,commands:[{...upper,hotkey:undefined},lower]}]})
+  await act(async()=>root.render(<MacPluginManagement client={client} commandShortcuts />))
+  await select()
+  expect(host.textContent).toContain('当前宿主尚未注册此命令快捷键')
+  await click('清除命令快捷键')
+  expect(client.command).toHaveBeenCalledExactlyOnceWith({pluginId:row.pluginId,commandId:'upper',expectedRevision:'12',favorite:false,nameOverride:null,shortcut:{hotkey:null}})
+  expect(host.textContent).toContain('未设置命令快捷键')
 })

@@ -2,9 +2,29 @@
 #![allow(dead_code)]
 
 pub(crate) use crate::manifest;
+pub(crate) use manifest::PublicPlatform;
+#[path = "public_plugins/diagnostic_types.rs"]
+mod diagnostic_types;
+use diagnostic_types::{PublicPluginFault, PublicPluginManagementError};
+#[path = "public_plugins/diagnostics.rs"]
+pub(crate) mod diagnostics;
 pub(crate) use manifest::PublicPackageError;
+#[path = "public_plugins/panel_keys.rs"]
+pub(crate) mod panel_keys;
 #[path = "public_plugins/data_scope.rs"]
 mod data_scope;
+#[path = "public_plugins/delayed_messages.rs"]
+mod delayed_messages;
+#[path = "public_plugins/alarm_asset.rs"]
+mod alarm_asset;
+#[path = "public_plugins/timers.rs"]
+mod timers;
+#[path = "public_plugins/timer_macos.rs"]
+pub(crate) mod timer_macos;
+#[path = "public_plugins/timer_audio_macos.rs"]
+mod timer_audio_macos;
+#[path = "public_plugins/notifications_macos.rs"]
+pub(crate) mod notifications_macos;
 #[path = "public_plugins/icon.rs"]
 mod icon;
 #[path = "public_plugins/package_macos.rs"]
@@ -15,10 +35,12 @@ pub(crate) use data_scope::PluginDataScope;
 use data_scope::{authorize_plugin_scope, valid_json_value};
 #[path = "public_plugins/lifecycle_macos.rs"]
 mod lifecycle_macos;
+#[cfg(test)]
+pub(crate) use lifecycle_macos::tests::Temp as PluginTestDirectory;
 #[path = "public_plugins/private_file_macos.rs"]
 mod private_file_macos;
 #[path = "public_plugins/runtime_data_macos.rs"]
-mod runtime_data_macos;
+pub(crate) mod runtime_data_macos;
 #[path = "public_plugins/settings_macos.rs"]
 mod settings_macos;
 #[path = "public_plugins/settings_values.rs"]
@@ -37,11 +59,35 @@ mod main_result_contract;
 #[path = "public_plugins/main_result_macos.rs"]
 mod main_result_macos;
 #[path = "public_plugins/network/mod.rs"]
-mod network;
+pub(crate) mod network;
 #[path = "public_plugins/request_contract.rs"]
 mod request_contract;
+#[path = "public_plugins/file_open.rs"]
+mod file_open;
+#[path = "public_plugins/content_json.rs"]
+mod content_json;
+pub(crate) use request_contract::{PluginImageInput, PluginRequestContext};
+#[path = "public_plugins/baidu_ocr.rs"]
+pub(crate) mod baidu_ocr;
+#[path = "public_plugins/host_services.rs"]
+pub(crate) mod host_services;
 #[path = "public_plugins/runtime_error.rs"]
 mod runtime_error;
+pub(crate) use runtime_error::PluginRuntimeError;
+#[path="public_plugins/result_action.rs"]
+pub(crate) mod result_action;
+#[derive(Clone,Debug,Eq,PartialEq)]
+pub(crate) struct PublicPluginRoute {
+    pub(crate) result_publication:Option<result_action::ResultActionLease>,
+    pub(crate) command_id:String,
+    pub(crate) plugin_id:String,
+    pub(crate) generation:u64,
+    pub(crate) revision:String,
+    pub(crate) command_label:String,
+    pub(crate) input:String,
+    pub(crate) icon_url:Option<String>,
+    pub(crate) theme:request_contract::PluginInvocationTheme,
+}
 #[path = "public_plugins/runtime_result_macos.rs"]
 mod runtime_result_macos;
 #[path = "public_plugins/sensitive_bytes.rs"]
@@ -71,6 +117,17 @@ mod tests {
 #[path = "public_plugins/lifecycle_registry_macos_tests.rs"]
 mod lifecycle_registry_macos_tests;
 
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[path = "public_plugins/panel_native_macos.rs"]
+mod panel_native_macos;
+#[path = "public_plugins/window_document_macos.rs"]
+mod window_document_macos;
+#[path = "public_plugins/panel_document_macos.rs"]
+mod panel_document_macos;
+
+#[path = "public_plugins/share_macos.rs"]
+pub(crate) mod share_macos;
+
 #[path = "public_plugins/management_macos.rs"]
 pub(crate) mod management_macos;
 
@@ -82,3 +139,26 @@ mod runtime_modules;
 
 #[path = "public_plugins/host_command_names.rs"]
 mod host_command_names;
+
+/// Owner-private, descriptor-relative storage containing only host service metadata.
+pub(crate) struct HostCredentialMetadata(private_file_macos::PrivateRoot, private_file_macos::PrivateFile);
+impl HostCredentialMetadata {
+    pub(crate) fn open(parent: &std::path::Path) -> Result<Self, ()> {
+        use private_file_macos::*;
+        let path = ensure_child(parent, "host-credentials-v1", true).map_err(|_| ())?;
+        let root = PrivateRoot::open(&path).map_err(|_| ())?;
+        let file = PrivateFile::open_kind(&root, "inventory", true, FileKind::HostCredentials)
+            .map_err(|_| ())?.ok_or(())?;
+        Ok(Self(root, file))
+    }
+    pub(crate) fn read(&self) -> Result<Option<Vec<u8>>, ()> {
+        let bytes = self.1.read(&self.0).map_err(|_| ())?;
+        if let Some(bytes) = &bytes {
+            storage_document::validate_bounded_mac_json(bytes, 16384).ok_or(())?;
+        }
+        Ok(bytes)
+    }
+    pub(crate) fn commit(&mut self, previous: Option<&[u8]>, bytes: &[u8]) -> Result<(), ()> {
+        self.1.commit(&self.0, previous, bytes).map_err(|_| ())
+    }
+}

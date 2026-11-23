@@ -13,17 +13,30 @@ test('Mac production enables only a local main capability and its core commands'
   assert.deepEqual(acl.permissions.toSorted(), [
     'allow-list-quicklinks', 'allow-save-quicklink', 'allow-delete-quicklink', 'allow-choose-quicklink-icon',
     'allow-get-host-capabilities', 'allow-hide-launcher', 'allow-set-settings-pinned', 'allow-load-settings', 'allow-set-theme-preference',
-    'allow-search-apps', 'allow-execute-result', 'allow-set-web-search-engine', 'allow-save-hotkey', 'allow-set-hotkey-recording',
+    'allow-search-apps', 'allow-execute-result', 'allow-execute-result-action', 'allow-retire-result-actions', 'allow-set-web-search-engine', 'allow-save-hotkey', 'allow-set-hotkey-recording',
     'allow-get-macos-login-item', 'allow-set-macos-login-item', 'allow-open-macos-login-item-settings',
     'allow-list-macos-builtin-features', 'allow-set-macos-builtin-enabled',
+    'allow-list-credentials', 'allow-add-credential', 'allow-delete-credential', 'allow-set-credential-enabled', 'allow-save-credential',
     'allow-list-macos-plugins', 'allow-prepare-macos-plugin-install', 'allow-commit-macos-plugin-install',
     'allow-cancel-macos-plugin-install', 'allow-set-macos-plugin-enabled', 'allow-set-macos-plugin-permission',
+    'allow-purge-macos-plugin',
+    'allow-change-macos-plugin-secret',
+    'allow-get-macos-plugin-secret-status', 'allow-get-message-summary', 'allow-open-message-center', 'allow-read-message-center', 'allow-clear-messages', 'allow-get-macos-plugin-diagnostics', 'allow-copy-macos-plugin-diagnostics',
+    'allow-list-macos-launcher-image-commands', 'allow-import-macos-launcher-image', 'allow-clear-macos-launcher-image',
     'allow-save-macos-plugin-command', 'allow-set-plugin-favorite', 'allow-set-builtin-feature-favorite',
     'allow-save-macos-plugin-settings', 'allow-remove-macos-plugin',
-    'allow-get-launcher-hotkey-status', 'core:window:allow-start-dragging',
+    'allow-get-launcher-hotkey-status', 'allow-get-translation-selection-settings', 'allow-set-translation-selection-hotkey', 'core:window:allow-start-dragging',
     'core:app:allow-version', 'core:event:allow-listen', 'core:event:allow-unlisten',
   ].toSorted());
   assert.ok(read('capabilities/main.json').permissions.includes('allow-get-host-capabilities'));
+});
+
+test('diagnostic preview and copy are restricted to the trusted Mac main webview', () => {
+  for (const name of ['main', 'find', 'plugin-runtime', 'plugin-panel-content', 'plugin-window-content', 'plugin-window-shell', 'macos-g0', 'macos-g0-overlay']) {
+    const { permissions } = read('capabilities/' + name + '.json');
+    assert.ok(!permissions.includes('allow-get-macos-plugin-diagnostics'));
+    assert.ok(!permissions.includes('allow-copy-macos-plugin-diagnostics'));
+  }
 });
 
 test('preview grants main and Find separate local IPC routes', () => {

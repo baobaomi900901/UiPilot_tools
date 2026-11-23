@@ -30,20 +30,7 @@ const MAX_RECORD_BYTES: usize = MAX_SECRET_BYTES + 4096;
 
 pub(crate) use super::sensitive_bytes::SensitiveBytes;
 
-fn valid_bearer(bytes: &[u8]) -> bool {
-    if bytes.is_empty() || bytes.len() > 8192 {
-        return false;
-    }
-    let token_end = bytes
-        .iter()
-        .position(|byte| *byte == b'=')
-        .unwrap_or(bytes.len());
-    token_end != 0
-        && bytes[..token_end]
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._~+/-".contains(byte))
-        && bytes[token_end..].iter().all(|byte| *byte == b'=')
-}
+use super::sensitive_bytes::valid_bearer;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PluginSecretError {

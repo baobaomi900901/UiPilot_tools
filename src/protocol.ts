@@ -77,6 +77,8 @@ export type CompletionOrigin = Readonly<{
 }>
 
 export interface SearchAppsInput {
+  imageId?: string
+  imageCommand?: { pluginId: string; commandId: string }
   query: string
   invocationId: string
   querySequence: number
@@ -460,6 +462,7 @@ export type ClassifiedTextRecord =
   | { kind: 'compositionBoundary'; control: ControlKey }
 
 export interface LauncherClient {
+  readonly macLauncherImage?: import('./macos-launcher-image').MacLauncherImageClient
   readonly macPluginManagement?: import('./macos-plugin-management-client').MacPluginManagementClient
   macosHotkeyStatus?: () => Promise<unknown>
   macosLoginItem?: MacLoginItemClient
@@ -1271,7 +1274,7 @@ function parseHttpsHosts(value: unknown, allowEmpty = false): string[] | null {
   return hosts
 }
 
-function parseNetworkCredentials(value: unknown, hosts: readonly string[]): PluginNetworkCredential[] | null {
+export function parseNetworkCredentials(value: unknown, hosts: readonly string[]): PluginNetworkCredential[] | null {
   if (!Array.isArray(value) || !exactDenseArray(value) || value.length > 8) return null
   const credentials: PluginNetworkCredential[] = []
   for (const item of value) {

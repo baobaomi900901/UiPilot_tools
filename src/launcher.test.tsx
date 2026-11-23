@@ -537,10 +537,10 @@ describe('main result actions', () => {
       ...(defaultAction ? { defaultActionId: `action-${requestId}-${index}` } : {}),
     })) }
   }
-  async function setup(defaultAction = true) {
+  async function setup(defaultAction = true, host = previewCapabilities) {
     const fake = fakeClient()
     vi.mocked(fake.client.searchApps).mockImplementation(async (input) => input.submit ? response('req-actions', defaultAction) : null)
-    const core = createLauncherCore(fake.client)
+    const core = createLauncherCore(fake.client,undefined,host)
     await core.start()
     fake.emit(shown('action-owner'))
     core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/actions hello', inputType: 'insertText' })
@@ -548,6 +548,24 @@ describe('main result actions', () => {
     await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(2))
     return { ...fake, core }
   }
+
+  it('executes an owned Mac result menu action through the main-result-only host', async()=>{
+    installMatchMedia(false)
+    Object.defineProperty(HTMLElement.prototype,'scrollIntoView',{configurable:true,value:vi.fn()})
+    const {core,client}=await setup(true,{...previewCapabilities,platform:'macos',plugins:false,pluginManagement:true,macPluginMainResults:true})
+    const mounted=await mountLauncherView(core)
+    try {
+      await act(async()=>mounted.host.querySelector<HTMLButtonElement>('.launcher-operations-trigger')!.click())
+      const save=[...document.querySelectorAll<HTMLButtonElement>('.uipilot-context-action')].find(item=>item.textContent?.includes('保存'))!
+      vi.mocked(client.executeResultAction).mockResolvedValueOnce({kind:'resultsUpdated',response:response('updated')})
+      await act(async()=>save.click())
+      expect(client.executeResultAction).toHaveBeenCalledWith({requestId:'req-actions',resultId:'item-req-actions-0',actionId:'save-req-actions-0'})
+      vi.mocked(client.executeResultAction).mockResolvedValueOnce({kind:'copied'})
+      await act(async()=>core.keyDown('Enter',false))
+      expect(client.executeResultAction).toHaveBeenLastCalledWith({requestId:'updated',resultId:'item-updated-0',actionId:'action-updated-0'})
+      expect(client.executeResult).not.toHaveBeenCalled()
+    } finally {await mounted.unmount();core.destroy()}
+  })
 
   it('keeps the operations entry stable and moves action shortcuts into the menu', async () => {
     installMatchMedia(false)
@@ -11945,4 +11963,132 @@ it('admits only Mac quicklink entry and well-formed custom completions through t
   ]) expect(resultAvailable(host, bad.activation, bad)).toBe(false)
   const screenshot: ResultItem = { resultId: 'shot', title: '/screenshot', iconKind: 'screenshot', activation: { kind: 'openScreenshot' } }
   expect(resultAvailable({ ...host, screenshot: false }, screenshot.activation, screenshot)).toBe(false)
+})
+
+it('keeps Mac paste-event image bytes and suspends normal launcher Enter until cleared', async () => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) })
+  const fake = fakeClient()
+  vi.mocked(fake.client.searchApps).mockResolvedValue({ requestId: 'normal', replaceLocalResults: true, items: [{ resultId: 'ordinary', title: 'Ordinary application', subtitle: 'App', activation: { kind: 'openQuicklinks' } }] })
+  const macLauncherImage = {
+    clipboardSequence: vi.fn(async () => 77),
+    import: vi.fn(async () => ({ id: 'image', width: 1, height: 1, mimeType: 'image/png' as const, byteLength: 1, previewDataUrl: 'data:image/png;base64,AA==' })),
+    clear: vi.fn(async () => {}),
+  }
+  const core = createLauncherCore({ ...fake.client, macLauncherImage }, undefined, { ...previewCapabilities, platform: 'macos' })
+  await core.start()
+  fake.emit(shown('paste-owner'))
+  const mounted = await mountLauncherView(core)
+  const keyDown = vi.spyOn(core, 'keyDown')
+  try {
+    const input = mounted.host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    await vi.waitFor(() => expect(input.getAttribute('aria-expanded')).toBe('true'))
+    const originalActive = input.getAttribute('aria-activedescendant')
+    expect(originalActive).toBeTruthy()
+    expect(mounted.host.textContent).toContain('1 个结果')
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    const file = { type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([43]).buffer }
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ type: file.type, getAsFile: () => file }], files: [file] } })
+    await act(async () => { input.dispatchEvent(paste) })
+    expect(paste.defaultPrevented).toBe(true)
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(input.hasAttribute('aria-activedescendant')).toBe(false)
+    expect(mounted.host.textContent).not.toContain('1 个结果')
+    expect(macLauncherImage.clipboardSequence).not.toHaveBeenCalled()
+    expect(macLauncherImage.import).toHaveBeenCalledWith('paste-owner', expect.any(Number), { kind: 'bytes', mimeType: 'image/png', bytes: [43] }, undefined)
+    expect(mounted.host.querySelector('img[alt="已粘贴图片"]')).not.toBeNull()
+    expect(mounted.host.querySelector('#launcher-results [role="option"]')).toBeNull()
+    const enter = () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await act(async () => { enter() })
+    expect(keyDown).not.toHaveBeenCalledWith('Enter', false)
+    await act(async () => { mounted.host.querySelector<HTMLButtonElement>('.launcher-image-preview button')!.click() })
+    expect(input.getAttribute('aria-expanded')).toBe('true')
+    expect(input.getAttribute('aria-activedescendant')).toBe(originalActive)
+    expect(mounted.host.textContent).toContain('1 个结果')
+    await act(async () => { enter() })
+    expect(keyDown).toHaveBeenCalledWith('Enter', false)
+  } finally { await mounted.unmount(); core.destroy() }
+})
+
+it('runs Mac main-result suggestions, submit, and registered copy with full plugin surfaces closed', async () => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const { client, emit } = fakeClient()
+  const pluginId = 'com.uipilot.demo-return'
+  const command = { pluginId, commandId: 'default', commandLabel: 'demo-return', argument: 'hello' }
+  vi.mocked(client.searchApps).mockImplementation(async request => {
+    if (request.query === '/dem') return { requestId: 'catalog', replaceLocalResults: true, items: [{
+      title: '/demo-return', resultId: 'command', hasDefaultAction: false,
+      activation: { kind: 'mainResultActivation', pluginId, commandId: 'default', commandLabel: 'demo-return', initialArgument: 'hello', favorite: false },
+      favorite: { target: { kind: 'publicPlugin', pluginId, commandId: 'default' }, favorite: false },
+    }] }
+    if (!request.submit) return { requestId: 'hint', items: [], commandHint: 'Enter' }
+    return { requestId: 'owned', mainResultCommand: command, items: [
+      { resultId: 'registered-copy', title: 'Copy hello', activation: executeActivation, hasDefaultAction: true },
+      { resultId: 'info', title: 'Detail only', activation: { kind: 'informational' }, hasDefaultAction: false },
+    ] }
+  })
+  const caps = { ...previewCapabilities, platform: 'macos' as const, plugins: false, macPluginMainResults: true, pluginManagement: true, builtinFeatures: false }
+  const core = createLauncherCore(client, undefined, caps)
+  await core.start()
+  const mounted = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('narrow-main')))
+    await act(async () => core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/dem', inputType: 'insertText' }))
+    await vi.waitFor(() => expect(mounted.host.querySelector('[role="option"]')?.textContent).toContain('/demo-return'))
+    const enter = async () => { await act(async () => { mounted.host.querySelector('[role="combobox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) }) }
+    await enter()
+    await vi.waitFor(() => expect(mounted.host.querySelector('.main-result-command-tag')?.textContent).toContain('/demo-return'))
+    await enter()
+    await vi.waitFor(() => expect(mounted.host.textContent).toContain('Detail only'))
+    expect(mounted.host.textContent).toContain('Copy hello')
+    await enter()
+    await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'owned', resultId: 'registered-copy' }))
+    expect(client.listenPluginPanelStatus).not.toHaveBeenCalled()
+    expect(client.listPublicPlugins).not.toHaveBeenCalled()
+  } finally { await mounted.unmount(); core.destroy() }
+})
+
+it('submits the selected Mac image receiver and exposes only its registered result', async () => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const { client, emit } = fakeClient()
+  const target = { pluginId: 'com.uipilot.qa-ocr', commandId: 'default' }
+  vi.mocked(client.searchApps).mockImplementation(async request => request.imageId ? {
+    requestId: 'image-request', items: [{ resultId: 'ocr-copy', title: '识别出的文字', activation: executeActivation, hasDefaultAction: true }],
+  } : { requestId: 'ordinary', items: [{ resultId: 'app', title: '普通应用', activation: { kind: 'openQuicklinks' } }] })
+  const macLauncherImage = {
+    import: vi.fn(async () => ({ id: 'shown-id', width: 2, height: 2, mimeType: 'image/png' as const, byteLength: 1, previewDataUrl: 'data:image/png;base64,AA==' })),
+    commands: vi.fn(async () => [{ ...target, name: 'qa-ocr', displayName: 'Image Reader', runnable: true }, { pluginId: 'com.uipilot.more', commandId: 'default', name: 'second', displayName: 'Second', disabledReason: '请在设置中授予 OCR 所需权限', runnable: false }]), clear: vi.fn(async () => {}),
+  }
+  const core = createLauncherCore({ ...client, macLauncherImage }, undefined, { ...previewCapabilities, platform: 'macos', plugins: false, macPluginMainResults: true })
+  await core.start()
+  const bind = vi.spyOn(nativeInput, 'bindNativeTextInput')
+  const view = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('image-owner')))
+    const input = view.host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    const file = { type: 'image/png', size: 1, arrayBuffer: async () => Uint8Array.of(1).buffer }
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ type: file.type, getAsFile: () => file }], files: [file] } })
+    await act(async () => { input.dispatchEvent(paste) })
+    expect(view.host.textContent).not.toContain('普通应用')
+    const blocked = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-preview button')].find(button => button.textContent?.includes('请在设置中授予 OCR 所需权限'))
+    expect(blocked?.disabled).toBe(true)
+    const ordinaryCalls = vi.mocked(client.searchApps).mock.calls.length
+    await act(async () => {
+      const registration = bind.mock.calls.find(([node]) => node === input)!
+      registration[2]({ kind: 'ordinaryInput', control: registration[1], value: 'READER', inputType: 'insertText' })
+    })
+    expect(view.host.textContent).not.toContain('/second')
+    expect(client.searchApps).toHaveBeenCalledTimes(ordinaryCalls)
+    const receiver = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-preview button')].find(button => button.textContent === '/qa-ocr')
+    expect(receiver).toBeDefined()
+    await act(async () => receiver!.click())
+    expect(client.searchApps).toHaveBeenCalledWith(expect.objectContaining({ imageId: 'shown-id', imageCommand: target, submit: true }))
+    await vi.waitFor(() => expect(view.host.querySelector('[role="option"]')?.textContent).toContain('识别出的文字'))
+    expect(client.executeResult).not.toHaveBeenCalled()
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'image-request', resultId: 'ocr-copy' }))
+  } finally { await view.unmount(); bind.mockRestore(); core.destroy() }
 })

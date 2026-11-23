@@ -9,6 +9,10 @@ struct Fake {
     failure: Mutex<Option<Error>>, before_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl Backend for Arc<Fake> {
+    fn contains(&self, address: &Address) -> Result<bool> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.records.lock().unwrap().contains_key(address))
+    }
     fn get(&self, address: &Address, _: usize) -> Result<Option<SecretBytes>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(error) = *self.failure.lock().unwrap() { return Err(error); }

@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { PluginIcon } from './plugin-icon'
-import { safePublicPluginIconUrl } from './plugin-icon-url'
+import { installedMacPluginIcon, safePublicPluginIconUrl } from './plugin-icon-url'
 
 const installed = 'uipilot-public-plugin://localhost/__uipilot_icon/installed/com.uipilot.demo-win/1/icon.png'
 const windowsInstalled = 'http://uipilot-public-plugin.localhost/__uipilot_icon/installed/com.uipilot.demo-win/1/icon.png'
@@ -22,6 +22,13 @@ afterEach(() => {
 })
 
 describe('public plugin icon', () => {
+  it('binds the Mac installed icon to its exact plugin and transport', () => {
+    const id = 'com.uipilot.demo-win'
+    expect(installedMacPluginIcon(installed, id)).toBe(true)
+    for (const candidate of [windowsInstalled, prepared, installed.replace(id, 'other.plugin'), installed.replace('/1/', '/1/../1/')]) {
+      expect(installedMacPluginIcon(candidate, id)).toBe(false)
+    }
+  })
   it('accepts only exact host-issued installed and prepared URLs', () => {
     expect(safePublicPluginIconUrl(installed)).toBe(installed)
     expect(safePublicPluginIconUrl(windowsInstalled)).toBe(windowsInstalled)
