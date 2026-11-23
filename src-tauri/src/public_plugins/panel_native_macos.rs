@@ -274,6 +274,17 @@ impl Endpoint {
             };
             return Some((1, serde_json::to_vec(&result).ok()?));
         }
+        if matches!(op, 37 | 38) {
+            let id = std::str::from_utf8(bytes).ok()?;
+            if (op == 38 && !id.is_empty()) || id.len() > 2048 { return None; }
+            let scope = self.host.panels.lock().ok()?.mutable_history(&self.doc);
+            let result = scope.and_then(|scope| scope.mutate((op == 37).then_some(id)));
+            let reply = match result {
+                Ok(()) => serde_json::json!({}),
+                Err(error) => serde_json::json!({"error":error.code()}),
+            };
+            return Some((1, serde_json::to_vec(&reply).ok()?));
+        }
         if op == 12 {
             let id = std::str::from_utf8(bytes).ok()?;
             let result = match self.host.history_scope(&self.doc) {

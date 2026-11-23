@@ -276,8 +276,11 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     bool writing = [body hasPrefix:@"clipboard.write\n"];
     if (!writing && body.length > 4096 + 16) { answer(nil,@"invalidMessage"); return; }
     bool copying = [body hasPrefix:@"history.copy\n"];
-    if (writing || copying || [body hasPrefix:@"history.list\n"]) {
-        NSUInteger offset = writing ? @"clipboard.write\n".length : @"history.list\n".length;
+    bool removing = [body hasPrefix:@"history.remove\n"];
+    bool clearing = [body isEqual:@"history.clear"];
+    if (writing || copying || removing || clearing || [body hasPrefix:@"history.list\n"]) {
+        NSUInteger offset = clearing ? body.length : removing ? @"history.remove\n".length :
+            writing ? @"clipboard.write\n".length : @"history.list\n".length;
         NSData *query = [[body substringFromIndex:offset] dataUsingEncoding:NSUTF8StringEncoding];
         if (!query || query.length > (writing ? 16384 : 2048) || (writing && !query.length)) {
             answer(writing ? @"{\"error\":\"InvalidPanelText\"}" : @"{\"error\":\"InvalidQuery\"}", nil); return;
@@ -294,7 +297,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         self.hold(context);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             UIPanelReply *result = [UIPanelReply new];
-            bool ok = call(context, writing ? UI_PANEL_CLIPBOARD_WRITE : copying ? UI_PANEL_HISTORY_COPY : UI_PANEL_HISTORY_LIST, query.bytes, query.length, (__bridge void *)result, receive);
+            bool ok = call(context, writing ? UI_PANEL_CLIPBOARD_WRITE : copying ? UI_PANEL_HISTORY_COPY : removing ? UI_PANEL_HISTORY_REMOVE : clearing ? UI_PANEL_HISTORY_CLEAR : UI_PANEL_HISTORY_LIST, query.bytes, query.length, (__bridge void *)result, receive);
             release(context);
             dispatch_async(dispatch_get_main_queue(), ^{
                 dispatch_semaphore_signal(reads);

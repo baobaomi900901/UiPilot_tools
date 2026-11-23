@@ -120,7 +120,21 @@
       } while (active && subscriber && refreshAgain)
     } finally { refreshPending = false }
   }
+  const mutateHistory = async (message) => {
+    if (!active) throw historyError('ExpiredPanelSession')
+    const reply = parse(await post(message))
+    if (!active) throw historyError('ExpiredPanelSession')
+    if (reply.error) throw historyError(reply.error)
+    await refreshHistory()
+  }
   const history = freeze({
+    async remove(input) {
+      if (!input || typeof input !== 'object' || Array.isArray(input) || ownKeys(input).length !== 1 ||
+          ownKeys(input)[0] !== 'id' || typeof input.id !== 'string') throw new TypeError('invalid clipboard history remove input')
+      const id = /^[1-9][0-9]{0,19}$/.test(input.id) ? input.id : 'invalid'
+      await mutateHistory('history.remove\n' + id)
+    },
+    async clear() { await mutateHistory('history.clear') },
     async list(input = {}) {
       if (!active) throw historyError('ExpiredPanelSession')
       if (!input || typeof input !== 'object' || Array.isArray(input) || ownKeys(input).some(key => key !== 'query')

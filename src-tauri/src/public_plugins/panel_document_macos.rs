@@ -168,6 +168,13 @@ impl PanelDocuments {
         if !self.current(caller) { return Err(Error::ExpiredPanelSession); }
         self.active.as_ref().and_then(|doc| doc.content.history.clone()).filter(|scope| scope.current()).ok_or(Error::PermissionDenied)
     }
+    pub(super) fn mutable_history(&self, caller: &Document) -> Result<Arc<crate::clipboard_history::PanelHistory>, crate::clipboard_history::ClipboardHistoryBridgeError> {
+        let scope = self.history(caller)?;
+        if !self.active.as_ref().is_some_and(|doc| doc.ready) {
+            return Err(crate::clipboard_history::ClipboardHistoryBridgeError::ExpiredPanelSession);
+        }
+        Ok(scope)
+    }
     pub(super) fn close_document(&mut self, doc: &Document) {
         if self.active.as_ref().is_some_and(|current| current.identity.same(doc)) { self.close(); }
     }

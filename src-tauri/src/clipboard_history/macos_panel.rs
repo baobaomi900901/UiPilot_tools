@@ -59,6 +59,15 @@ impl PanelHistory {
     pub(crate) fn current(&self) -> bool {
         self.token.current()
     }
+    pub(crate) fn mutate(&self, remove: Option<&str>) -> Result<(), Error> {
+        match remove {
+            Some(id) => self.history.remove(&self.token, id).map(|_| ()),
+            None => self.history.clear(&self.token),
+        }.map_err(|error| match error {
+            HistoryError::PermissionDenied | HistoryError::Stopped => Error::PermissionDenied,
+            _ => Error::Unavailable,
+        })
+    }
     pub(crate) fn list(&self, query: &str) -> Result<ClipboardHistorySnapshot, Error> {
         self.history
             .snapshot(&self.token, Some(query))
@@ -98,6 +107,34 @@ pub(crate) fn with_sample_panel_history<T>(
 mod tests {
     use super::super::macos_observer::ClipboardEvent;
     use super::*;
+    #[test]
+    fn deleting_and_clearing_only_change_the_authorized_store_and_publish_new_revisions() {
+        let id = "com.test.owner";
+        with_sample_panel_history(id, |root, history| {
+            let own = PanelHistory::bind(history, root, id, false).unwrap();
+            let other = PanelHistory::bind(history, root, "com.test.unrelated", false).unwrap();
+            let before = own.list("").unwrap();
+            let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = seen.clone();
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || { count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); });
+            own.watch(&wake);
+            own.mutate(Some(&before.entries[0].id())).unwrap();
+            let removed = own.list("").unwrap();
+            assert!(removed.entries.is_empty());
+            assert_ne!(removed.revision, before.revision);
+            own.mutate(Some(&before.entries[0].id())).unwrap();
+            assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+            history.ingest_unbound_for_test(&ClipboardEvent::synthetic_text("temporary"), history.bind_capture().unwrap()).unwrap();
+            let other_before = other.list("").unwrap();
+            own.mutate(None).unwrap();
+            assert!(own.list("").unwrap().entries.is_empty());
+            assert_eq!(other_before, other.list("").unwrap());
+            assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 3);
+            history.revoke(id).unwrap();
+            assert_eq!(own.mutate(None), Err(Error::PermissionDenied));
+        });
+    }
+
     #[test]
     fn live_collection_and_panel_share_the_store_and_never_upgrade_a_revoked_read() {
         let id = "com.test.owner";
