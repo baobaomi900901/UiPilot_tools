@@ -16,6 +16,7 @@ fn script() -> String {
     .replace("export function", "function");
     include_str!("../../macos-plugin-panel/bootstrap.js")
         .replace("/*__PANEL_CONTEXT_ACTIONS__*/", &shared)
+        .replace("/*__PANEL_SPEECH__*/",include_str!("../panel_effects.js"))
 }
 type Receive = unsafe extern "C" fn(*mut c_void, u32, *const u8, usize);
 type Dispatch =
@@ -51,6 +52,7 @@ extern "C" {
     fn uipilot_panel_wake(port: *mut c_void);
     fn uipilot_panel_history_signal(port: *mut c_void) -> *mut c_void;
     fn uipilot_panel_release_signal(signal: *mut c_void);
+    fn uipilot_panel_speech_event(signal:*mut c_void,bytes:*const u8,len:usize);
     fn uipilot_panel_history_changed(signal: *mut c_void);
     fn uipilot_panel_close(port: *mut c_void);
 }
@@ -229,6 +231,30 @@ impl Endpoint {
     fn message(&self, op: u32, bytes: &[u8]) -> Option<(u32, Vec<u8>)> {
         // The native transport executes HISTORY_LIST on a bounded worker and
         // rechecks HISTORY_CURRENT on the main thread before resolving the promise.
+        if op == 35 {
+            let declared=self.host.panels.lock().ok()?.speech_declared(&self.doc)?;
+            return Some((1,serde_json::to_vec(&declared).ok()?));
+        }
+        if op == 36 {
+            let result=(||->Result<serde_json::Value,&'static str>{
+                #[derive(Deserialize)]
+                #[serde(tag="operation",content="input",rename_all="camelCase",deny_unknown_fields)]
+                enum Request{Voices,State,Play(crate::panel_effects::SpeechPlay),Stop(crate::panel_effects::SpeechStop)}
+                let request:Request=serde_json::from_slice(bytes).map_err(|_|"InvalidPanelText")?;
+                let owner=self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.speech_owner(&self.doc)?;
+                let service=crate::panel_effects::PanelSpeech::global();
+                tauri::async_runtime::block_on(async {
+                    let value=match request {
+                        Request::Voices=>serde_json::to_value(service.voices(owner).await.map_err(|e|e.code())?),
+                        Request::State=>serde_json::to_value(service.state(owner).await.map_err(|e|e.code())?),
+                        Request::Play(input)=>serde_json::to_value(service.play(owner,input).await.map_err(|e|e.code())?),
+                        Request::Stop(input)=>serde_json::to_value(service.stop(owner,input).await.map_err(|e|e.code())?),
+                    }; value.map_err(|_|"SpeechFailed")
+                })
+            })();
+            let reply=match result {Ok(value)=>serde_json::json!({"data":value}),Err(error)=>serde_json::json!({"error":error})};
+            return Some((1,serde_json::to_vec(&reply).ok()?));
+        }
         if op == 33 || op == 34 {
             let scope=|| self.host.panels.lock().ok()?.clipboard(&self.doc).ok();
             let result=if op==33 {
@@ -492,7 +518,7 @@ trait PrivateEndpoint: Send + Sync {
     fn route(&self,op:u32,input:&[u8])->Option<(u32,Vec<u8>)>;
 }
 impl PrivateEndpoint for Endpoint {
-    fn limit(op:u32)->usize {match op {11=>4096,22=>65_792,34=>16_384,_=>2048}}
+    fn limit(op:u32)->usize {match op {11=>4096,22=>65_792,34=>16_384,36=>100_000,_=>2048}}
     fn route(&self,op:u32,input:&[u8])->Option<(u32,Vec<u8>)>{self.message(op,input)}
 }
 unsafe extern "C" fn dispatch<E:PrivateEndpoint>(
@@ -621,6 +647,13 @@ impl PrivatePanel {
             )
         };
         if opened {
+            if let Some(pointer)=NonNull::new(unsafe{uipilot_panel_history_signal(self.port.as_ptr())}){
+                let signal=Arc::new(HistorySignal(pointer));
+                let callback=Arc::new(move |state| {
+                    if let Ok(bytes)=serde_json::to_vec(&state){unsafe{uipilot_panel_speech_event(signal.0.as_ptr(),bytes.as_ptr(),bytes.len())};}
+                });
+                if let Ok(panels)=endpoint.host.panels.lock(){panels.watch_speech(&endpoint.doc,callback);}
+            }
             if let Ok(history) = endpoint.host.history_scope(&endpoint.doc) {
                 if let Some(signal) =
                     NonNull::new(unsafe { uipilot_panel_history_signal(self.port.as_ptr()) })

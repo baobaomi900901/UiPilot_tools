@@ -1,4 +1,4 @@
-((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions, shareMenu, clipboardDeclared) => {
+((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions, shareMenu, clipboardDeclared,speechDeclared) => {
   'use strict'
   /*__PANEL_CONTEXT_ACTIONS__*/
   const channel = window.webkit.messageHandlers.uipilotPanel
@@ -14,6 +14,21 @@
     }
     return value
   }
+  const deepFreeze=immutable
+  const namedError=name=>Object.assign(new Error(name),{name})
+  const invoke=async (command,args)=>{
+    if (!active) throw namedError('ExpiredPanelSession')
+    const operation=command.replace('plugin_panel_speech_','')
+    if (!['voices','state','play','stop'].includes(operation)) throw namedError('PermissionDenied')
+    let reply
+    try {reply=parse(await post('speech\n'+stringify({operation,...(args.input===undefined?{}:{input:args.input})})))}
+    catch {throw namedError('ExpiredPanelSession')}
+    if (!active) throw namedError('ExpiredPanelSession')
+    if (reply.error) throw namedError(reply.error)
+    return reply.data
+  }
+  /*__PANEL_SPEECH__*/
+  if (speechDeclared) panelEffects.reset(sessionKey)
   let statusSequence = 0n, sessionEpoch = imageEpoch
   const images = imageEpoch ? createPanelImageBridge({
     enabled: true, epoch: () => sessionEpoch, active: () => active, registered: () => everRegistered,
@@ -252,6 +267,7 @@
       if (!active) throw historyError('ExpiredPanelSession')
       if (reply.error) throw historyError(reply.error)
     }})} : {}),
+    ...(speechDeclared ? {speech:panelEffects.speech()} : {}),
     clipboardHistory: history,
     onReady(handler) {
       if (!active || everRegistered || readyHandler || typeof handler !== 'function') throw new TypeError('invalid ready handler')
@@ -284,5 +300,5 @@
   if (images) Object.defineProperty(window, '__UIPILOT_PANEL_IMAGE__', {value: takeImage})
   Object.defineProperty(window, '__UIPILOT_PANEL_KEYS__', { value: takeKeys })
   Object.defineProperty(window, '__UIPILOT_PANEL_HISTORY_CHANGED__', { value: refreshHistory })
-  window.addEventListener('pagehide', () => { active = false; images?.close(); actions.reset(); subscriber = cachedHistory = undefined; shareSource = shareReceiver = updateHandler = readyHandler = undefined }, { once: true })
+  window.addEventListener('pagehide', () => { active = false; if (speechDeclared) panelEffects.reset(null); images?.close(); actions.reset(); subscriber = cachedHistory = undefined; shareSource = shareReceiver = updateHandler = readyHandler = undefined }, { once: true })
 })

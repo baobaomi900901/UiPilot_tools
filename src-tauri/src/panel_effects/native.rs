@@ -1,4 +1,36 @@
 use super::*;
+fn language_from_locale(locale: &str) -> Option<SpeechLanguage> {
+    let locale = locale.to_ascii_lowercase();
+    let mut parts = locale.split('-');
+    let primary = parts.next()?;
+    let code = match primary {
+        // Windows speech uses zh-HK for Cantonese, not Mandarin. Ambiguous
+        // Chinese locales (including Macao) do not advertise a fallback.
+        "zh" => match locale.as_str() {
+            "zh-cn" | "zh-sg" | "zh-hans" | "zh-hans-cn" | "zh-hans-sg" => "zh-CHS",
+            "zh-tw" | "zh-hant" | "zh-hant-tw" => "zh-CHT",
+            "zh-hk" | "zh-hant-hk" => "yue",
+            _ => return None,
+        },
+        "yue" => match locale.as_str() {
+            "yue" | "yue-hk" | "yue-hant" | "yue-hant-hk" => "yue",
+            _ => return None,
+        },
+        "sr" => match parts.next() {
+            Some("latn") => "sr-Latn",
+            Some("cyrl") => "sr-Cyrl",
+            _ => return None,
+        },
+        // The provider's Bosnian entry is explicitly Latin.
+        "bs" if parts.next() == Some("cyrl") => return None,
+        "fil" => "tl",
+        "jv" => "jw",
+        "nb" => "no",
+        _ => primary,
+    };
+    SpeechLanguage::from_code(code)
+}
+
 #[cfg(windows)]
 mod sapi {
     use super::*;
@@ -34,37 +66,6 @@ mod sapi {
             CoTaskMemFree(Some(value.0.cast()));
         }
         text
-    }
-    fn language_from_locale(locale: &str) -> Option<SpeechLanguage> {
-        let locale = locale.to_ascii_lowercase();
-        let mut parts = locale.split('-');
-        let primary = parts.next()?;
-        let code = match primary {
-            // Windows speech uses zh-HK for Cantonese, not Mandarin. Ambiguous
-            // Chinese locales (including Macao) do not advertise a fallback.
-            "zh" => match locale.as_str() {
-                "zh-cn" | "zh-sg" | "zh-hans" | "zh-hans-cn" | "zh-hans-sg" => "zh-CHS",
-                "zh-tw" | "zh-hant" | "zh-hant-tw" => "zh-CHT",
-                "zh-hk" | "zh-hant-hk" => "yue",
-                _ => return None,
-            },
-            "yue" => match locale.as_str() {
-                "yue" | "yue-hk" | "yue-hant" | "yue-hant-hk" => "yue",
-                _ => return None,
-            },
-            "sr" => match parts.next() {
-                Some("latn") => "sr-Latn",
-                Some("cyrl") => "sr-Cyrl",
-                _ => return None,
-            },
-            // The provider's Bosnian entry is explicitly Latin.
-            "bs" if parts.next() == Some("cyrl") => return None,
-            "fil" => "tl",
-            "jv" => "jw",
-            "nb" => "no",
-            _ => primary,
-        };
-        SpeechLanguage::from_code(code)
     }
     pub(super) fn languages(value: &str) -> Vec<SpeechLanguage> {
         let mut result = Vec::new();
@@ -269,15 +270,15 @@ mod sapi {
 }
 #[cfg(windows)]
 pub(super) use sapi::NativeSpeech;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) struct NativeSpeech;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl NativeSpeech {
     pub(super) fn new() -> Self {
         Self
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl SpeechDriver for NativeSpeech {
     fn voices(&mut self) -> Result<Vec<SpeechVoice>, EffectError> {
         Err(EffectError::SpeechUnavailable)
@@ -292,3 +293,9 @@ impl SpeechDriver for NativeSpeech {
         Ok(false)
     }
 }
+
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::NativeSpeech;

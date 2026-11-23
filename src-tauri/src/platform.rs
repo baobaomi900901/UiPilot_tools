@@ -17,6 +17,8 @@ mod settings;
 mod clipboard_history;
 #[cfg(target_os = "macos")]
 mod panel_status;
+#[cfg(target_os="macos")]
+mod panel_effects;
 #[cfg(target_os = "macos")]
 mod macos_keychain;
 #[cfg(target_os = "macos")]

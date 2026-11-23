@@ -235,6 +235,8 @@ impl WindowContent {
 pub(super) struct PanelContent {
     pub(super) plugin_id: String,
     pub(super) entry: String,
+    pub(super) speech_declared: bool,
+    pub(super) speech_granted: bool,
     pub(super) clipboard_declared: bool,
     pub(super) clipboard_granted: bool,
     pub(super) history: Option<Arc<crate::clipboard_history::PanelHistory>>,
@@ -252,7 +254,7 @@ impl PanelContent {
         let manifest = package.manifest();
         let panel = manifest.panel.as_ref().ok_or(PublicPackageError::UnsupportedPermission)?;
         let files=ViewAssets::from_installed(package,&panel.entry)?;
-        Ok(Self { plugin_id: manifest.plugin_id.clone(), entry: panel.entry.clone(), clipboard_declared:manifest.permissions.contains(&super::manifest::PublicPermission::ClipboardWrite), clipboard_granted:false, history: None, runtime_actions:panel.runtime_actions, image_input: panel.runtime_actions && manifest.legacy_command().is_some_and(|c| c.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr)), share_source: manifest.share.as_ref().is_some_and(|s| s.source == Some(true)), share_receiver: manifest.share.as_ref().and_then(|s| s.receivers.as_ref()).is_some_and(|r| !r.is_empty()), host_keys: panel.canonical_host_keys(), host_key_focus: panel.host_key_focus(), files })
+        Ok(Self { plugin_id: manifest.plugin_id.clone(), entry: panel.entry.clone(), speech_declared:manifest.permissions.contains(&super::manifest::PublicPermission::SpeechSpeak),speech_granted:false, clipboard_declared:manifest.permissions.contains(&super::manifest::PublicPermission::ClipboardWrite), clipboard_granted:false, history: None, runtime_actions:panel.runtime_actions, image_input: panel.runtime_actions && manifest.legacy_command().is_some_and(|c| c.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr)), share_source: manifest.share.as_ref().is_some_and(|s| s.source == Some(true)), share_receiver: manifest.share.as_ref().and_then(|s| s.receivers.as_ref()).is_some_and(|r| !r.is_empty()), host_keys: panel.canonical_host_keys(), host_key_focus: panel.host_key_focus(), files })
     }
     #[cfg(test)]
     pub(super) fn released_fixture(path: &Path, archive:bool, host:&PublicPluginHost) -> Result<VerifiedPackage> {

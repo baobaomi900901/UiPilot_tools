@@ -317,6 +317,7 @@ impl MacPluginLifecycle {
             return Err(LifecycleError::ConsentRequired);
         }
         let mut content = super::package_macos::PanelContent::from_installed(pkg).map_err(|_| LifecycleError::InvalidPackage)?;
+        content.speech_granted = content.speech_declared && row.grants.contains(&PublicPermission::SpeechSpeak);
         content.clipboard_granted = content.clipboard_declared && row.grants.contains(&PublicPermission::ClipboardWrite);
         if row.grants.contains(&PublicPermission::ClipboardHistoryRead) && pkg.manifest().permissions.contains(&PublicPermission::ClipboardHistoryRead) {
             let copy = row.grants.contains(&PublicPermission::ClipboardHistoryCopy) && pkg.manifest().permissions.contains(&PublicPermission::ClipboardHistoryCopy);

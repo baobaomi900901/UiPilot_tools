@@ -152,7 +152,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     WKFrameInfo *frame = message.frameInfo;
     if (self.closed || !self.committed || !self.view || message.webView != self.view || controller != self.controller
         || message.world != WKContentWorld.pageWorld || !frame.isMainFrame || ![frame.request.URL isEqual:self.entry] || ![self.view.URL isEqual:self.entry]
-        || ![message.name isEqualToString:self.channel] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > (self.independent ? 5 * 1024 * 1024 + 4160 : 65856) || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
+        || ![message.name isEqualToString:self.channel] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > (self.independent ? 5 * 1024 * 1024 + 4160 : 100256) || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
         answer(nil, @"expiredDocument");
         return;
     }
@@ -242,6 +242,33 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
                 if (![current.data isEqualToData:[@"true" dataUsingEncoding:NSUTF8StringEncoding]]) { answer(@"{\"error\":\"PanelRequestCancelledError\"}",nil); return; }
                 NSString *json = ok && result.mime == UI_PANEL_JSON ? [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding] : nil;
                 answer(json ?: @"{\"error\":\"PanelRequestUnavailableError\"}",nil);
+            });
+        });
+        return;
+    }
+    if ([body hasPrefix:@"speech\n"]) {
+        NSData *request=[[body substringFromIndex:@"speech\n".length] dataUsingEncoding:NSUTF8StringEncoding];
+        if (!request.length || request.length>100000) {answer(@"{\"error\":\"InvalidPanelText\"}",nil);return;}
+        static dispatch_semaphore_t slots;
+        static dispatch_once_t once;
+        dispatch_once(&once,^{slots=dispatch_semaphore_create(8);});
+        if (dispatch_semaphore_wait(slots,DISPATCH_TIME_NOW)) {answer(@"{\"error\":\"SpeechBusy\"}",nil);return;}
+        void *context=self.context;
+        UiPanelDispatch call=self.dispatch;
+        UiPanelContextRef release=self.releaseContext;
+        self.hold(context);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            UIPanelReply *result=[UIPanelReply new];
+            result.limit=2*1024*1024;
+            bool ok=call(context,UI_PANEL_SPEECH,request.bytes,request.length,(__bridge void *)result,receive);
+            release(context);
+            dispatch_async(dispatch_get_main_queue(),^{
+                dispatch_semaphore_signal(slots);
+                if (self.closed || !self.committed || ![self.view.URL isEqual:self.entry] || ![self call:UI_PANEL_SPEECH_DECLARED data:nil]) {
+                    answer(@"{\"error\":\"ExpiredPanelSession\"}",nil);return;
+                }
+                NSString *json=ok && result.mime==UI_PANEL_JSON && result.data ? [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding] : nil;
+                answer(json ?: @"{\"error\":\"SpeechFailed\"}",nil);
             });
         });
         return;
@@ -389,7 +416,10 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     UIPanelReply *copy = [port call:UI_PANEL_CLIPBOARD_DECLARED data:nil];
     NSString *clipboard = copy.data ? [[NSString alloc] initWithData:copy.data encoding:NSUTF8StringEncoding] : nil;
     if (!([clipboard isEqual:@"true"] || [clipboard isEqual:@"false"])) { [port close]; return false; }
-    script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch, runtimeActions, shareMenu, clipboard];
+    UIPanelReply *speechFlag=[port call:UI_PANEL_SPEECH_DECLARED data:nil];
+    NSString *speech=speechFlag.data ? [[NSString alloc] initWithData:speechFlag.data encoding:NSUTF8StringEncoding] : nil;
+    if (!([speech isEqual:@"true"] || [speech isEqual:@"false"])) { [port close]; return false; }
+    script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@,%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch, runtimeActions, shareMenu, clipboard,speech];
     }
     [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSURLComponents *components = [NSURLComponents new];
@@ -432,6 +462,18 @@ void uipilot_window_document_closed(void *opaque) {
 }
 void uipilot_panel_release_signal(void *opaque) {
     if (opaque) CFRelease(opaque);
+}
+void uipilot_panel_speech_event(void *opaque,const uint8_t *bytes,size_t len) {
+    if (!opaque || !bytes || !len || len>2048) return;
+    UIPanelSignal *signal=(__bridge UIPanelSignal *)opaque;
+    NSDictionary *state=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:len] options:0 error:NULL];
+    if (![state isKindOfClass:NSDictionary.class]) return;
+    dispatch_async(dispatch_get_main_queue(),^{
+        UIPanelPort *port=signal.port;
+        if (!port || port.closed || !port.committed || ![port.view.URL isEqual:port.entry] || ![port call:UI_PANEL_SPEECH_DECLARED data:nil]) return;
+        NSString *key=[port.keyPrefix substringToIndex:port.keyPrefix.length-1];
+        [port.view callAsyncJavaScript:@"window.__UIPILOT_PLUGIN_PANEL_SPEECH_STATE__(event)" arguments:@{@"event":@{@"sessionEpoch":key,@"state":state}} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+    });
 }
 void uipilot_panel_history_changed(void *opaque) {
     if (!opaque) return;

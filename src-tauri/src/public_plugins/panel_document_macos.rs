@@ -21,6 +21,8 @@ enum UpdateState {
 
 struct Attached {
     content: PanelContent,
+    speech: crate::panel_effects::SpeechOwner,
+    speech_listener: Arc<std::sync::OnceLock<Arc<dyn Fn(crate::panel_effects::SpeechState)+Send+Sync>>>,
     images: Option<Arc<crate::macos_launcher_image_session::PanelImages>>,
     identity: Document,
     authority: Arc<WebViewGuardAuthority>,
@@ -61,9 +63,20 @@ impl PanelDocuments {
         if self.active.as_ref().is_some_and(|doc| doc.guard == guard) {
             return None;
         }
+        static NEXT_OWNER:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+        let owner=NEXT_OWNER.fetch_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|n|n.checked_add(1)).ok()?;
         self.close();
         let identity = Document::attached(content.plugin_id.clone(), "default".into(), epoch);
-        self.active = Some(Attached {
+        let speech_listener=Arc::new(std::sync::OnceLock::<Arc<dyn Fn(crate::panel_effects::SpeechState)+Send+Sync>>::new());
+        let listener=speech_listener.clone();
+        let speech=crate::panel_effects::SpeechOwner {
+            key:format!("mac-panel-speech-{owner}"),
+            session:crate::panel_effects::EffectLease::new(),
+            authorization:crate::panel_effects::EffectLease::new(),
+            publish:Arc::new(move |state|{if let Some(callback)=listener.get(){callback(state);}}),
+        };
+        if !content.speech_granted {speech.authorization.revoke();}
+        self.active = Some(Attached {speech,speech_listener,
             images: content.image_input.then(|| Arc::new(crate::macos_launcher_image_session::PanelImages::new(epoch))),
             content,
             identity: identity.clone(),
@@ -97,6 +110,7 @@ impl PanelDocuments {
     pub(super) fn close(&mut self) {
         if let Some(doc) = self.active.take() {
             if let Some(action) = doc.action.and_then(|a| a.upgrade()) { action.cancel(); }
+            doc.speech.session.revoke();
             doc.authority.revoke(&doc.guard);
             if let Some(images) = doc.images {
                 let notifications = images.close();
@@ -131,6 +145,18 @@ impl PanelDocuments {
     pub(super) fn images(&self, caller: &Document) -> Option<Arc<crate::macos_launcher_image_session::PanelImages>> {
         if !self.current(caller) { return None; }
         self.active.as_ref()?.images.clone()
+    }
+    pub(super) fn speech_declared(&self,doc:&Document)->Option<bool>{
+        self.current(doc).then(||self.active.as_ref().unwrap().content.speech_declared)
+    }
+    pub(super) fn watch_speech(&self,doc:&Document,callback:Arc<dyn Fn(crate::panel_effects::SpeechState)+Send+Sync>)->bool{
+        self.current(doc) && self.active.as_ref().is_some_and(|a|a.content.speech_declared && a.speech_listener.set(callback).is_ok())
+    }
+    pub(super) fn speech_owner(&self,doc:&Document)->Result<crate::panel_effects::SpeechOwner,&'static str>{
+        if !self.current(doc){return Err("ExpiredPanelSession");}
+        let active=self.active.as_ref().ok_or("ExpiredPanelSession")?;
+        if !active.content.speech_declared || !active.content.speech_granted {return Err("PermissionDenied");}
+        Ok(active.speech.clone())
     }
     pub(super) fn clipboard(&self, caller: &Document) -> Result<(bool,bool), &'static str> {
         if !self.current(caller) {return Err("ExpiredPanelSession");}
