@@ -61,7 +61,9 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
 @property(nonatomic) BOOL committed;
 @property(nonatomic) BOOL firstAction;
 @property(nonatomic) BOOL sharingSnapshot;
-@property(nonatomic) BOOL hideAdmitted;
+@property(nonatomic) uint64_t lastHideTicket;
+@property(nonatomic,copy) NSString *hideTicket;
+@property(nonatomic) BOOL hideObserved;
 @property(nonatomic) BOOL actionPending;
 @property(nonatomic) BOOL sharePending;
 @property(nonatomic, strong) NSAlert *shareChooser;
@@ -113,6 +115,70 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     self.windowShell=shell;
     [shell center];
     [shell makeKeyAndOrderFront:nil];
+}
+- (void)hostControl:(NSString *)body answer:(void (^)(id,NSString *))reply {
+    BOOL focus=[body isEqual:@"host.focus"], admit=[body isEqual:@"host.hide.admit"];
+    BOOL observe=[body hasPrefix:@"host.hide.observed\n"], commit=[body hasPrefix:@"host.hide.commit\n"];
+    if (!focus && !admit && !observe && !commit) { reply(nil,@"invalidMessage"); return; }
+    UIPanelReply *scope=[self call:UI_PANEL_HOST_EPOCH data:nil];
+    NSString *epoch=scope.data ? [[NSString alloc] initWithData:scope.data encoding:NSUTF8StringEncoding] : nil;
+    if (!epoch) { reply(@"null",nil); return; }
+    if (observe || commit) {
+        NSString *ticket=[body substringFromIndex:(observe ? @"host.hide.observed\n" : @"host.hide.commit\n").length];
+        if (![ticket isEqual:self.hideTicket]) { reply(@"null",nil); return; }
+        if (observe) {
+            if (!self.hideObserved) {
+                self.hideObserved=YES;
+                __weak UIPanelPort *owner=self;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                    if ([owner.hideTicket isEqual:ticket]) [owner hostControl:[@"host.hide.commit\n" stringByAppendingString:ticket] answer:^(id v,NSString *e){}];
+                });
+            }
+            reply(@"null",nil);return;
+        }
+        self.hideTicket=nil;
+    }
+    if (admit && self.hideTicket) { reply(@"null",nil);return; }
+    WKWebView *main=launcherView;
+    NSWindow *window=self.view.window;
+    if (!main || main==self.view || !window.isKeyWindow || window.attachedSheet || main.window!=window) {
+        reply(nil,@"windowFailed");return;
+    }
+    __block BOOL finished=NO;
+    void (^answer)(id,NSString *)=^(id value,NSString *error){
+        if (!finished) { finished=YES; reply(value,error); }
+    };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if (![self call:UI_PANEL_HOST_EPOCH data:nil]) answer(@"null",nil); else answer(nil,@"windowFailed");
+    });
+    NSString *check=@"const input=document.querySelector('input[id^=launcher-panel-suffix-]');"
+        "if (!input || input.disabled || input.dataset.panelEpoch!==epoch || !input.isConnected) return false;";
+    [main callAsyncJavaScript:[check stringByAppendingString:@"return true;"] arguments:@{@"epoch":epoch} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id valid,NSError *err) {
+        if (finished) return;
+        if (![self call:UI_PANEL_HOST_EPOCH data:nil]) {answer(@"null",nil);return;}
+        if (err || ![valid isEqual:@YES] || main.window!=window || self.view.window!=window || !window.isKeyWindow || window.attachedSheet) {
+            answer(nil,@"windowFailed");return;
+        }
+        if (admit) {
+            if (self.hideTicket) {answer(@"null",nil);return;}
+            if (self.lastHideTicket==UINT64_MAX) {answer(nil,@"windowFailed");return;}
+            self.lastHideTicket+=1;
+            NSString *ticket=[@(self.lastHideTicket) stringValue];
+            self.hideTicket=ticket;self.hideObserved=NO;
+            __weak UIPanelPort *owner=self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+                if (!owner.hideObserved && [owner.hideTicket isEqual:ticket]) owner.hideTicket=nil;
+            });
+            answer([NSString stringWithFormat:@"\"%@\"",ticket],nil);return;
+        }
+        if (focus && ![window makeFirstResponder:main]) {answer(nil,@"windowFailed");return;}
+        NSString *effect=focus ? @"input.focus();return document.activeElement===input;"
+            : @"return !input.dispatchEvent(new Event('uipilot-panel-hide',{cancelable:true}));";
+        [main callAsyncJavaScript:[check stringByAppendingString:effect] arguments:@{@"epoch":epoch} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id done,NSError *error){
+            if (![self call:UI_PANEL_HOST_EPOCH data:nil]) answer(@"null",nil);
+            else if (!error && [done isEqual:@YES]) answer(@"true",nil); else answer(nil,@"windowFailed");
+        }];
+    }];
 }
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
     BOOL allow = !self.closed && view == self.view && self.navigation && !self.firstAction
@@ -213,31 +279,8 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         });
         return;
     }
-    if ([body isEqual:@"host.focus"] || [body isEqual:@"host.hide.admit"] || [body isEqual:@"host.hide.commit"]) {
-        BOOL focus=[body isEqual:@"host.focus"], commit=[body isEqual:@"host.hide.commit"];
-        if (commit && !self.hideAdmitted) { answer(@"false",nil); return; }
-        self.hideAdmitted=NO;
-        WKWebView *main=launcherView;
-        NSWindow *window=self.view.window;
-        UIPanelReply *scope=[self call:UI_PANEL_HOST_EPOCH data:nil];
-        NSString *epoch=scope.data ? [[NSString alloc] initWithData:scope.data encoding:NSUTF8StringEncoding] : nil;
-        if (!main || main==self.view || !window.isKeyWindow || window.attachedSheet ||
-            main.window!=window || !epoch) {answer(nil,@"ExpiredWindowSessionError");return;}
-        NSString *check=@"const input=document.querySelector('input[id^=launcher-panel-suffix-]');"
-            "if (!input || input.disabled || input.dataset.panelEpoch!==epoch || !input.isConnected) return false;";
-        // The fixed host code receives only the native session epoch. Neither the
-        // target selector nor any code is supplied by plugin content.
-        [main callAsyncJavaScript:[check stringByAppendingString:@"return true;"] arguments:@{@"epoch":epoch} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id valid,NSError *err) {
-            if (err || ![valid isEqual:@YES] || main.window!=window || self.view.window!=window || !window.isKeyWindow || window.attachedSheet ||
-                ![self call:UI_PANEL_HOST_EPOCH data:nil]) {answer(nil,@"ExpiredWindowSessionError");return;}
-            if (!commit && !focus) {self.hideAdmitted=YES;answer(@"true",nil);return;}
-            if (focus && ![window makeFirstResponder:main]) {answer(nil,@"focusFailed");return;}
-            NSString *effect=focus ? @"input.focus();return document.activeElement===input;"
-                : @"return !input.dispatchEvent(new Event('uipilot-panel-hide',{cancelable:true}));";
-            [main callAsyncJavaScript:[check stringByAppendingString:effect] arguments:@{@"epoch":epoch} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id done,NSError *error){
-                if (!error && [done isEqual:@YES]) answer(@"true",nil); else answer(nil,@"ExpiredWindowSessionError");
-            }];
-        }];
+    if ([body hasPrefix:@"host."]) {
+        [self hostControl:body answer:answer];
         return;
     }
     if ([body hasPrefix:@"share.choose\n"]) {

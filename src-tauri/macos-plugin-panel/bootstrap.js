@@ -236,11 +236,19 @@
   }
   const api = {
     async focusHostInput() {
-      if (!active || parse(await post('host.focus')) !== true || !active) throw historyError('ExpiredWindowSessionError')
+      if (!active) return
+      try { await post('host.focus') }
+      catch (e) { if (active && !['expiredDocument','ExpiredWindowSessionError'].includes(e?.message ?? e)) throw historyError('windowFailed') }
     },
     async requestHide() {
-      if (!active || parse(await post('host.hide.admit')) !== true || !active) throw historyError('ExpiredWindowSessionError')
-      setTimeout(() => { if (active) void post('host.hide.commit').catch(() => {}) }, 0)
+      if (!active) return
+      let ticket
+      try { ticket=parse(await post('host.hide.admit')) }
+      catch (e) { if (active && !['expiredDocument','ExpiredWindowSessionError'].includes(e?.message ?? e)) throw historyError('windowFailed'); return }
+      if (!active || ticket===null) return
+      if (typeof ticket!=='string' || !/^[1-9][0-9]{0,19}$/.test(ticket)) throw historyError('windowFailed')
+      void post('host.hide.observed\n'+ticket).catch(()=>{})
+      setTimeout(() => { if (active) void post('host.hide.commit\n'+ticket).catch(() => {}) }, 0)
     },
     storage: freeze({
       get: async key => storageCall({operation:'get',key:storageKey(key)}),
