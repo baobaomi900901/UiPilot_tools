@@ -22,7 +22,7 @@ struct State {
     panels: Vec<Weak<PendingPanel>>,
 
 }
-enum Change { Apply(u64), Stop }
+enum Change { Apply(u64), Barrier(mpsc::Sender<()>), Stop }
 
 pub(crate) struct PendingPanel {
     plugin: String,
@@ -69,6 +69,7 @@ impl HistoryOwner {
         thread::Builder::new().name("uipilot-history-grants".into()).spawn(move || {
             let mut active: Option<(Arc<MacHistory>, MacHistoryCollector)> = None;
             while let Ok(change) = changes.recv() {
+                if let Change::Barrier(done) = change { let _ = done.send(()); continue; }
                 if let Change::Apply(sequence) = change {
                     if shared.lock().unwrap().generation != sequence { continue; }
                 }
@@ -150,6 +151,10 @@ impl HistoryOwner {
         Some(panel)
     }
 
+    pub(crate) fn drained(&self) -> bool {
+        let (send, receive) = mpsc::channel();
+        self.wake.send(Change::Barrier(send)).is_ok() && receive.recv_timeout(Duration::from_secs(2)).is_ok()
+    }
     pub(crate) fn current(&self, root: &Path) -> Option<Arc<MacHistory>> {
         let state = self.state.lock().ok()?;
         if state.ready && state.root.as_deref() == Some(root) { state.history.clone() } else { None }

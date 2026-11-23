@@ -442,11 +442,12 @@ impl MacPluginLifecycle {
         keys.extend(self.packages[id].manifest().settings.iter().filter(|s| s.is_secret()).map(|s| s.key().to_owned()));
         Ok((self.document.plugins[id].generation, keys))
     }
-    pub(super) fn finish_purge(&mut self, id: &str, receipt: u64) -> Result<()> {
+    pub(super) fn finish_purge(&mut self, appdata: &Path, id: &str, receipt: u64) -> Result<()> {
         self.current()?;
         if !self.document.plugins.get(id).is_some_and(|entry| entry.cleanup_pending && entry.generation == receipt) {
             return Err(LifecycleError::Stale);
         }
+        crate::clipboard_history::purge_text_history(appdata, id).map_err(|_| LifecycleError::CleanupPending)?;
         self.close_windows()?;
         self.close()?;
         self.runtime.as_ref().ok_or(LifecycleError::Runtime)?.purge_retired_owner(id)

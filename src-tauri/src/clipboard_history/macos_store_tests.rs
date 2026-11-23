@@ -160,3 +160,23 @@ fn counter_overflow_does_not_publish_partial_candidate_or_reuse_ids() {
         assert_eq!(fs::read(index(&temp)).unwrap(), raw);
     }
 }
+
+#[test]
+fn full_uninstall_drains_writer_and_removes_only_known_private_owner_data() {
+    let temp = Temp::new();
+    let first = "com.example.first";
+    let second = "com.example.second";
+    let writer = MacTextStore::open(&temp.0, first).unwrap();
+    let other = MacTextStore::open(&temp.0, second).unwrap();
+    assert!(purge_text_history(&temp.0, first).is_err());
+    drop(writer);
+    let owner = temp.0.join(ROOT).join(first);
+    std::os::unix::fs::symlink(temp.0.join(ROOT).join(second), owner.join(STAGE)).unwrap();
+    assert!(purge_text_history(&temp.0, first).is_err());
+    std::fs::remove_file(owner.join(STAGE)).unwrap();
+    purge_text_history(&temp.0, first).unwrap();
+    assert!(!owner.exists());
+    assert!(temp.0.join(ROOT).join(second).is_dir());
+    assert!(MacTextStore::open(&temp.0, first).unwrap().snapshot(None).unwrap().entries.is_empty());
+    drop(other);
+}

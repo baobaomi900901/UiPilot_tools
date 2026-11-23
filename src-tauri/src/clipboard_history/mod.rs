@@ -10,6 +10,8 @@ mod macos_observer;
 #[cfg(target_os = "macos")]
 mod macos_store;
 #[cfg(target_os = "macos")]
+pub(crate) use macos_store::purge_text_history;
+#[cfg(target_os = "macos")]
 mod macos_panel;
 #[cfg(target_os = "macos")]
 pub(crate) use {macos_panel::PanelHistory, macos_history::MacHistory};

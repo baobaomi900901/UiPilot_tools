@@ -885,8 +885,9 @@ impl ManagementState {
             let delete = self.secret_write.as_ref().ok_or(Error::CleanupPending)?;
             delete(id, &key, None).map_err(|_| Error::CleanupPending)?;
         }
+        if self.history_owner.get().is_some_and(|owner| !owner.drained()) { return Err(Error::CleanupPending); }
         self.with_epoch(appdata, epoch, |m| {
-            m.host.finish_purge(id, receipt)?;
+            m.host.finish_purge(appdata, id, receipt)?;
             m.list()
         })
     }
