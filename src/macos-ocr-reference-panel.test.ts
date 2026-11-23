@@ -26,13 +26,15 @@ it('shows and clears the released OCR panel preview through the document-scoped 
     if (op === 'image.clear') { image = null; revision++ }
     return 'true'
   }}}}})
-  new Function('window','document','return (' + script + ')("sample",true,false,true,"12",true,true)')(window,document)
+  new Function('window','document','return (' + script + ')("sample",true,false,true,"12",true,true,true)')(window,document)
   const entry = '../tests/fixtures/public-plugins/macos-ocr/panel.js'
   await import(entry)
   const preview = document.querySelector<HTMLImageElement>('#image')!
   await vi.waitFor(() => expect(preview.getAttribute('src')).toBe(first.previewDataUrl))
   await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#ocr-text')!.value).toBe('离线识别🙂\n第二行'))
   expect(ops.filter(op => op.startsWith('action\n'))).toHaveLength(1)
+  document.querySelector<HTMLButtonElement>('#copy')!.click()
+  await vi.waitFor(() => expect(ops.filter(op=>op.startsWith('clipboard.write\n'))).toEqual(['clipboard.write\n离线识别🙂\n第二行']))
   document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true,cancelable:true}))
   const shareButton = [...document.querySelectorAll<HTMLButtonElement>('.uipilot-context-action')].find(button => button.textContent === '分享')
   expect(shareButton?.getAttribute('aria-disabled')).toBe('false')

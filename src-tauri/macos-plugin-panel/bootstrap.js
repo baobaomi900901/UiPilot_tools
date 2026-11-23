@@ -1,4 +1,4 @@
-((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions, shareMenu) => {
+((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions, shareMenu, clipboardDeclared) => {
   'use strict'
   /*__PANEL_CONTEXT_ACTIONS__*/
   const channel = window.webkit.messageHandlers.uipilotPanel
@@ -235,6 +235,23 @@
       } : {}),
     }) } : {}),
     ...(images ? {onImageChanged: images.register, clearImage: images.clear()} : {}),
+    ...(clipboardDeclared ? {clipboard: freeze({async writeText(input) {
+      if (!active) throw historyError('ExpiredPanelSession')
+      const invalid = () => historyError('InvalidPanelText')
+      let text
+      try {
+        const proto = Object.getPrototypeOf(input)
+        if ((proto !== null && Object.getPrototypeOf(proto) !== null) || Reflect.ownKeys(input).length !== 1) throw invalid()
+        const property = Object.getOwnPropertyDescriptor(input,'text')
+        if (!property?.enumerable || typeof property.value !== 'string') throw invalid()
+        text = property.value
+        if (!text.length || text.includes('\0') || text.length > 16384 || new TextEncoder().encode(text).length > 16384) throw invalid()
+      } catch { throw invalid() }
+      let reply
+      try { reply = parse(await post('clipboard.write\n' + text)) } catch { throw historyError('ExpiredPanelSession') }
+      if (!active) throw historyError('ExpiredPanelSession')
+      if (reply.error) throw historyError(reply.error)
+    }})} : {}),
     clipboardHistory: history,
     onReady(handler) {
       if (!active || everRegistered || readyHandler || typeof handler !== 'function') throw new TypeError('invalid ready handler')

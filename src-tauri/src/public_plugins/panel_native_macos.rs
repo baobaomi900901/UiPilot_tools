@@ -218,9 +218,28 @@ impl Endpoint {
         .ok()?
     }
 
+    fn clipboard_write(&self,text:&str,write:impl FnOnce(&str,&mut dyn FnMut()->bool)->Result<crate::clipboard_history::HostCopyOutcome,crate::clipboard_history::HostCopyError>) -> Result<(), &'static str> {
+        let admitted=|| match self.host.panel_clipboard_scope(&self.doc)? {
+            (true,true)=>Ok(()), _=>Err("PermissionDenied")
+        };
+        admitted()?;
+        if text.is_empty() || text.len()>16384 || text.contains('\0') {return Err("InvalidPanelText");}
+        write(text,&mut ||admitted().is_ok()).map(|_|()).map_err(|_|admitted().err().unwrap_or("ClipboardWriteFailed"))
+    }
     fn message(&self, op: u32, bytes: &[u8]) -> Option<(u32, Vec<u8>)> {
         // The native transport executes HISTORY_LIST on a bounded worker and
         // rechecks HISTORY_CURRENT on the main thread before resolving the promise.
+        if op == 33 || op == 34 {
+            let scope=|| self.host.panels.lock().ok()?.clipboard(&self.doc).ok();
+            let result=if op==33 {
+                serde_json::json!(scope()?.0)
+            } else {
+                let text=std::str::from_utf8(bytes).ok()?;
+                let result=self.clipboard_write(text, |text,admit|crate::clipboard_history::copy_host_text(text,admit));
+                match result {Ok(())=>serde_json::json!({}), Err(name)=>serde_json::json!({"error":name})}
+            };
+            return Some((1,serde_json::to_vec(&result).ok()?));
+        }
         if op == 6 {
             let query = std::str::from_utf8(bytes).ok()?;
             let result = match self.host.panel_history(&self.doc, query) {
@@ -473,7 +492,7 @@ trait PrivateEndpoint: Send + Sync {
     fn route(&self,op:u32,input:&[u8])->Option<(u32,Vec<u8>)>;
 }
 impl PrivateEndpoint for Endpoint {
-    fn limit(op:u32)->usize {match op {11=>4096,22=>65_792,_=>2048}}
+    fn limit(op:u32)->usize {match op {11=>4096,22=>65_792,34=>16_384,_=>2048}}
     fn route(&self,op:u32,input:&[u8])->Option<(u32,Vec<u8>)>{self.message(op,input)}
 }
 unsafe extern "C" fn dispatch<E:PrivateEndpoint>(
@@ -970,6 +989,35 @@ mod tests {
         active.message(5, b"").unwrap();
         assert!(active.message(1, b"dist/panel.html").is_none());
     }
+    #[test]
+    fn explicit_panel_copy_rechecks_document_and_grant_at_the_write_boundary() {
+        let host=Arc::new(ManagementState::default());
+        let authority=Arc::new(WebViewGuardAuthority::default());
+        let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.translate/package").canonicalize().unwrap();
+        let attach=|epoch,grant|{
+            let mut content=PanelContent::read(&path,false,&PublicPluginHost::current(PublicPlatform::Windows)).unwrap();
+            assert!(content.clipboard_declared);
+            content.clipboard_granted=grant;
+            let guard=authority.issue(WebViewGuardOwner::Content{label:"translate".into(),plugin_id:content.plugin_id.clone(),session_generation:epoch}).unwrap();
+            complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+            let doc=host.panels.lock().unwrap().attach(content,epoch,1,1,authority.clone(),guard).unwrap();
+            Endpoint{share:None,host:host.clone(),doc}
+        };
+        let denied=attach(1,false);
+        assert_eq!(denied.clipboard_write("test",|_,_|panic!()),Err("PermissionDenied"));
+        let active=attach(2,true);
+        let text="🙂".repeat(4096);
+        active.clipboard_write(&text,|value,admit|{
+            assert_eq!(value,text);assert!(admit());Ok(crate::clipboard_history::HostCopyOutcome::Accepted)
+        }).unwrap();
+        assert_eq!(active.clipboard_write(&(text+"x"),|_,_|panic!()),Err("InvalidPanelText"));
+        assert_eq!(active.clipboard_write("final",|_,admit|{
+            host.panels.lock().unwrap().inventory_changed(2);
+            assert!(!admit());
+            Err(crate::clipboard_history::HostCopyError::PermissionDenied)
+        }),Err("ExpiredPanelSession"));
+    }
+
     #[test]
     fn reference_clipboard_panel_lists_only_its_granted_document_history() {
         use crate::clipboard_history::{with_sample_panel_history, PanelHistory};

@@ -132,6 +132,11 @@ impl PanelDocuments {
         if !self.current(caller) { return None; }
         self.active.as_ref()?.images.clone()
     }
+    pub(super) fn clipboard(&self, caller: &Document) -> Result<(bool,bool), &'static str> {
+        if !self.current(caller) {return Err("ExpiredPanelSession");}
+        let content=&self.active.as_ref().ok_or("ExpiredPanelSession")?.content;
+        Ok((content.clipboard_declared,content.clipboard_granted))
+    }
     pub(super) fn history(&self, caller: &Document) -> Result<Arc<crate::clipboard_history::PanelHistory>, crate::clipboard_history::ClipboardHistoryBridgeError> {
         use crate::clipboard_history::ClipboardHistoryBridgeError as Error;
         if !self.current(caller) { return Err(Error::ExpiredPanelSession); }

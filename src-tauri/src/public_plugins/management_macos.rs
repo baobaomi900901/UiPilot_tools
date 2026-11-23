@@ -1043,6 +1043,10 @@ impl ManagementState {
         })
     }
 
+    pub(super) fn panel_clipboard_scope(&self, doc:&super::share_macos::Document)->std::result::Result<(bool,bool), &'static str>{
+        let _management=self.inner.lock().map_err(|_|"ExpiredPanelSession")?;
+        self.panels.lock().map_err(|_|"ExpiredPanelSession")?.clipboard(doc)
+    }
     pub(super) fn history_scope(&self, caller: &super::share_macos::Document) -> std::result::Result<Arc<crate::clipboard_history::PanelHistory>, crate::clipboard_history::ClipboardHistoryBridgeError> {
         self.panels.lock().map_err(|_| crate::clipboard_history::ClipboardHistoryBridgeError::Unavailable)?.history(caller)
     }

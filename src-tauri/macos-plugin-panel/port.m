@@ -246,16 +246,20 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         });
         return;
     }
-    if (body.length > 4096 + 16) { answer(nil,@"invalidMessage"); return; }
+    bool writing = [body hasPrefix:@"clipboard.write\n"];
+    if (!writing && body.length > 4096 + 16) { answer(nil,@"invalidMessage"); return; }
     bool copying = [body hasPrefix:@"history.copy\n"];
-    if (copying || [body hasPrefix:@"history.list\n"]) {
-        NSData *query = [[body substringFromIndex:@"history.list\n".length] dataUsingEncoding:NSUTF8StringEncoding];
-        if (!query || query.length > 2048) { answer(@"{\"error\":\"InvalidQuery\"}", nil); return; }
+    if (writing || copying || [body hasPrefix:@"history.list\n"]) {
+        NSUInteger offset = writing ? @"clipboard.write\n".length : @"history.list\n".length;
+        NSData *query = [[body substringFromIndex:offset] dataUsingEncoding:NSUTF8StringEncoding];
+        if (!query || query.length > (writing ? 16384 : 2048) || (writing && !query.length)) {
+            answer(writing ? @"{\"error\":\"InvalidPanelText\"}" : @"{\"error\":\"InvalidQuery\"}", nil); return;
+        }
         static dispatch_semaphore_t reads;
         static dispatch_once_t once;
         dispatch_once(&once, ^{ reads = dispatch_semaphore_create(4); });
         if (dispatch_semaphore_wait(reads, DISPATCH_TIME_NOW)) {
-            answer(copying ? @"{\"error\":\"ClipboardWriteFailed\"}" : @"{\"error\":\"ClipboardHistoryUnavailable\"}", nil); return;
+            answer((copying || writing) ? @"{\"error\":\"ClipboardWriteFailed\"}" : @"{\"error\":\"ClipboardHistoryUnavailable\"}", nil); return;
         }
         void *context = self.context;
         UiPanelDispatch call = self.dispatch;
@@ -263,20 +267,20 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         self.hold(context);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             UIPanelReply *result = [UIPanelReply new];
-            bool ok = call(context, copying ? UI_PANEL_HISTORY_COPY : UI_PANEL_HISTORY_LIST, query.bytes, query.length, (__bridge void *)result, receive);
+            bool ok = call(context, writing ? UI_PANEL_CLIPBOARD_WRITE : copying ? UI_PANEL_HISTORY_COPY : UI_PANEL_HISTORY_LIST, query.bytes, query.length, (__bridge void *)result, receive);
             release(context);
             dispatch_async(dispatch_get_main_queue(), ^{
                 dispatch_semaphore_signal(reads);
                 if (self.closed || !self.committed || ![self.view.URL isEqual:self.entry]) {
                     answer(@"{\"error\":\"ExpiredPanelSession\"}", nil); return;
                 }
-                UIPanelReply *scope = [self call:UI_PANEL_HISTORY_CURRENT data:nil];
+                UIPanelReply *scope = writing ? nil : [self call:UI_PANEL_HISTORY_CURRENT data:nil];
                 NSString *error = [[NSString alloc] initWithData:scope.data ?: NSData.data encoding:NSUTF8StringEncoding];
-                if (![error isEqual:@"null"]) {
+                if (!writing && ![error isEqual:@"null"]) {
                     answer([error isEqual:@"\"PermissionDenied\""] ? @"{\"error\":\"PermissionDenied\"}" : @"{\"error\":\"ExpiredPanelSession\"}", nil); return;
                 }
                 NSString *json = ok && result.mime == UI_PANEL_JSON && result.data ? [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding] : nil;
-                answer(json ?: (copying ? @"{\"error\":\"ClipboardWriteFailed\"}" : @"{\"error\":\"ClipboardHistoryUnavailable\"}"), nil);
+                answer(json ?: ((writing || copying) ? @"{\"error\":\"ClipboardWriteFailed\"}" : @"{\"error\":\"ClipboardHistoryUnavailable\"}"), nil);
             });
         });
         return;
@@ -382,7 +386,10 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     UIPanelReply *menu = [port call:UI_PANEL_SHARE_MENU data:nil];
     NSString *shareMenu = menu.data ? [[NSString alloc] initWithData:menu.data encoding:NSUTF8StringEncoding] : nil;
     if (!([shareMenu isEqual:@"true"] || [shareMenu isEqual:@"false"])) { [port close]; return false; }
-    script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch, runtimeActions, shareMenu];
+    UIPanelReply *copy = [port call:UI_PANEL_CLIPBOARD_DECLARED data:nil];
+    NSString *clipboard = copy.data ? [[NSString alloc] initWithData:copy.data encoding:NSUTF8StringEncoding] : nil;
+    if (!([clipboard isEqual:@"true"] || [clipboard isEqual:@"false"])) { [port close]; return false; }
+    script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch, runtimeActions, shareMenu, clipboard];
     }
     [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSURLComponents *components = [NSURLComponents new];
