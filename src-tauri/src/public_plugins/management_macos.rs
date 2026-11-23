@@ -234,6 +234,33 @@ pub(crate) struct RuntimeCommand {
     pub(crate) favorite: bool,
     pub(crate) revision: String,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImageCommand {
+    pub(crate) plugin_id: String,
+    pub(crate) command_id: String,
+    pub(crate) name: String,
+}
+
+fn image_commands(rows: &[InstalledView]) -> Vec<ImageCommand> {
+    let mut result = Vec::new();
+    for row in rows {
+        if !row.enabled || row.cleanup_pending || !row.manifest.permissions.iter().all(|p| row.grants.contains(p)) {
+            continue;
+        }
+        for (id, command) in row.manifest.normalized_commands() {
+            if command.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr) {
+                result.push(ImageCommand {
+                    plugin_id: row.manifest.plugin_id.clone(), command_id: id.into(),
+                    name: row.commands.get(id).and_then(|p| p.name_override.clone()).unwrap_or_else(|| command.default_name.clone()),
+                });
+            }
+        }
+    }
+    result.sort_by(|a, b| (&a.name, &a.plugin_id, &a.command_id).cmp(&(&b.name, &b.plugin_id, &b.command_id)));
+    result
+}
+
 pub(crate) trait RuntimeInvalidation: Send + Sync {
     fn invalidate_runtime(&self, retired: &ManagementEpoch);
 }
@@ -768,6 +795,14 @@ impl ManagementState {
     pub(crate) fn runtime_epoch_current(&self, epoch: &ManagementEpoch) -> bool {
         self.current_epoch(&epoch.0)
     }
+    /// A metadata-only query from image mode. Empty installations stay empty on disk.
+    pub(crate) fn installed_image_commands(&self, root: &Path) -> Result<Vec<ImageCommand>> {
+        if !root.join("plugin-management-v1").try_exists().map_err(|_| Error::Storage)? {
+            return Ok(Vec::new());
+        }
+        self.with(root, |manager| Ok(image_commands(&manager.host.management_snapshot()?.1)))
+    }
+
     /// Only an available, explicitly routed command reaches this lazy inventory
     /// read. Revalidate persisted snapshots; never follow original source paths.
     pub(crate) fn runtime_commands(

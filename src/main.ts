@@ -49,6 +49,7 @@ import {
 
 export const client: LauncherClient = {
   macLauncherImage: {
+    commands: (invocationId, sequence) => invoke('list_macos_launcher_image_commands', { invocationId, sequence }),
     clipboardSequence: invocationId => invoke('get_macos_launcher_clipboard_sequence', { invocationId }),
     import: (invocationId, sequence, source) => invoke('import_macos_launcher_image', { invocationId, sequence, source }),
     clear: (invocationId, sequence) => invoke('clear_macos_launcher_image', { invocationId, sequence }),

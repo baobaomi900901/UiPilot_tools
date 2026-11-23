@@ -890,3 +890,29 @@ fn lazy_quicklink_catalog_is_shared_with_mutations_without_creating_inventory() 
     assert_eq!(catalog.list().items.len(), 1);
     assert!(state.quicklinks(&temp.0.join("other")).is_err());
 }
+
+#[test]
+fn image_discovery_reads_only_eligible_installed_command_metadata() {
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    assert!(state.installed_image_commands(&temp.0).unwrap().is_empty());
+    assert!(!temp.0.join("plugin-management-v1").exists());
+
+    // The Mac 0.19 installer still rejects image-capable packages. Exercise
+    // catalog selection independently with the same manifest shape as 0.22.
+    let mut manifest: Value = serde_json::from_slice(&fs::read(temp.0.join("package/plugin.json")).unwrap()).unwrap();
+    manifest["command"]["inputCapabilities"] = json!(["image.ocr"]);
+    manifest["permissions"] = json!(["clipboard.write"]);
+    let mut row = InstalledView {
+        manifest: serde_json::from_value(manifest).unwrap(),
+        enabled: true, cleanup_pending: false, grants: BTreeSet::new(), settings: BTreeMap::new(), commands: BTreeMap::new(),
+    };
+    assert!(image_commands(std::slice::from_ref(&row)).is_empty());
+    row.grants.insert(PublicPermission::ClipboardWrite);
+    assert_eq!(image_commands(std::slice::from_ref(&row))[0].command_id, "default");
+    row.cleanup_pending = true;
+    assert!(image_commands(std::slice::from_ref(&row)).is_empty());
+    row.cleanup_pending = false;
+    row.enabled = false;
+    assert!(image_commands(std::slice::from_ref(&row)).is_empty());
+}

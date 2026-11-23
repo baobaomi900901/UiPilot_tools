@@ -144,6 +144,41 @@ pub(crate) async fn import_macos_launcher_image(
 }
 
 #[tauri::command]
+pub(crate) async fn list_macos_launcher_image_commands(
+    window: WebviewWindow,
+    invocation_id: String,
+    sequence: u64,
+) -> Result<Vec<crate::public_plugins::management_macos::ImageCommand>, &'static str> {
+    crate::host_capabilities::require_main(&window)?;
+    let current = || {
+        let images = window.state::<Images>();
+        images.0.lock().is_ok_and(|s| {
+            s.owner.as_ref() == Some(&invocation_id) && s.sequence == sequence && s.image.is_some()
+        })
+    };
+    if !current() {
+        return Err("expiredImage");
+    }
+    let manager = window
+        .state::<std::sync::Arc<crate::macos_plugin_management::ManagementState>>()
+        .inner()
+        .clone();
+    let root = window
+        .path()
+        .app_data_dir()
+        .map_err(|_| "imageUnavailable")?;
+    let rows =
+        tauri::async_runtime::spawn_blocking(move || manager.installed_image_commands(&root))
+            .await
+            .map_err(|_| "imageUnavailable")?
+            .map_err(|e| e.code())?;
+    if !current() {
+        return Err("expiredImage");
+    }
+    Ok(rows)
+}
+
+#[tauri::command]
 pub(crate) fn clear_macos_launcher_image(
     window: WebviewWindow,
     invocation_id: String,

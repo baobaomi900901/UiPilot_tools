@@ -50,6 +50,7 @@ fn main() {
             "change_macos_plugin_secret",
             "get_macos_plugin_secret_status",
             "get_macos_launcher_clipboard_sequence",
+            "list_macos_launcher_image_commands",
             "import_macos_launcher_image",
             "clear_macos_launcher_image",
             "save_macos_plugin_command",

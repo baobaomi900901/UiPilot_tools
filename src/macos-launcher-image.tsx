@@ -12,6 +12,7 @@ export interface LauncherImagePreview {
 export type ImagePasteSource = { kind: 'clipboard'; clipboardSequence: number } | { kind: 'bytes'; mimeType: string; bytes: number[] }
 
 export interface MacLauncherImageClient {
+  commands?(invocationId: string, sequence: number): Promise<{ pluginId: string; commandId: string; name: string }[]>
   clipboardSequence(invocationId: string): Promise<number>
   import(invocationId: string, sequence: number, source: ImagePasteSource): Promise<LauncherImagePreview>
   clear(invocationId: string, sequence: number): Promise<void>
@@ -51,10 +52,16 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
     void read().then(source => {
       if (ticket !== sequence.current) return
       return client.import(owner, ticket, source)
-    }).then(result => {
+    }).then(async result => {
       if (!result || ticket !== sequence.current) return
       setImage(result)
-      setStatus('当前没有可用的图片插件命令')
+      setStatus('正在查找图片插件命令')
+      try {
+        const rows = await client.commands?.(owner, ticket) ?? []
+        if (ticket === sequence.current) setStatus(rows.length ? rows.map(row => `/${row.name}（当前 Mac 版本暂不可运行）`).join('、') : '当前没有可用的图片插件命令')
+      } catch {
+        if (ticket === sequence.current) setStatus('无法读取图片插件命令')
+      }
     }).catch(() => {
       if (ticket === sequence.current) setStatus('无法读取这张图片')
     })

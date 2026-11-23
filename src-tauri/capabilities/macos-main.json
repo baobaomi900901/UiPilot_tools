@@ -40,6 +40,7 @@
     "allow-change-macos-plugin-secret",
     "allow-get-macos-plugin-secret-status",
     "allow-get-macos-launcher-clipboard-sequence",
+    "allow-list-macos-launcher-image-commands",
     "allow-import-macos-launcher-image",
     "allow-clear-macos-launcher-image",
     "allow-save-macos-plugin-command",
