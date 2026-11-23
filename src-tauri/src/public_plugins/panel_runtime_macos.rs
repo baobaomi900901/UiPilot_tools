@@ -101,6 +101,24 @@ impl Drop for TargetInitialization {
         }
     }
 }
+enum CommandDocument<'a> {
+    Share(&'a super::super::share_macos::Opening),
+    Window { plugin: &'a str, command: &'a str, revision: u64 },
+}
+pub(in crate::public_plugins) struct WindowInitialization {
+    host: Arc<ManagementState>,
+    root: std::path::PathBuf,
+    epoch: ManagementEpoch,
+    context: super::super::PluginRequestContext,
+    revision: u64,
+    update: super::super::window_document_macos::WindowUpdate,
+}
+impl WindowInitialization {
+    pub(in crate::public_plugins) fn attach(self, session:u64, authority:Arc<super::super::webview_audio_guard::WebViewGuardAuthority>,
+        guard:super::super::webview_audio_guard::WebViewGuardHandle) -> Option<Arc<super::super::window_document_macos::WindowDocument>> {
+        self.host.attach_guarded_window(&self.root,&self.epoch,&self.context,self.revision,session,authority,guard,self.update).ok()
+    }
+}
 #[derive(Clone, Copy)]
 enum ActionDocument<'a> {
     Panel(&'a Document),
@@ -116,7 +134,28 @@ impl LauncherRuntime {
         opening: super::super::share_macos::Opening,
         theme: InvocationTheme,
     ) -> Option<TargetInitialization> {
-        let run = || {
+        if let Some((context, revision, invoked_at, data)) = self.run_content_command(root,epoch,CommandDocument::Share(&opening),"",theme) {
+            Some(TargetInitialization {
+                host: self.management.clone(),
+                root: root.to_owned(),
+                epoch: epoch.clone(),
+                opening,
+                context,
+                revision,
+                theme,
+                invoked_at,
+                data,
+            })
+        } else {
+            if let Ok(mut shares) = self.management.shares.lock() {
+                shares.abort_opening(&opening);
+            }
+            None
+        }
+    }
+    fn run_content_command(&self, root:&Path, epoch:&ManagementEpoch, target:CommandDocument<'_>, input:&str, theme:InvocationTheme)
+        -> Option<(super::super::PluginRequestContext,u64,String,Value)> {
+
             let transport = self.transport.as_ref().filter(|_| self.available())?;
             let number = NEXT_REQUEST
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -128,9 +167,7 @@ impl LauncherRuntime {
                 control: Arc::default(),
                 binding: Default::default(),
             });
-            let (installed, revision, deadline) = self
-                .management
-                .open_share_target(root, epoch, &opening, &id, owner.clone(), |installed| {
+            let binding = |installed: &super::super::lifecycle_macos::InstalledRequest| -> Result<super::super::lifecycle_macos::Retirement,LifecycleError> {
                     permit
                         .binding
                         .set(installed.binding().clone())
@@ -153,8 +190,11 @@ impl LauncherRuntime {
                         }
                         Ok(())
                     }))
-                })
-                .ok()?;
+                };
+            let (installed,revision,deadline) = match target {
+                CommandDocument::Share(opening) => self.management.open_share_target(root,epoch,opening,&id,owner.clone(),binding),
+                CommandDocument::Window {plugin, command, revision} => self.management.open_window_command(root,epoch,plugin,command,revision,&id,owner.clone(),binding),
+            }.ok()?;
             let invoked_at =
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             let execute = || {
@@ -172,13 +212,13 @@ impl LauncherRuntime {
                 let invocation = PluginInvocation {
                     api_version: 1,
                     request_id: id.clone(),
-                    input: String::new(),
+                    input: input.to_owned(),
                     image: None,
                     command_id: package
                         .manifest()
                         .legacy_command()
                         .is_none()
-                        .then(|| opening.command_id.clone()),
+                        .then(|| match target { CommandDocument::Share(o) => o.command_id.clone(), CommandDocument::Window {command,..} => command.to_owned() }),
                     context: PluginInvocationEnvironment {
                         platform: PluginInvocationPlatform::Macos,
                         theme,
@@ -216,36 +256,24 @@ impl LauncherRuntime {
             if !current || !self.management.runtime_epoch_current(epoch) {
                 return None;
             }
-            self.management.shares.lock().ok()?.opening_deadline(
-                &opening,
-                revision,
-                Instant::now(),
-            )?;
+            if let CommandDocument::Share(opening) = target {
+                self.management.shares.lock().ok()?.opening_deadline(opening,revision,Instant::now())?;
+            }
             Some((
                 installed.binding().context().clone(),
                 revision,
                 invoked_at,
                 result?,
             ))
+    }
+    pub(in crate::public_plugins) fn initialize_window(&self, root:&Path, epoch:&ManagementEpoch, plugin:&str, command:&str, revision:u64, input:&str,
+        theme:InvocationTheme, instance_number:u8) -> Option<WindowInitialization> {
+        if input.len() > 65536 || instance_number == 0 { return None; }
+        let (context, revision, invoked_at, data) = self.run_content_command(root,epoch,CommandDocument::Window {plugin,command,revision},input,theme)?;
+        let update = super::super::window_document_macos::WindowUpdate {
+            request_id:context.request_id.clone(), input:input.to_owned(), platform:"macos", theme, invoked_at, instance_number, data,
         };
-        if let Some((context, revision, invoked_at, data)) = run() {
-            Some(TargetInitialization {
-                host: self.management.clone(),
-                root: root.to_owned(),
-                epoch: epoch.clone(),
-                opening,
-                context,
-                revision,
-                theme,
-                invoked_at,
-                data,
-            })
-        } else {
-            if let Ok(mut shares) = self.management.shares.lock() {
-                shares.abort_opening(&opening);
-            }
-            None
-        }
+        Some(WindowInitialization {host:self.management.clone(),root:root.to_owned(),epoch:epoch.clone(),context,revision,update})
     }
     pub(in crate::public_plugins) fn panel_action(
         &self,

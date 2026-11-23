@@ -8,6 +8,7 @@ use crate::public_plugins::{
 use serde_json::json;
 use std::{os::unix::ffi::OsStringExt, path::PathBuf};
 extern "C" {
+    fn uipilot_window_document_closed(signal:*mut c_void);
     fn uipilot_window_create(script: *const u8, len: usize) -> *mut c_void;
     fn uipilot_window_pick_text(
         signal: *mut c_void,
@@ -90,7 +91,7 @@ impl PrivateEndpoint for WindowEndpoint {
             }
             3 => serde_json::to_value(self.doc.take()?).ok()?,
             4 if self.doc.acknowledge(std::str::from_utf8(input).ok()?) => json!(true),
-            27 => json!({"files":self.doc.content.files_declared,"actions":self.doc.content.actions && self.host.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.available())}),
+            27 => json!({"title":self.doc.content.title,"files":self.doc.content.files_declared,"actions":self.doc.content.actions && self.host.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.available())}),
             28 => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -132,6 +133,9 @@ impl PrivateEndpoint for WindowEndpoint {
         Some((1, serde_json::to_vec(&reply).ok()?))
     }
 }
+impl HistorySignal {
+    fn close_window(&self) { unsafe { uipilot_window_document_closed(self.0.as_ptr()) } }
+}
 pub(in crate::public_plugins) struct PrivateWindow {
     port: NonNull<c_void>,
     endpoint: Option<Arc<WindowEndpoint>>,
@@ -148,7 +152,15 @@ impl PrivateWindow {
             instance: Rc::new(()),
         })
     }
-    pub(in crate::public_plugins) fn open(
+    pub(in crate::public_plugins) fn open_initialized(&mut self, host:Arc<ManagementState>, initialization:crate::public_plugins::launcher_runtime_macos::panel::WindowInitialization,
+        session:u64, authority:Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>, proof:&NativeMediaProof) -> bool {
+        if self.endpoint.is_some() || !proof.instance.ptr_eq(&Rc::downgrade(&self.instance))
+            || unsafe { uipilot_panel_view(self.port.as_ptr()) } != proof.view.as_ptr() { return false; }
+        let Some(doc) = initialization.attach(session,authority,proof.guard.clone()) else { return false; };
+        if self.open(host,doc.clone(),proof) { return true; }
+        doc.close(); false
+    }
+    fn open(
         &mut self,
         host: Arc<ManagementState>,
         doc: Arc<WindowDocument>,
@@ -166,6 +178,8 @@ impl PrivateWindow {
         else {
             return false;
         };
+        let Some(retirement) = NonNull::new(unsafe { uipilot_panel_history_signal(self.port.as_ptr()) }).map(HistorySignal) else { return false };
+        if !doc.notify_on_close(Box::new(move || retirement.close_window())) { return false; }
         let entry = doc.content.entry.clone();
         let end = self.endpoint.insert(Arc::new(WindowEndpoint {
             host,
@@ -374,5 +388,16 @@ mod tests {
             "ExpiredWindowSessionError"
         );
         assert_eq!(focus.load(Ordering::Relaxed), 2);
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        {
+            let init = _runtime.initialize_window(root,&host.epoch().unwrap(),&context.plugin_id,"default",1,"",PluginInvocationTheme::Light,1).unwrap();
+            let guard = authority.issue(WebViewGuardOwner::Content {label:"reopened".into(),plugin_id:context.plugin_id.clone(),session_generation:3}).unwrap();
+            complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+            let reopened = init.attach(3,authority.clone(),guard).unwrap();
+            let update = reopened.take().unwrap();
+            assert_eq!(update.data["text"],"原文🙂");
+            assert_eq!(update.data["revision"],1);
+            assert!(reopened.acknowledge(&update.request_id));
+        }
     }
 }

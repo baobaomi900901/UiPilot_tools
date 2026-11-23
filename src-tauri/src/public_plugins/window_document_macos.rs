@@ -47,6 +47,7 @@ pub(super) struct WindowDocument {
     authority: Arc<WebViewGuardAuthority>,
     storage: Arc<WindowStorage>,
     phase: Mutex<Phase>,
+    on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     action: Mutex<std::sync::Weak<super::launcher_runtime_macos::panel::Permit>>,
 }
 impl WindowDocument {
@@ -100,11 +101,18 @@ impl WindowDocument {
         *action = Arc::downgrade(permit);
         Ok(())
     }
+    pub(super) fn notify_on_close(&self, callback:Box<dyn FnOnce() + Send>) -> bool {
+        let Ok(mut slot) = self.on_close.lock() else { return false; };
+        if slot.is_some() || !self.current() { return false; }
+        *slot=Some(callback); true
+    }
     pub(super) fn close(&self) {
         *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = Phase::Closed;
         if let Some(permit) = self.action.lock().ok().and_then(|a| a.upgrade()) { permit.cancel(); }
         self.authority.revoke(&self.guard);
         self.storage.retire();
+        let notify = self.on_close.lock().ok().and_then(|mut f|f.take());
+        if let Some(notify) = notify { notify(); }
     }
     pub(super) fn resource(&self, path: &str) -> Option<(&'static str, &[u8])> {
         self.current().then_some(())?;
@@ -227,6 +235,7 @@ impl WindowDocuments {
             guard,
             phase: Mutex::new(Phase::Prepared(update)),
             action: Default::default(),
+            on_close: Default::default(),
         });
         if let Some(old) = self.0.insert(id, doc.clone()) {
             old.close();

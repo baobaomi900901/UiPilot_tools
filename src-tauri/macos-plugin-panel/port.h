@@ -25,4 +25,5 @@ void uipilot_panel_history_changed(void *signal);
 void uipilot_panel_release_signal(void *signal);
 void uipilot_panel_close(void *port);
 bool uipilot_window_pick_text(void *signal,void *context,void (*complete)(void *,int32_t,const uint8_t *,size_t));
+void uipilot_window_document_closed(void *signal);
 void uipilot_window_finish_picker(void *signal,bool focus);

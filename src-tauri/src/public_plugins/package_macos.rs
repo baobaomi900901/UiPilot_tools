@@ -208,6 +208,7 @@ impl ViewAssets {
     }
 }
 pub(super) struct WindowContent {
+    pub(super) title:String,
     pub(super) plugin_id:String,
     pub(super) entry:String,
     pub(super) actions:bool,
@@ -219,7 +220,7 @@ impl WindowContent {
     pub(super) fn from_installed(package:&VerifiedPackage,files_granted:bool)->Result<Self>{
         let manifest=package.manifest();
         let window=manifest.window.as_ref().ok_or(PublicPackageError::UnsupportedPermission)?;
-        Ok(Self{plugin_id:manifest.plugin_id.clone(),entry:window.entry.clone(),actions:window.runtime_actions,
+        Ok(Self{title:manifest.name.clone(),plugin_id:manifest.plugin_id.clone(),entry:window.entry.clone(),actions:window.runtime_actions,
             files_declared:manifest.permissions.contains(&super::manifest::PublicPermission::FilesOpenText),files_granted,
             assets:ViewAssets::from_installed(package,&window.entry)?})
     }

@@ -1155,6 +1155,25 @@ impl ManagementState {
             Ok((installed,revision,deadline))
         })
     }
+    pub(super) fn open_window_command(&self, root:&Path, epoch:&ManagementEpoch, plugin:&str, command:&str, expected_revision:u64,
+        request:&str, owner:Arc<()>, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement,LifecycleError>) -> Result<(InstalledRequest,u64,Instant)> {
+        self.with_epoch(root,epoch.clone(),|manager| {
+            manager.available_for_change()?;
+            let revision = manager.host.revision();
+            if revision != expected_revision { return Err(Error::Stale); }
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let installed = manager.host.open_request(plugin,command,request,deadline,|installed| {
+                let manifest = installed.package().manifest();
+                if !installed.granted(PublicPermission::UiWindow) || manifest.window.is_none()
+                    || !manifest.normalized_commands().any(|(id,c)|id == command && c.output_mode==PublicOutputMode::Window && c.activation_mode==PublicActivationMode::Submit) {
+                    return Err(LifecycleError::Stale);
+                }
+                attach(installed)
+            })?;
+            manager.runtime_owner = Some(owner);
+            Ok((installed,revision,deadline))
+        })
+    }
     pub(super) fn open_content_runtime(&self, window:bool, plugin:&str, generation:u64, revision:u64, owner:Arc<()>, request:&str,
         deadline:Instant, current:impl FnOnce() -> bool, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement, LifecycleError>) -> Result<InstalledRequest> {
         let epoch = self.epoch()?;

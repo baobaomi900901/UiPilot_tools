@@ -30,12 +30,14 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     reply.mime = mime;
 }
 
-@interface UIPanelPort : NSObject <WKNavigationDelegate, WKURLSchemeHandler, WKScriptMessageHandlerWithReply>
+@interface UIPanelPort : NSObject <NSWindowDelegate, WKNavigationDelegate, WKURLSchemeHandler, WKScriptMessageHandlerWithReply>
 @property(nonatomic, strong) WKWebView *view;
 @property(nonatomic, copy) NSString *channel;
 @property(nonatomic, copy) NSString *urlScheme;
 @property(nonatomic) BOOL independent;
 @property(nonatomic, strong) NSOpenPanel *filePicker;
+@property(nonatomic, strong) NSWindow *windowShell;
+@property(nonatomic, copy) NSString *windowTitle;
 @property(nonatomic, strong) NSURL *selectedScope;
 @property(nonatomic, strong) WKUserContentController *controller;
 @property(nonatomic, strong) NSURL *entry;
@@ -73,6 +75,9 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     if (self.dispatch && self.context) self.dispatch(self.context, UI_PANEL_CLOSE, NULL, 0, NULL, NULL);
     if (self.filePicker.sheetParent) [self.filePicker.sheetParent endSheet:self.filePicker returnCode:NSModalResponseCancel];
     [self.selectedScope stopAccessingSecurityScopedResource]; self.selectedScope=nil;
+    self.windowShell.delegate=nil;
+    [self.windowShell close];
+    self.windowShell=nil;
     self.keyPrefix = nil;
     self.dispatch = NULL;
     self.context = NULL;
@@ -83,6 +88,22 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     self.view = nil;
     self.controller = nil;
     self.navigation = nil;
+}
+- (void)windowWillClose:(NSNotification *)note {
+    if (note.object == self.windowShell) { self.windowShell.delegate=nil; self.windowShell=nil; [self close]; }
+}
+- (void)presentIndependentWindow {
+    if (!self.independent || self.closed || self.windowShell || ![self call:UI_WINDOW_CURRENT data:nil]) return;
+    NSWindow *shell=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,860,600)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
+        backing:NSBackingStoreBuffered defer:NO];
+    shell.releasedWhenClosed=NO;
+    shell.title=self.windowTitle;
+    shell.contentView=self.view;
+    shell.delegate=self;
+    self.windowShell=shell;
+    [shell center];
+    [shell makeKeyAndOrderFront:nil];
 }
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
     BOOL allow = !self.closed && view == self.view && self.navigation && !self.firstAction
@@ -141,7 +162,10 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
             NSData *data=take ? nil : [[body substringFromIndex:4] dataUsingEncoding:NSUTF8StringEncoding];
             UIPanelReply *reply= data.length <= 128 ? [self call:take?UI_PANEL_TAKE:UI_PANEL_ACK data:data] : nil;
             NSString *json=reply.data ? [[NSString alloc] initWithData:reply.data encoding:NSUTF8StringEncoding] : nil;
-            if (json) answer(json,nil); else answer(nil,@"ExpiredWindowSessionError");
+            if (json) {
+                if (!take && [json isEqualToString:@"true"]) [self presentIndependentWindow];
+                answer(json,nil);
+            } else answer(nil,@"ExpiredWindowSessionError");
             return;
         }
         NSString *prefix=[body hasPrefix:@"storage\n"] ? @"storage\n" : [body hasPrefix:@"action\n"] ? @"action\n" : [body hasPrefix:@"file\n"] ? @"file\n" : nil;
@@ -335,6 +359,8 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
         UIPanelReply *profile=[port call:UI_WINDOW_PROFILE data:nil];
         NSDictionary *flags=profile.data ? [NSJSONSerialization JSONObjectWithData:profile.data options:0 error:NULL] : nil;
         if (![flags isKindOfClass:NSDictionary.class] || ![flags[@"files"] isKindOfClass:NSNumber.class] || ![flags[@"actions"] isKindOfClass:NSNumber.class]) { [port close]; return false; }
+        if (![flags[@"title"] isKindOfClass:NSString.class] || ![flags[@"title"] length]) { [port close]; return false; }
+        port.windowTitle=flags[@"title"];
         script=[NSString stringWithFormat:@"(%@)('%@',%@,%@)",port.bootstrap,key,[flags[@"files"] boolValue]?@"true":@"false",[flags[@"actions"] boolValue]?@"true":@"false"];
     } else {
     UIPanelReply *keys = [port call:UI_PANEL_KEYS_REQUIRED data:nil];
@@ -378,6 +404,14 @@ void *uipilot_panel_history_signal(void *opaque) {
     UIPanelSignal *signal = [UIPanelSignal new];
     signal.port = (__bridge UIPanelPort *)opaque;
     return (__bridge_retained void *)signal;
+}
+void uipilot_window_document_closed(void *opaque) {
+    if (!opaque) return;
+    UIPanelSignal *signal=(__bridge UIPanelSignal *)opaque;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIPanelPort *port=signal.port;
+        if (port.independent) [port close];
+    });
 }
 void uipilot_panel_release_signal(void *opaque) {
     if (opaque) CFRelease(opaque);
