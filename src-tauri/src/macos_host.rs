@@ -492,7 +492,7 @@ pub fn run() {
             crate::macos_plugin_management::set_plugin_favorite,
             crate::macos_plugin_management::remove_macos_plugin,
             crate::host_capabilities::get_host_capabilities, load_settings, set_theme_preference,
-            hide_launcher, set_settings_pinned, set_web_search_engine, hotkey::save_hotkey, hotkey::set_hotkey_recording, hotkey::get_launcher_hotkey_status,
+            hide_launcher, set_settings_pinned, set_web_search_engine, hotkey::save_hotkey, hotkey::set_hotkey_recording, hotkey::get_launcher_hotkey_status, hotkey::get_translation_selection_settings, hotkey::set_translation_selection_hotkey,
             get_macos_login_item, set_macos_login_item, open_macos_login_item_settings,
             crate::macos_apps::search_apps, crate::macos_apps::execute_result,
             crate::macos_apps::execute_result_action,crate::macos_apps::retire_result_actions,

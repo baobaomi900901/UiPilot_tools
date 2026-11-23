@@ -1,3 +1,4 @@
+import { TranslationSelectionHotkey } from './translation-selection-hotkey'
 import { useMacLauncherImage } from './macos-launcher-image'
 import { bindMacTextNavigation } from './macos-text-navigation'
 import { isPrimaryShortcut, primaryModifierPressed, primaryShortcutLabel } from './platform-shortcuts'
@@ -2145,6 +2146,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               />
             </Form.Item>
             {core.capabilities.platform === 'macos' && <MacHotkeyStatusNotice read={core.client.macosHotkeyStatus} revision={hotkeyStatusRevision} />}
+            {core.capabilities.platform === 'macos' && <Form.Item label="划词翻译"><TranslationSelectionHotkey platform="macos" client={core.client} disabled={locked} onRecordingPhase={handleHotkeyRecordingPhase} /></Form.Item>}
             {core.capabilities.screenshot && <>
               <Form.Item label="截图快捷键" htmlFor="settings-screenshot-hotkey" help={settings.screenshotHotkeyStatus === 'unavailable' ? '快捷键不可用，请重新录制或清除后重试。' : settings.screenshotHotkeyStatus === 'active' ? '已启用' : '未设置'}>
                 <HotkeyRecorderInput

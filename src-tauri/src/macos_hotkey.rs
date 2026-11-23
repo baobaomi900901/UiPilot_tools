@@ -83,6 +83,49 @@ fn gesture(text: &str) -> Result<Gesture, HotkeyError> {
     Ok(Gesture::Chord(shortcut))
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct SelectionSettings {
+    hotkey: Option<String>,
+    status: &'static str,
+}
+
+fn selection_settings(hotkey: Option<String>) -> SelectionSettings {
+    let status = if hotkey.is_some() { "suspended" } else { "unset" };
+    SelectionSettings { hotkey, status }
+}
+
+#[tauri::command]
+pub(super) fn get_translation_selection_settings(window: WebviewWindow) -> Result<SelectionSettings, HotkeyError> {
+    require_main(&window).map_err(|code| HotkeyError { code })?;
+    Ok(selection_settings(window.state::<SettingsStore>().snapshot().translation_selection_hotkey))
+}
+
+fn check_selection_chord(text: &str, settings: &crate::settings::Settings, active: Option<Gesture>) -> Result<(), HotkeyError> {
+    let key = gesture(text)?;
+    if key == Gesture::DoubleCommand { return Err(INVALID); }
+    let reserved = std::iter::once(&settings.hotkey)
+        .chain(settings.screenshot_hotkey.iter())
+        .chain(settings.builtin_hotkeys.values())
+        .chain(settings.public_plugin_command_hotkeys.values().flat_map(|commands| commands.values()));
+    if active == Some(key) || reserved.into_iter().any(|entry| gesture(entry).ok() == Some(key)) {
+        return Err(CONFLICT);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(super) fn set_translation_selection_hotkey(window: WebviewWindow, hotkey: Option<String>) -> Result<SelectionSettings, HotkeyError> {
+    require_main(&window).map_err(|code| HotkeyError { code })?;
+    let launcher = window.state::<LauncherHotkey>();
+    let bindings = launcher.bindings.lock().map_err(|_| FAILED)?;
+    let store = window.state::<SettingsStore>();
+    if let Some(text) = hotkey.as_deref() {
+        check_selection_chord(text, &store.snapshot(), bindings.active)?;
+    }
+    store.set_translation_selection_hotkey(hotkey.clone()).map_err(|_| FAILED)?;
+    Ok(selection_settings(hotkey))
+}
+
 trait Port {
     fn register(&mut self, key: Gesture) -> Result<(), HotkeyError>;
     fn unregister(&mut self, key: Gesture) -> Result<(), HotkeyError>;
@@ -319,8 +362,14 @@ pub(super) async fn save_hotkey(window: WebviewWindow, hotkey: HotkeyValue) -> R
         let result = if state.stopping.load(Ordering::Acquire) {
             Err(FAILED)
         } else {
-            let previous = app.state::<SettingsStore>().snapshot().hotkey;
             let mut bindings = state.bindings.lock().expect("hotkey bindings");
+            let settings = app.state::<SettingsStore>().snapshot();
+            if settings.translation_selection_hotkey.as_deref().and_then(|text| gesture(text).ok())
+                .is_some_and(|selection| gesture(&hotkey.hotkey).ok() == Some(selection)) {
+                let _ = send.send(Err(CONFLICT));
+                return;
+            }
+            let previous = settings.hotkey;
             let result = bindings.rebind(&hotkey.hotkey, &previous, &mut Native { app: &app, request_permission: true });
             state.publish_binding(bindings.active);
             if result.is_ok() { let _ = app.state::<ShowMenu>().0.set_text("显示 UiPilot"); }
@@ -334,6 +383,21 @@ pub(super) async fn save_hotkey(window: WebviewWindow, hotkey: HotkeyValue) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selection_shortcut_reserves_configured_and_effective_launcher_and_plugin_chords() {
+        let mut settings = crate::settings::Settings::default();
+        settings.hotkey = "Meta+H".into();
+        settings.public_plugin_command_hotkeys.entry("com.example.notes".into()).or_default().insert("default".into(), "Alt+N".into());
+        let fallback = gesture("Alt+Space").ok();
+        for chord in ["Super+H", "Alt+N", "Alt+Space"] {
+            assert_eq!(check_selection_chord(chord, &settings, fallback), Err(CONFLICT));
+        }
+        assert_eq!(check_selection_chord("DoubleMeta", &settings, fallback), Err(INVALID));
+        assert!(check_selection_chord("Meta+Shift+T", &settings, fallback).is_ok());
+        assert_eq!(selection_settings(Some("Alt+A".into())).status, "suspended");
+        assert_eq!(selection_settings(None).status, "unset");
+    }
+
     #[derive(Default)]
     struct TestPort {
         keys: Vec<Gesture>,

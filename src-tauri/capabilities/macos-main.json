@@ -28,6 +28,8 @@
     "allow-save-hotkey",
     "allow-set-hotkey-recording",
     "allow-get-launcher-hotkey-status",
+    "allow-get-translation-selection-settings",
+    "allow-set-translation-selection-hotkey",
     "core:window:allow-start-dragging",
     "allow-list-macos-builtin-features",
     "allow-set-macos-builtin-enabled",

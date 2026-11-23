@@ -25,7 +25,7 @@ test('Mac production enables only a local main capability and its core commands'
     'allow-list-macos-launcher-image-commands', 'allow-import-macos-launcher-image', 'allow-clear-macos-launcher-image',
     'allow-save-macos-plugin-command', 'allow-set-plugin-favorite', 'allow-set-builtin-feature-favorite',
     'allow-save-macos-plugin-settings', 'allow-remove-macos-plugin',
-    'allow-get-launcher-hotkey-status', 'core:window:allow-start-dragging',
+    'allow-get-launcher-hotkey-status', 'allow-get-translation-selection-settings', 'allow-set-translation-selection-hotkey', 'core:window:allow-start-dragging',
     'core:app:allow-version', 'core:event:allow-listen', 'core:event:allow-unlisten',
   ].toSorted());
   assert.ok(read('capabilities/main.json').permissions.includes('allow-get-host-capabilities'));
