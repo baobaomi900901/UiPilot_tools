@@ -933,6 +933,7 @@ impl ManagementState {
         self.shares.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
         let retired = !self.current_epoch(&epoch.0);
         if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
+            if let Ok(mut windows)=self.windows.lock(){windows.close();}
             self.reset_shares();
             // Never retry a mutation. Release the poisoned controller/locks and
             // discard consent; the next explicit command may strictly reload
@@ -957,11 +958,14 @@ impl ManagementState {
         self.current_epoch(&selection.epoch) && selection.owner.active.load(Ordering::Acquire)
     }
     pub(crate) fn reset_shares(&self) {
-        if let Ok(mut windows)=self.windows.lock(){windows.close();}
         if let Ok(mut panels) = self.panels.lock() { panels.close(); }
         if let Ok(mut shares) = self.shares.lock() { shares.reset(); }
     }
     pub(crate) fn reset(&self) {
+        if let Ok(mut windows)=self.windows.lock(){windows.close();}
+        self.reset_page();
+    }
+    pub(crate) fn reset_page(&self) {
         self.reset_shares();
         let retired = match self.epoch.lock() {
             Ok(mut epoch) => ManagementEpoch(std::mem::replace(&mut *epoch, Arc::new(()))),
@@ -1181,7 +1185,7 @@ impl ManagementState {
         let epoch = self.epoch()?;
         let mut state = self.inner.lock().map_err(|_| Error::Storage)?;
         let manager = state.as_mut().ok_or(Error::Stale)?;
-        if !self.current_epoch(&epoch.0) || !Arc::ptr_eq(&manager.epoch,&epoch.0) || manager.host.revision() != revision { return Err(Error::Stale); }
+        if (!window && (!self.current_epoch(&epoch.0) || !Arc::ptr_eq(&manager.epoch,&epoch.0))) || manager.host.revision() != revision { return Err(Error::Stale); }
         manager.available_for_change()?;
         if !current() { return Err(Error::Stale); }
         let installed = manager.host.open_lane(window.then(||owner.clone()),plugin,"default",request,deadline, |installed| {

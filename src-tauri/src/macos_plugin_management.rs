@@ -427,10 +427,12 @@ async fn choose_panel(window: &WebviewWindow, kind: Option<SourceKind>, current:
 /// Trusted host close/quit hook: clear pending consent/selection, without loading
 /// data. Cancellation belongs to the original panel; late callbacks cannot take
 /// a subsequent panel. No installation or filesystem cleanup is performed here.
-pub(crate) fn reset(app: &AppHandle) {
+pub(crate) fn reset(app: &AppHandle) { retire_page(app,true); }
+pub(crate) fn hide_page(app: &AppHandle) { retire_page(app,false); }
+fn retire_page(app: &AppHandle, shutdown:bool) {
     let generation = DIALOG_GENERATION.fetch_add(1, Ordering::AcqRel);
     if let Some(state) = app.try_state::<Arc<ManagementState>>() {
-        state.reset();
+        if shutdown {state.reset();} else {state.reset_page();}
     }
     let _ = app.run_on_main_thread(move || {
         let panel = PANEL.with_borrow_mut(|p| take_generation(p, generation));

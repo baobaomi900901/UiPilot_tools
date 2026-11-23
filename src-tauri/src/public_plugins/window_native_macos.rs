@@ -174,7 +174,7 @@ impl PrivateWindow {
             return false;
         }
         let Some(signal) =
-            NonNull::new(unsafe { uipilot_panel_history_signal(self.port.as_ptr()) })
+            NonNull::new(unsafe { uipilot_panel_history_signal(self.port.as_ptr()) }).map(HistorySignal)
         else {
             return false;
         };
@@ -184,7 +184,7 @@ impl PrivateWindow {
         let end = self.endpoint.insert(Arc::new(WindowEndpoint {
             host,
             doc,
-            picker: Box::new(HistorySignal(signal)),
+            picker: Box::new(signal),
         }));
         unsafe {
             uipilot_panel_open(
@@ -452,6 +452,7 @@ mod tests {
             }
             assert_eq!(action(&a,"echo"),Err("WindowRequestBusyError"));
             let b=open(ids[1],2);
+            host.reset_page(); // Hiding the main launcher retires its request owners only.
             assert_eq!(action(&b,"echo"),Ok(json!("界面")));
             assert!(!in_flight.is_finished());
             a.close();

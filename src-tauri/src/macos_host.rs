@@ -159,7 +159,7 @@ pub(crate) fn hide_if_current(app: &AppHandle, id: u64) -> Result<(), ()> {
     let state = app.state::<Mutex<Presentation>>();
     if !state.lock().expect("presentation state").owns(id) { return Ok(()); }
     let window = app.get_webview_window("main").ok_or(())?;
-    crate::macos_plugin_management::reset(app);
+    crate::macos_plugin_management::hide_page(app);
     window.hide().map_err(|_| ())?;
     state.lock().expect("presentation state").retire(id);
     crate::macos_apps::end_invocation(app);
@@ -520,9 +520,8 @@ pub fn run() {
             let state = window.state::<Mutex<Presentation>>();
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    crate::macos_plugin_management::reset(window.app_handle());
                     let guard = state.lock().expect("presentation state");
-                    if guard.quitting { return; }
+                    if guard.quitting { drop(guard); crate::macos_plugin_management::reset(window.app_handle()); return; }
                     let visible = guard.visible;
                     drop(guard);
                     api.prevent_close();

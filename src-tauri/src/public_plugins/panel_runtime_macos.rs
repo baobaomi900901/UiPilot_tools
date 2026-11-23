@@ -268,7 +268,7 @@ impl LauncherRuntime {
     }
     pub(in crate::public_plugins) fn initialize_window(&self, root:&Path, epoch:&ManagementEpoch, plugin:&str, command:&str, revision:u64, input:&str,
         theme:InvocationTheme, instance_number:u8) -> Option<WindowInitialization> {
-        if input.len() > 65536 || instance_number == 0 { return None; }
+        if input.len() > 65536 || instance_number != 1 { return None; }
         let (context, revision, invoked_at, data) = self.run_content_command(root,epoch,CommandDocument::Window {plugin,command,revision},input,theme)?;
         let update = super::super::window_document_macos::WindowUpdate {
             request_id:context.request_id.clone(), input:input.to_owned(), platform:"macos", theme, invoked_at, instance_number, data,
