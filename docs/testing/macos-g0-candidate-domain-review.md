@@ -259,3 +259,21 @@ Task 3 的目标是签认字段和事件顺序及离线证据；真实锁、系�
 另以合成候选验证父框内移动。新点立即使旧序号失效，父框仅作预览。模拟 worker 忙于前一个请求时，两个派发机会共用同一槽位，worker 恢复后取到最新子控件点。点击以释放点另起序号，可在悬停间隔内立即派发。若点一直移动，worker 返回时新序号或实时光标检查仍可丢弃旧结果。150 ms 冷却期间的新点可能要等到下一次合格采样。
 
 这些数值只度量宿主派发。真实 CG 枚举、AX 往返和画框耗时未测。完整 AX 目录中的非零排除仍进入 `excluded_identity_gate`，本次调度结果没有改变 Finder 窗口关联裁决。[宿主采样与离线回放](../../src-tauri/src/macos_g0/host.rs)
+
+## Finder 脚本窗口能否区分 C10A/B（2026-11-23）
+
+**裁决。** 即使额外假定 Finder 脚本窗口的整数 ID 精确等于同一时刻的 CGWindowID，宿主也只能确定点上 CG 窗口 R 对应哪个脚本对象。还缺少从命中对象的远程 AXWindow W 到该脚本对象的独立引用。就这个假设而言，有排除项的 Finder 仍走既有门禁。
+
+| 待核对的一跳 | 静态材料支持的语义 |
+| --- | --- |
+| Finder 类型 → 脚本对象 | 本机字典中 `desktop window (dktw)` 继承 `Finder window (brow)`，后者继承 `window (cwin)`。仅知道对象属于 Finder window 不能排除桌面子类。`application.desktop` 返回继承自 container 的 `desktop-object (cdsk)`。container 的 `container window` 返回脚本 specifier。字典没有把上述任一对象绑定到 AX 目录中的 AXScrollArea。[Finder.sdef 类与窗口字段](/System/Library/CoreServices/Finder.app/Contents/Resources/Finder.sdef:312) |
+| 脚本窗口 → CG 窗口 R | `window.id` 是脚本窗口的只读整数标识，`index` 是前后层序位置，`bounds` 是矩形。字典未承诺 ID 与 CG 共用命名空间，也未规定脚本集合与完整 CG 层序逐项对应。CG 公开键 `kCGWindowNumber` 标识当前用户会话中的窗口，SCWindow 的 `windowID` 明确声明为 CGWindowID。后者给出了可核实的跨 API 关联，但终点仍在 CG 一侧。[Apple CG 窗口号](https://developer.apple.com/documentation/coregraphics/kcgwindownumber) · [SDK 中 SCWindow.windowID 的声明](/Library/Developer/CommandLineTools/SDKs/MacOSX15.2.sdk/System/Library/Frameworks/ScreenCaptureKit.framework/Headers/SCShareableContent.h:54) |
+| 命中对象 → 远程 AXWindow W → 脚本窗口 | SDK 把 `kAXWindowAttribute` 的返回值定义为父链中的窗口角色 AXUIElementRef，`AXUIElementGetPid` 给出所属进程。这些值可固定 W 与 Finder 实例。核对的 Finder 字典和公开 AX 客户端声明中，没有从 W 返回 Finder 窗口 specifier、其脚本 ID 或 CGWindowID 的契约。两边的几何、索引或 PID 相同仍允许不同来源。[SDK 的 AXWindow 定义](/Library/Developer/CommandLineTools/SDKs/MacOSX15.2.sdk/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/Headers/AXAttributeConstants.h:573) · [AX 进程身份](/Library/Developer/CommandLineTools/SDKs/MacOSX15.2.sdk/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/Headers/AXUIElement.h:374) |
+
+静态来源为 macOS 15.7.4（24G517）、Finder 15.5、Command Line Tools macOS SDK 15.2。本机 Finder.sdef 的 SHA-256 为 `b5f7a14ae310826af7e26de5a433fe1a11627a0bfb409cdcdc6fbe32e144339a`。这些版本界定了本次核对范围。
+
+**离线反例。** 对既有 C10 分别授予同一脚本行（ID 41、index 1、同一 bounds），并授予 ID 与 R 的精确绑定。先固定精确类型为普通浏览窗口，再将两例同时改为桌面窗口。即使 R 已被精确分类为普通浏览窗口，也没有证据把排除项 S 限定为桌面。在每组内，A 的 R 属于保留的 W，B 的 R 属于排除的 S。脚本、CG 和远程 AX 的观测在 A/B 中逐项相同，自然也得到相同的白框。这里检验的是所列公开字段的区分力，B 在真实 Finder 中是否可达仍未证实。[C10 离线计算器](fixtures/macos-g0-task3/check_cg_cases.py)
+
+作为正负对照，只有在合作 Fixture 独立暴露“R 的实际 AX 所有者”这条测试真值时，校验“所有者是 W”才在 A 为真、在 B 为假。这沿用既有受控实验设计，回放中的所有者表由合成器构造。单有本地 NSWindow.windowNumber 的数值相等仍缺少独立归属，Apple 对该属性还专门区分了窗口设备号与窗口服务器全局号。本次没有从 Finder 获取任何此类见证。[已有合作 Fixture 设计](/Users/mobytang/Documents/RengarTang/code/mac_acc/docs/provider/g0-candidate-2/PUBLIC_ASSOCIATION_RESEARCH.md:32) · [Apple NSWindow.windowNumber](https://developer.apple.com/documentation/appkit/nswindow/windownumber)
+
+另以 SDK 15.2 的 ApplicationServices、Carbon 公共头分别引用四个符号，用 `clang -target arm64-apple-macos14.0 -fsyntax-only` 复核。`AXUIElementGetPid` 编译通过，`AXUIElementGetHIObject`、`HIWindowGetCGWindowID`、`HIWindowFromCGWindowID` 均报未声明。后面三个声明受 `!__LP64__` 限制，反向查找还规定其他进程的窗口号返回 NULL，因此旧 Carbon 转换也无法补上远程 Finder 的这一跳。[HIAccessibility.h](/Library/Developer/CommandLineTools/SDKs/MacOSX15.2.sdk/System/Library/Frameworks/Carbon.framework/Frameworks/HIToolbox.framework/Headers/HIAccessibility.h:468) · [MacWindows.h](/Library/Developer/CommandLineTools/SDKs/MacOSX15.2.sdk/System/Library/Frameworks/Carbon.framework/Frameworks/HIToolbox.framework/Headers/MacWindows.h:2117)

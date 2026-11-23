@@ -36,3 +36,27 @@ for case in D['cases']:
     assert actual == case['expected'], (case['id'], actual, case['expected'])
     print(case['id'], actual)
 print(f"PASS {len(D['cases'])} synthetic CG scenarios")
+
+# Extend C10 only for the identity thought experiment. The two worlds have
+# different ground truth but expose the same AX directory and script/CG row.
+c10 = next(c for c in D['cases'] if c['id'] == '10')
+bounds = tuple(W[c10['target']]['rect'])
+cg_id = 41
+fixture_backing_for_ax = {'W': 'viewer-backing', 'S': 'root-backing'}
+worlds = ({cg_id: 'viewer-backing'}, {cg_id: 'root-backing'})
+
+def visible_observations(backing_for_cg, script_class):
+    # Grant the exact script ID -> CGWindowID join in both worlds.
+    rows = tuple((window_id, script_class, 1, bounds) for window_id in backing_for_cg)
+    ax_directory = (('W', bounds), ('S', 'excluded'))
+    return rows, ax_directory
+
+for script_class in ('brow', 'dktw'):
+    a, b = (visible_observations(world, script_class) for world in worlds)
+    assert a == b and decide(c10) == 'white'
+
+# Independent fixture records bind each side to a backing object. Neither
+# record belongs to the Finder observations nor goes into the publication gate.
+matches_w = [world[cg_id] == fixture_backing_for_ax['W'] for world in worlds]
+assert matches_w == [True, False]
+print('PASS C10 scripting observations coincide for both classes; independent fixture ownership distinguishes A/B')
