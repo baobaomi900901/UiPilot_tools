@@ -1,3 +1,4 @@
+import { previewCapabilities, resultAvailable } from './host-capabilities'
 // @vitest-environment jsdom
 
 import { act } from 'react'
@@ -55,4 +56,12 @@ describe('public plugin icon', () => {
     expect(image.hidden).toBe(true)
     expect(fallback.hidden).toBe(false)
   })
+})
+
+it('accepts signed Mac result icons only for the plugin that owns the current command', () => {
+  const host = {...previewCapabilities, platform:'macos' as const, plugins:false, macPluginMainResults:true}
+  const row = {resultId:'local',title:'Local',activation:{kind:'executeResult' as const},pluginIconUrl:installed,hasDefaultAction:true}
+  expect(resultAvailable(host,row.activation,row,'com.uipilot.demo-win')).toBe(true)
+  expect(resultAvailable(host,row.activation,row,'other.plugin')).toBe(false)
+  expect(resultAvailable(host,row.activation,row)).toBe(false)
 })

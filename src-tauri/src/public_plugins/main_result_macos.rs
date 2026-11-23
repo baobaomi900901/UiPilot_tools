@@ -22,6 +22,7 @@ enum CompletionState {
     Terminal,
 }
 pub(crate) struct MainResultOwner {
+    pub(super) icon_url: Option<String>,
     publisher: Arc<()>,
     identity: Arc<()>,
     query: QueryToken,
@@ -55,6 +56,7 @@ impl MainResultPublisher {
             .registry
             .begin_query(QueryDomain::Plugin, invocation, sequence)?;
         Some(MainResultOwner {
+            icon_url: None,
             publisher: self.identity.clone(),
             identity: Arc::new(()),
             query,
@@ -155,7 +157,7 @@ impl MainResultPublisher {
                                 subtitle: row.subtitle,
                                 detail: row.detail,
                                 icon: None,
-                                plugin_icon_url: None,
+                                plugin_icon_url: owner.icon_url.clone(),
                                 icon_kind: None,
                                 favorite: None,
                                 has_default_action: action.is_some(),
