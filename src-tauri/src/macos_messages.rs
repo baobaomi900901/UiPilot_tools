@@ -4,7 +4,7 @@
 mod store;
 
 use serde_json::{json, Value};
-use std::{path::Path,sync::Arc};
+use std::{collections::BTreeMap,path::Path,sync::Arc};
 use tauri::{Emitter,Manager,WebviewWindow};
 use store::{MessageStore,MessageStoreError,PublishInput,MessageSnapshot};
 
@@ -24,10 +24,11 @@ impl Messages {
     }
 }
 fn event(revision:&str,unread:usize) -> Value { json!({"status":"ready","revision":revision,"unreadCount":unread}) }
-fn snapshot(snapshot:MessageSnapshot) -> Value {
+fn snapshot(snapshot:MessageSnapshot, icons: &BTreeMap<String,String>) -> Value {
     let records=snapshot.messages.into_iter().map(|record| {
+        let icon = icons.get(&record.plugin_id);
         let mut value=serde_json::to_value(record).expect("message fields serialize");
-        value["pluginIconUrl"]=Value::Null;
+        value["pluginIconUrl"]=json!(icon);
         value
     }).collect::<Vec<_>>();
     json!({"revision":snapshot.revision,"unreadCount":snapshot.unread_count,"messages":records})
@@ -53,7 +54,14 @@ async fn work(window:WebviewWindow, op:Operation) -> std::result::Result<Value,V
         match update {
             Ok(data)=>{
                 if data.changed { let _=app.emit_to("main","message-center://state-changed",event(&data.revision,data.unread_count)); }
-                Ok(snapshot(data))
+                let icons = (!data.messages.is_empty()).then(|| {
+                    let root = app.path().app_data_dir().ok()?;
+                    if !root.join("plugin-management-v1").is_dir() {return None;}
+                    app.try_state::<Arc<crate::public_plugins::management_macos::ManagementState>>()?
+                        .with(&root, |manager| Ok(manager.list()?.plugins.into_iter()
+                            .filter_map(|p|p.icon_url.map(|url|(p.plugin_id,url))).collect())).ok()
+                }).flatten().unwrap_or_default();
+                Ok(snapshot(data,&icons))
             },
             Err(e)=>{
                 if matches!(e,MessageStoreError::BecameUnavailable) {
@@ -84,9 +92,13 @@ mod tests {
         assert_eq!(store.publish("com.example.synthetic","示例","计时完成🙂"),Ok(event("1",1)));
         assert_eq!(store.store().unwrap().read_snapshot().unwrap().unread_count,1);
         let reopened=Messages::load(temp.root());
-        let view=snapshot(reopened.store().unwrap().open_and_mark_read().unwrap());
+        let view=snapshot(reopened.store().unwrap().open_and_mark_read().unwrap(),&BTreeMap::new());
         assert_eq!(view["messages"][0]["content"],"计时完成🙂");
         assert_eq!(view["messages"][0]["pluginIconUrl"],Value::Null);
+        let url="uipilot-public-plugin://localhost/__uipilot_icon/installed/com.example.synthetic/4/icon.png";
+        let icons=BTreeMap::from([("com.example.synthetic".into(),url.into())]);
+        let view=snapshot(reopened.store().unwrap().read_snapshot().unwrap(),&icons);
+        assert_eq!(view["messages"][0]["pluginIconUrl"],url);
         assert_eq!(view["revision"],"2");
         assert!(!reopened.store().unwrap().open_and_mark_read().unwrap().changed);
         assert!(reopened.store().unwrap().clear().unwrap().changed);

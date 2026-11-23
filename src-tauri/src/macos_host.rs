@@ -392,6 +392,13 @@ fn favorite_feature_available(feature: crate::settings::BuiltinFeature) -> bool 
     matches!(feature, BuiltinFeature::WebSearch | BuiltinFeature::Quicklinks) || (feature == BuiltinFeature::Find && crate::host_capabilities::mac_find_enabled())
 }
 
+fn stop_services(app: &AppHandle) {
+    if let Some(management) = app.try_state::<std::sync::Arc<crate::macos_plugin_management::ManagementState>>() {
+        if let Some(owner) = management.history_owner.get() { owner.stop(); }
+    }
+    hotkey::stop(app);
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let settings = SettingsStore::load(&app.path().app_data_dir()?)?;
@@ -456,7 +463,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 app.state::<Mutex<Presentation>>().lock().expect("presentation state").quitting = true;
                 crate::macos_apps::end_invocation(app);
                 crate::macos_plugin_management::reset(app);
-                hotkey::stop(app);
+                stop_services(app);
                 app.exit(0);
             }
             _ => {}
@@ -593,7 +600,7 @@ pub fn run() {
                     #[cfg(feature = "macos-find-preview")]
                     crate::macos_find_host::shutdown(app, code, &api);
                     crate::macos_plugin_management::reset(app);
-                    hotkey::stop(app);
+                    stop_services(app);
                     app.remove_tray_by_id("launcher");
                 }
                 _ => {}
