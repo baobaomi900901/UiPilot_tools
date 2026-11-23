@@ -127,18 +127,19 @@ pub fn stable_window_at<'a>(
     observed: &Snapshot,
     point: Point,
 ) -> Option<&'a CgWindow> {
-    if !baseline.complete || !observed.complete || baseline.displays != observed.displays {
-        return None;
-    }
-    let window = front(baseline, point)?;
-    if window.layer != 0
-        || window.pid == 0
-        || window.launch_id.as_deref().is_none_or(str::is_empty)
-        || !window.bounds.valid()
-        || front(observed, point) != Some(window)
-    {
-        return None;
-    }
+    stable_window_at_reason(baseline, observed, point).ok()
+}
+
+/// Closed-set causes, evaluated in the same order as the selection gate.
+pub fn stable_window_at_reason<'a>(baseline: &'a Snapshot, observed: &Snapshot, point: Point) -> Result<&'a CgWindow, &'static str> {
+    if !baseline.complete { return Err("baseline_incomplete"); }
+    if !observed.complete { return Err("observed_incomplete"); }
+    if baseline.displays != observed.displays { return Err("display_layout_changed"); }
+    let window = front(baseline, point).ok_or("no_front_window")?;
+    if window.layer != 0 { return Err("front_layer_nonzero"); }
+    if window.pid == 0 || window.launch_id.as_deref().is_none_or(str::is_empty) { return Err("front_identity_unavailable"); }
+    if !window.bounds.valid() { return Err("front_bounds_invalid"); }
+    if front(observed, point) != Some(window) { return Err("front_window_changed"); }
     let same_process_candidate = |w: &&CgWindow| {
         w.pid == window.pid && w.layer == 0 && w.bounds.width > 0. && w.bounds.height > 0.
     };
@@ -154,9 +155,9 @@ pub fn stable_window_at<'a>(
             .into_iter()
             .all(|w| previous.get(&w.id) == Some(&w))
     {
-        return None;
+        return Err("process_candidates_changed");
     }
-    Some(window)
+    Ok(window)
 }
 /// Strip only the exact native identities already verified for this session.
 /// An incomplete CG directory stays incomplete and cannot authorize a hit.
@@ -675,6 +676,26 @@ mod tests {
 
         after.displays[0].pixel_width += 1;
         assert!(freeze_geometry_block(&before, &after).is_err());
+    }
+
+    #[test]
+    fn stable_window_reasons_preserve_front_and_competition_gates() {
+        let (_, base, point) = setup();
+        assert!(stable_window_at_reason(&base, &base, point).is_ok());
+        let mut other = base.clone(); other.complete = false;
+        assert_eq!(stable_window_at_reason(&base, &other, point), Err("observed_incomplete"));
+        other = base.clone(); other.displays[0].pixel_width += 1;
+        assert_eq!(stable_window_at_reason(&base, &other, point), Err("display_layout_changed"));
+        other = base.clone(); let mut cover = base.windows[0].clone();
+        cover.id += 10; cover.pid += 1; cover.layer = 1; other.windows.insert(0, cover);
+        assert_eq!(stable_window_at_reason(&base, &other, point), Err("front_window_changed"));
+        other = base.clone(); let mut duplicate = base.windows[0].clone();
+        duplicate.id += 10; duplicate.onscreen = false; other.windows.push(duplicate);
+        assert_eq!(stable_window_at_reason(&base, &other, point), Err("process_candidates_changed"));
+        let mut empty = base.clone(); empty.windows.clear();
+        assert_eq!(stable_window_at_reason(&empty, &empty, point), Err("no_front_window"));
+        let mut layer = base.clone(); layer.windows[0].layer = 1;
+        assert_eq!(stable_window_at_reason(&layer, &layer, point), Err("front_layer_nonzero"));
     }
 
     #[test]

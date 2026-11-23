@@ -1,3 +1,4 @@
+mod comparison;
 mod contract;
 mod diagnostic_vocabulary;
 mod diagnostics;

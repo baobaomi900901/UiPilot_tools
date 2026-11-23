@@ -32,6 +32,39 @@ fn registry() -> &'static Mutex<VecDeque<Reap>> {
 pub fn reaps() -> Vec<Reap> {
     registry().lock().unwrap().iter().cloned().collect()
 }
+fn register_report(pid: u32, mode: String, child_reaped: bool, code: Option<i32>, signal: Option<i32>, stderr: StderrReport) -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut records = registry().lock().unwrap();
+    while records.len() >= 8 {
+        if let Some(index) = records.iter().position(|r| r.finished) { records.remove(index); } else { break; }
+    }
+    records.push_back(Reap { report_id:id, pid, finished:false, child_reaped, code, signal,
+        mode, stderr_state:"pending".into(), stderr });
+    id
+}
+
+/// Transfer sole ownership of an unreaped comparison child to the existing registry.
+pub fn track_comparison_reap(mut child: tokio::process::Child, pid: u32, permit: Option<tokio::sync::OwnedSemaphorePermit>) -> u64 {
+    use std::os::unix::process::ExitStatusExt;
+    let stderr = StderrReport { stderr_bytes:0, stderr_retained:0, stderr_diagnostics:vec![], stderr_eof:true };
+    let id = register_report(pid, "reap_pending".into(), false, None, None, stderr);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let result = child.wait().await;
+        let mut records = registry().lock().unwrap();
+        if let Some(record) = records.iter_mut().find(|r| r.report_id == id) {
+            record.stderr_state = "complete".into();
+            match result {
+                Ok(status) => { record.child_reaped=true; record.finished=true;
+                    record.code=status.code(); record.signal=status.signal(); record.mode="comparison_reaped".into(); }
+                Err(_) => record.mode="wait_error".into(),
+            }
+        }
+    });
+    id
+}
+
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
@@ -512,16 +545,7 @@ impl Provider {
     }
 
     fn register_report(&self, mode: String, child_reaped: bool, code: Option<i32>, signal: Option<i32>, stderr: StderrReport) -> u64 {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let mut records = registry().lock().unwrap();
-        while records.len() >= 8 {
-            if let Some(index) = records.iter().position(|r| r.finished) { records.remove(index); }
-            else { break; }
-        }
-        records.push_back(Reap { report_id: id, pid: self.pid, finished: false, child_reaped, code, signal,
-            mode, stderr_state: "pending".into(), stderr });
-        id
+        register_report(self.pid, mode, child_reaped, code, signal, stderr)
     }
 
     /// Bound the additional wait: a descendant can inherit stderr indefinitely.

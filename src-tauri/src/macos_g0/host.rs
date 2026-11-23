@@ -357,6 +357,22 @@ fn embedded(app: &AppHandle) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
+fn embedded_comparison(app: &AppHandle) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    let exe = std::env::current_exe().map_err(|_| "executable path")?;
+    let contents = exe.parent().and_then(|p| p.parent()).ok_or("bundle topology")?;
+    let path = contents.join("Helpers/mac-acc-app-hit-compare");
+    if std::fs::canonicalize(&path).map_err(|_| "comparison helper missing")? != path
+        || !std::fs::symlink_metadata(&path).map_err(|_| "comparison helper metadata")?.is_file() {
+        return Err("comparison helper topology invalid".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|_| "comparison helper read")?;
+    if bytes.len() > 16 * 1024 * 1024 { return Err("comparison helper size limit".into()); }
+    let expected = state(app).lock().unwrap().embedding["comparison_embedded_helper_sha256"]
+        .as_str().ok_or("comparison embedding metadata missing")?.to_owned();
+    if format!("{:x}", Sha256::digest(&bytes)) != expected { return Err("comparison helper hash mismatch".into()); }
+    Ok(path)
+}
 fn render(app: &AppHandle) {
     let (view, owner) = { let s = state(app); let s = s.lock().unwrap(); (s.view.clone(), s.active.as_ref().map(|a| a.token.clone())) };
     for (label, w) in app.webview_windows() {
@@ -459,10 +475,11 @@ pub async fn g0_passive(window: WebviewWindow) -> Result<Value, String> {
     result
 }
 #[tauri::command]
-pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
+pub async fn g0_begin(window: WebviewWindow, comparison: Option<bool>) -> Result<(), String> {
     require(&window, false)?;
     if cfg!(uipilot_g0_offline_fixture) { return Err("offline fixture builds cannot launch the validator".into()); }
     let app = window.app_handle().clone();
+    let comparison_path = if comparison.unwrap_or(false) { Some(embedded_comparison(&app)?) } else { None };
     let generation = {
         let s = state(&app);
         let mut s = s.lock().unwrap();
@@ -603,7 +620,7 @@ pub async fn g0_begin(window: WebviewWindow) -> Result<(), String> {
             });
             let worker = app.clone();
             tauri::async_runtime::spawn(async move {
-                run_session(worker, token, generation, before, after, receiver).await;
+                run_session(worker, token, generation, before, after, receiver, comparison_path).await;
             });
         }
         Ok(())
@@ -904,6 +921,69 @@ fn exclusion_gate(directory: &dto::Directory) -> bool {
     directory.excluded_count.is_some_and(|count| count > 0)
 }
 
+// Comparison can only observe the same current sample through the same opaque
+// mask and stable CG evidence used by the normal path. It never publishes.
+async fn comparison_current(app: &AppHandle, token: &str, sample: &Sample, target: &App,
+    expected: &model::CgWindow) -> Result<bool, String> {
+    let token = token.to_owned(); let sample = sample.clone();
+    let target = target.clone(); let expected = expected.clone();
+    main_thread(app, move |a| {
+        let now = verified_snapshot(&a, &token).ok();
+        let state = state(&a); let mut state = state.lock().unwrap();
+        let Some(active) = current_sample_mut(state.active.as_mut(), &token, &sample) else { return false; };
+        active.hover_matches_cursor(&sample) && native::preflight()
+            && intercepts_point(&a, &active.frozen.displays, sample.point, &token)
+            && active.frozen.displays.iter().all(|d| a.get_webview_window(&overlay_label(d.id, &token))
+                .is_some_and(|w| native::overlay_verified(&w, d)))
+            && native::is_same_system_finder(target.pid, &target.launch_id)
+            && model::stable_window_at(&active.frozen, &active.captured, sample.point) == Some(&expected)
+            && now.as_ref().is_some_and(|n| model::stable_window_at(&active.frozen, n, sample.point) == Some(&expected))
+    }).await
+}
+
+// All result handling remains diagnostic-only; stale work is cancelled and reaped.
+async fn comparison_sample(app: &AppHandle, token: &str, sample: &Sample, target: &App,
+    cg: &model::CgWindow, path: &std::path::Path, receiver: &watch::Receiver<Option<Sample>>) {
+    if !comparison_current(app, token, sample, target, cg).await.unwrap_or(false) { return; }
+    let Some(session) = super::comparison::session_uuid(token) else { return; };
+    let args = match super::comparison::sample_args(&session, sample.sequence, target, sample.point, cg.bounds) {
+        Ok(args) => args,
+        Err(_) => {
+            let state = state(app); let mut state = state.lock().unwrap();
+            if current_sample_mut(state.active.as_mut(), token, sample).is_some() {
+                state.log(json!({"event":"finder_comparison", "sequence":sample.sequence,
+                    "comparison_only":true, "publish_allowed":false, "stage":"not_started", "reason":"input_unrepresentable"}));
+            }
+            return;
+        }
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let child_cancel = cancel.clone(); let child_path = path.to_path_buf();
+    let mut future = tokio::spawn(async move { super::comparison::run_child(&child_path, &args, child_cancel).await });
+    let mut updates = receiver.clone();
+    let mut interval = tokio::time::interval(Duration::from_millis(50));
+    let outcome = loop {
+        tokio::select! {
+            result = &mut future => break result.unwrap_or(Err(("worker_failed", None))),
+            _ = updates.changed() => { cancel.cancel(); let _ = future.await; return; }
+            _ = interval.tick() => {
+                if !comparison_current(app, token, sample, target, cg).await.unwrap_or(false) {
+                    cancel.cancel(); let _ = future.await; return;
+                }
+            }
+        }
+    };
+    if !comparison_current(app, token, sample, target, cg).await.unwrap_or(false) { return; }
+    let result = outcome.and_then(|bytes| super::comparison::validate_response(&bytes, &session, sample.sequence).map_err(|e| (e, None)));
+    let s = state(app); let mut s = s.lock().unwrap();
+    if current_sample_mut(s.active.as_mut(), token, sample).is_none() { return; }
+    match result {
+        Ok(value) => s.log(json!({"event":"finder_comparison", "result":value})),
+        Err((reason, report_id)) => s.log(json!({"event":"finder_comparison", "sequence":sample.sequence,
+            "comparison_only":true, "publish_allowed":false, "transport":reason, "report_id":report_id})),
+    }
+}
+
 async fn failure(
     app: &AppHandle,
     token: &str,
@@ -960,6 +1040,7 @@ async fn run_session(
     frozen: Arc<Snapshot>,
     captured: Arc<Snapshot>,
     mut receiver: watch::Receiver<Option<Sample>>,
+    comparison_path: Option<PathBuf>,
 ) {
     let path = match embedded(&app) {
         Ok(p) => p,
@@ -981,13 +1062,14 @@ async fn run_session(
   state(&app).lock().unwrap().log(json!({"event":"overlay_handshake","result":handshake}));
   if !running(&app,&token){return Ok(())}
   let mut apps=HashMap::<u32,App>::new();
+  let mut finder_pids=HashSet::<u32>::new();
   if trusted{
    let raw=provider.call("apps.list",json!({}),Duration::from_secs(2)).await?;let v=contract::parse(&raw)?;process::exact(&v["result"],&["apps"])?;
    let list=v["result"]["apps"].as_array().ok_or("apps DTO")?;if list.len()>1024{return Err("app directory limit".into())}
    for item in list{
     let m=item.as_object().ok_or("app DTO")?;if m.keys().any(|k|!["pid","launch_id","name","scope","bundle_id"].contains(&k.as_str()))||!item["name"].as_str().is_some_and(|s|s.len()<=1024)||!matches!(item["scope"].as_str(),Some("application"|"session")){return Err("app metadata DTO".into())}
     if item.get("bundle_id").is_some_and(|v|!v.as_str().is_some_and(|s|s.len()<=1024)){return Err("bundle ID DTO".into())}
-    let value=json!({"pid":item["pid"],"launch_id":item["launch_id"]});contract::validate("app",&serde_json::to_vec(&value).unwrap())?;let app:App=serde_json::from_value(value).map_err(|_|"app DTO")?;if apps.insert(app.pid,app).is_some(){return Err("duplicate app identity".into())}
+    let value=json!({"pid":item["pid"],"launch_id":item["launch_id"]});contract::validate("app",&serde_json::to_vec(&value).unwrap())?;let app:App=serde_json::from_value(value).map_err(|_|"app DTO")?;if item["bundle_id"].as_str()==Some("com.apple.finder") { finder_pids.insert(app.pid); } if apps.insert(app.pid,app).is_some(){return Err("duplicate app identity".into())}
    }
    state(&app).lock().unwrap().log(json!({"event":"apps_list_received","count":apps.len(),"target_text_read":false}));
   }
@@ -1039,13 +1121,13 @@ async fn run_session(
     failure(&app, &token, &sample, "cg_directory", &format!("CG 目录不完整 ({reasons})")).await?;
     continue;
    }
-   if model::stable_window_at(&frozen, &captured, sample.point).is_none() {
-    failure(&app, &token, &sample, "freeze_geometry", "冻结时目标窗口、候选域或遮挡不稳定").await?;
+   if let Err(reason) = model::stable_window_at_reason(&frozen, &captured, sample.point) {
+    failure(&app, &token, &sample, "freeze_geometry", reason).await?;
     continue;
    }
-   let Some(cg)=model::stable_window_at(&frozen,&current,sample.point)else{
-    failure(&app, &token, &sample, "current_geometry", "当前窗口、候选域、遮挡或布局变化").await?;continue
-   };
+   let cg=match model::stable_window_at_reason(&frozen,&current,sample.point) { Ok(cg) => cg, Err(reason) => {
+    failure(&app, &token, &sample, "current_geometry", reason).await?;continue
+   }};
    if cg.pid == std::process::id() { failure(&app, &token, &sample, "target_identity", "宿主窗口仅作为遮挡物").await?; continue; }
    let Some(target)=apps.get(&cg.pid).filter(|a|cg.launch_id.as_deref()==Some(a.launch_id.as_str())).cloned()else{failure(&app, &token, &sample, "target_identity", "进程启动身份不可确认").await?;continue};
    if cache.as_ref().is_some_and(|(app,_,_)|app!=&target){if let Some((_,root,_))=cache.take(){let _=provider.call("session.close",json!({"session_id":root.session_id}),Duration::from_secs(1)).await;}}
@@ -1065,6 +1147,12 @@ async fn run_session(
    }
    let (_, _, directory) = cache.as_ref().unwrap();
    if exclusion_gate(directory) {
+    if let Some(path) = comparison_path.as_deref() {
+     let current = comparison_current(&app, &token, &sample, &target, cg).await.unwrap_or(false);
+     if super::comparison::eligible(true, finder_pids.contains(&target.pid), current, current, current, &target, directory) {
+      comparison_sample(&app, &token, &sample, &target, cg, path, &receiver).await;
+     }
+    }
     state(&app).lock().unwrap().log(json!({"event":"window_association_rejected", "stage":"excluded_identity_gate",
      "sequence":sample.sequence, "excluded_count":directory.excluded_count,
      "reason":"excluded_identity_unresolved"}));

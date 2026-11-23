@@ -60,6 +60,22 @@ fn launch_details(pid: u32) -> Option<(String, u128)> {
     Some((format!("p{pid}-{}-{}", info.pbi_start_tvsec, info.pbi_start_tvusec), start))
 }
 pub fn launch_id(pid: u32) -> Option<String> { launch_details(pid).map(|(id, _)| id) }
+
+fn is_system_finder_path(path: &std::path::Path) -> bool {
+    path == std::path::Path::new("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder")
+}
+/// The executable path is read between two identity checks, so PID reuse fails closed.
+pub fn is_same_system_finder(pid: u32, expected_launch: &str) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 || launch_id(pid).as_deref() != Some(expected_launch) { return false; }
+    let mut buffer = [0u8; 4096];
+    let len = unsafe { libc::proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    if len <= 0 || len as usize >= buffer.len() { return false; }
+    use std::os::unix::ffi::OsStrExt;
+    let end = buffer[..len as usize].iter().position(|b| *b == 0).unwrap_or(len as usize);
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&buffer[..end]));
+    is_system_finder_path(path) && launch_id(pid).as_deref() == Some(expected_launch)
+}
+
 fn reconcile_identity(first: Option<(String, u128)>, second: Option<(String, u128)>, captured_micros: u128,
     diagnostics: &mut BTreeMap<String, usize>) -> Option<String> {
     match (first, second) {
@@ -533,6 +549,13 @@ pub fn configure_dashboard(window: &WebviewWindow) -> Result<(), String> {
 
 #[cfg(test)]
 mod sampling_identity_tests {
+    #[test]
+    fn finder_path_rejects_bundle_identifier_impersonation() {
+        assert!(super::is_system_finder_path(std::path::Path::new("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder")));
+        assert!(!super::is_system_finder_path(std::path::Path::new("/Applications/Fake.app/Contents/MacOS/Finder")));
+        assert!(!super::is_system_finder_path(std::path::Path::new("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder-copy")));
+    }
+
     use super::*;
     #[test]
     fn native_event_coordinates_keep_fractional_screen_position() {

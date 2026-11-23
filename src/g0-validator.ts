@@ -28,7 +28,11 @@ if (!overlay) {
   const stop = node('button', '结束测试')
   passive.disabled = begin.disabled = stop.disabled = true
   toolbar.append(passive, begin, stop)
-  header.append(toolbar)
+  const compareLabel = node('label')
+  const compare = document.createElement('input')
+  compare.type = 'checkbox'
+  compareLabel.append(compare, document.createTextNode(' 启用访达命中对照（仅记录阶段，不生成选框）'))
+  header.append(toolbar, compareLabel)
 
   const logPanel = node('section')
   logPanel.className = 'g0-log-panel'
@@ -70,6 +74,7 @@ if (!overlay) {
     passive.disabled = !latest || pending || latest.busy || latest.active
     begin.disabled = passive.disabled || !latest?.handshake
     stop.disabled = !latest || !latest.busy && !latest.active
+    compare.disabled = !latest || pending || latest.busy || latest.active
     passive.dataset.primary = String(!latest?.handshake)
     begin.dataset.primary = String(Boolean(latest?.handshake))
     copy.disabled = clear.disabled = copying || clearing || !latest?.events.length
@@ -100,15 +105,16 @@ if (!overlay) {
       if (request === statusRequest) status.textContent = '无法读取验证器状态。'
     }
   }
-  async function action(command: string) {
+  async function action(command: string, args?: Record<string, unknown>) {
     if (pending) return
     pending = true
     logMessage = ''
     controls()
     try {
-      await invoke(command)
+      await invoke(command, args)
     } catch (error) {
-      status.textContent = String(error)
+      logMessage = String(error)
+      showStatus()
     } finally {
       pending = false
       controls()
@@ -176,7 +182,7 @@ if (!overlay) {
     }
   })
   passive.onclick = () => void action('g0_passive')
-  begin.onclick = () => void action('g0_begin')
+  begin.onclick = () => void action('g0_begin', { comparison: compare.checked })
   stop.onclick = () => void end().then(refresh).catch(() => {
     status.textContent = '无法结束测试。'
   })

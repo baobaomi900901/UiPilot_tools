@@ -20,6 +20,7 @@ MANIFEST_PINS = {
     CANDIDATE2_VERSION: CANDIDATE2_MANIFEST_SHA,
 }
 CANDIDATE2_MANIFEST_PINS = {CANDIDATE2_MANIFEST_SHA}
+COMPARISON_MANIFEST_PINS = {'2948e826ec798e812149386f5986b884afff48f201b20c629091f7eaaf1e9f8c'}
 DIAGNOSTIC_SCHEMA_PINS = {
     DIAGNOSTIC_VERSION: 'fa02c34bdc40e5c47d1ffc898bf3065cef9626a79e427c893c2030d83a623daa',
     ROLE_DIAGNOSTIC_VERSION: '0c91c7ea50df5129757c6bdbf64018cca18a59acc4bcec256f754febc9c21465',
@@ -86,6 +87,35 @@ def validate_package(root: Path) -> dict:
     verify_checksums(root / 'SHA256SUMS', manifest['files'] | {'manifest.json': manifest_digest})
     return manifest
 
+def validate_comparison_package(root: Path) -> dict:
+    root = root.resolve(strict=True)
+    manifest_path = root / 'manifest.json'
+    if manifest_path.is_symlink() or sha(manifest_path) not in COMPARISON_MANIFEST_PINS:
+        raise ValueError('Unreviewed comparison manifest')
+    manifest = json.loads(manifest_path.read_bytes())
+    if (manifest.get('experiment_revision') != 'app-hit-comparison-1'
+        or manifest.get('comparison_only') is not True or manifest.get('publish_allowed') is not False
+        or manifest.get('redistribution') != 'uipilot_internal_only'
+        or manifest.get('binary', {}).get('identifier') != 'dev.macacc.app-hit-compare'
+        or manifest.get('binary', {}).get('sha256') != manifest.get('files', {}).get('bin/mac-acc-app-hit-compare')
+        or set(manifest['files']) != set(manifest['file_sizes'])):
+        raise ValueError('Unexpected comparison metadata')
+    expected = set(manifest['files']) | {'manifest.json', 'SHA256SUMS'}
+    actual = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file() or p.is_symlink()}
+    if expected != actual:
+        raise ValueError('Unexpected comparison inventory')
+    for name, digest in manifest['files'].items():
+        relative = Path(name)
+        if relative.is_absolute() or any(part in ('', '.', '..') for part in relative.parts):
+            raise ValueError('Unsafe comparison path')
+        path = root / relative
+        if any(p.is_symlink() for p in [path, *path.parents] if p != root.parent):
+            raise ValueError('Symlink in comparison package')
+        if not path.is_file() or path.stat().st_size != manifest['file_sizes'][name] or sha(path) != digest:
+            raise ValueError('Comparison file mismatch: ' + name)
+    verify_checksums(root / 'SHA256SUMS', manifest['files'] | {'manifest.json':sha(manifest_path)})
+    return manifest
+
 def verify_checksums(path: Path, expected: dict) -> None:
     if path.is_symlink():
         raise ValueError('Symlink in package')
@@ -112,7 +142,7 @@ def signing(path: Path, env: dict) -> dict:
     return {'identifier': values.get('Identifier'), 'team': values.get('TeamIdentifier'),
             'signature': values.get('Signature'), 'entitlements': entitlements}
 
-def build(provider: Path, output: Path) -> dict:
+def build(provider: Path, output: Path, comparison: Path | None = None) -> dict:
     if 'UIPILOT_G0_CANDIDATE2_DIR' in os.environ:
         raise ValueError('Candidate-2 fixture input is forbidden for packaging')
     if not CANDIDATE2_MANIFEST_PINS:
@@ -123,6 +153,8 @@ def build(provider: Path, output: Path) -> dict:
     if (manifest.get('candidate_contract') != 'g0-candidate-2'
         or sha(provider / 'manifest.json') not in CANDIDATE2_MANIFEST_PINS):
         raise ValueError('Candidate-2 package and manifest pin mismatch')
+    comparison_manifest = validate_comparison_package(comparison) if comparison else None
+    if comparison: comparison = comparison.resolve()
     version = manifest['package_version']
     manifest_sha256 = MANIFEST_PINS[version]
     diagnostic = version in DIAGNOSTIC_SCHEMA_PINS
@@ -153,8 +185,8 @@ def build(provider: Path, output: Path) -> dict:
         raise ValueError('Node 22+ required')
     config = json.loads(G0_CONFIG.read_text())
     if version == CANDIDATE2_VERSION:
-        config['productName'] = 'UiPilot G0 Candidate 2 Click Lock'
-        config['app']['windows'][0]['title'] = 'UiPilot · G0 Candidate 2 点击锁定验证'
+        config['productName'] = 'UiPilot G0 Finder Comparison' if comparison else 'UiPilot G0 Candidate 2 Click Lock'
+        config['app']['windows'][0]['title'] = 'UiPilot · 访达命中对照' if comparison else 'UiPilot · G0 Candidate 2 点击锁定验证'
     elif version == ANCESTRY_DIAGNOSTIC_VERSION:
         config['productName'] = 'UiPilot G0 Finder Ancestry Diagnostics'
         config['app']['windows'][0]['title'] = 'UiPilot · G0 访达归属诊断'
@@ -164,6 +196,8 @@ def build(provider: Path, output: Path) -> dict:
     elif diagnostic:
         config['productName'] = 'UiPilot G0 Directory Diagnostics'
         config['app']['windows'][0]['title'] = 'UiPilot · G0 目录诊断'
+    bundle_id = 'com.uipilot.g0.finder-comparison' if comparison else 'com.uipilot.launcher'
+    if comparison: config['identifier'] = bundle_id
     product_name = config['productName']
     bundle_name = f'{product_name}.app'
     command = ['npm', 'run', 'tauri', '--', 'build', '--features', 'macos-g0-validator',
@@ -203,7 +237,40 @@ def build(provider: Path, output: Path) -> dict:
         if (helper_signing['identifier'] != 'dev.macacc.provider'
             or helper_signing['signature'] != 'adhoc' or helper_signing['entitlements']):
             raise ValueError('Unexpected helper signature/entitlements')
+        comparison_embedding = {}
+        if comparison_manifest:
+            if validate_comparison_package(comparison) != comparison_manifest:
+                raise ValueError('Comparison package changed during build')
+            source = comparison / 'bin/mac-acc-app-hit-compare'
+            run(['codesign', '--verify', '--strict', source], env=env)
+            upstream_signing = signing(source, env)
+            if (upstream_signing['identifier'] != 'dev.macacc.app-hit-compare'
+                or upstream_signing['signature'] != 'adhoc' or upstream_signing['entitlements']):
+                raise ValueError('Unexpected comparison upstream signing')
+            compare_helper = contents / 'Helpers/mac-acc-app-hit-compare'
+            shutil.copy2(source, compare_helper)
+            if sha(compare_helper) != comparison_manifest['binary']['sha256']:
+                raise ValueError('Comparison helper changed during copy')
+            run(['codesign', '--force', '--sign', '-', '--identifier', 'dev.macacc.app-hit-compare', '--timestamp=none', compare_helper], env=env)
+            compare_signing = signing(compare_helper, env)
+            if (compare_signing['identifier'] != 'dev.macacc.app-hit-compare'
+                or compare_signing['signature'] != 'adhoc' or compare_signing['entitlements']):
+                raise ValueError('Unexpected comparison helper signature')
+            compare_resources = contents / 'Resources/app-hit-comparison'
+            compare_resources.mkdir()
+            for name in list(comparison_manifest['files']) + ['manifest.json', 'SHA256SUMS']:
+                if name == 'bin/mac-acc-app-hit-compare': continue
+                target = compare_resources / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(comparison / name, target)
+                if sha(target) != sha(comparison / name):
+                    raise ValueError('Comparison resource changed during copy: ' + name)
+            comparison_embedding = {'comparison_manifest_sha256':sha(comparison / 'manifest.json'),
+                'comparison_upstream_helper_sha256': comparison_manifest['binary']['sha256'],
+                'comparison_embedded_helper_sha256':sha(compare_helper), 'comparison_source':comparison_manifest['source'],
+                'comparison_upstream_signing':upstream_signing, 'comparison_embedded_signing':compare_signing}
         embedding = {
+            **comparison_embedding,
             'internal_only': True, 'redistribution': 'uipilot_internal_only',
             'validation_stage': 'g0_pending', 'contract_revision': 'g0-candidate-2',
             'source_commit': commit, 'source_dirty': False,
@@ -211,27 +278,27 @@ def build(provider: Path, output: Path) -> dict:
             'upstream_manifest_sha256': manifest_sha256,
             'upstream_helper_sha256': manifest['binary']['sha256'], 'upstream_helper_signing': upstream_helper_signing,
             'embedded_helper_sha256': sha(helper), 'embedded_helper_signing': helper_signing,
-            'host_expected_identifier': 'com.uipilot.launcher',
+            'host_expected_identifier': bundle_id,
             'helper_topology': 'ordinary Contents/Helpers/mac-acc-provider; docs/schema in Resources',
             'tcc_attribution': 'pending_real_host_user_observation',
             'shutdown_policy': 'stdin EOF; wait 3s; owned Child SIGTERM; wait 1s; SIGKILL; 100ms reap grace; stderr foreground 250ms then tracked background 2s',
         }
         (resources / 'embedding.json').write_text(json.dumps(embedding, ensure_ascii=False, indent=2) + '\n')
         # Inside out; no sandbox/inherit/AppleEvents/screen-capture/AX entitlements.
-        run(['codesign', '--force', '--sign', '-', '--identifier', 'com.uipilot.launcher', '--timestamp=none', app], env=env)
+        run(['codesign', '--force', '--sign', '-', '--identifier', bundle_id, '--timestamp=none', app], env=env)
         run(['codesign', '--verify', '--deep', '--strict', app], env=env)
-        run(['node', 'scripts/verify-macos-bundle.mjs', app], env=env)
+        run(['node', 'scripts/verify-macos-bundle.mjs', '--identifier', bundle_id, app], env=env)
         host_signing = signing(app, env)
-        if (host_signing['identifier'] != 'com.uipilot.launcher'
+        if (host_signing['identifier'] != bundle_id
             or host_signing['signature'] != 'adhoc' or host_signing['entitlements']):
             raise ValueError('Unexpected host signature/entitlements')
         info = plistlib.loads((contents / 'Info.plist').read_bytes())
         executable = contents / 'MacOS' / info['CFBundleExecutable']
-        if info['CFBundleIdentifier'] != 'com.uipilot.launcher' or info['LSMinimumSystemVersion'] != '15.7.4':
+        if info['CFBundleIdentifier'] != bundle_id or info['LSMinimumSystemVersion'] != '15.7.4':
             raise ValueError('Unexpected app identity/deployment target')
         if info.get('CFBundleName') != product_name or info.get('CFBundleDisplayName') != product_name:
             raise ValueError('Unexpected G0 bundle display name')
-        binaries = [executable, helper]
+        binaries = [executable, helper] + ([compare_helper] if comparison_manifest else [])
         for binary in binaries:
             if run(['lipo', '-archs', binary], env=env) != 'arm64':
                 raise ValueError('Unexpected architecture')
@@ -263,6 +330,10 @@ def build(provider: Path, output: Path) -> dict:
             )
         elif version == ROLE_DIAGNOSTIC_VERSION:
             diagnostic_notes += 'Find directory.AXRole.classification in that array and copy the exact stage, kind and role_class record.\n'
+        if comparison_manifest:
+            diagnostic_notes += ('Finder comparison is explicitly enabled before capture; results are diagnostic only and never produce a frame.\n'
+                'The independent comparison helper may report permission_denied even if the normal Provider is trusted; TCC attribution remains pending user observation.\n'
+                'The Finder comparison does not prove a control is the same as the frozen pixels.\n')
         (stage / 'README.txt').write_text(
             'UiPilot G0 internal native validator — INTERNAL ONLY; no public redistribution\n\n'
             f'Open {bundle_name} from Finder. It opens the dedicated G0 page.\n'
@@ -282,15 +353,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--provider-package', required=True, type=Path)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--comparison-package', type=Path)
     parser.add_argument('--check-only', action='store_true')
     args = parser.parse_args()
     if args.check_only:
         manifest = validate_package(args.provider_package)
-        print(json.dumps({'verified_manifest_sha256': MANIFEST_PINS[manifest['package_version']], 'package_version': manifest['package_version'], 'provider_executed': False}))
+        result = {'verified_manifest_sha256': MANIFEST_PINS[manifest['package_version']], 'package_version': manifest['package_version'], 'provider_executed': False}
+        if args.comparison_package:
+            validate_comparison_package(args.comparison_package)
+            result['comparison_manifest_sha256'] = sha(args.comparison_package / 'manifest.json')
+        print(json.dumps(result))
     else:
         if args.output is None:
             parser.error('--output is required when building')
-        result = build(args.provider_package, args.output)
+        result = build(args.provider_package, args.output, args.comparison_package)
         print(json.dumps({k:result[k] for k in ['app','source_commit','source_dirty','upstream_manifest_sha256','upstream_helper_sha256','embedded_helper_sha256','host_executable_sha256','validation_stage']}, indent=2))
 
 if __name__ == '__main__':

@@ -38,6 +38,27 @@ class BuilderBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'manifest pin'):
                 module.build(Path('/package'), Path('/output'))
 
+    def test_comparison_package_requires_pin_and_exact_inventory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / 'bin/mac-acc-app-hit-compare'
+            binary.parent.mkdir(); binary.write_bytes(b'fake')
+            name = 'bin/mac-acc-app-hit-compare'
+            digest = module.sha(binary)
+            manifest = {'experiment_revision':'app-hit-comparison-1', 'comparison_only':True,
+                'publish_allowed':False, 'redistribution':'uipilot_internal_only',
+                'binary':{'identifier':'dev.macacc.app-hit-compare','sha256':digest},
+                'files':{name:digest}, 'file_sizes':{name:4}}
+            (root/'manifest.json').write_text(json.dumps(manifest))
+            pin = module.sha(root/'manifest.json')
+            (root/'SHA256SUMS').write_text(f'{digest}  {name}\n{pin}  manifest.json\n')
+            with mock.patch.object(module, 'COMPARISON_MANIFEST_PINS', set()):
+                with self.assertRaisesRegex(ValueError, 'Unreviewed'): module.validate_comparison_package(root)
+            with mock.patch.object(module, 'COMPARISON_MANIFEST_PINS', {pin}):
+                self.assertEqual(module.validate_comparison_package(root), manifest)
+                binary.write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, 'mismatch'): module.validate_comparison_package(root)
+
     def test_full_inventory_validates_without_any_process(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -85,7 +85,7 @@ test('copy requests the complete host log and reports clipboard success or failu
     const footer = root.querySelector('footer')!
     await vi.advanceTimersByTimeAsync(0)
     expect(copy.disabled).toBe(false)
-    const search = root.querySelector('input')!
+    const search = root.querySelector('input[type=search]')!
     search.value = 'child_exit'
     search.dispatchEvent(new Event('input'))
 
@@ -137,5 +137,33 @@ test('overlay keeps the native locked outline when the pointer moves', async () 
     expect(css).toMatch(/\[data-kind=ax_locked\]\{[^}]*border-color:var\(--uipilot-ui-icon-green\)[^}]*border-style:dashed/)
   } finally {
     root.remove(); window.history.replaceState({}, '', '/'); vi.unstubAllGlobals()
+  }
+})
+
+test('Finder comparison is opt-in and accompanies only the freeze request', async () => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {} }))
+  const root = document.createElement('main')
+  root.id = 'g0'
+  document.body.append(root)
+  const mock = vi.mocked(invoke).mockReset()
+  mock.mockImplementation(async command => {
+    if (command === 'g0_status') return { active: false, busy: false, handshake: { trusted: true }, events: [] }
+    if (command === 'g0_begin') return undefined
+    throw new Error(`Unexpected command ${command}`)
+  })
+  try {
+    await import('./g0-validator')
+    await vi.advanceTimersByTimeAsync(0)
+    const option = root.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    const begin = [...root.querySelectorAll('button')].find(button => button.textContent?.includes('冻结屏幕'))!
+    expect(option.checked).toBe(false)
+    option.checked = true
+    begin.click()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mock).toHaveBeenCalledWith('g0_begin', { comparison: true })
+  } finally {
+    vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); root.remove()
   }
 })
