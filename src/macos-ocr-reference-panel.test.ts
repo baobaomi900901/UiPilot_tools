@@ -26,13 +26,19 @@ it('shows and clears the released OCR panel preview through the document-scoped 
     if (op === 'image.clear') { image = null; revision++ }
     return 'true'
   }}}}})
-  new Function('window','document','return (' + script + ')("sample",true,false,true,"12",true)')(window,document)
+  new Function('window','document','return (' + script + ')("sample",true,false,true,"12",true,true)')(window,document)
   const entry = '../tests/fixtures/public-plugins/macos-ocr/panel.js'
   await import(entry)
   const preview = document.querySelector<HTMLImageElement>('#image')!
   await vi.waitFor(() => expect(preview.getAttribute('src')).toBe(first.previewDataUrl))
   await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#ocr-text')!.value).toBe('离线识别🙂\n第二行'))
   expect(ops.filter(op => op.startsWith('action\n'))).toHaveLength(1)
+  document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true,cancelable:true}))
+  const shareButton = [...document.querySelectorAll<HTMLButtonElement>('.uipilot-context-action')].find(button => button.textContent === '分享')
+  expect(shareButton?.getAttribute('aria-disabled')).toBe('false')
+  shareButton!.click()
+  expect(ops.some(op => op.startsWith('share.choose'))).toBe(false)
+  document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
   const ack = ops.indexOf(JSON.stringify({sessionEpoch:'12',requestId:update.requestId}))
   expect(ack).toBeGreaterThan(-1)
   expect(ops.indexOf('image.take')).toBeGreaterThan(ack)

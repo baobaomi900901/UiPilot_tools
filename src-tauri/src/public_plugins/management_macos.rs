@@ -998,6 +998,20 @@ impl ManagementState {
             Ok(command_entries(&snapshot, query, if main_results { &manager.runtime_catalog } else { &[] }))
         })
     }
+    pub(super) fn open_share_target(&self, root:&Path, epoch:&ManagementEpoch, opening:&super::share_macos::Opening,
+        request:&str, owner:Arc<()>, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement,LifecycleError>) -> Result<(InstalledRequest,u64,Instant)> {
+        self.with_epoch(root,epoch.clone(),|manager| {
+            manager.available_for_change()?;
+            let revision = manager.host.revision();
+            let deadline = self.shares.lock().map_err(|_|Error::Storage)?.opening_deadline(opening,revision,Instant::now()).ok_or(Error::Stale)?;
+            let installed = manager.host.open_request(&opening.plugin_id,&opening.command_id,request,deadline,|installed| {
+                if !installed.granted(PublicPermission::UiPanel) || installed.package().manifest().panel.is_none() {return Err(LifecycleError::Stale);}
+                attach(installed)
+            })?;
+            manager.runtime_owner = Some(owner);
+            Ok((installed,revision,deadline))
+        })
+    }
     pub(super) fn open_panel_runtime(&self, plugin:&str, generation:u64, revision:u64, owner:Arc<()>, request:&str,
         deadline:Instant, current:impl FnOnce() -> bool, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement, LifecycleError>) -> Result<InstalledRequest> {
         let epoch = self.epoch()?;

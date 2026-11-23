@@ -286,6 +286,14 @@ impl Shares {
         s.phase = Phase::Opening(row, authority);
         Some(command)
     }
+    pub(super) fn opening_deadline(&mut self, opening:&Opening, revision:u64, now:Instant) -> Option<Instant> {
+        let state=self.live(opening.id,revision,now)?;
+        if !matches!(&state.phase, Phase::Opening(row,authority) if row.plugin_id==opening.plugin_id && row.command_id==opening.command_id && Arc::ptr_eq(authority,&opening.authority)) {return None;}
+        state.deadline
+    }
+    pub(super) fn abort_opening(&mut self, opening:&Opening) {
+        if self.active.as_ref().is_some_and(|s| s.id==opening.id && matches!(&s.phase,Phase::Opening(_,a) if Arc::ptr_eq(a,&opening.authority))) {self.reset();}
+    }
     pub(crate) fn attach_target(
         &mut self,
         opening: &Opening,

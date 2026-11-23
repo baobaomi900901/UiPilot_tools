@@ -1338,13 +1338,6 @@ fn released_ocr_document_action_reaches_the_fixed_offline_provider_with_its_orig
         webview_audio_guard::{NativeNavigation,WebViewGuardAuthority,WebViewGuardError,WebViewGuardOwner,complete_bootstrap}};
     struct Navigation;
     impl NativeNavigation for Navigation {fn navigate(&mut self)->Result<(),WebViewGuardError>{Ok(())}}
-    struct Service;
-    impl RuntimeTransport for Service {
-        fn run(&self,_:RuntimeInput,_:Cancellation)->Result<TerminalResult,Error>{panic!("unexpected mainResult")}
-        fn panel(&self,i:RuntimeInput<super::super::request_contract::PluginPanelActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
-            xpc::test_engine_port_measured(i,c).map(|(result,_)|result)
-        }
-    }
     let temp = Temp::new();
     let root = temp.0.join("ocr");
     let dist = root.join("dist");
@@ -1360,7 +1353,7 @@ fn released_ocr_document_action_reaches_the_fixed_offline_provider_with_its_orig
     assert!(host.register_baidu(Arc::new(prepare)));
     let (broker, sent)=super::super::network::macos::offline_broker(vec![(200,br#"{"access_token":"fixture","scope":"brain_ocr","expires_in":9}"#.to_vec()),(200,br#"{"words_result":[{"words":"first"},{"words":"second"}]}"#.to_vec())]);
     host.with(&temp.0,|m|{m.seed_candidate_panel(package); m.use_test_network(broker); Ok(())}).unwrap();
-    let runtime = LauncherRuntime::with_transport(host.clone(),registry(),Arc::new(Service),Duration::from_secs(5));
+    let runtime = LauncherRuntime::local_service(host.clone());
     let authority=Arc::new(WebViewGuardAuthority::default());
     let context=PluginRequestContext{plugin_id:"com.uipilot.ocr".into(),plugin_generation:1,request_id:"public-request-000000000000000a".into()};
     let guard=authority.issue(WebViewGuardOwner::Content{label:"isolated-panel".into(),plugin_id:context.plugin_id.clone(),session_generation:12}).unwrap();

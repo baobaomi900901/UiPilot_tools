@@ -247,6 +247,17 @@ impl LauncherRuntime {
     ) -> Arc<Self> {
         Self::construct(management, registry, Some(transport), timeout)
     }
+    #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
+    pub(super) fn local_service(management:Arc<ManagementState>) -> Arc<Self> {
+        struct Local;
+        impl RuntimeTransport for Local {
+            fn run(&self,i:RuntimeInput,c:Cancellation)->Result<TerminalResult,Error>{xpc::test_engine_port(i,c)}
+            fn panel(&self,i:RuntimeInput<super::request_contract::PluginPanelActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
+                xpc::test_engine_port_measured(i,c).map(|(response,_)|response)
+            }
+        }
+        Self::with_transport(management,crate::result_registry::ResultRegistries::default().main().clone(),Arc::new(Local),Duration::from_secs(30))
+    }
     pub(crate) fn available(&self) -> bool {
         self.transport.is_some() && self.registered.load(Ordering::Acquire)
     }

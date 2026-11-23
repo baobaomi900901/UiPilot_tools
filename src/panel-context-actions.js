@@ -1,5 +1,5 @@
 // Host-only adapter, injected alongside the shared menu into the Panel document.
-export function installPanelContextActions({ document, window, getEpoch, invoke, createMenu, primaryModifier = 'ctrl' }) {
+export function installPanelContextActions({ document, window, getEpoch, invoke, createMenu, getShare, primaryModifier = 'ctrl' }) {
   let provider = null
   let revision = 0
   const reportError = () => { void window.uipilotPluginPanel.setStatus({ message: '操作未完成，请重试', tone: 'error' }).catch(() => {}) }
@@ -25,6 +25,8 @@ export function installPanelContextActions({ document, window, getEpoch, invoke,
       } })
       const context = [...(supplied.context ?? [])].map(wrap)
       const global = [...(supplied.global ?? [])].map(wrap)
+      const share = getShare?.()
+      if (share) context.push(wrap(share))
       if (source === 'hostInput' && ticket) context.unshift({ id: 'host-submit', title: '搜索', shortcut: 'Enter', icon: 'search', run: async () => {
         if (sessionEpoch !== getEpoch() || captured !== revision) return
         await window.uipilotPluginPanel.focusHostInput()
@@ -32,7 +34,7 @@ export function installPanelContextActions({ document, window, getEpoch, invoke,
       } })
       if (source === 'content' && typeof window.uipilotPluginPanel.focusHostInput === 'function' && !global.some(action => action.shortcut === 'Ctrl+F')) global.push({ id: 'host-input', title: '返回主输入框', shortcut: 'Ctrl+F', icon: 'search', run: () => window.uipilotPluginPanel.focusHostInput() })
       menu.open({ context, global }, {
-        origin, primaryModifier,
+        origin, primaryModifier, requireTrustedShare: !!getShare,
         restoreFocus: source === 'hostInput' ? () => { void window.uipilotPluginPanel.focusHostInput().catch(reportError) } : undefined,
       })
     } catch { reportError() }

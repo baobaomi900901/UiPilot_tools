@@ -45,7 +45,203 @@ impl Drop for Physical {
         self.0.changed.notify_all();
     }
 }
+pub(in crate::public_plugins) struct TargetInitialization {
+    host: Arc<ManagementState>,
+    root: std::path::PathBuf,
+    epoch: ManagementEpoch,
+    pub(in crate::public_plugins) opening: super::super::share_macos::Opening,
+    pub(in crate::public_plugins) context: super::super::PluginRequestContext,
+    pub(in crate::public_plugins) revision: u64,
+    pub(in crate::public_plugins) theme: InvocationTheme,
+    pub(in crate::public_plugins) invoked_at: String,
+    pub(in crate::public_plugins) data: Value,
+}
+impl TargetInitialization {
+    pub(in crate::public_plugins) fn attach(
+        self,
+        session: u64,
+        authority: Arc<super::super::webview_audio_guard::WebViewGuardAuthority>,
+        guard: super::super::webview_audio_guard::WebViewGuardHandle,
+        history: Option<&Arc<crate::clipboard_history::MacHistory>>,
+    ) -> Option<Document> {
+        let doc = self
+            .host
+            .attach_guarded_panel(
+                &self.root,
+                &self.epoch,
+                &self.context,
+                self.revision,
+                session,
+                authority,
+                guard,
+                history,
+                Some(&self.opening),
+            )
+            .ok()?;
+        let mut panels = self.host.panels.lock().ok()?;
+        if !panels.queue_update(
+            &doc,
+            &self.context,
+            String::new(),
+            self.theme,
+            self.invoked_at.clone(),
+            self.data.clone(),
+        ) {
+            panels.close_document(&doc);
+            self.host.shares.lock().ok()?.document_closed(&doc);
+            return None;
+        }
+        Some(doc)
+    }
+}
+impl Drop for TargetInitialization {
+    fn drop(&mut self) {
+        if let Ok(mut shares) = self.host.shares.lock() {
+            shares.abort_opening(&self.opening);
+        }
+    }
+}
 impl LauncherRuntime {
+    /// Run the selected Panel command through the regular immutable package transport.
+    /// Only the native owner can consume this initialization when attaching the target.
+    pub(in crate::public_plugins) fn initialize_share_target(
+        &self,
+        root: &Path,
+        epoch: &ManagementEpoch,
+        opening: super::super::share_macos::Opening,
+        theme: InvocationTheme,
+    ) -> Option<TargetInitialization> {
+        let run = || {
+            let transport = self.transport.as_ref().filter(|_| self.available())?;
+            let number = NEXT_REQUEST
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .ok()?
+                + 1;
+            let id = format!("public-request-{number:016x}");
+            let owner = Arc::new(());
+            let permit = Arc::new(Permit {
+                control: Arc::default(),
+                binding: Default::default(),
+            });
+            let (installed, revision, deadline) = self
+                .management
+                .open_share_target(root, epoch, &opening, &id, owner.clone(), |installed| {
+                    permit
+                        .binding
+                        .set(installed.binding().clone())
+                        .map_err(|_| LifecycleError::Runtime)?;
+                    let weak = Arc::downgrade(&permit);
+                    if !installed
+                        .binding()
+                        .attach_service_retirement(Arc::new(move || {
+                            if let Some(p) = weak.upgrade() {
+                                p.cancel();
+                            }
+                        }))
+                    {
+                        return Err(LifecycleError::Runtime);
+                    }
+                    let weak = Arc::downgrade(&permit);
+                    Ok(Box::new(move || {
+                        if let Some(p) = weak.upgrade() {
+                            p.drain();
+                        }
+                        Ok(())
+                    }))
+                })
+                .ok()?;
+            let invoked_at =
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let execute = || {
+                {
+                    let mut state = permit.control.state.lock().ok()?;
+                    if permit.control.cancelled.load(Ordering::Acquire)
+                        || Instant::now() >= deadline
+                    {
+                        return None;
+                    }
+                    state.started = true;
+                }
+                let _physical = Physical(permit.control.clone());
+                let package = installed.package().clone();
+                let invocation = PluginInvocation {
+                    api_version: 1,
+                    request_id: id.clone(),
+                    input: String::new(),
+                    image: None,
+                    command_id: package
+                        .manifest()
+                        .legacy_command()
+                        .is_none()
+                        .then(|| opening.command_id.clone()),
+                    context: PluginInvocationEnvironment {
+                        platform: PluginInvocationPlatform::Macos,
+                        theme,
+                        invoked_at: invoked_at.clone(),
+                    },
+                };
+                let modules = package.runtime_modules().ok()?;
+                let reply = transport
+                    .run(
+                        RuntimeInput {
+                            invocation,
+                            package,
+                            modules,
+                            binding: installed.binding().clone(),
+                            deadline,
+                        },
+                        Cancellation(permit.control.clone()),
+                    )
+                    .ok()?;
+                let response: Value = serde_json::from_slice(&reply.raw).ok()?;
+                if !content_json::valid_json(&response)
+                    || response.as_object()?.len() != 2
+                    || response.get("requestId")?.as_str()? != id
+                {
+                    return None;
+                }
+                response.get("data").cloned()
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(execute))
+                .ok()
+                .flatten();
+            let current =
+                !permit.control.cancelled.load(Ordering::Acquire) && Instant::now() < deadline;
+            self.management.close_runtime(&owner).ok()?;
+            if !current || !self.management.runtime_epoch_current(epoch) {
+                return None;
+            }
+            self.management.shares.lock().ok()?.opening_deadline(
+                &opening,
+                revision,
+                Instant::now(),
+            )?;
+            Some((
+                installed.binding().context().clone(),
+                revision,
+                invoked_at,
+                result?,
+            ))
+        };
+        if let Some((context, revision, invoked_at, data)) = run() {
+            Some(TargetInitialization {
+                host: self.management.clone(),
+                root: root.to_owned(),
+                epoch: epoch.clone(),
+                opening,
+                context,
+                revision,
+                theme,
+                invoked_at,
+                data,
+            })
+        } else {
+            if let Ok(mut shares) = self.management.shares.lock() {
+                shares.abort_opening(&opening);
+            }
+            None
+        }
+    }
     pub(in crate::public_plugins) fn panel_action(
         &self,
         doc: &Document,

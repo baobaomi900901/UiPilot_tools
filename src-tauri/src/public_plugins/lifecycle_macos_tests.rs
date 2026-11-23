@@ -20,6 +20,7 @@ pub(crate) const ID: &str = "com.uipilot.demo-settings";
 pub(crate) const REQUEST: &str = "public-request-0000000000000001";
 pub(crate) struct Temp(PathBuf);
 impl Temp {
+    pub(crate) fn root(&self) -> &Path { &self.0 }
     pub(crate) fn new() -> Self {
         let root = PathBuf::from(format!(
             "/private/tmp/uipilot-lifecycle-{}-{}",

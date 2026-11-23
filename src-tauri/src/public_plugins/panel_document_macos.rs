@@ -157,6 +157,10 @@ impl PanelDocuments {
     pub(super) fn can_share(&self, caller: &Document) -> bool {
         self.current(caller) && self.active.as_ref().is_some_and(|doc| doc.content.share_source)
     }
+    pub(super) fn source_theme(&self, caller: &Document, request:&str) -> Option<PluginInvocationTheme> {
+        if self.share_request(caller)!=Some(request) {return None;}
+        self.active.as_ref().map(|doc|doc.theme)
+    }
     pub(super) fn share_request(&self, caller: &Document) -> Option<&str> {
         if !self.can_share(caller) { return None; }
         match &self.active.as_ref()?.update {

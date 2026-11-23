@@ -1,4 +1,4 @@
-((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions) => {
+((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions, shareMenu) => {
   'use strict'
   /*__PANEL_CONTEXT_ACTIONS__*/
   const channel = window.webkit.messageHandlers.uipilotPanel
@@ -156,6 +156,15 @@
   }
   const actions = installPanelContextActions({
     document, window, getEpoch: () => sessionEpoch, createMenu: createContextActionsMenu, primaryModifier: 'meta',
+    getShare: shareMenu && offersShares ? () => {
+      if (!active || !settledRequest || !shareSource) return null
+      const id = settledRequest
+      return {id:'host-share',title:'分享',icon:'arrow',
+        ...(!sourceSnapshot(id) ? {disabledReason:'没有可分享的有效文字（最多 16 KiB）'} : {}),
+        run: async () => {
+          if (active && id === settledRequest && !parse(await post('share.choose\n' + id))) throw historyError('ExpiredPanelSession')
+        }}
+    } : undefined,
     invoke: () => Promise.reject(historyError('ExpiredPanelSession')),
   })
   document.addEventListener('keydown', event => { if (active && sessionEpoch) actions.handleKey(event) }, true)
@@ -235,7 +244,7 @@
   }
   Object.defineProperty(window, 'uipilotPluginPanel', { value: freeze(api) })
   Object.defineProperty(window, '__UIPILOT_PANEL_TAKE__', { value: take })
-  if (offersShares) Object.defineProperty(window, '__UIPILOT_PANEL_SHARE_SNAPSHOT__', { value: request => {
+  const sourceSnapshot = request => {
     if (!active || request !== settledRequest || !settledRequest || !shareSource) return null
     try {
       const value = shareSource()
@@ -246,7 +255,8 @@
           text.length > 16384 || new TextEncoder().encode(text).length > 16384 || !active || request !== settledRequest) return null
       return stringify({type,text})
     } catch { return null }
-  } })
+  }
+  if (offersShares) Object.defineProperty(window, '__UIPILOT_PANEL_SHARE_SNAPSHOT__', {value: sourceSnapshot})
   if (images) Object.defineProperty(window, '__UIPILOT_PANEL_IMAGE__', {value: takeImage})
   Object.defineProperty(window, '__UIPILOT_PANEL_KEYS__', { value: takeKeys })
   Object.defineProperty(window, '__UIPILOT_PANEL_HISTORY_CHANGED__', { value: refreshHistory })

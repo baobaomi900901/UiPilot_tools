@@ -35,6 +35,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
 @property(nonatomic) BOOL firstAction;
 @property(nonatomic) BOOL sharingSnapshot;
 @property(nonatomic) BOOL actionPending;
+@property(nonatomic) BOOL sharePending;
 @property(nonatomic, strong) NSAlert *shareChooser;
 - (void)close;
 @end
@@ -115,6 +116,25 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         return;
     }
     NSString *body = [message.body substringFromIndex:self.keyPrefix.length];
+    if ([body hasPrefix:@"share.choose\n"]) {
+        NSData *request = [[body substringFromIndex:@"share.choose\n".length] dataUsingEncoding:NSUTF8StringEncoding];
+        if (!request || request.length > 128 || self.sharePending) { answer(@"false",nil); return; }
+        self.sharePending = YES;
+        void *context = self.context;
+        UiPanelDispatch call = self.dispatch;
+        UiPanelContextRef release = self.releaseContext;
+        self.hold(context);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            UIPanelReply *result = [UIPanelReply new];
+            bool handled = call(context,UI_PANEL_SHARE_CHOOSE,request.bytes,request.length,(__bridge void *)result,receive);
+            release(context);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.sharePending = NO;
+                answer(handled && [result.data isEqualToData:[@"true" dataUsingEncoding:NSUTF8StringEncoding]] ? @"true" : @"false",nil);
+            });
+        });
+        return;
+    }
     if ([body hasPrefix:@"action\n"]) {
         NSData *data = [[body substringFromIndex:@"action\n".length] dataUsingEncoding:NSUTF8StringEncoding];
         if (!data || data.length > 65792) { answer(@"{\"error\":\"InvalidPanelRequestError\"}", nil); return; }
@@ -255,7 +275,10 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     UIPanelReply *action = [port call:UI_PANEL_ACTION_ENABLED data:nil];
     NSString *runtimeActions = action.data ? [[NSString alloc] initWithData:action.data encoding:NSUTF8StringEncoding] : nil;
     if (!([runtimeActions isEqual:@"true"] || [runtimeActions isEqual:@"false"])) { [port close]; return false; }
-    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch, runtimeActions];
+    UIPanelReply *menu = [port call:UI_PANEL_SHARE_MENU data:nil];
+    NSString *shareMenu = menu.data ? [[NSString alloc] initWithData:menu.data encoding:NSUTF8StringEncoding] : nil;
+    if (!([shareMenu isEqual:@"true"] || [shareMenu isEqual:@"false"])) { [port close]; return false; }
+    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch, runtimeActions, shareMenu];
     [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSURLComponents *components = [NSURLComponents new];
     components.scheme = scheme;
@@ -300,7 +323,38 @@ bool uipilot_panel_wake_keys(void *opaque, bool focus) {
     [port.view callAsyncJavaScript:@"return await window.__UIPILOT_PANEL_KEYS__()" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
     return true;
 }
-bool uipilot_panel_choose_receiver(void *opaque, const uint8_t *bytes, size_t len, void *context, void (*complete)(void *, int32_t)) {
+@interface UIPanelChoiceFilter : NSObject <NSSearchFieldDelegate>
+@property(nonatomic, copy) NSArray<NSDictionary *> *rows;
+@property(nonatomic, strong) NSPopUpButton *options;
+@property(nonatomic, strong) NSButton *confirm;
+- (void)filter:(NSString *)query;
+@end
+@implementation UIPanelChoiceFilter
+- (void)filter:(NSString *)query {
+    [self.options removeAllItems];
+    [self.options addItemWithTitle:@"选择接收者…"];
+    self.options.lastItem.tag = -1;
+    [self.rows enumerateObjectsUsingBlock:^(NSDictionary *row, NSUInteger index, BOOL *stop) {
+        NSString *title = [NSString stringWithFormat:@"%@ — %@", row[@"title"], row[@"pluginName"]];
+        if (query.length && [title rangeOfString:query options:NSCaseInsensitiveSearch].location == NSNotFound) return;
+        NSString *reason = [row[@"disabledReason"] isKindOfClass:NSString.class] ? row[@"disabledReason"] : nil;
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:reason ? [NSString stringWithFormat:@"%@（%@）",title,reason] : title action:nil keyEquivalent:@""];
+        item.tag = (NSInteger)index;
+        item.enabled = reason == nil;
+        [self.options.menu addItem:item];
+    }];
+    if (self.options.numberOfItems == 1) self.options.lastItem.title = @"没有兼容的接收者";
+    [self.options selectItemAtIndex:0];
+    self.confirm.enabled = NO;
+}
+- (void)controlTextDidChange:(NSNotification *)notification {
+    [self filter:[notification.object stringValue]];
+}
+- (void)selected:(NSPopUpButton *)sender {
+    self.confirm.enabled = sender.selectedItem.tag >= 0 && sender.selectedItem.enabled;
+}
+@end
+static bool choose_receiver(void *opaque, const uint8_t *bytes, size_t len, void *context, void (*complete)(void *, int32_t)) {
     if (!NSThread.isMainThread || !opaque || !bytes || len == 0 || len > 65536 || !context || !complete) return false;
     UIPanelPort *port = (__bridge UIPanelPort *)opaque;
     NSWindow *parent = port.view.window;
@@ -313,34 +367,35 @@ bool uipilot_panel_choose_receiver(void *opaque, const uint8_t *bytes, size_t le
     NSPopUpButton *options = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,320,28) pullsDown:NO];
     options.autoenablesItems = NO;
     [options setAccessibilityLabel:@"分享接收者"];
-    [options addItemWithTitle:@"选择接收者…"];
-    NSInteger index = 0;
     for (NSDictionary *row in rows) {
         if (![row isKindOfClass:NSDictionary.class] || ![row[@"pluginName"] isKindOfClass:NSString.class] ||
             ![row[@"title"] isKindOfClass:NSString.class]) return false;
-        NSString *reason = [row[@"disabledReason"] isKindOfClass:NSString.class] ? row[@"disabledReason"] : nil;
-        NSString *title = [NSString stringWithFormat:@"%@ — %@", row[@"title"], row[@"pluginName"]];
-        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:reason ? [NSString stringWithFormat:@"%@（%@）",title,reason] : title action:nil keyEquivalent:@""];
-        item.enabled = reason == nil;
-        item.tag = index++;
-        [options.menu addItem:item];
     }
-    NSButton *confirm = [alert addButtonWithTitle:@"分享"];
-    confirm.enabled = NO;
+    UIPanelChoiceFilter *filter = [UIPanelChoiceFilter new];
+    filter.rows = rows;
+    filter.options = options;
+    filter.confirm = [alert addButtonWithTitle:@"分享"];
+    options.target = filter;
+    options.action = @selector(selected:);
     [alert addButtonWithTitle:@"取消"].keyEquivalent = @"\033";
+    NSSearchField *search = [[NSSearchField alloc] initWithFrame:NSMakeRect(0,38,320,24)];
+    search.placeholderString = @"搜索接收者";
+    [search setAccessibilityLabel:@"搜索分享接收者"];
+    search.delegate = filter;
+    [filter filter:@""];
     if (rows.count) {
-        alert.accessoryView = options;
-        // The placeholder has no receiver. Choosing any enabled item is explicit.
-        [options itemAtIndex:0].tag = -1;
-        [confirm bind:NSEnabledBinding toObject:options withKeyPath:@"selectedIndex" options:nil];
-    } else {
-        alert.informativeText = @"没有兼容的接收者";
-    }
+        NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0,0,320,62)];
+        [accessory addSubview:search]; [accessory addSubview:options];
+        search.nextKeyView = options;
+        alert.accessoryView = accessory;
+        alert.window.initialFirstResponder = search;
+    } else { alert.informativeText = @"没有兼容的接收者"; }
     port.shareChooser = alert;
     [alert beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
-        if (rows.count) [confirm unbind:NSEnabledBinding];
+        search.delegate = nil;
+        filter.options.target = nil;
         port.shareChooser = nil;
-        NSInteger row = options.indexOfSelectedItem - 1;
+        NSInteger row = options.selectedItem.tag;
         BOOL valid = response == NSAlertFirstButtonReturn && !port.closed && parent.isVisible &&
             [port.view.URL isEqual:port.entry] && row >= 0 && row < (NSInteger)rows.count && options.selectedItem.enabled;
         complete(context, valid ? (int32_t)row : -1);
@@ -348,7 +403,7 @@ bool uipilot_panel_choose_receiver(void *opaque, const uint8_t *bytes, size_t le
     return true;
 }
 
-bool uipilot_panel_share_snapshot(void *opaque, const uint8_t *request, size_t len, void *context, void (*complete)(void *, const uint8_t *, size_t)) {
+static bool share_snapshot(void *opaque, const uint8_t *request, size_t len, void *context, void (*complete)(void *, const uint8_t *, size_t)) {
     if (!NSThread.isMainThread || !opaque || !request || len == 0 || len > 128 || !context || !complete) return false;
     UIPanelPort *port = (__bridge UIPanelPort *)opaque;
     if (port.closed || !port.committed || ![port.view.URL isEqual:port.entry]) return false;
@@ -367,6 +422,24 @@ bool uipilot_panel_share_snapshot(void *opaque, const uint8_t *request, size_t l
     return true;
 }
 
+bool uipilot_panel_choose_receiver(void *opaque, const uint8_t *bytes, size_t len, void *context, void (*complete)(void *,int32_t)) {
+    if (!opaque || !bytes || !len || len > 65536 || !context || !complete) return false;
+    UIPanelSignal *signal = (__bridge UIPanelSignal *)opaque;
+    NSData *data = [NSData dataWithBytes:bytes length:len];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!choose_receiver((__bridge void *)signal.port,data.bytes,data.length,context,complete)) complete(context,-1);
+    });
+    return true;
+}
+bool uipilot_panel_share_snapshot(void *opaque, const uint8_t *bytes, size_t len, void *context, void (*complete)(void *,const uint8_t *,size_t)) {
+    if (!opaque || !bytes || !len || len > 128 || !context || !complete) return false;
+    UIPanelSignal *signal = (__bridge UIPanelSignal *)opaque;
+    NSData *data = [NSData dataWithBytes:bytes length:len];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!share_snapshot((__bridge void *)signal.port,data.bytes,data.length,context,complete)) complete(context,NULL,0);
+    });
+    return true;
+}
 void uipilot_panel_image_changed(void *opaque) {
     if (!NSThread.isMainThread || !opaque) return;
     UIPanelPort *port = (__bridge UIPanelPort *)opaque;

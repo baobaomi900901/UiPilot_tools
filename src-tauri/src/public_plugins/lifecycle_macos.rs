@@ -374,14 +374,14 @@ impl MacPluginLifecycle {
     #[cfg(test)]
     pub(super) fn seed_candidate_panel(&mut self, package:VerifiedPackage) {
         // Isolated service tests load an immutable Windows release without changing Mac admission or its on-disk inventory.
-        assert!(self.document.plugins.is_empty());
         let id = package.manifest().plugin_id.clone();
+        assert!(!self.document.plugins.contains_key(&id));
         let grants = declarations(&package);
-        self.document.next_generation = 1;
-        self.document.revision = 1;
+        self.document.next_generation += 1;
+        self.document.revision += 1;
         self.document.plugins.insert(id.clone(), InstalledDocument {
             cleanup_pending:false, package:serde_json::from_slice(package.encode_snapshot()).unwrap(),
-            enabled:true, network_credentials_grant:CredentialGrant::approved(&package,&grants), grants, generation:1,
+            enabled:true, network_credentials_grant:CredentialGrant::approved(&package,&grants), grants, generation:self.document.next_generation,
             settings:Default::default(),commands:Default::default(),
         });
         self.packages.insert(id,package);
