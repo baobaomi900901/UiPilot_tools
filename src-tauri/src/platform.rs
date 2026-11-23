@@ -53,6 +53,8 @@ mod macos_command_tap;
 mod macos_host;
 #[cfg(target_os = "macos")]
 mod macos_plugin_management;
+#[cfg(target_os = "macos")]
+mod macos_launcher_image;
 #[cfg(all(target_os = "macos", not(feature = "macos-g0-validator")))]
 pub use macos_host::run;
 #[cfg(all(target_os = "macos", feature = "macos-g0-validator"))]
