@@ -2196,7 +2196,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         if (actionMetadata === null) return []
         const activation = safeLauncherActivation(item.activation)
         if (activation === undefined || !resultAvailable(capabilities, activation, item) || typeof item.resultId !== 'string' ||
-            (actionMetadata !== undefined && activation.kind !== 'executeResult') ||
+            (actionMetadata !== undefined && (activation.kind !== 'executeResult' || (!capabilities.plugins && !mainResultCommand))) ||
             (activation.kind === 'executeResult' && item.resultId.length === 0) ||
             ((activation.kind === 'informational' || activation.kind === 'unavailablePlugin') && item.hasDefaultAction !== false)) return []
         const icon = safeApplicationIcon(item.icon)

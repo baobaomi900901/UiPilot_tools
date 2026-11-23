@@ -1,7 +1,7 @@
 import { Button, Checkbox, Input, Modal, Select, Switch, type SwitchProps } from 'antd'
 import { ArrowLeft, FolderOpen, RefreshCw, Star, Upload } from 'lucide-react'
 import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react'
-import type { MacBuiltinFeature, MacBuiltinRow, MacPluginManagementClient, MacPluginPreview, MacPluginRow, MacPluginSnapshot, OrdinarySetting, SettingValues } from './macos-plugin-management-client'
+import type { MacBuiltinFeature, MacBuiltinRow, MacPluginPermission, MacPluginManagementClient, MacPluginPreview, MacPluginRow, MacPluginSnapshot, OrdinarySetting, SettingValues } from './macos-plugin-management-client'
 import { formatPublicPluginDiagnostics, type PublicPluginDiagnosticReport } from './protocol'
 import './macos-plugin-management.css'
 
@@ -56,7 +56,8 @@ function ConfigurationSwitch({ busy, disabled, onChange, ...props }: SwitchProps
   return <Switch {...props} disabled={disabled} aria-disabled={!!disabled || busy} aria-busy={busy}
     onChange={(checked, event) => { if (!disabled && !busy) onChange?.(checked, event) }} />
 }
-function permissionLabel(permission: 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation', row: MacPluginRow) {
+function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
+  if (permission === 'url.open') return '允许通过默认浏览器打开 HTTP 或 HTTPS 链接'
   if (permission === 'credentials.youdaoTranslation') return '允许宿主使用已启用的有道翻译凭据'
   return permission === 'network.https' ? `允许通过 HTTPS 访问 ${row.httpsHosts?.join('、') ?? ''}${row.networkCredentials?.map(c => `；将密钥 ${c.settingKey} 以 Bearer 方式发送至 ${c.host}（引用 ${c.id}）`).join('') ?? ''}${row.networkCredentials?.length ? '。目标服务将收到凭据，也可能在响应中返回凭据。' : ''}` : '允许写入剪贴板'
 }

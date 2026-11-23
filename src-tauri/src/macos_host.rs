@@ -495,6 +495,7 @@ pub fn run() {
             hide_launcher, set_settings_pinned, set_web_search_engine, hotkey::save_hotkey, hotkey::set_hotkey_recording, hotkey::get_launcher_hotkey_status,
             get_macos_login_item, set_macos_login_item, open_macos_login_item_settings,
             crate::macos_apps::search_apps, crate::macos_apps::execute_result,
+            crate::macos_apps::execute_result_action,crate::macos_apps::retire_result_actions,
             set_builtin_feature_favorite,
             crate::macos_quicklinks::list_quicklinks, crate::macos_quicklinks::save_quicklink,
             crate::macos_quicklinks::delete_quicklink, crate::macos_quicklinks::choose_quicklink_icon,

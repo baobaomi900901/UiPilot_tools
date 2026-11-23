@@ -537,10 +537,10 @@ describe('main result actions', () => {
       ...(defaultAction ? { defaultActionId: `action-${requestId}-${index}` } : {}),
     })) }
   }
-  async function setup(defaultAction = true) {
+  async function setup(defaultAction = true, host = previewCapabilities) {
     const fake = fakeClient()
     vi.mocked(fake.client.searchApps).mockImplementation(async (input) => input.submit ? response('req-actions', defaultAction) : null)
-    const core = createLauncherCore(fake.client)
+    const core = createLauncherCore(fake.client,undefined,host)
     await core.start()
     fake.emit(shown('action-owner'))
     core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/actions hello', inputType: 'insertText' })
@@ -548,6 +548,24 @@ describe('main result actions', () => {
     await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(2))
     return { ...fake, core }
   }
+
+  it('executes an owned Mac result menu action through the main-result-only host', async()=>{
+    installMatchMedia(false)
+    Object.defineProperty(HTMLElement.prototype,'scrollIntoView',{configurable:true,value:vi.fn()})
+    const {core,client}=await setup(true,{...previewCapabilities,platform:'macos',plugins:false,pluginManagement:true,macPluginMainResults:true})
+    const mounted=await mountLauncherView(core)
+    try {
+      await act(async()=>mounted.host.querySelector<HTMLButtonElement>('.launcher-operations-trigger')!.click())
+      const save=[...document.querySelectorAll<HTMLButtonElement>('.uipilot-context-action')].find(item=>item.textContent?.includes('保存'))!
+      vi.mocked(client.executeResultAction).mockResolvedValueOnce({kind:'resultsUpdated',response:response('updated')})
+      await act(async()=>save.click())
+      expect(client.executeResultAction).toHaveBeenCalledWith({requestId:'req-actions',resultId:'item-req-actions-0',actionId:'save-req-actions-0'})
+      vi.mocked(client.executeResultAction).mockResolvedValueOnce({kind:'copied'})
+      await act(async()=>core.keyDown('Enter',false))
+      expect(client.executeResultAction).toHaveBeenLastCalledWith({requestId:'updated',resultId:'item-updated-0',actionId:'action-updated-0'})
+      expect(client.executeResult).not.toHaveBeenCalled()
+    } finally {await mounted.unmount();core.destroy()}
+  })
 
   it('keeps the operations entry stable and moves action shortcuts into the menu', async () => {
     installMatchMedia(false)

@@ -88,6 +88,7 @@ struct RuntimeInput<I = PluginInvocation> {
 }
 trait RuntimeTransport: Send + Sync {
     fn readiness(&self, _: &[u8], _: &AtomicBool) -> Option<Vec<u8>> { None }
+    fn action(&self, _:RuntimeInput<super::request_contract::PluginResultActionInvocation>,_:Cancellation)->Result<TerminalResult,Error>{Err(Error::Unavailable)}
     fn window(&self, _: RuntimeInput<super::request_contract::PluginPanelActionInvocation>, _: Cancellation) -> Result<TerminalResult, Error> { Err(Error::Unavailable) }
     fn panel(&self, _: RuntimeInput<super::request_contract::PluginPanelActionInvocation>, _: Cancellation) -> Result<TerminalResult, Error> { Err(Error::Unavailable) }
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error>;
@@ -99,7 +100,7 @@ mod xpc;
 struct Cancellation(Arc<Control>);
 impl Cancellation {
     fn is_cancelled(&self) -> bool {
-        self.0.cancelled.load(Ordering::Acquire)
+        self.0.cancelled.load(Ordering::Acquire) || self.0.source.as_ref().is_some_and(|lease|!lease.live())
     }
     #[cfg(test)]
     fn wait(&self, timeout: Duration) -> bool {
@@ -120,9 +121,12 @@ struct RunLife {
 #[derive(Default)]
 struct Control {
     cancelled: AtomicBool,
+    source:Option<super::result_action::ResultActionLease>,
     state: Mutex<RunLife>,
     changed: Condvar,
 }
+#[path="launcher_actions_macos.rs"]
+mod actions;
 struct ActiveRun {
     identity: Arc<()>,
     management_epoch: ManagementEpoch,
@@ -255,6 +259,9 @@ impl LauncherRuntime {
         impl RuntimeTransport for Local {
             fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> { xpc::readiness_local(frame, active) }
             fn run(&self,i:RuntimeInput,c:Cancellation)->Result<TerminalResult,Error>{xpc::test_engine_port(i,c)}
+            fn action(&self,i:RuntimeInput<super::request_contract::PluginResultActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
+                xpc::test_engine_action(i,c).map(|(r,_)|r)
+            }
             fn window(&self,i:RuntimeInput<super::request_contract::PluginPanelActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
                 xpc::test_engine_marked(i,c,true).map(|(response,_)|response)
             }
@@ -636,7 +643,7 @@ impl LauncherRuntime {
             close_later(self.management.clone(), identity);
             return Err(Error::Unavailable);
         }
-        let command_context = (submit && image.is_none()).then(|| MainResultCommandContext {
+        let command_context = (image.is_none() && (submit || installed.package().manifest().runtime.result_actions)).then(|| MainResultCommandContext {
             plugin_id: command.plugin_id.clone(),
             command_id: command.command_id.clone(),
             command_label: command.name.clone(),
@@ -656,7 +663,7 @@ impl LauncherRuntime {
         let wire = PluginInvocation {
             image,
             api_version: 1,
-            command_id: command.multi.then_some(command.command_id),
+            command_id: (command.multi || installed.package().manifest().runtime.result_actions).then_some(command.command_id.clone()),
             request_id,
             input: input.into(),
             context: PluginInvocationEnvironment {
@@ -702,6 +709,15 @@ impl LauncherRuntime {
                 return Err(error);
             }
         };
+        if installed.package().manifest().runtime.result_actions {
+            let context=command_context.ok_or(Error::InvalidResult)?;
+            let route=super::PublicPluginRoute{result_publication:None,plugin_id:context.plugin_id,command_id:context.command_id,
+                command_label:context.command_label,input:context.argument,generation:installed.binding().context().plugin_generation,
+                revision:command.revision,theme,icon_url:None};
+            let result=self.publish_actions(&run,&installed,route,&terminal.raw);
+            if result.is_err(){run.signal();close_later(self.management.clone(),identity);}
+            return result;
+        }
         let prepared = match self
             .publisher
             .prepare(&run.publication_owner, &terminal.raw)

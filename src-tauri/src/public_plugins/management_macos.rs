@@ -1216,6 +1216,15 @@ impl ManagementState {
         if !window { manager.runtime_owner = Some(owner); }
         Ok(installed)
     }
+    pub(super) fn result_action_owner<T>(&self,root:&Path,epoch:&ManagementEpoch,owner:&Arc<()>,origin:&super::result_action::ResultActionOrigin,
+        operation:impl FnOnce(&mut MacPluginLifecycle)->Result<T>)->Result<T>{
+        self.with_epoch(root,epoch.clone(),|manager|{
+            manager.available_for_change()?;
+            if !manager.runtime_owner.as_ref().is_some_and(|current|Arc::ptr_eq(current,owner)) {return Err(Error::Stale);}
+            manager.host.result_owner(&origin.route,origin.requirements)?;
+            operation(&mut manager.host)
+        })
+    }
     pub(crate) fn open_runtime(
         &self,
         appdata: &Path,

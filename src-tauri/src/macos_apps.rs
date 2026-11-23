@@ -445,6 +445,22 @@ fn finish_host_action(app: &AppHandle, service: &Arc<MacApplications>, owner: Ma
 }
 
 #[tauri::command]
+pub(crate) async fn execute_result_action(window:WebviewWindow,request:crate::public_plugins::result_action::ExecuteResultActionRequest)->Result<crate::public_plugins::result_action::ResultActionOutcome,Error>{
+    require_main(&window).map_err(|_|Error::caller())?;
+    let runtime=window.state::<Arc<MacApplications>>().runtime.clone();
+    let root=window.app_handle().path().app_data_dir().map_err(|_|Error::unavailable())?;
+    tauri::async_runtime::spawn_blocking(move || runtime.execute_action(&root,&request,
+        |text,admit|crate::clipboard_history::copy_host_text(text,admit).is_ok(),
+        |url,admit|crate::macos_browser_open::open_url(url,admit).is_ok()
+    )).await.map_err(|_|Error::unavailable())
+}
+#[tauri::command]
+pub(crate) fn retire_result_actions(window:WebviewWindow,request:crate::public_plugins::result_action::RetireResultActionsRequest)->Result<(),Error>{
+    require_main(&window).map_err(|_|Error::caller())?;
+    window.state::<Arc<MacApplications>>().runtime.retire_actions(&request.request_id);
+    Ok(())
+}
+#[tauri::command]
 pub(crate) async fn execute_result(window: WebviewWindow, request_id: String, result_id: String) -> Result<serde_json::Value, serde_json::Value> {
     #[cfg(feature = "macos-find-preview")]
     if window.label() == "find" {

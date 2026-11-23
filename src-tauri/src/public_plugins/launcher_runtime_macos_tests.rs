@@ -1407,3 +1407,83 @@ fn released_ocr_document_action_reaches_the_fixed_offline_provider_with_its_orig
     assert_eq!(runtime.panel_action(&doc,action("panel-image-12-2")),Err("ExpiredPanelSession"));
     assert!(sent().is_empty());
 }
+
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[test]
+fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
+    let temp=Temp::new();
+    let host=Arc::new(ManagementState::default());
+    let runtime=LauncherRuntime::local_service(host.clone());
+    let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.text-snippet/package").canonicalize().unwrap();
+    let package=super::super::package_macos::PanelContent::released_fixture(&path,false,&crate::manifest::PublicPluginHost::current(crate::manifest::PublicPlatform::Windows)).unwrap();
+    host.with(&temp.0,|m|{m.seed_candidate_panel(package);Ok(())}).unwrap();
+    start(&runtime,&runtime.registry);
+    let Route::Published(response)=launch(&runtime,&temp.0,1,"/text-snippet https://example.org/a?q=1",true).unwrap() else{panic!("expected action rows")};
+    let row=&response.items[0];
+    let menu=row.result_actions.as_ref().unwrap();
+    assert_eq!(menu.actions.iter().map(|a|a.title.as_str()).collect::<Vec<_>>(),["复制","保存为最新片段","在浏览器打开","粘贴到原应用"]);
+    let metadata=serde_json::to_value(menu).unwrap().to_string();
+    assert!(!metadata.contains("https://") && !metadata.contains("payload") && !metadata.contains("expectedRevision"));
+    assert_eq!(menu.default_action_id.as_ref(),Some(&menu.actions[0].action_id));
+    assert!(runtime.registry.resolve_with_ticket(&response.request_id,&row.result_id).is_err());
+    use super::super::result_action::{ExecuteResultActionRequest,ResultActionOutcome,ResultActionErrorCode};
+    let select=|response:&SearchResponse,index:usize|{
+        let row=&response.items[0];
+        ExecuteResultActionRequest{request_id:response.request_id.clone(),result_id:row.result_id.clone(),action_id:row.result_actions.as_ref().unwrap().actions[index].action_id.clone()}
+    };
+    let open=select(&response,2);
+    assert!(matches!(runtime.execute_action(&temp.0,&open,|_,_|panic!(),|url,admit|{assert_eq!(url,"https://example.org/a?q=1");admit()}),ResultActionOutcome::UrlOpened));
+    assert!(matches!(runtime.execute_action(&temp.0,&open,|_,_|panic!(),|_,admit|admit()),ResultActionOutcome::Failed{code:ResultActionErrorCode::ActionAlreadyExecuted,..}));
+    let Route::Published(fresh)=launch(&runtime,&temp.0,2,"/text-snippet save me",true).unwrap() else{panic!()};
+    let save=select(&fresh,1);
+    let ResultActionOutcome::ResultsUpdated{response:saved}=runtime.execute_action(&temp.0,&save,|_,_|panic!(),|_,_|panic!()) else{panic!("action failed")};
+    assert_ne!(saved.request_id,fresh.request_id);
+    let Route::Published(latest)=launch(&runtime,&temp.0,3,"/latest-snippet",true).unwrap() else{panic!()};
+    assert_eq!(latest.items[0].detail.as_deref(),Some("save me"));
+    let copy=select(&latest,0);
+    assert!(matches!(runtime.execute_action(&temp.0,&copy,|text,admit|{assert_eq!(text,"save me");admit()},|_,_|panic!()),ResultActionOutcome::Copied));
+    runtime.retire_actions(&latest.request_id);
+    assert!(matches!(runtime.execute_action(&temp.0,&copy,|_,_|panic!(),|_,_|panic!()),ResultActionOutcome::Failed{code:ResultActionErrorCode::StaleRequest,..}));
+
+}
+
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[test]
+fn signed_result_actions_require_exact_consent_and_reopen_through_normal_management(){
+    use super::super::result_action::*;
+    use super::super::manifest::PublicPermission;
+    let temp=Temp::new();
+    temp.edit(|m|{
+        m["permissions"]=json!(["url.open"]);
+        m["runtime"]["resultActions"]=json!(true);
+        m["minimumHostVersion"]=json!("0.12.0");
+        m["command"]["activationMode"]=json!("submit");
+    });
+    fs::write(temp.0.join("package/runtime.js"),"export async function onCommand(i){return {requestId:i.requestId,results:[{id:'one',title:'Link',actions:[{id:'open',title:'Open',type:'openUrl',url:'https://example.org/'}]}]}};export async function onAction(i){return {requestId:i.requestId,results:[]}}").unwrap();
+    let state=Arc::new(ManagementState::default());
+    state.with(&temp.0,|m|{
+        let rev=m.list()?.revision;
+        let select=m.reserve(SourceKind::Directory,&rev)?;
+        assert!(m.selected(select,Some(&temp.0.join("package"))).is_err());Ok(())
+    }).unwrap();
+    state.enable_signed_network_candidate();
+    temp.install(&state);
+    drop(state);
+    let state=Arc::new(ManagementState::default());
+    state.enable_signed_network_candidate();
+    let runtime=LauncherRuntime::local_service(state.clone());
+    start(&runtime,&runtime.registry);
+    let Route::Published(first)=launch(&runtime,&temp.0,1,"/settings-demo test",true).unwrap() else{panic!()};
+    let row=&first.items[0];
+    let request=ExecuteResultActionRequest{request_id:first.request_id.clone(),result_id:row.result_id.clone(),action_id:row.result_actions.as_ref().unwrap().actions[0].action_id.clone()};
+    let outcome=runtime.execute_action(&temp.0,&request,|_,_|panic!(),|_,admit|{
+        state.with(&temp.0,|m|{
+            let rev=m.list()?.revision;
+            m.permission(ID,PublicPermission::UrlOpen,false,&rev)?;
+            Ok(())
+        }).unwrap();
+        assert!(!admit());false
+    });
+    assert!(matches!(outcome,ResultActionOutcome::Failed{source_consumed:false,..}));
+    assert!(matches!(launch(&runtime,&temp.0,2,"/settings-demo test",true),Err(Error::PermissionDenied)));
+}

@@ -67,6 +67,13 @@ impl MainResultPublisher {
         Arc::ptr_eq(&self.identity, &owner.publisher)
     }
 
+    pub(super) fn publish_actions(&self,owner:&MainResultOwner,prepared:crate::result_registry::PreparedResultActionSet)->Option<SearchResponse>{
+        if !self.owns(owner){return None;}
+        let mut state=owner.state.lock().ok()?;
+        if *state!=CompletionState::Pending{return None;}
+        *state=CompletionState::Terminal;
+        self.registry.publish_prepared_result_actions(owner.query,prepared)
+    }
     pub(crate) fn prepare(
         &self,
         owner: &MainResultOwner,

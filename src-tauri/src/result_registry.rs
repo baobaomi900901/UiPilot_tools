@@ -187,7 +187,6 @@ struct ResultSet {
     domain: QueryDomain,
     generation: u64,
     actions: HashMap<String, ResultAction>,
-    #[cfg(windows)]
     result_actions: Option<crate::public_plugins::result_action::ResultActionSnapshot>,
 }
 
@@ -203,7 +202,6 @@ struct RegistryState {
     domain_exhausted: [bool; 3],
     plugin_reservation: Option<PluginDomainEpochReservation>,
     current: Option<ResultSet>,
-    #[cfg(windows)]
     retired_action: Option<crate::public_plugins::PluginRequestContext>,
 }
 
@@ -447,7 +445,6 @@ impl ResultRegistry {
             domain: token.domain,
             generation: next_result_set_generation,
             actions,
-            #[cfg(windows)]
             result_actions: None,
         });
         Some(response(request_id, items))
@@ -473,7 +470,6 @@ impl ResultRegistry {
             .lock()
             .expect("result registry lock poisoned");
         let current = state.current.as_ref().ok_or(RegistryError::StaleRequest)?;
-        #[cfg(windows)]
         if current.result_actions.is_some() { return Err(RegistryError::StaleRequest); }
         if current.request_id != request_id {
             return Err(RegistryError::StaleRequest);
@@ -839,9 +835,6 @@ impl ResultRegistry {
     }
 
     fn retire_current(state: &mut RegistryState) {
-        #[cfg(target_os = "macos")]
-        { state.current = None; }
-        #[cfg(windows)]
         if let Some(mut current) = state.current.take() {
             if let Some(snapshot) = current.result_actions.as_mut() {
                 snapshot.lease.revoke();
@@ -853,7 +846,6 @@ impl ResultRegistry {
     }
 }
 
-#[cfg(windows)]
 impl ResultRegistry {
     pub(crate) fn take_retired_result_action(
         &self,
@@ -912,6 +904,8 @@ impl ResultRegistry {
             .clone();
         Ok(ResultActionOrigin {
             ticket: ExecutionTicket {
+                #[cfg(target_os="macos")]
+                registry_identity:self.inner.identity.clone(),
                 scope: self.inner.scope,
                 scope_generation: state.generation,
                 invocation_id: state
@@ -1209,7 +1203,6 @@ impl ResultRegistry {
 
 impl ResultSet {
     fn contains_result(&self, id: &str) -> bool {
-        #[cfg(windows)]
         if self.result_actions.as_ref().is_some_and(|s| s.rows.contains_key(id)) { return true; }
         self.actions.contains_key(id)
     }
@@ -2354,7 +2347,6 @@ mod tests {
     }
 }
 
-#[cfg(windows)]
 pub(crate) struct PreparedResultActionSet {
     pub(crate) response: crate::model::SearchResponse,
     snapshot: crate::public_plugins::result_action::ResultActionSnapshot,

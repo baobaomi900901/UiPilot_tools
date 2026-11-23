@@ -16,6 +16,8 @@
     "allow-load-settings",
     "allow-search-apps",
     "allow-execute-result",
+    "allow-execute-result-action",
+    "allow-retire-result-actions",
     "allow-set-theme-preference",
     "allow-set-web-search-engine",
     "allow-get-macos-login-item",

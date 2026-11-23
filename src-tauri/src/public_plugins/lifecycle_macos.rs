@@ -325,6 +325,17 @@ impl MacPluginLifecycle {
         }
         Ok(content)
     }
+    pub(super) fn result_owner(&mut self,route:&super::PublicPluginRoute,rights:super::result_action::ResultActionRequirements)->Result<()> {
+        self.current()?;
+        let row=self.document.plugins.get(&route.plugin_id).ok_or(LifecycleError::Stale)?;
+        let manifest=self.packages.get(&route.plugin_id).ok_or(LifecycleError::Stale)?.manifest();
+        if self.revision().to_string()!=route.revision || row.generation!=route.generation || !row.enabled || row.cleanup_pending
+            || !manifest.runtime.result_actions || manifest.command_by_id(&route.command_id).is_none_or(|c|c.output_mode!=super::manifest::PublicOutputMode::MainResult){return Err(LifecycleError::Stale);}
+        let granted=|p|row.grants.contains(&p)&&manifest.permissions.contains(&p);
+        if (rights.copy && !granted(PublicPermission::ClipboardWrite)) || (rights.url && !granted(PublicPermission::UrlOpen)) ||
+            (rights.paste && !granted(PublicPermission::ClipboardPaste)){return Err(LifecycleError::ConsentRequired);}
+        Ok(())
+    }
     pub(crate) fn clipboard_write_current(&mut self, id: &str, generation: u64) -> Result<bool> {
         self.current()?;
         Ok(self.document.plugins.get(id).is_some_and(|entry| {
@@ -536,7 +547,7 @@ impl MacPluginLifecycle {
     ) -> Result<bool> {
         self.current()?;
         let package = self.packages.get(id).ok_or(LifecycleError::NotInstalled)?;
-        if !matches!(permission, PublicPermission::ClipboardWrite | PublicPermission::NetworkHttps | PublicPermission::CredentialsYoudaoTranslation)
+        if !matches!(permission, PublicPermission::ClipboardWrite | PublicPermission::UrlOpen | PublicPermission::NetworkHttps | PublicPermission::CredentialsYoudaoTranslation)
             || !declarations(package).contains(&permission)
         {
             return Err(LifecycleError::ConsentRequired);
@@ -816,7 +827,7 @@ fn policy(package: &VerifiedPackage) -> Result<()> {
     // Other permissions require scope-aware separate consent/service contracts.
     if declarations(package)
         .iter()
-        .any(|p| !matches!(p, PublicPermission::ClipboardWrite | PublicPermission::NetworkHttps | PublicPermission::CredentialsYoudaoTranslation))
+        .any(|p| !matches!(p, PublicPermission::ClipboardWrite | PublicPermission::UrlOpen | PublicPermission::NetworkHttps | PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(LifecycleError::ConsentRequired);
     }

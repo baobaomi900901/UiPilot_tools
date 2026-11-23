@@ -73,6 +73,21 @@ pub(crate) mod baidu_ocr;
 pub(crate) mod host_services;
 #[path = "public_plugins/runtime_error.rs"]
 mod runtime_error;
+pub(crate) use runtime_error::PluginRuntimeError;
+#[path="public_plugins/result_action.rs"]
+pub(crate) mod result_action;
+#[derive(Clone,Debug,Eq,PartialEq)]
+pub(crate) struct PublicPluginRoute {
+    pub(crate) result_publication:Option<result_action::ResultActionLease>,
+    pub(crate) command_id:String,
+    pub(crate) plugin_id:String,
+    pub(crate) generation:u64,
+    pub(crate) revision:String,
+    pub(crate) command_label:String,
+    pub(crate) input:String,
+    pub(crate) icon_url:Option<String>,
+    pub(crate) theme:request_contract::PluginInvocationTheme,
+}
 #[path = "public_plugins/runtime_result_macos.rs"]
 mod runtime_result_macos;
 #[path = "public_plugins/sensitive_bytes.rs"]
