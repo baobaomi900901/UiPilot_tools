@@ -40,11 +40,21 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.7.4 -fobjc-arc -fblocks -Wall -W
     "$dir/identity.m" "$dir/service.m" "$target_dir/aarch64-apple-darwin/release/libuipilot_macos_plugin_service.a" \
     -framework Foundation -framework Security -o "$service/Contents/MacOS/PluginRuntime"
 identity=${UIPILOT_XPC_SIGN_IDENTITY:--}
-codesign --force --sign "$identity" --entitlements "$dir/Service.entitlements" "$service"
+codesign -dvvv "$source_app" 2> "$stage/input-signature"
+runtime_version=$(sed -n 's/^Runtime Version=//p' "$stage/input-signature")
+service_options=()
+if grep -Eq '^CodeDirectory .*flags=.*[(,]runtime[,)]' "$stage/input-signature"; then
+    [[ "$runtime_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]
+    service_options=(--options runtime --runtime-version "$runtime_version")
+elif [[ "$identity" != - ]]; then
+    # Distribution services always opt into Hardened Runtime.
+    service_options=(--options runtime)
+fi
+codesign --force --sign "$identity" ${service_options[@]+"${service_options[@]}"} --entitlements "$dir/Service.entitlements" "$service"
 if [[ -s "$stage/host-entitlements.plist" ]]; then
-    codesign --force --sign "$identity" --entitlements "$stage/host-entitlements.plist" "$app"
+    codesign --force --preserve-metadata=flags,runtime --sign "$identity" --entitlements "$stage/host-entitlements.plist" "$app"
 else
-    codesign --force --sign "$identity" "$app"
+    codesign --force --preserve-metadata=flags,runtime --sign "$identity" "$app"
 fi
 codesign --verify --strict --deep "$app"
 if [[ "$identity" = - ]]; then
