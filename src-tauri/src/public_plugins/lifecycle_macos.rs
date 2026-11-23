@@ -562,6 +562,7 @@ impl MacPluginLifecycle {
                 context,
                 &package.manifest().settings,
                 &settings,
+                package.manifest().network.as_ref().filter(|_| grants.contains(&PublicPermission::NetworkHttps) && package.manifest().permissions.contains(&PublicPermission::NetworkHttps)).map(|n| n.https_hosts.as_slice()),
                 deadline,
                 || Ok(()),
             )

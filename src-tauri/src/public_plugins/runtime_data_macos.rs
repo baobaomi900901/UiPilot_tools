@@ -9,6 +9,7 @@ use super::{
     storage::{PluginStorageError, PluginStorageStore},
     PluginDataScope,
 };
+use super::network::{broker::{PluginHttpsBroker, PluginNetworkErrorCode}, macos::NetworkBinding};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
@@ -19,12 +20,15 @@ pub(crate) enum DataRuntimeError {
     InvalidContext,
     InvalidOperation,
     Storage,
+    #[serde(untagged)]
+    Network(PluginNetworkErrorCode),
 }
 type Result<T> = std::result::Result<T, DataRuntimeError>;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum DataOperation {
+    NetworkRequest { request: super::network::PluginNetworkRequest },
     StorageGet { key: String },
     StorageSet { key: String, value: Value },
     StorageRemove { key: String },
@@ -52,6 +56,7 @@ pub(crate) struct RuntimeDataBinding {
     context: PluginRequestContext,
     identity: PluginDataCallIdentity,
     scope: PluginDataScope,
+    network: Option<Arc<NetworkBinding>>,
     secret_presence: Option<SecretPresence>,
     settings: BoundSettings,
     storage: Arc<PluginStorageStore>,
@@ -79,7 +84,9 @@ pub(crate) struct DataReply {
 impl RuntimeDataBinding {
     /// Main-thread-safe admission retirement only. Native transport cancellation
     /// and the host's actual close/drain happen separately on a worker.
+    pub(crate) fn network_enabled(&self) -> bool { self.network.is_some() }
     pub(crate) fn revoke_admission(&self) {
+        if let Some(network) = &self.network { network.retire(); }
         let _ = self.gate.close(&self.identity);
         let _ = self.session.revoke_admission(&self.endpoint);
     }
@@ -109,6 +116,11 @@ impl RuntimeDataBinding {
         let identity = call.identity();
         let id = identity.plugin_id();
         let result = match request.request {
+            DataOperation::NetworkRequest { request } => match self.network.as_ref().filter(|_| installed) {
+                Some(network) => tauri::async_runtime::block_on(network.request(request))
+                    .map_err(DataRuntimeError::Network).and_then(|response| serde_json::to_value(response).map_err(|_| DataRuntimeError::Network(PluginNetworkErrorCode::NetworkResponseInvalid))),
+                None => Err(DataRuntimeError::Network(PluginNetworkErrorCode::PermissionDenied)),
+            },
             DataOperation::StorageGet { key } => self
                 .storage
                 .get(&self.scope, identity, id, &key)
@@ -157,6 +169,7 @@ pub(crate) struct RuntimeDataHost {
     session: Arc<CallSession>,
     settings: Arc<MacSettingsStore>,
     storage: Arc<PluginStorageStore>,
+    network_broker: Option<Arc<PluginHttpsBroker>>,
     pub(super) secret_presence: Option<SecretPresence>,
     active: Option<RuntimeDataBinding>,
     next_epoch: u64,
@@ -175,6 +188,7 @@ impl RuntimeDataHost {
             ),
             gate,
             active: None,
+            network_broker: None,
             secret_presence: None,
             next_epoch: 0,
             failed: false,
@@ -198,6 +212,7 @@ impl RuntimeDataHost {
             };
         };
         self.failed = true;
+        if let Some(network) = &old.network { network.retire(); }
         let gate_drain = self.gate.close(&old.identity);
         let session_drain = self.session.close(&old.endpoint);
         cancel()?;
@@ -226,6 +241,7 @@ impl RuntimeDataHost {
         self.open_with_settings(
             context,
             deadline,
+            None,
             cancel_previous,
             |host, scope, identity| {
                 let handle = host
@@ -247,6 +263,7 @@ impl RuntimeDataHost {
         context: PluginRequestContext,
         definitions: &[PublicSettingV1],
         values: &BTreeMap<String, Value>,
+        https_hosts: Option<&[String]>,
         deadline: Instant,
         cancel_previous: impl FnOnce() -> Result<()>,
     ) -> Result<RuntimeDataBinding> {
@@ -264,13 +281,14 @@ impl RuntimeDataHost {
             definitions: Arc::from(definitions),
             values: Arc::new(values.clone()),
         };
-        self.open_with_settings(context, deadline, cancel_previous, |_, _, _| Ok(settings))
+        self.open_with_settings(context, deadline, https_hosts, cancel_previous, |_, _, _| Ok(settings))
     }
 
     fn open_with_settings(
         &mut self,
         context: PluginRequestContext,
         deadline: Instant,
+        https_hosts: Option<&[String]>,
         cancel_previous: impl FnOnce() -> Result<()>,
         prepare: impl FnOnce(&Self, &PluginDataScope, &PluginDataCallIdentity) -> Result<BoundSettings>,
     ) -> Result<RuntimeDataBinding> {
@@ -286,6 +304,12 @@ impl RuntimeDataHost {
             .checked_add(1)
             .ok_or(DataRuntimeError::InvalidContext)?;
         let epoch = self.next_epoch;
+        let network = if let Some(hosts) = https_hosts {
+            if self.network_broker.is_none() {
+                self.network_broker = Some(NetworkBinding::native_broker().map_err(DataRuntimeError::Network)?);
+            }
+            Some(NetworkBinding::bind(self.network_broker.as_ref().unwrap().clone(), &context, epoch, hosts, deadline).map_err(DataRuntimeError::Network)?)
+        } else { None };
         let identity = PluginDataCallIdentity::new(
             &context.plugin_id,
             context.plugin_generation,
@@ -311,6 +335,7 @@ impl RuntimeDataHost {
                 context,
                 identity: identity.clone(),
                 scope,
+                network,
                 secret_presence: self.secret_presence.clone(),
                 settings,
                 storage: self.storage.clone(),
@@ -336,6 +361,7 @@ impl Drop for RuntimeDataHost {
         // Drop cannot cancel a transport owned elsewhere or wait on its worker.
         // Fail closed now; adapters must explicitly close/cancel/drain first.
         if let Some(old) = self.active.take() {
+            if let Some(network) = &old.network { network.retire(); }
             let _ = self.gate.close(&old.identity);
             let _ = self.session.close(&old.endpoint);
         }
@@ -367,3 +393,8 @@ fn settings_error(error: SettingsError) -> DataRuntimeError {
 #[cfg(test)]
 #[path = "runtime_data_macos_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+impl RuntimeDataHost {
+    pub(crate) fn use_test_network(&mut self, broker: Arc<PluginHttpsBroker>) { self.network_broker = Some(broker); }
+}

@@ -10,3 +10,6 @@ pub(super) use authority_gate::{PluginNetworkAuthorityGate, PluginNetworkAuthori
 #[cfg(test)]
 pub(crate) use broker::PluginNetworkRequestMethod;
 pub(crate) use broker::{PluginNetworkErrorCode, PluginNetworkRequest, PluginNetworkResponse};
+
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;

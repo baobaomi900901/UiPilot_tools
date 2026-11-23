@@ -1,13 +1,15 @@
 //! Explicit signed acceptance transport; never selected by the default build.
 use super::super::{
     runtime_data_macos::DataOperation,
-    storage_document::limits::{CONTROL_FRAME, VALUE_FRAME},
+    storage_document::limits::{
+        CONTROL_FRAME, NETWORK_REPLY_FRAME, NETWORK_REQUEST_FRAME, VALUE_FRAME,
+    },
 };
 use super::*;
 use serde_json::json;
 #[no_mangle]
 extern "C" fn uipilot_port_data_limit() -> usize {
-    VALUE_FRAME
+    NETWORK_REPLY_FRAME
 }
 use std::ffi::c_void;
 
@@ -34,18 +36,17 @@ impl Port {
         super::super::storage_document::validate_bounded_mac_json(bytes, VALUE_FRAME)?;
         let call: super::super::runtime_data_macos::DataCall =
             serde_json::from_slice(bytes).ok()?;
-        if bytes.len() > CONTROL_FRAME && !matches!(&call.request, DataOperation::StorageSet { .. })
-        {
+        let (request_limit, reply_limit) = match &call.request {
+            DataOperation::NetworkRequest { .. } => (NETWORK_REQUEST_FRAME, NETWORK_REPLY_FRAME),
+            DataOperation::StorageSet { .. } => (VALUE_FRAME, CONTROL_FRAME),
+            DataOperation::StorageGet { .. } | DataOperation::SettingGet { .. } => {
+                (CONTROL_FRAME, VALUE_FRAME)
+            }
+            _ => (CONTROL_FRAME, CONTROL_FRAME),
+        };
+        if bytes.len() > request_limit {
             return None;
         }
-        let reply_limit = if matches!(
-            &call.request,
-            DataOperation::StorageGet { .. } | DataOperation::SettingGet { .. }
-        ) {
-            VALUE_FRAME
-        } else {
-            CONTROL_FRAME
-        };
         let id = call.call_id;
         let reply = self.binding.installed_call(call).ok()?;
         let body = match reply.result {
@@ -114,7 +115,7 @@ fn request_frame(input: &RuntimeInput, remaining_ms: u32) -> Result<Vec<u8>, Err
     let owner = input.binding.context();
     let frame = serde_json::to_vec(&json!({
         "version":1, "owner":owner, "invocation":input.invocation, "graph":input.modules,
-        "remainingMs":remaining_ms,
+        "remainingMs":remaining_ms, "networkEnabled":input.binding.network_enabled(),
     }))
     .map_err(|_| Error::Unavailable)?;
     if frame.len() > super::super::runtime_modules::MAX_MODULE_INIT_BYTES {

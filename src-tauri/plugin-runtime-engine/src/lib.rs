@@ -50,6 +50,7 @@ impl<G: PackageModules> Loader for SnapshotLoader<G> {
 }
 
 pub enum DataOperation {
+    NetworkRequest(Value),
     SettingGet(String),
     SecretConfigured(String),
     StorageGet(String),
@@ -60,7 +61,7 @@ pub enum DataOperation {
 #[derive(Debug)]
 pub struct EngineError;
 
-const API_FACTORY: &str = r#"(call) => {
+const API_FACTORY: &str = r#"(call, network) => {
     const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze;
     const invoke = async (op, key, value) => {
         const reply = parse(call(op, key, value));
@@ -68,6 +69,7 @@ const API_FACTORY: &str = r#"(call) => {
         return reply.value;
     };
     return freeze({
+        ...(network ? { network } : {}),
         settings: freeze({
             get: key => invoke('settingGet', key, ''),
             isSecretConfigured: async key => {
@@ -92,7 +94,15 @@ pub fn evaluate<G: PackageModules>(
     deadline: Instant,
     call: impl Fn(DataOperation) -> Result<Value, EngineError> + 'static,
 ) -> Result<String, EngineError> {
-    evaluate_cancellable(graph, invocation, deadline, call, || false, 8 * 1024 * 1024)
+    evaluate_cancellable(
+        graph,
+        invocation,
+        deadline,
+        call,
+        || false,
+        false,
+        8 * 1024 * 1024,
+    )
 }
 
 pub fn evaluate_cancellable<G: PackageModules>(
@@ -101,6 +111,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
     deadline: Instant,
     call: impl Fn(DataOperation) -> Result<Value, EngineError> + 'static,
     cancelled: impl Fn() -> bool + 'static,
+    network_enabled: bool,
     heap_bytes: usize,
 ) -> Result<String, EngineError> {
     if cancelled() || Instant::now() >= deadline {
@@ -113,7 +124,9 @@ pub fn evaluate_cancellable<G: PackageModules>(
     let runtime = Runtime::new().map_err(|_| EngineError)?;
     runtime.set_memory_limit(heap_bytes);
     runtime.set_max_stack_size(1024 * 1024);
-    runtime.set_interrupt_handler(Some(Box::new(move || cancelled() || Instant::now() >= deadline)));
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        cancelled() || Instant::now() >= deadline
+    })));
     runtime.set_loader(SnapshotLoader(graph.clone()), SnapshotLoader(graph.clone()));
     let engine = Context::full(&runtime).map_err(|_| EngineError)?;
     let response = engine
@@ -122,6 +135,9 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 ctx.clone(),
                 move |op: String, key: String, value: String| {
                     let operation = match op.as_str() {
+                        "networkRequest" if network_enabled => DataOperation::NetworkRequest(
+                            serde_json::from_str(&value).map_err(|_| Error::Exception)?,
+                        ),
                         "secretConfigured" => DataOperation::SecretConfigured(key),
                         "settingGet" => DataOperation::SettingGet(key),
                         "storageGet" => DataOperation::StorageGet(key),
@@ -141,7 +157,13 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 },
             )?;
             let factory: Function = ctx.eval(API_FACTORY)?;
-            let api: rquickjs::Value = factory.call((bridge,))?;
+            let network: Option<rquickjs::Value> = if network_enabled {
+                let build: Function = ctx.eval(include_str!("network.js"))?;
+                Some(build.call((bridge.clone(),))?)
+            } else {
+                None
+            };
+            let api: rquickjs::Value = factory.call((bridge, network))?;
             let input = ctx.json_parse(invocation.to_string())?;
             let freeze: Function = ctx.eval(
                 "(input) => { Object.freeze(input.context); return Object.freeze(input); }",
