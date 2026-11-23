@@ -772,6 +772,7 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    pub(crate) history_owner: std::sync::OnceLock<crate::clipboard_history::macos_owner::HistoryOwner>,
     pub(crate) registered_shortcut: std::sync::OnceLock<RegisteredShortcut>,
     pub(crate) hotkeys_changed: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) timers:std::sync::OnceLock<Arc<super::timer_macos::Timers>>,
@@ -884,8 +885,9 @@ impl ManagementState {
             let delete = self.secret_write.as_ref().ok_or(Error::CleanupPending)?;
             delete(id, &key, None).map_err(|_| Error::CleanupPending)?;
         }
+        if self.history_owner.get().is_some_and(|owner| !owner.drained()) { return Err(Error::CleanupPending); }
         self.with_epoch(appdata, epoch, |m| {
-            m.host.finish_purge(id, receipt)?;
+            m.host.finish_purge(appdata, id, receipt)?;
             m.list()
         })
     }
@@ -1000,6 +1002,14 @@ impl ManagementState {
         // finishes. It never waits on this IO lock and never claims disk rollback.
         let previous_revision = manager.host.revision();
         let result = operation(manager);
+        if let Some(owner) = self.history_owner.get() {
+            let grants = if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
+                Default::default()
+            } else {
+                manager.host.history_grants()
+            };
+            owner.update(appdata, grants);
+        }
         if manager.host.revision() != previous_revision || matches!(&result, Err(Error::CommitUncertain)) {
             if let Some(refresh) = self.hotkeys_changed.get() { refresh(); }
         }
@@ -1125,7 +1135,12 @@ impl ManagementState {
     ) -> Result<super::share_macos::Document> {
         if !context.valid_shape() || session_epoch == 0 { return Err(Error::Stale); }
         self.with_epoch(root, epoch.clone(), |m| {
-            let content = m.host.panel_content(root, history, &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
+            if let Some(owner) = self.history_owner.get() { owner.update(root, m.host.history_grants()); }
+            let owned_history = self.history_owner.get().and_then(|owner| owner.current(root));
+            let mut content = m.host.panel_content(root, history.or(owned_history.as_ref()), &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
+            if content.history.is_none() {
+                content.pending_history = self.history_owner.get().and_then(|owner| owner.panel(root, &context.plugin_id));
+            }
             let mut panels = self.panels.lock().map_err(|_| Error::Storage)?;
             let doc = panels.attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)?;
             if let Some(opening) = opening {
@@ -1146,6 +1161,8 @@ impl ManagementState {
         self.panels.lock().map_err(|_| crate::clipboard_history::ClipboardHistoryBridgeError::Unavailable)?.history(caller)
     }
     pub(super) fn panel_history(&self, caller: &super::share_macos::Document, query: &str) -> std::result::Result<crate::clipboard_history::ClipboardHistorySnapshot, crate::clipboard_history::ClipboardHistoryBridgeError> {
+        let pending = self.panels.lock().ok().and_then(|panels| panels.pending_history(caller));
+        if let Some(pending) = pending { pending.wait(); }
         let scope = self.history_scope(caller)?;
         let snapshot = scope.list(query)?;
         if !Arc::ptr_eq(&scope, &self.history_scope(caller)?) {

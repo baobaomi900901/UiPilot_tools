@@ -78,6 +78,11 @@ pub(crate) fn setup(app: &mut tauri::App) {
     let service = Arc::new(MacApplications::new(AppCache::new(), registries.main().clone(), management));
     app.manage(registries);
     app.manage(Arc::clone(&service));
+    if service.runtime.available() {
+        if let Some(owner) = crate::clipboard_history::macos_owner::HistoryOwner::native() {
+            let _ = service.management.history_owner.set(owner);
+        }
+    }
     service.refresh();
 }
 

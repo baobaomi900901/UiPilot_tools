@@ -10,6 +10,8 @@ mod macos_observer;
 #[cfg(target_os = "macos")]
 mod macos_store;
 #[cfg(target_os = "macos")]
+pub(crate) use macos_store::purge_text_history;
+#[cfg(target_os = "macos")]
 mod macos_panel;
 #[cfg(target_os = "macos")]
 pub(crate) use {macos_panel::PanelHistory, macos_history::MacHistory};
@@ -19,6 +21,8 @@ pub(crate) use macos_panel::with_sample_panel_history;
 mod macos_history;
 #[cfg(target_os = "macos")]
 mod macos_collector;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_owner;
 #[cfg(target_os = "macos")]
 mod macos_copy;
 #[cfg(target_os = "macos")]

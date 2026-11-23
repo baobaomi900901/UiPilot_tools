@@ -296,6 +296,17 @@ impl MacHistory {
         drop(store);
         Ok(())
     }
+    /// Close new payload reads immediately; the owning worker drains admitted reads.
+    pub(super) fn close_admission(&self) {
+        let mut state = lock(&self.inner.state);
+        state.stopped = true;
+        state.revision = AuthorizationRevision::new();
+        for copy in state.copies.values() { copy.active.store(false, Ordering::Release); }
+        for epoch in state.active.values() {
+            epoch.active.store(false, Ordering::Release);
+            epoch.read.close();
+        }
+    }
     pub(super) fn shutdown(&self) {
         let _lifecycle = lock(&self.inner.lifecycle);
         let epochs = {

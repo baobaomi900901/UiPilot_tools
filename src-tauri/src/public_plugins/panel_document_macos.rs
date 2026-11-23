@@ -164,10 +164,14 @@ impl PanelDocuments {
         let content=&self.active.as_ref().ok_or("ExpiredPanelSession")?.content;
         Ok((content.clipboard_declared,content.clipboard_granted))
     }
+    pub(super) fn pending_history(&self, caller: &Document) -> Option<Arc<crate::clipboard_history::macos_owner::PendingPanel>> {
+        if !self.current(caller) {return None;}
+        self.active.as_ref()?.content.pending_history.clone()
+    }
     pub(super) fn history(&self, caller: &Document) -> Result<Arc<crate::clipboard_history::PanelHistory>, crate::clipboard_history::ClipboardHistoryBridgeError> {
         use crate::clipboard_history::ClipboardHistoryBridgeError as Error;
         if !self.current(caller) { return Err(Error::ExpiredPanelSession); }
-        self.active.as_ref().and_then(|doc| doc.content.history.clone()).filter(|scope| scope.current()).ok_or(Error::PermissionDenied)
+        self.active.as_ref().and_then(|doc| doc.content.history.clone().or_else(|| doc.content.pending_history.as_ref()?.scope())).filter(|scope| scope.current()).ok_or(Error::PermissionDenied)
     }
     pub(super) fn storage(&self, caller: &Document, mutable: bool) -> Result<Arc<super::storage::WindowStorage>, &'static str> {
         if !self.current(caller) { return Err("ExpiredWindowSessionError"); }

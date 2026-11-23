@@ -309,3 +309,43 @@ pub(super) enum FailurePoint { BeforeRename, AfterRename }
 #[cfg(test)]
 #[path = "macos_store_tests.rs"]
 pub(super) mod tests;
+
+/// Full uninstall deletes only the two known owner files after proving private
+/// directory and file identity under the same flock used by the live writer.
+pub(crate) fn purge_text_history(location: &Path, id: &str) -> std::result::Result<(), ()> {
+    purge_text_history_inner(location, id).map_err(|_| ())
+}
+fn purge_text_history_inner(location: &Path, id: &str) -> Result<()> {
+    if !valid_id(id) { return Err(StoreError::Storage); }
+    let parent = storage(crate::atomic_file::open_data_directory(location, false))?;
+    check_dir(&parent, false)?;
+    let root = match fs::openat(&parent, ROOT, DIR_FLAGS, Mode::empty()) {
+        Ok(root) => root, Err(Errno::NOENT) => return Ok(()), Err(_) => return Err(StoreError::Storage),
+    };
+    check_dir(&root, true)?;
+    let directory = match fs::openat(&root, id, DIR_FLAGS, Mode::empty()) {
+        Ok(directory) => directory, Err(Errno::NOENT) => return storage(fs::fsync(&root)), Err(_) => return Err(StoreError::Storage),
+    };
+    check_dir(&directory, true)?;
+    storage(fs::flock(&directory, FlockOperation::NonBlockingLockExclusive))?;
+    let verify = || -> Result<()> {
+        let named = storage(crate::atomic_file::open_data_directory(location, false))?;
+        if identity(&named)? != identity(&parent)? { return Err(StoreError::Storage); }
+        same_named(&parent, ROOT, &root)?;
+        same_named(&root, id, &directory)
+    };
+    for name in [STAGE, CURRENT] {
+        verify()?;
+        let file = match fs::openat(&directory, name, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+            Ok(file) => File::from(file), Err(Errno::NOENT) => continue, Err(_) => return Err(StoreError::Storage),
+        };
+        check_file(&file)?;
+        let held: OwnedFd = file.into();
+        same_named(&directory, name, &held)?;
+        storage(fs::unlinkat(&directory, name, AtFlags::empty()))?;
+    }
+    verify()?;
+    storage(fs::fsync(&directory))?;
+    storage(fs::unlinkat(&root, id, AtFlags::REMOVEDIR))?;
+    storage(fs::fsync(&root))
+}

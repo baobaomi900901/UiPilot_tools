@@ -400,6 +400,14 @@ impl MacPluginLifecycle {
             .and_then(|package| package.resource(super::icon::ICON_PATH))
             .map(<[u8]>::to_vec))
     }
+    pub(super) fn history_grants(&self) -> crate::clipboard_history::macos_owner::Grants {
+        self.document.plugins.iter().filter_map(|(id, row)| {
+            let manifest = self.packages.get(id)?.manifest();
+            let granted = |p| row.grants.contains(&p) && manifest.permissions.contains(&p);
+            (row.enabled && !row.cleanup_pending && granted(PublicPermission::ClipboardHistoryRead))
+                .then(|| (id.clone(), (row.generation, granted(PublicPermission::ClipboardHistoryCopy))))
+        }).collect()
+    }
     pub(crate) fn management_snapshot(&mut self) -> Result<(u64, Vec<InstalledView>)> {
         self.current()?;
         let rows = self
@@ -434,11 +442,12 @@ impl MacPluginLifecycle {
         keys.extend(self.packages[id].manifest().settings.iter().filter(|s| s.is_secret()).map(|s| s.key().to_owned()));
         Ok((self.document.plugins[id].generation, keys))
     }
-    pub(super) fn finish_purge(&mut self, id: &str, receipt: u64) -> Result<()> {
+    pub(super) fn finish_purge(&mut self, appdata: &Path, id: &str, receipt: u64) -> Result<()> {
         self.current()?;
         if !self.document.plugins.get(id).is_some_and(|entry| entry.cleanup_pending && entry.generation == receipt) {
             return Err(LifecycleError::Stale);
         }
+        crate::clipboard_history::purge_text_history(appdata, id).map_err(|_| LifecycleError::CleanupPending)?;
         self.close_windows()?;
         self.close()?;
         self.runtime.as_ref().ok_or(LifecycleError::Runtime)?.purge_retired_owner(id)

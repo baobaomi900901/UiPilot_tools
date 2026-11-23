@@ -1,4 +1,4 @@
-//! Internal observer-to-history pipeline. No production host starts it.
+//! Authorized observer-to-history pipeline shared with candidate Panel documents.
 //! Stop/Drop retire only this observer; explicit history shutdown is separate.
 use std::sync::Arc;
 use super::{macos_history::{HistoryError, IngestReport, MacHistory},
@@ -26,7 +26,7 @@ impl MacHistoryCollector {
     pub(super) fn lease(&self) -> ObservationLease { self.observer.lease() }
 
     #[cfg(test)]
-    fn start_with<S: super::macos_observer::Source + 'static>(
+    pub(super) fn start_with<S: super::macos_observer::Source + 'static>(
         history: Arc<MacHistory>,
         factory: impl FnOnce() -> Result<S, StartError> + Send + 'static,
         clock: impl FnMut() -> Result<String, ()> + Send + 'static,
