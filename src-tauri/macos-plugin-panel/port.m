@@ -13,6 +13,16 @@ static NSString *const policy = @"default-src 'none'; script-src 'self'; style-s
 @end
 @implementation UIPanelReply
 @end
+static NSUInteger windowReplyLimit(uint32_t operation) {
+    switch (operation) {
+        // A legal control byte can expand to six ASCII bytes in JSON. Include
+        // the macOS UTF-8 filename and the fixed success/error envelope.
+        case UI_WINDOW_FILE: return 6 * (8192 + 1024) + 256;
+        case UI_WINDOW_STORAGE: return 5 * 1024 * 1024 + 8192;
+        case UI_WINDOW_ACTION: return 65792 + 4096;
+        default: return 0;
+    }
+}
 static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t size) {
     UIPanelReply *reply = (__bridge UIPanelReply *)context;
     if (reply.data || !bytes || size > (reply.limit ?: 2 * 1024 * 1024)) return;
@@ -150,7 +160,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         UiPanelContextRef release=self.releaseContext;
         self.hold(context);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
-            UIPanelReply *result=[UIPanelReply new]; result.limit=max+4096;
+            UIPanelReply *result=[UIPanelReply new]; result.limit=windowReplyLimit(op);
             bool ok=call(context,op,data.bytes,data.length,(__bridge void *)result,receive);
             release(context);
             dispatch_async(dispatch_get_main_queue(), ^{
