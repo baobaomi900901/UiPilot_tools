@@ -107,7 +107,7 @@ fn tracked_reference_packages_respect_the_current_management_boundary() {
                 manager.cancel(&preview.token).unwrap();
                 previewed.insert(name.to_owned());
             }
-            Err(Error::Unsupported) => {
+            Err(Error::IncompatiblePlatform | Error::IncompatibleApi | Error::UnsupportedPermission) => {
                 assert!(manager.pending.is_none());
                 rejected.insert(name.to_owned());
             }
@@ -597,7 +597,7 @@ fn valid_other_platform_package_is_unsupported_not_corrupt() {
     let selection = m.reserve(SourceKind::Directory, "0").unwrap();
     assert!(matches!(
         m.selected(selection, Some(&temp.0.join("package"))),
-        Err(Error::Unsupported)
+        Err(Error::IncompatiblePlatform)
     ));
     assert!(m.list().unwrap().plugins.is_empty());
 }
@@ -977,4 +977,50 @@ fn changed_bearer_mapping_on_existing_hosts_requires_fresh_consent() {
         assert_eq!(snapshot.plugins[0].network_credentials[0].host,host);
     }
     assert!(temp.preview(&mut manager).required_permissions.is_empty());
+}
+
+#[test]
+fn archive_and_directory_choosers_distinguish_platform_api_permissions_and_corruption() {
+    use std::io::Write;
+    let temp=Temp::new();
+    let mut manager=Management::load(&temp.0).unwrap();
+    let original=Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.auth-check/package").canonicalize().unwrap();
+    let generated=temp.0.join("package");
+    let qa=fs::read(generated.join("plugin.json")).unwrap();
+    for (dir, expected) in [
+        (&original,"incompatiblePlatform"), (&generated,"incompatibleApi"),
+        (&generated,"unsupportedPermission"), (&generated,"pluginManagementInvalidPackage"),
+    ] {
+        if dir == &generated {
+            let mut m:Value=serde_json::from_slice(&qa).unwrap();
+            match expected {
+                "incompatibleApi" => m["minimumHostVersion"]=json!("99.0.0"),
+                "unsupportedPermission" => {
+                    m["minimumHostVersion"]=json!("0.4.0");
+                    m["permissions"]=json!(["network.https"]);
+                    m["network"]=json!({"httpsHosts":["api.example.com"]});
+                },
+                _ => { m.as_object_mut().unwrap().remove("pluginId"); },
+            }
+            fs::write(generated.join("plugin.json"),serde_json::to_vec(&m).unwrap()).unwrap();
+        }
+        let archive=temp.0.join("qa.uipilot-plugin");
+        let mut writer=zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let names=&["plugin.json","dist/runtime.js","icon.png","runtime.js"];
+        for name in names {
+            if let Ok(bytes)=fs::read(dir.join(name)) {
+                writer.start_file(*name,zip::write::SimpleFileOptions::default()).unwrap();
+                writer.write_all(&bytes).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+        for (kind, path) in [(SourceKind::Archive,&archive), (SourceKind::Directory,dir)] {
+            let selection=manager.reserve(kind,"0").unwrap();
+            assert_eq!(manager.selected(selection,Some(path)).err().unwrap().code(),expected);
+            assert!(manager.pending.is_none());
+            assert!(manager.list().unwrap().plugins.is_empty());
+        }
+    }
+    fs::write(generated.join("plugin.json"),qa).unwrap();
+    assert_eq!(temp.preview(&mut manager).plugin.plugin_id,ID);
 }

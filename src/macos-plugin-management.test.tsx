@@ -516,3 +516,18 @@ it('displays every requested HTTPS host before the user grants network access', 
   await click('确认替换')
   expect(client.commit).toHaveBeenCalledWith({ token: 'scope', expectedRevision: '12', approvedPermissions: ['network.https'] })
 })
+
+it.each([
+  ['导入插件包','incompatiblePlatform','未声明支持 macOS'],
+  ['导入开发目录','incompatibleApi','宿主版本或插件 API'],
+  ['导入插件包','unsupportedPermission','尚不支持的权限'],
+  ['导入开发目录','pluginManagementInvalidPackage','检查插件包是否完整'],
+])('keeps the picker usable after %s reports %s', async (action, code, detail) => {
+  const {client,onStatusChange}=await render()
+  client.prepare.mockRejectedValueOnce(code)
+  await click(action)
+  expect(onStatusChange).toHaveBeenLastCalledWith({message:expect.stringContaining(detail),tone:'error'})
+  expect(client.commit).not.toHaveBeenCalled()
+  await click(action)
+  expect(button('确认替换')).toBeDefined()
+})

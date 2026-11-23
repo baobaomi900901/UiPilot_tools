@@ -32,6 +32,9 @@ pub(crate) enum Error {
     Stale,
     InvalidPackage,
     Unsupported,
+    IncompatiblePlatform,
+    IncompatibleApi,
+    UnsupportedPermission,
     ConsentRequired,
     InvalidSetting,
     SecretStatusUnavailable,
@@ -54,6 +57,9 @@ impl Error {
             Self::Storage => "pluginManagementStorage",
             Self::Stale => "pluginManagementStale",
             Self::InvalidPackage => "pluginManagementInvalidPackage",
+            Self::IncompatiblePlatform => "incompatiblePlatform",
+            Self::IncompatibleApi => "incompatibleApi",
+            Self::UnsupportedPermission => "unsupportedPermission",
             Self::Unsupported => "pluginManagementUnsupported",
             Self::ConsentRequired => "pluginManagementConsentRequired",
             Self::InvalidCommand => "pluginManagementInvalidCommand",
@@ -421,7 +427,9 @@ impl Management {
         }
         .map_err(|error| match error {
             super::manifest::PublicPackageError::InvalidPackage => Error::InvalidPackage,
-            _ => Error::Unsupported,
+            super::manifest::PublicPackageError::IncompatiblePlatform => Error::IncompatiblePlatform,
+            super::manifest::PublicPackageError::IncompatibleApi => Error::IncompatibleApi,
+            super::manifest::PublicPackageError::UnsupportedPermission => Error::UnsupportedPermission,
         })?;
         let prepared = self.host.prepare_install(package)?;
         let manifest = prepared.package().manifest();

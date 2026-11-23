@@ -12,6 +12,9 @@ const errors: Record<string, string> = {
   pluginManagementStale: '插件配置已变化，请刷新后核对并重试。',
   pluginManagementCommitUncertain: '保存结果尚未确认，请刷新核对；不会自动重复提交。',
   pluginManagementInvalidPackage: '无法导入此插件，请检查插件包是否完整。',
+  incompatiblePlatform: '此插件未声明支持 macOS。请选择支持 macOS 的插件版本。',
+  incompatibleApi: '此插件要求的宿主版本或插件 API 与当前 UiPilot 不兼容。',
+  unsupportedPermission: '此插件申请了当前 Mac 宿主尚不支持的权限。',
   pluginManagementUnsupported: '此插件使用了当前 Mac 尚不支持的能力。',
   pluginManagementConsentRequired: '权限确认已失效，请重新选择插件。',
   pluginManagementCapacity: '插件或安装清单超过当前容量限制。',
@@ -160,7 +163,12 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         return
       }
       preparedRef.current = p; setPrepared(p)
-    } catch (e) { if (owns(epoch)) { setError(message(e)); setNeedsReview(true) } }
+    } catch (e) {
+      if (owns(epoch)) {
+        setError(message(e))
+        if (!['incompatiblePlatform','incompatibleApi','unsupportedPermission','pluginManagementInvalidPackage'].includes(errorCode(e))) setNeedsReview(true)
+      }
+    }
     finally { finish(epoch) }
   }
   const checkSecret = async (field: { key: string; label: string }) => {
