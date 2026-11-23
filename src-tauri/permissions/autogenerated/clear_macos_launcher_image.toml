@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clear-macos-launcher-image"
+description = "Enables the clear_macos_launcher_image command without any pre-configured scope."
+commands.allow = ["clear_macos_launcher_image"]
+
+[[permission]]
+identifier = "deny-clear-macos-launcher-image"
+description = "Denies the clear_macos_launcher_image command without any pre-configured scope."
+commands.deny = ["clear_macos_launcher_image"]

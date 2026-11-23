@@ -3084,3 +3084,6 @@ label,
 /* A dedicated native drag strip keeps text selection and buttons interactive. */
 .launcher-surface { position: relative; }
 .launcher-drag-region { position: absolute; inset: 0 0 auto; z-index: 1; height: 8px; cursor: grab; }
+
+.launcher-image-preview { display: flex; align-items: center; gap: 8px; }
+.launcher-image-preview img { width: 48px; height: 48px; object-fit: contain; }

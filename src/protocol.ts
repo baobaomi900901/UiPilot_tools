@@ -460,6 +460,7 @@ export type ClassifiedTextRecord =
   | { kind: 'compositionBoundary'; control: ControlKey }
 
 export interface LauncherClient {
+  readonly macLauncherImage?: import('./macos-launcher-image').MacLauncherImageClient
   readonly macPluginManagement?: import('./macos-plugin-management-client').MacPluginManagementClient
   macosHotkeyStatus?: () => Promise<unknown>
   macosLoginItem?: MacLoginItemClient

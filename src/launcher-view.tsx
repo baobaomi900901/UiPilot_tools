@@ -1,3 +1,4 @@
+import { useMacLauncherImage } from './macos-launcher-image'
 import { bindMacTextNavigation } from './macos-text-navigation'
 import { isPrimaryShortcut, primaryModifierPressed, primaryShortcutLabel } from './platform-shortcuts'
 import { MacPluginManagement, type MacPluginManagementHandle, type MacPluginManagementStatus, type MacPluginCommandTarget } from './macos-plugin-management'
@@ -346,6 +347,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const selectedPublicPlugin = publicPluginDetail?.plugin ?? null
   const [quicklinksStatus, setQuicklinksStatus] = useState<QuicklinksUiStatus | null>(null)
   const colorScheme = resolveUiColorScheme(snapshot.theme, systemDark)
+  const imagePaste = useMacLauncherImage(core.capabilities.platform === 'macos' ? core.client.macLauncherImage : undefined,
+    snapshot.view === 'launcher' && !snapshot.mainResultCommand && !snapshot.file && !snapshot.panel ? snapshot.invocationId : undefined)
   const queryRef = useRef<HTMLInputElement | null>(null)
   const mainResultInputRef = useRef<HTMLInputElement | null>(null)
   const panelInputRef = useRef<HTMLInputElement | null>(null)
@@ -868,8 +871,9 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     }
   }, [activeFileIndex, file, snapshot.view])
 
-  const statusResult = snapshot.results[snapshot.selectedIndex]
-  const launcherResultsActive = snapshot.view === 'launcher' && !file && !panelActive
+  const imageMode = Boolean(imagePaste.image || imagePaste.capturing)
+  const statusResult = imageMode ? undefined : snapshot.results[snapshot.selectedIndex]
+  const launcherResultsActive = snapshot.view === 'launcher' && !file && !panelActive && !imageMode
   const resultOperation = launcherResultsActive && statusResult && !snapshot.resultActionRerun
     ? statusResult.actions
       ? statusResult.defaultActionTitle ?? (statusResult.actions.length ? '选择动作' : '')
@@ -956,7 +960,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       </span>
     </Tooltip>
   )
-  const indexedLauncherResults = snapshot.results.map((item, index) => ({ item, index }))
+  const indexedLauncherResults = (imageMode ? [] : snapshot.results).map((item, index) => ({ item, index }))
   const hasLauncherQuery = snapshot.queryControlValue !== ''
   const isApplicationResult = ({ item }: (typeof indexedLauncherResults)[number]) =>
     item.favorite === undefined && item.iconKind === undefined && item.pluginIconUrl === undefined
@@ -984,6 +988,10 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       ].filter(({ results }) => results.length > 0)
 
   const queryKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (imageMode && ['Enter', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      if (!composing(event)) event.preventDefault()
+      return
+    }
     if (
       event.key === 'Tab' &&
       snapshot.file &&
@@ -1540,6 +1548,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 snapshot.selectedIndex >= 0 ? `launcher-result-${snapshot.results[snapshot.selectedIndex]?.key}` : undefined
               }
               suffix={settingsControl}
+              onPaste={imagePaste.paste}
               onKeyDown={queryKeyDown}
               onBound={reportQueryBound}
               onBindingFailed={reportFailed}
@@ -1549,9 +1558,15 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       </div>
 
       <div className="launcher-results-region">
+        {imagePaste.image && <div className="launcher-image-preview">
+          <img src={imagePaste.image.previewDataUrl} alt="已粘贴图片" />
+          <span>{imagePaste.image.width} × {imagePaste.image.height}</span>
+          <button type="button" onClick={imagePaste.clear}>清除图片</button>
+        </div>}
+        {imagePaste.status && <span role="status">{imagePaste.status}</span>}
         <Spin spinning={snapshot.searchPending} size="small">
         <div className="launcher-result-surface">
-          {snapshot.commandHint ? <div className="command-hint">{snapshot.commandHint}</div> : null}
+          {!imageMode && snapshot.commandHint ? <div className="command-hint">{snapshot.commandHint}</div> : null}
           <div
             id="launcher-results"
             className="result-list"

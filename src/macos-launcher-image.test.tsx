@@ -1,0 +1,39 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import type { ClipboardEvent } from 'react'
+import { expect, it, vi } from 'vitest'
+import { useMacLauncherImage, type LauncherImagePreview } from './macos-launcher-image'
+
+const image: LauncherImagePreview = { id: '1', width: 4, height: 5, mimeType: 'image/png', byteLength: 1, previewDataUrl: 'data:image/png;base64,AA==' }
+function event(type: string) {
+  return { clipboardData: { items: [{ type }] }, preventDefault: vi.fn() } as unknown as ClipboardEvent<HTMLInputElement>
+}
+
+it('leaves text paste alone, keeps a good image after a bad paste, and releases it on exit', async () => {
+  const client = { clipboardSequence: vi.fn(async () => 42), import: vi.fn(async () => image), clear: vi.fn(async () => {}) }
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const root = createRoot(document.createElement('div'))
+  let current!: ReturnType<typeof useMacLauncherImage>
+  function View({ owner }: { owner: string }) {
+    current = useMacLauncherImage(client, owner)
+    return null
+  }
+  await act(async () => root.render(<View owner="1" />))
+  const text = event('text/plain')
+  await act(async () => current.paste(text))
+  expect(text.preventDefault).not.toHaveBeenCalled()
+  expect(client.clipboardSequence).not.toHaveBeenCalled()
+  const png = event('image/png')
+  await act(async () => current.paste(png))
+  expect(current.image).toEqual(image)
+  expect(png.preventDefault).toHaveBeenCalled()
+  client.import.mockRejectedValueOnce('invalidImage')
+  await act(async () => current.paste(png))
+  expect(current.status).toContain('无法读取')
+  expect(current.image).toEqual(image)
+  await act(async () => root.render(<View owner="2" />))
+  expect(current.image).toBeUndefined()
+  expect(client.clear).toHaveBeenCalledWith('1', expect.any(Number))
+  await act(async () => root.unmount())
+})

@@ -426,6 +426,7 @@ pub fn run() {
             .build())
         .manage(hotkey::LauncherHotkey::default())
         .manage(Mutex::new(Presentation::default()))
+        .manage(crate::macos_launcher_image_session::Images::default())
         .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::native()))
         .invoke_handler(tauri::generate_handler![
             crate::macos_builtin_management::list_macos_builtin_features,
@@ -440,6 +441,9 @@ pub fn run() {
             crate::macos_plugin_management::purge_macos_plugin,
             crate::macos_plugin_management::change_macos_plugin_secret,
             crate::macos_plugin_management::get_macos_plugin_secret_status,
+            crate::macos_launcher_image_session::get_macos_launcher_clipboard_sequence,
+            crate::macos_launcher_image_session::import_macos_launcher_image,
+            crate::macos_launcher_image_session::clear_macos_launcher_image,
             crate::macos_plugin_management::save_macos_plugin_command,
             crate::macos_plugin_management::set_plugin_favorite,
             crate::macos_plugin_management::remove_macos_plugin,

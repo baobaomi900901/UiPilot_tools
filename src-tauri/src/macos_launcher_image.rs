@@ -1,5 +1,4 @@
 //! Image input for a future trusted launcher paste gesture. Never opens the general pasteboard.
-#![allow(dead_code)]
 use std::io::{self, Cursor, Write};
 
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits};
@@ -109,7 +108,7 @@ fn check_single_jpeg(bytes: &[u8]) -> Result<(), ImportError> {
     }
 }
 
-fn normalize(bytes: &[u8], format: ImageFormat) -> Result<Snapshot, ImportError> {
+pub(super) fn normalize(bytes: &[u8], format: ImageFormat) -> Result<Snapshot, ImportError> {
     if bytes.len() > INPUT {
         return Err(ImportError::TooLarge);
     }

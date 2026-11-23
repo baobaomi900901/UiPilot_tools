@@ -75,6 +75,7 @@ pub(crate) fn setup(app: &mut tauri::App) {
 }
 
 pub(crate) fn begin_invocation(app: &AppHandle, id: u64) {
+    app.state::<crate::macos_launcher_image_session::Images>().reset(Some(id));
     let service = app.state::<Arc<MacApplications>>();
     service.registry.on_show(id.to_string());
     service.runtime.begin_invocation(id);
@@ -82,6 +83,7 @@ pub(crate) fn begin_invocation(app: &AppHandle, id: u64) {
 }
 
 pub(crate) fn end_invocation(app: &AppHandle) {
+    app.state::<crate::macos_launcher_image_session::Images>().reset(None);
     let service = app.state::<Arc<MacApplications>>();
     service.registry.hide_and_clear();
     service.runtime.invalidate_current();

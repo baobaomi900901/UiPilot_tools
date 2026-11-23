@@ -21,6 +21,7 @@ test('Mac production enables only a local main capability and its core commands'
     'allow-purge-macos-plugin',
     'allow-change-macos-plugin-secret',
     'allow-get-macos-plugin-secret-status',
+    'allow-get-macos-launcher-clipboard-sequence', 'allow-import-macos-launcher-image', 'allow-clear-macos-launcher-image',
     'allow-save-macos-plugin-command', 'allow-set-plugin-favorite', 'allow-set-builtin-feature-favorite',
     'allow-save-macos-plugin-settings', 'allow-remove-macos-plugin',
     'allow-get-launcher-hotkey-status', 'core:window:allow-start-dragging',

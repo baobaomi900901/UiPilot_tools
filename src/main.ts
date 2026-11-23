@@ -48,6 +48,11 @@ import {
 } from './protocol'
 
 export const client: LauncherClient = {
+  macLauncherImage: {
+    clipboardSequence: invocationId => invoke('get_macos_launcher_clipboard_sequence', { invocationId }),
+    import: (invocationId, sequence, source) => invoke('import_macos_launcher_image', { invocationId, sequence, source }),
+    clear: (invocationId, sequence) => invoke('clear_macos_launcher_image', { invocationId, sequence }),
+  },
   macPluginManagement: createMacPluginManagementClient(invoke),
   macosLoginItem: createMacLoginItemClient(invoke),
   macosHotkeyStatus: () => invoke('get_launcher_hotkey_status'),
