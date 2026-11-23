@@ -1,0 +1,91 @@
+//! Host-owned plugin message history. The disk format and read/unread semantics
+//! are shared with Windows. Only the trusted launcher can inspect or clear it.
+#[path = "message_center/store.rs"]
+mod store;
+
+use serde_json::{json, Value};
+use std::{path::Path,sync::Arc};
+use tauri::{Emitter,Manager,WebviewWindow};
+use store::{MessageStore,MessageStoreError,PublishInput,MessageSnapshot};
+
+pub(crate) struct Messages(Option<MessageStore>);
+type Result<T> = std::result::Result<T,MessageStoreError>;
+impl Messages {
+    pub(crate) fn load(root:&Path) -> Self { Self(MessageStore::open_mac(root).ok()) }
+    fn store(&self) -> Result<&MessageStore> { self.0.as_ref().ok_or(MessageStoreError::Unavailable) }
+    pub(crate) fn available(&self) -> bool { self.store().and_then(MessageStore::summary).is_ok() }
+    pub(crate) fn publish(&self, plugin:&str,name:&str,text:&str) -> std::result::Result<Value,()> {
+        let out=self.store().and_then(|s|s.publish(PublishInput {plugin_id:plugin.into(),plugin_name_snapshot:name.into(),content:text.into()})).map_err(|_|())?;
+        Ok(event(&out.summary.revision,out.summary.unread_count))
+    }
+}
+fn event(revision:&str,unread:usize) -> Value { json!({"status":"ready","revision":revision,"unreadCount":unread}) }
+fn snapshot(snapshot:MessageSnapshot) -> Value {
+    let records=snapshot.messages.into_iter().map(|record| {
+        let mut value=serde_json::to_value(record).expect("message fields serialize");
+        value["pluginIconUrl"]=Value::Null;
+        value
+    }).collect::<Vec<_>>();
+    json!({"revision":snapshot.revision,"unreadCount":snapshot.unread_count,"messages":records})
+}
+fn error(e:MessageStoreError) -> Value {
+    match e { MessageStoreError::OperationFailed => json!({"code":"MessageOperationFailed","storeStatus":"ready"}),
+        _ => json!({"code":"MessageStoreUnavailable","storeStatus":"unavailable"}) }
+}
+enum Operation { Summary, Read, Open, Clear }
+async fn work(window:WebviewWindow, op:Operation) -> std::result::Result<Value,Value> {
+    crate::host_capabilities::require_main(&window).map_err(|_|json!("InvalidCaller"))?;
+    let app=window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let messages=app.state::<Arc<Messages>>();
+        let store=messages.store().map_err(error)?;
+        if matches!(op,Operation::Summary) {
+            let summary=store.summary().map_err(error)?;
+            return Ok(json!({"revision":summary.revision,"unreadCount":summary.unread_count}));
+        }
+        let update=match op {
+            Operation::Open=>store.open_and_mark_read(), Operation::Clear=>store.clear(), _=>store.read_snapshot()
+        };
+        match update {
+            Ok(data)=>{
+                if data.changed { let _=app.emit_to("main","message-center://state-changed",event(&data.revision,data.unread_count)); }
+                Ok(snapshot(data))
+            },
+            Err(e)=>{
+                if matches!(e,MessageStoreError::BecameUnavailable) {
+                    let _=app.emit_to("main","message-center://state-changed",json!({"status":"unavailable","error":"MessageStoreUnavailable"}));
+                }
+                Err(error(e))
+            }
+        }
+    }).await.map_err(|_|error(MessageStoreError::Unavailable))?
+}
+#[tauri::command]
+pub(crate) async fn get_message_summary(window:WebviewWindow)->std::result::Result<Value,Value> { work(window,Operation::Summary).await }
+#[tauri::command]
+pub(crate) async fn read_message_center(window:WebviewWindow)->std::result::Result<Value,Value> { work(window,Operation::Read).await }
+#[tauri::command]
+pub(crate) async fn open_message_center(window:WebviewWindow)->std::result::Result<Value,Value> { work(window,Operation::Open).await }
+#[tauri::command]
+pub(crate) async fn clear_messages(window:WebviewWindow)->std::result::Result<Value,Value> { work(window,Operation::Clear).await }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn persistent_messages_open_mark_read_and_clear_exactly_once() {
+        let temp=crate::public_plugins::PluginTestDirectory::new();
+        let store=Messages::load(temp.root());
+        assert!(store.available());
+        assert_eq!(store.publish("com.example.synthetic","示例","计时完成🙂"),Ok(event("1",1)));
+        assert_eq!(store.store().unwrap().read_snapshot().unwrap().unread_count,1);
+        let reopened=Messages::load(temp.root());
+        let view=snapshot(reopened.store().unwrap().open_and_mark_read().unwrap());
+        assert_eq!(view["messages"][0]["content"],"计时完成🙂");
+        assert_eq!(view["messages"][0]["pluginIconUrl"],Value::Null);
+        assert_eq!(view["revision"],"2");
+        assert!(!reopened.store().unwrap().open_and_mark_read().unwrap().changed);
+        assert!(reopened.store().unwrap().clear().unwrap().changed);
+        assert!(Messages::load(temp.root()).store().unwrap().read_snapshot().unwrap().messages.is_empty());
+    }
+}

@@ -43,7 +43,7 @@
     "allow-save-macos-plugin-settings",
     "allow-purge-macos-plugin",
     "allow-change-macos-plugin-secret",
-    "allow-get-macos-plugin-diagnostics",
+    "allow-get-message-summary", "allow-open-message-center", "allow-read-message-center", "allow-clear-messages", "allow-get-macos-plugin-diagnostics",
     "allow-copy-macos-plugin-diagnostics",
     "allow-get-macos-plugin-secret-status",
     "allow-list-macos-launcher-image-commands",

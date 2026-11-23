@@ -89,7 +89,7 @@ pub(crate) fn get_host_capabilities(window: WebviewWindow) -> Result<HostCapabil
         version: 1, platform: if windows { "windows" } else { "macos" },
         mac_plugin_main_results,
         plugin_management: cfg!(target_os = "macos"),
-        plugins: windows, files: windows || mac_find_enabled(), screenshot: windows, messages: windows, credentials: windows || cfg!(target_os = "macos"),
+        plugins: windows, files: windows || mac_find_enabled(), screenshot: windows, messages: windows || cfg!(target_os = "macos"), credentials: windows || cfg!(target_os = "macos"),
         login_items: cfg!(all(target_os = "macos", feature = "macos-login-item-preview")),
         quicklinks: true, web_search: true, builtin_features: windows, command_hotkeys: windows, autostart: windows, double_tap: cfg!(any(windows, target_os = "macos")),
     })

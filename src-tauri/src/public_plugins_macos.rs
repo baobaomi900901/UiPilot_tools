@@ -23,6 +23,8 @@ pub(crate) use data_scope::PluginDataScope;
 use data_scope::{authorize_plugin_scope, valid_json_value};
 #[path = "public_plugins/lifecycle_macos.rs"]
 mod lifecycle_macos;
+#[cfg(test)]
+pub(crate) use lifecycle_macos::tests::Temp as PluginTestDirectory;
 #[path = "public_plugins/private_file_macos.rs"]
 mod private_file_macos;
 #[path = "public_plugins/runtime_data_macos.rs"]

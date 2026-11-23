@@ -383,6 +383,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let settings = SettingsStore::load(&app.path().app_data_dir()?)?;
     app.manage(settings);
+    app.manage(std::sync::Arc::new(crate::macos_messages::Messages::load(&app.path().app_data_dir()?)));
     let credentials = std::sync::Arc::new(crate::credentials::macos::Store::new(app.path().app_data_dir()?, crate::macos_keychain::NativeKeychain::default() as crate::macos_keychain::NativeKeychain));
     app.manage(credentials.clone());
     let ocr_credentials = credentials.clone();
@@ -459,6 +460,10 @@ pub fn run() {
             crate::macos_plugin_management::save_macos_plugin_settings,
             crate::macos_plugin_management::purge_macos_plugin,
             crate::macos_plugin_management::change_macos_plugin_secret,
+            crate::macos_messages::get_message_summary,
+            crate::macos_messages::open_message_center,
+            crate::macos_messages::read_message_center,
+            crate::macos_messages::clear_messages,
             crate::macos_plugin_management::get_macos_plugin_diagnostics,
             crate::macos_plugin_management::copy_macos_plugin_diagnostics,
             crate::macos_plugin_management::get_macos_plugin_secret_status,
