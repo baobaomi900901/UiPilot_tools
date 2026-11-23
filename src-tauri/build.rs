@@ -42,6 +42,12 @@ fn main() {
         if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_RUNTIME_ACCEPTANCE").is_some() {
             cc::Build::new().file("macos-plugin-runtime/exit_watch.c").compile("uipilot_runtime_exit_watch");
             build.define("UIPILOT_RUNTIME_ACCEPTANCE", None);
+            for file in ["port.m", "port.h", "bootstrap.js"] {
+                println!("cargo:rerun-if-changed=macos-plugin-panel/{file}");
+            }
+            cc::Build::new().file("macos-plugin-panel/port.m")
+                .flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=15.7.4").compile("uipilot_panel_port");
+            println!("cargo:rustc-link-lib=framework=WebKit");
         }
         build.files(["macos-plugin-runtime/identity.m", "macos-plugin-runtime/host.m"])
             .flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=15.7.4").compile("uipilot_runtime_identity");

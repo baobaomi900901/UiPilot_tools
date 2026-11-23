@@ -93,6 +93,18 @@ impl PanelDocuments {
         })
     }
 
+    pub(super) fn close_document(&mut self, doc: &Document) {
+        if self.active.as_ref().is_some_and(|current| current.identity.same(doc)) { self.close(); }
+    }
+    pub(super) fn guarded_entry(&self, doc: &Document, proof: &WebViewGuardHandle) -> Option<&str> {
+        let attached = self.active.as_ref()?;
+        if attached.guard != *proof || !Arc::ptr_eq(&attached.guard.instance(), &proof.instance()) { return None; }
+        self.attached_entry(doc)
+    }
+    pub(super) fn attached_entry(&self, doc: &Document) -> Option<&str> {
+        if !self.current(doc) { return None; }
+        Some(&self.active.as_ref()?.content.entry)
+    }
     pub(super) fn ready(&mut self, caller: &Document) -> bool {
         if !self.current(caller) {
             return false;

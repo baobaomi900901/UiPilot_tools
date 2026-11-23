@@ -1,0 +1,17 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// Host-only transport. The context owner handles RESOURCE, READY, TAKE, ACK and CLOSE.
+// Replies are copied synchronously by the receiver before the callback returns.
+enum UiPanelOp { UI_PANEL_RESOURCE = 1, UI_PANEL_READY, UI_PANEL_TAKE, UI_PANEL_ACK, UI_PANEL_CLOSE };
+enum UiPanelMime { UI_PANEL_JSON = 1, UI_PANEL_HTML, UI_PANEL_JS, UI_PANEL_CSS };
+typedef void (*UiPanelReceive)(void *, uint32_t, const uint8_t *, size_t);
+typedef bool (*UiPanelDispatch)(void *, uint32_t, const uint8_t *, size_t, void *, UiPanelReceive);
+void *uipilot_panel_create(const uint8_t *script, size_t bytes);
+void *uipilot_panel_view(void *port);
+// Attach exactly once. The caller retains context through close. Main thread only.
+bool uipilot_panel_open(void *port, void *context, UiPanelDispatch dispatch, const uint8_t *entry, size_t bytes);
+void uipilot_panel_wake(void *port);
+void uipilot_panel_close(void *port);

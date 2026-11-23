@@ -1,0 +1,178 @@
+#import <WebKit/WebKit.h>
+#import "port.h"
+
+static NSString *const scheme = @"uipilot-panel";
+static NSString *const bridgeName = @"uipilotPanel";
+static NSString *const policy = @"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
+
+@interface UIPanelReply : NSObject
+@property(nonatomic, strong) NSData *data;
+@property(nonatomic) uint32_t mime;
+@end
+@implementation UIPanelReply
+@end
+static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t size) {
+    UIPanelReply *reply = (__bridge UIPanelReply *)context;
+    if (reply.data || !bytes || size > 2 * 1024 * 1024) return;
+    reply.data = [NSData dataWithBytes:bytes length:size];
+    reply.mime = mime;
+}
+
+@interface UIPanelPort : NSObject <WKNavigationDelegate, WKURLSchemeHandler, WKScriptMessageHandlerWithReply>
+@property(nonatomic, strong) WKWebView *view;
+@property(nonatomic, strong) WKUserContentController *controller;
+@property(nonatomic, strong) NSURL *entry;
+@property(nonatomic, copy) NSString *keyPrefix;
+@property(nonatomic, strong) WKNavigation *navigation;
+@property(nonatomic) void *context;
+@property(nonatomic) UiPanelDispatch dispatch;
+@property(nonatomic) BOOL started;
+@property(nonatomic) BOOL closed;
+@property(nonatomic) BOOL committed;
+@property(nonatomic) BOOL firstAction;
+- (void)close;
+@end
+@implementation UIPanelPort
+- (UIPanelReply *)call:(uint32_t)operation data:(NSData *)data {
+    if (self.closed || !self.dispatch || !self.context) return nil;
+    UIPanelReply *reply = [UIPanelReply new];
+    return self.dispatch(self.context, operation, data.bytes, data.length, (__bridge void *)reply, receive) ? reply : nil;
+}
+- (BOOL)matches:(NSURL *)url {
+    return self.entry && [url.scheme isEqualToString:scheme] && [url.host isEqualToString:self.entry.host]
+        && !url.user && !url.password && !url.port && !url.query && !url.fragment;
+}
+- (void)close {
+    if (self.closed) return;
+    self.closed = YES;
+    if (self.dispatch && self.context) self.dispatch(self.context, UI_PANEL_CLOSE, NULL, 0, NULL, NULL);
+    self.keyPrefix = nil;
+    self.dispatch = NULL;
+    self.context = NULL;
+    [self.controller removeScriptMessageHandlerForName:bridgeName contentWorld:WKContentWorld.pageWorld];
+    [self.controller removeAllUserScripts];
+    self.view.navigationDelegate = nil;
+    [self.view stopLoading];
+    self.view = nil;
+    self.controller = nil;
+    self.navigation = nil;
+}
+- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
+    BOOL allow = !self.closed && view == self.view && self.navigation && !self.firstAction
+        && action.targetFrame.isMainFrame && [action.request.URL isEqual:self.entry]
+        && [action.request.HTTPMethod isEqualToString:@"GET"];
+    if (allow) self.firstAction = YES;
+    decide(allow ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
+    if (self.closed || view != self.view || navigation != self.navigation || self.committed || ![view.URL isEqual:self.entry]) {
+        [self close];
+        return;
+    }
+    self.committed = YES;
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view { if (view == self.view) [self close]; }
+- (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (view == self.view && navigation == self.navigation) [self close];
+}
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (view == self.view && navigation == self.navigation) [self close];
+}
+- (void)webView:(WKWebView *)view startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    NSURLRequest *request = task.request;
+    UIPanelReply *reply = nil;
+    if (view == self.view && [self matches:request.URL] && [request.HTTPMethod isEqualToString:@"GET"]) {
+        NSString *path = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:NO].percentEncodedPath.stringByRemovingPercentEncoding;
+        if ([path hasPrefix:@"/"] && path.length <= 241)
+            reply = [self call:UI_PANEL_RESOURCE data:[[path substringFromIndex:1] dataUsingEncoding:NSUTF8StringEncoding]];
+    }
+    NSDictionary *types = @{@(UI_PANEL_HTML): @"text/html", @(UI_PANEL_JS): @"text/javascript", @(UI_PANEL_CSS): @"text/css"};
+    NSString *type = types[@(reply.mime)];
+    if (!type || !reply.data || (reply.mime == UI_PANEL_HTML && ![request.URL isEqual:self.entry])) {
+        [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNoPermissionsToReadFile userInfo:nil]];
+        return;
+    }
+    NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:request.URL statusCode:200 HTTPVersion:@"HTTP/1.1"
+        headerFields:@{@"Content-Type":type, @"Content-Security-Policy":policy, @"Cache-Control":@"no-store", @"X-Content-Type-Options":@"nosniff"}];
+    [task didReceiveResponse:response];
+    [task didReceiveData:reply.data];
+    [task didFinish];
+}
+- (void)webView:(WKWebView *)view stopURLSchemeTask:(id<WKURLSchemeTask>)task {}
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message replyHandler:(void (^)(id, NSString *))answer {
+    WKFrameInfo *frame = message.frameInfo;
+    if (self.closed || !self.committed || !self.view || message.webView != self.view || controller != self.controller
+        || message.world != WKContentWorld.pageWorld || !frame.isMainFrame || ![frame.request.URL isEqual:self.entry] || ![self.view.URL isEqual:self.entry]
+        || ![message.name isEqualToString:bridgeName] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > 560 || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
+        answer(nil, @"expiredDocument");
+        return;
+    }
+    NSString *body = [message.body substringFromIndex:self.keyPrefix.length];
+    NSData *data = [body dataUsingEncoding:NSUTF8StringEncoding];
+    uint32_t op = [body isEqual:@"ready"] ? UI_PANEL_READY : [body isEqual:@"take"] ? UI_PANEL_TAKE : UI_PANEL_ACK;
+    UIPanelReply *result = [self call:op data:data];
+    if (!result || result.mime != UI_PANEL_JSON || !result.data) { answer(nil, @"expiredDocument"); return; }
+    NSString *json = [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding];
+    if (json) answer(json, nil); else answer(nil, @"invalidReply");
+}
+@end
+
+void *uipilot_panel_create(const uint8_t *bytes, size_t count) {
+    if (!NSThread.isMainThread || !bytes || count == 0 || count > 65536) return NULL;
+    NSString *script = [[NSString alloc] initWithBytes:bytes length:count encoding:NSUTF8StringEncoding];
+    if (!script) return NULL;
+    UIPanelPort *port = [UIPanelPort new];
+    NSString *key = NSUUID.UUID.UUIDString;
+    port.keyPrefix = [key stringByAppendingString:@"\n"];
+    // Only the host-created document-start closure gets the key. No fetchable asset contains it.
+    script = [NSString stringWithFormat:@"(%@)('%@')", script, key];
+    WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    config.allowsAirPlayForMediaPlayback = NO;
+    config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+    config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
+    port.controller = [WKUserContentController new];
+    config.userContentController = port.controller;
+    [port.controller addScriptMessageHandlerWithReply:port contentWorld:WKContentWorld.pageWorld name:bridgeName];
+    [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+    [config setURLSchemeHandler:port forURLScheme:scheme];
+    port.view = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:config];
+    port.view.navigationDelegate = port;
+    return (__bridge_retained void *)port;
+}
+void *uipilot_panel_view(void *opaque) {
+    if (!NSThread.isMainThread || !opaque) return NULL;
+    return (__bridge void *)[(__bridge UIPanelPort *)opaque view];
+}
+bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, const uint8_t *bytes, size_t count) {
+    if (!NSThread.isMainThread || !opaque || !context || !dispatch || !bytes || count == 0 || count > 240) return false;
+    UIPanelPort *port = (__bridge UIPanelPort *)opaque;
+    if (port.closed || port.started) return false;
+    NSString *path = [[NSString alloc] initWithBytes:bytes length:count encoding:NSUTF8StringEncoding];
+    if (!path || [path hasPrefix:@"/"]) return false;
+    port.started = YES;
+    port.context = context;
+    port.dispatch = dispatch;
+    UIPanelReply *allowed = [port call:UI_PANEL_RESOURCE data:[path dataUsingEncoding:NSUTF8StringEncoding]];
+    if (allowed.mime != UI_PANEL_HTML) { [port close]; return false; }
+    NSURLComponents *components = [NSURLComponents new];
+    components.scheme = scheme;
+    components.host = NSUUID.UUID.UUIDString.lowercaseString;
+    components.path = [@"/" stringByAppendingString:path];
+    port.entry = components.URL;
+    port.navigation = [port.view loadRequest:[NSURLRequest requestWithURL:port.entry]];
+    if (!port.navigation) { [port close]; return false; }
+    return true;
+}
+void uipilot_panel_wake(void *opaque) {
+    if (!NSThread.isMainThread || !opaque) return;
+    UIPanelPort *port = (__bridge UIPanelPort *)opaque;
+    if (port.committed && !port.closed && [port.view.URL isEqual:port.entry]) {
+        [port.view callAsyncJavaScript:@"return await window.__UIPILOT_PANEL_TAKE__()" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+    }
+}
+void uipilot_panel_close(void *opaque) {
+    if (!NSThread.isMainThread || !opaque) return;
+    UIPanelPort *port = (__bridge_transfer UIPanelPort *)opaque;
+    [port close];
+}

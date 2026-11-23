@@ -78,6 +78,9 @@ mod tests {
 #[path = "public_plugins/lifecycle_registry_macos_tests.rs"]
 mod lifecycle_registry_macos_tests;
 
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[path = "public_plugins/panel_native_macos.rs"]
+mod panel_native_macos;
 #[path = "public_plugins/panel_document_macos.rs"]
 mod panel_document_macos;
 

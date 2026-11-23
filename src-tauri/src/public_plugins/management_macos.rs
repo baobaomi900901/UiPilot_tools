@@ -611,7 +611,7 @@ pub(crate) struct ManagementState {
     network_candidate: AtomicBool,
     baidu: std::sync::OnceLock<super::runtime_data_macos::PrepareBaidu>,
     youdao: std::sync::OnceLock<super::runtime_data_macos::PrepareYoudao>,
-    panels: Mutex<super::panel_document_macos::PanelDocuments>,
+    pub(super) panels: Mutex<super::panel_document_macos::PanelDocuments>,
     shares: Arc<Mutex<super::share_macos::Shares>>,
     inner: Mutex<Option<Management>>,
     secret_presence: Option<super::runtime_data_macos::SecretPresence>,

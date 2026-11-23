@@ -1,0 +1,48 @@
+(sessionKey => {
+  'use strict'
+  const channel = window.webkit.messageHandlers.uipilotPanel
+  const send = channel.postMessage.bind(channel)
+  const post = payload => send(sessionKey + "\n" + payload)
+  const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze
+  const ownKeys = Object.keys
+  let updateHandler, readyHandler, active = true, running = false, queued = false
+  const immutable = value => {
+    if (value && typeof value === 'object') {
+      for (const key of ownKeys(value)) immutable(value[key])
+      freeze(value)
+    }
+    return value
+  }
+  const take = async () => {
+    if (!active || !updateHandler) return
+    if (running) { queued = true; return }
+    running = true
+    try {
+      do {
+        queued = false
+        const update = parse(await post('take'))
+        if (!active || !update) continue
+        await updateHandler(immutable(update))
+        if (!active) return
+        const notice = freeze({ sessionEpoch: update.sessionEpoch, requestId: update.requestId })
+        if (parse(await post(stringify(notice))) && active && readyHandler) await readyHandler(notice)
+      } while (active && queued)
+    } finally { running = false }
+  }
+  const api = {
+    onReady(handler) {
+      if (!active || updateHandler || readyHandler || typeof handler !== 'function') throw new TypeError('invalid ready handler')
+      readyHandler = handler
+      return () => { if (readyHandler === handler) readyHandler = undefined }
+    },
+    onUpdate(handler) {
+      if (!active || updateHandler || typeof handler !== 'function') throw new TypeError('invalid update handler')
+      updateHandler = handler
+      void post('ready').then(take).catch(() => {})
+      return () => { if (updateHandler === handler) updateHandler = undefined }
+    },
+  }
+  Object.defineProperty(window, 'uipilotPluginPanel', { value: freeze(api) })
+  Object.defineProperty(window, '__UIPILOT_PANEL_TAKE__', { value: take })
+  window.addEventListener('pagehide', () => { active = false; updateHandler = readyHandler = undefined }, { once: true })
+})
