@@ -33,6 +33,7 @@ struct Attached {
     status_sequence: u64,
     client_sequence: u64,
     route_sequence: u64,
+    delivering_key: Option<(String,u64)>,
     theme: PluginInvocationTheme,
     action: Option<std::sync::Weak<super::launcher_runtime_macos::panel::Permit>>,
     keys: std::collections::VecDeque<(u64, super::panel_keys::HostKeyEnqueueInput)>,
@@ -70,7 +71,7 @@ impl PanelDocuments {
             key_ready: false,
             status_sequence: 0,
             client_sequence: 0,
-            route_sequence: 0,
+            route_sequence: 0, delivering_key:None,
             theme:PluginInvocationTheme::Dark, action:None,
             keys: Default::default(),
             update: UpdateState::Waiting,
@@ -119,8 +120,10 @@ impl PanelDocuments {
         self.current(caller) && self.active.as_ref().is_some_and(|doc| doc.content.runtime_actions)
     }
     pub(super) fn begin_action(&mut self, caller: &Document, request: &str, permit: &Arc<super::launcher_runtime_macos::panel::Permit>) -> Result<(String,u64,u64,PluginInvocationTheme), &'static str> {
-        if !self.action_enabled(caller) || !self.settled(caller,request) { return Err("ExpiredPanelSession"); }
+        if !self.action_enabled(caller) { return Err("ExpiredPanelSession"); }
         let doc = self.active.as_mut().ok_or("ExpiredPanelSession")?;
+        if !matches!(doc.update,UpdateState::Acknowledged(_)) || doc.delivering_key.is_some() { return Err("PanelRequestBusyError"); }
+        if !matches!(&doc.update,UpdateState::Acknowledged(id) if id == request) { return Err("ExpiredPanelSession"); }
         if doc.action.as_ref().and_then(|a| a.upgrade()).is_some() { return Err("PanelRequestBusyError"); }
         doc.action = Some(Arc::downgrade(permit));
         Ok((doc.content.plugin_id.clone(),doc.generation,doc.revision,doc.theme))
@@ -200,9 +203,17 @@ impl PanelDocuments {
         if !self.current(caller) { return None; }
         let doc = self.active.as_mut()?;
         let UpdateState::Acknowledged(request) = &doc.update else { return None };
+        if doc.delivering_key.is_some() {return None;}
         let (seq,input) = doc.keys.pop_front()?;
+        doc.delivering_key=Some((request.clone(),seq));
         Some(serde_json::json!({"requestId":request,"event":{"key":input.key,"ctrlKey":input.ctrl_key,"metaKey":input.meta_key,"shiftKey":input.shift_key,
             "altKey":input.alt_key,"sessionEpoch":doc.epoch.to_string(),"routeSequence":seq.to_string()}}))
+    }
+    pub(super) fn finish_key(&mut self, caller:&Document, request:&str, sequence:&str) -> bool {
+        if !self.current(caller) {return false;}
+        let Some(doc)=self.active.as_mut() else {return false};
+        if !doc.delivering_key.as_ref().is_some_and(|(id,seq)|id==request && seq.to_string()==sequence) {return false;}
+        doc.delivering_key=None; true
     }
     pub(super) fn ready(&mut self, caller: &Document) -> bool {
         if !self.current(caller) {

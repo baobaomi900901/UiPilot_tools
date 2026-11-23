@@ -336,6 +336,13 @@ impl Endpoint {
             9 if bytes == b"keys.ready" && panels.key_receiver(&self.doc) => {
                 Some((1, b"true".to_vec()))
             }
+            26 => {
+                #[derive(Deserialize)]
+                #[serde(rename_all="camelCase",deny_unknown_fields)]
+                struct Completed { request_id:String,route_sequence:String }
+                let value:Completed=serde_json::from_slice(bytes).ok()?;
+                panels.finish_key(&self.doc,&value.request_id,&value.route_sequence).then(||(1,b"true".to_vec()))
+            }
             10 if bytes == b"keys.take" && panels.attached_entry(&self.doc).is_some() => {
                 Some((1, serde_json::to_vec(&panels.take_key(&self.doc)).ok()?))
             }

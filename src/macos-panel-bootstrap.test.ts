@@ -2,11 +2,11 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { expect, it, vi } from 'vitest'
 
-const sharedMenu = ['context-actions-ui.js','panel-context-actions.js'].map(file => readFileSync(new URL(file, import.meta.url),'utf8')).join('\n').replaceAll('export function','function')
+const sharedMenu = ['../src-tauri/src/public_plugins/panel_action_json.js','context-actions-ui.js','panel-context-actions.js'].map(file => readFileSync(new URL(file, import.meta.url),'utf8')).join('\n').replaceAll('export function','function')
 const script = readFileSync(new URL('../src-tauri/macos-plugin-panel/bootstrap.js', import.meta.url), 'utf8').replace('/*__PANEL_CONTEXT_ACTIONS__*/', () => sharedMenu)
 const update = { sessionEpoch: '7', requestId: 'public-request-0000000000000001', data: { note: '示例' } }
 
-function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false, receives = false, offers = false) {
+function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false, receives = false, offers = false, actions = false) {
   const post = vi.fn(async (message: string) => {
     expect(message.startsWith('fixed-synthetic-key\n')).toBe(true)
     const payload = message.slice(message.indexOf('\n') + 1)
@@ -23,6 +23,7 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
     __UIPILOT_PANEL_HISTORY_CHANGED__(): Promise<void>
     uipilotPluginPanel: {
       share?: {onSource(handler:()=>unknown):()=>void; onReceive(handler:(event:{transferId:string,payload:{text:string}}) => unknown):() => void}
+      request(input:unknown): Promise<unknown>
       setStatus(input:{message:string,tone?:string}):Promise<void>
       clipboardHistory: {list(input?: {query?: string}): Promise<{ revision: string, entries: unknown[] }>, onChanged(handler: (snapshot: {revision:string}) => void): () => void}
       onHostKey(callback: (event: {key:string}) => Promise<void> | void): () => void
@@ -30,7 +31,7 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
       onReady(callback: (value: unknown) => void): void
     }
   }
-  runInNewContext(`(${script})('fixed-synthetic-key',${keys},${receives},${offers})`, { window, TextEncoder, document: {addEventListener:vi.fn()} })
+  runInNewContext(`(${script})('fixed-synthetic-key',${keys},${receives},${offers},null,${actions})`, { window, TextEncoder, document: {addEventListener:vi.fn()} })
   return { window, events, post }
 }
 
@@ -246,4 +247,39 @@ it('snapshots only a declared source for its settled request and enforces the UT
   expect(snapshot()).toBeNull()
   events.get('pagehide')!()
   expect(snapshot()).toBeNull()
+})
+
+it('returns Busy until update ACK and routed key callbacks finish, then expires on close', async () => {
+  let settle!:()=>void, finishKey!:()=>void
+  const pendingAck = new Promise<void>(resolve => {settle=resolve})
+  const keyWork = new Promise<void>(resolve => {finishKey=resolve})
+  let delivered = false
+  const {window,events,post}=documentPort(async()=>JSON.stringify(update), async command=>{
+    if (command.startsWith('{')) {await pendingAck; return 'true'}
+    if (command === 'keys.take') {
+      if (delivered) return 'null'
+      delivered=true
+      return JSON.stringify({requestId:update.requestId,event:{key:'Enter',routeSequence:'4'}})
+    }
+    if (command.startsWith('action\n')) return '{"data":true}'
+    return 'true'
+  },true,false,false,true)
+  const api=window.uipilotPluginPanel
+  const input=Object.assign(Object.create(null),{action:'load',payload:null})
+  const key=vi.fn(()=>keyWork)
+  api.onHostKey(key)
+  api.onUpdate(()=>{})
+  await vi.waitFor(()=>expect(post.mock.calls.some(([op])=>op.includes(update.requestId))).toBe(true))
+  await expect(api.request(input)).rejects.toMatchObject({name:'PanelRequestBusyError'})
+  settle()
+  await vi.waitFor(async()=>expect(await api.request(input)).toBe(true))
+  const work=window.__UIPILOT_PANEL_KEYS__()
+  await vi.waitFor(()=>expect(key).toHaveBeenCalledOnce())
+  await expect(api.request(input)).rejects.toMatchObject({name:'PanelRequestBusyError'})
+  finishKey()
+  await work
+  expect(post.mock.calls.some(([op])=>op.includes('keys.done\n') && op.includes('"routeSequence":"4"'))).toBe(true)
+  await expect(api.request(input)).resolves.toBe(true)
+  events.get('pagehide')!()
+  await expect(api.request(input)).rejects.toMatchObject({name:'ExpiredPanelSession'})
 })

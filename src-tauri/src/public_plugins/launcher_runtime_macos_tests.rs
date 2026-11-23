@@ -1365,7 +1365,19 @@ fn released_ocr_document_action_reaches_the_fixed_offline_provider_with_its_orig
         assert!(p.ready(&doc));
         assert!(p.queue_update(&doc,&context,String::new(),InvocationTheme::Dark,"2026-11-24T00:00:00Z".into(),json!({})));
         p.take_update(&doc).unwrap();
+        drop(p);
+        let attempt=|| serde_json::from_value(json!({"requestId":context.request_id,"action":"recognize","payload":null})).unwrap();
+        assert_eq!(runtime.panel_action(&doc,attempt()),Err("PanelRequestBusyError"));
+        let mut p=host.panels.lock().unwrap();
         assert!(p.acknowledge(&doc,"12",&context.request_id));
+        let chord=serde_json::from_value(json!({"declaration":"Enter","key":"Enter","clientSequence":1,"ctrlKey":false,"metaKey":false,"shiftKey":false,"altKey":false})).unwrap();
+        p.queue_key(&doc,chord).unwrap();
+        p.take_key(&doc).unwrap();
+        assert!(!p.finish_key(&doc,&context.request_id,"2"));
+        drop(p);
+        assert_eq!(runtime.panel_action(&doc,attempt()),Err("PanelRequestBusyError"));
+        let mut p=host.panels.lock().unwrap();
+        assert!(p.finish_key(&doc,&context.request_id,"1"));
         p.images(&doc).unwrap()
     };
     let launcher=crate::macos_launcher_image_session::Images::default();

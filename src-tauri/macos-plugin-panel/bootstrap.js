@@ -133,7 +133,7 @@
       return () => { if (subscriber === owner) subscriber = undefined }
     },
   })
-  let keyHandler, keyRegistered = false, readySent = false, keyRunning = false, keyQueued = false
+  let keyHandler, keyRegistered = false, readySent = false, keyRunning = false, keyQueued = false, handlingKey = false
   const sendReady = () => {
     if (!active || !updateHandler || readySent || (requiresKeys && !keyRegistered)) return
     readySent = true
@@ -148,7 +148,13 @@
         keyQueued = false
         const next = parse(await post('keys.take'))
         if (active && keyHandler && next) {
-          if (next.requestId === settledRequest) { try { await keyHandler(immutable(next.event)) } catch {} }
+          handlingKey = true
+          try {
+            if (next.requestId === settledRequest) await keyHandler(immutable(next.event))
+          } catch {} finally {
+            try { await post('keys.done\n' + stringify({requestId: next.requestId, routeSequence: next.event.routeSequence})) }
+            finally { handlingKey = false }
+          }
           keyQueued = true
         }
       } while (active && keyHandler && keyQueued)
@@ -170,7 +176,8 @@
   document.addEventListener('keydown', event => { if (active && sessionEpoch) actions.handleKey(event) }, true)
   let requestPending = false
   const panelRequest = async function(input) {
-    if (!active || !settledRequest) throw panelJson.error('ExpiredPanelSession')
+    if (!active) throw panelJson.error('ExpiredPanelSession')
+    if (!settledRequest || handlingKey) throw panelJson.error('PanelRequestBusyError')
     const requestId = settledRequest
     let value
     try {

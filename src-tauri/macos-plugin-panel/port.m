@@ -154,6 +154,9 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.actionPending = NO;
                 if (self.closed || !self.committed || ![self.view.URL isEqual:self.entry]) { answer(@"{\"error\":\"ExpiredPanelSession\"}",nil); return; }
+                if ([result.data isEqualToData:[@"{\"error\":\"PanelRequestBusyError\"}" dataUsingEncoding:NSUTF8StringEncoding]]) {
+                    answer(@"{\"error\":\"PanelRequestBusyError\"}",nil); return;
+                }
                 UIPanelReply *current = [self call:UI_PANEL_ACTION_CURRENT data:scope];
                 if (![current.data isEqualToData:[@"true" dataUsingEncoding:NSUTF8StringEncoding]]) { answer(@"{\"error\":\"PanelRequestCancelledError\"}",nil); return; }
                 NSString *json = ok && result.mime == UI_PANEL_JSON ? [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding] : nil;
@@ -201,6 +204,12 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         NSData *data = [[body substringFromIndex:@"status\n".length] dataUsingEncoding:NSUTF8StringEncoding];
         UIPanelReply *result = data && data.length <= 4096 ? [self call:UI_PANEL_STATUS data:data] : nil;
         if (result.mime == UI_PANEL_JSON) answer(@"true",nil); else answer(nil,@"ExpiredPanelSession");
+        return;
+    }
+    if ([body hasPrefix:@"keys.done\n"]) {
+        NSData *data=[[body substringFromIndex:@"keys.done\n".length] dataUsingEncoding:NSUTF8StringEncoding];
+        UIPanelReply *result=data.length <= 512 ? [self call:UI_PANEL_KEY_FINISHED data:data] : nil;
+        if (result.mime == UI_PANEL_JSON) answer(@"true",nil); else answer(nil,@"expiredDocument");
         return;
     }
     if ([body isEqual:@"keys.leave"]) { [self close]; answer(@"true",nil); return; }
