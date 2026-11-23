@@ -1030,7 +1030,7 @@ impl ManagementState {
     ) -> Result<super::share_macos::Document> {
         if !context.valid_shape() || session_epoch == 0 { return Err(Error::Stale); }
         self.with_epoch(root, epoch.clone(), |m| {
-            let content = m.host.panel_content(root, history, &context.plugin_id, context.plugin_generation, revision)?;
+            let content = m.host.panel_content(root, history, &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
             let mut panels = self.panels.lock().map_err(|_| Error::Storage)?;
             let doc = panels.attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)?;
             if let Some(opening) = opening {
@@ -1163,11 +1163,11 @@ impl ManagementState {
             Ok(command_entries(&snapshot, query, if main_results { &manager.runtime_catalog } else { &[] }))
         })
     }
-    pub(super) fn with_selected_panel<T>(&self,root:&Path,epoch:&ManagementEpoch,context:&super::request_contract::PluginRequestContext,revision:u64,
+    pub(super) fn with_selected_panel<T>(&self,root:&Path,epoch:&ManagementEpoch,context:&super::request_contract::PluginRequestContext,revision:u64,session:u64,
         commit:impl FnOnce(&mut super::panel_document_macos::PanelDocuments,super::package_macos::PanelContent)->Option<T>)->Result<T>{
         self.with_epoch(root,epoch.clone(),|m|{
             if m.host.selection_panel_revision()?!=revision || context.plugin_id!="com.uipilot.translate"{return Err(Error::Stale);}
-            let content=m.host.panel_content(root,None,&context.plugin_id,context.plugin_generation,revision)?;
+            let content=m.host.panel_content(root,None,&context.plugin_id,context.plugin_generation,revision,session)?;
             commit(&mut *self.panels.lock().map_err(|_|Error::Storage)?,content).ok_or(Error::Stale)
         })
     }

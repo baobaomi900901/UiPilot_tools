@@ -180,6 +180,7 @@ impl LauncherRuntime {
                 &init.epoch,
                 &init.context,
                 init.revision,
+                session,
                 |panels, content| {
                     let intent = self.selection.lock().ok()?;
                     if !Arc::ptr_eq(&intent, &init.intent) {

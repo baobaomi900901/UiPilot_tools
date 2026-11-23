@@ -19,6 +19,7 @@ static NSUInteger windowReplyLimit(uint32_t operation) {
         // the macOS UTF-8 filename and the fixed success/error envelope.
         case UI_WINDOW_TIMER: return 4096;
         case UI_WINDOW_FILE: return 6 * (8192 + 1024) + 256;
+        case UI_PANEL_STORAGE:
         case UI_WINDOW_STORAGE: return 5 * 1024 * 1024 + 8192;
         case UI_WINDOW_ACTION: return 65792 + 4096;
         default: return 0;
@@ -152,12 +153,20 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     WKFrameInfo *frame = message.frameInfo;
     if (self.closed || !self.committed || !self.view || message.webView != self.view || controller != self.controller
         || message.world != WKContentWorld.pageWorld || !frame.isMainFrame || ![frame.request.URL isEqual:self.entry] || ![self.view.URL isEqual:self.entry]
-        || ![message.name isEqualToString:self.channel] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > (self.independent ? 5 * 1024 * 1024 + 4160 : 100256) || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
+        || ![message.name isEqualToString:self.channel] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > (5 * 1024 * 1024 + 4160) || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
         answer(nil, @"expiredDocument");
         return;
     }
     NSString *body = [message.body substringFromIndex:self.keyPrefix.length];
-    if (self.independent) {
+    bool panelStorage = !self.independent && [body hasPrefix:@"storage\n"];
+    if (!self.independent && !panelStorage && body.length > 100256) { answer(nil,@"invalidMessage"); return; }
+    if (self.independent && [body isEqual:@"close"]) {
+        if (![self call:UI_WINDOW_CURRENT data:nil]) { answer(nil,@"ExpiredWindowSessionError"); return; }
+        answer(@"true",nil);
+        [self close];
+        return;
+    }
+    if (self.independent || panelStorage) {
         if ([body isEqual:@"take"] || [body hasPrefix:@"ack\n"]) {
             BOOL take=[body isEqual:@"take"];
             NSData *data=take ? nil : [[body substringFromIndex:4] dataUsingEncoding:NSUTF8StringEncoding];
@@ -171,8 +180,8 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         }
         NSString *prefix=[body hasPrefix:@"storage\n"] ? @"storage\n" : [body hasPrefix:@"action\n"] ? @"action\n" : [body hasPrefix:@"timer\n"] ? @"timer\n" : [body hasPrefix:@"file\n"] ? @"file\n" : nil;
         if (!prefix) {answer(nil,@"ExpiredWindowSessionError");return;}
-        uint32_t op=[prefix isEqual:@"storage\n"]?UI_WINDOW_STORAGE:[prefix isEqual:@"action\n"]?UI_WINDOW_ACTION:[prefix isEqual:@"timer\n"]?UI_WINDOW_TIMER:UI_WINDOW_FILE;
-        NSUInteger max=op==UI_WINDOW_STORAGE ? 5*1024*1024+4096 : op==UI_WINDOW_ACTION ? 65792 : op==UI_WINDOW_TIMER ? 4096 : 128;
+        uint32_t op=panelStorage ? UI_PANEL_STORAGE : [prefix isEqual:@"storage\n"]?UI_WINDOW_STORAGE:[prefix isEqual:@"action\n"]?UI_WINDOW_ACTION:[prefix isEqual:@"timer\n"]?UI_WINDOW_TIMER:UI_WINDOW_FILE;
+        NSUInteger max=(panelStorage || op==UI_WINDOW_STORAGE) ? 5*1024*1024+4096 : op==UI_WINDOW_ACTION ? 65792 : op==UI_WINDOW_TIMER ? 4096 : 128;
         NSData *data=[[body substringFromIndex:prefix.length] dataUsingEncoding:NSUTF8StringEncoding];
         if (!data || data.length>max) {answer(nil,@"InvalidWindowRequestError");return;}
         // Content cannot start unbounded work while a previous operation is pending.
@@ -190,7 +199,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
             release(context);
             dispatch_async(dispatch_get_main_queue(), ^{
                 dispatch_semaphore_signal(workers);
-                if (self.closed || !self.committed || ![self.view.URL isEqual:self.entry] || ![self call:UI_WINDOW_CURRENT data:nil]) {answer(nil,@"ExpiredWindowSessionError");return;}
+                if (self.closed || !self.committed || ![self.view.URL isEqual:self.entry] || ![self call:panelStorage ? UI_PANEL_CURRENT : UI_WINDOW_CURRENT data:nil]) {answer(nil,@"ExpiredWindowSessionError");return;}
                 NSString *json=ok && result.data ? [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding] : nil;
                 if(json)answer(json,nil);else answer(nil,@"WindowRequestUnavailableError");
             });

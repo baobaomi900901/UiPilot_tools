@@ -12,6 +12,11 @@ impl EffectLease {
     pub(crate) fn revoke(&self) {
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = false;
     }
+    pub(crate) fn with_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let live = self.0.lock().ok()?;
+        if !*live { return None; }
+        Some(action())
+    }
     pub(crate) fn valid(&self) -> bool {
         self.0.lock().map(|v| *v).unwrap_or(false)
     }

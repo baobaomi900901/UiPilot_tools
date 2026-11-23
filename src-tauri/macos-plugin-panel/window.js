@@ -79,6 +79,14 @@
     await owner.timerWake?.()
   }})
   const shape = {
+    async close() {
+      if (closed) throw expired()
+      try { if (parse(await post('close')) !== true) throw expired() }
+      catch { throw expired() }
+      closed = true
+      ready = false
+      current = handler = undefined
+    },
     onUpdate(next) {
       if (closed || handler || typeof next !== 'function') throw new TypeError('one window update handler required')
       handler = next

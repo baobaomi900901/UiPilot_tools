@@ -223,6 +223,18 @@ impl MacHistory {
     pub(super) fn snapshot(&self, token: &AccessToken, query: Option<&str>) -> Result<ClipboardHistorySnapshot> {
         self.with_token(token, |store| store.snapshot(query))
     }
+    pub(super) fn mutate_panel(&self, token: &AccessToken, doc: &crate::panel_effects::EffectLease, id: Option<&str>) -> Result<Option<()>> {
+        // Wait for the store first. Retiring a queued document never needs to
+        // acquire the store or the authorization gate.
+        let changed = self.with_token(token, |store| {
+            doc.with_current(|| match id {
+                Some(id) => store.remove(id),
+                None => store.clear().map(|_| true),
+            }).transpose()
+        })?;
+        if changed == Some(true) { token.changed(); }
+        Ok(changed.map(|_| ()))
+    }
     pub(super) fn remove(&self, token: &AccessToken, id: &str) -> Result<bool> {
         let removed = self.with_token(token, |store| store.remove(id))?;
         if removed { token.changed(); }

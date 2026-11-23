@@ -110,6 +110,7 @@ impl PanelDocuments {
     pub(super) fn close(&mut self) {
         if let Some(doc) = self.active.take() {
             if let Some(action) = doc.action.and_then(|a| a.upgrade()) { action.cancel(); }
+            if let Some(storage) = doc.content.storage { storage.retire(); }
             doc.speech.session.revoke();
             doc.authority.revoke(&doc.guard);
             if let Some(images) = doc.images {
@@ -168,12 +169,18 @@ impl PanelDocuments {
         if !self.current(caller) { return Err(Error::ExpiredPanelSession); }
         self.active.as_ref().and_then(|doc| doc.content.history.clone()).filter(|scope| scope.current()).ok_or(Error::PermissionDenied)
     }
-    pub(super) fn mutable_history(&self, caller: &Document) -> Result<Arc<crate::clipboard_history::PanelHistory>, crate::clipboard_history::ClipboardHistoryBridgeError> {
+    pub(super) fn storage(&self, caller: &Document, mutable: bool) -> Result<Arc<super::storage::WindowStorage>, &'static str> {
+        if !self.current(caller) { return Err("ExpiredWindowSessionError"); }
+        let doc = self.active.as_ref().ok_or("ExpiredWindowSessionError")?;
+        if mutable && !doc.ready { return Err("ExpiredWindowSessionError"); }
+        doc.content.storage.clone().ok_or("Storage")
+    }
+    pub(super) fn mutable_history(&self, caller: &Document) -> Result<(Arc<crate::clipboard_history::PanelHistory>, crate::panel_effects::EffectLease), crate::clipboard_history::ClipboardHistoryBridgeError> {
         let scope = self.history(caller)?;
         if !self.active.as_ref().is_some_and(|doc| doc.ready) {
             return Err(crate::clipboard_history::ClipboardHistoryBridgeError::ExpiredPanelSession);
         }
-        Ok(scope)
+        Ok((scope, self.active.as_ref().unwrap().speech.session.clone()))
     }
     pub(super) fn close_document(&mut self, doc: &Document) {
         if self.active.as_ref().is_some_and(|current| current.identity.same(doc)) { self.close(); }

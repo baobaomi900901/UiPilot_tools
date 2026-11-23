@@ -138,15 +138,7 @@ impl WindowDocument {
         if !allowed() || !matches!(op, StorageOperation::Get { .. }) && !self.active() {
             return Err("ExpiredWindowSessionError");
         }
-        let result = match op {
-            StorageOperation::Get { key } => {
-                self.storage.get(&key).map(|v| v.unwrap_or(Value::Null))
-            }
-            StorageOperation::Set { key, value } => {
-                self.storage.set(&key, value).map(|_| Value::Null)
-            }
-            StorageOperation::Remove { key } => self.storage.remove(&key).map(|_| Value::Null),
-        };
+        let result = op.apply(&self.storage);
         if !allowed() {
             return Err("ExpiredWindowSessionError");
         }
@@ -208,6 +200,19 @@ pub(super) enum StorageOperation {
     Get { key: String },
     Set { key: String, value: Value },
     Remove { key: String },
+}
+impl StorageOperation {
+    pub(super) fn apply(self, store: &WindowStorage) -> Result<Value, PluginStorageError> {
+        match self {
+            StorageOperation::Get { key } => {
+                store.get(&key).map(|v| v.unwrap_or(Value::Null))
+            }
+            StorageOperation::Set { key, value } => {
+                store.set(&key, value).map(|_| Value::Null)
+            }
+            StorageOperation::Remove { key } => store.remove(&key).map(|_| Value::Null),
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct WindowDocuments(BTreeMap<String, Arc<WindowDocument>>);

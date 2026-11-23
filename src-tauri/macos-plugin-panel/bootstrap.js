@@ -223,7 +223,29 @@
       return panelJson.reply(reply.data)
     } finally { requestPending = false }
   }
+  const storageCall = async op => {
+    if (!active) throw panelJson.error('ExpiredWindowSessionError')
+    const reply = parse(await post('storage\n' + JSON.stringify(op)))
+    if (!active) throw panelJson.error('ExpiredWindowSessionError')
+    if (reply.error) throw panelJson.error(reply.error)
+    return reply.data
+  }
+  const storageKey = key => {
+    if(typeof key !== 'string' || !/^[a-z][a-z0-9.-]{0,63}$/.test(key) || ['constructor','prototype','__proto__'].includes(key)) throw panelJson.error('InvalidKey')
+    return key
+  }
   const api = {
+    storage: freeze({
+      get: async key => storageCall({operation:'get',key:storageKey(key)}),
+      set: async (key,value) => {
+        storageKey(key)
+        let op
+        try { op=panelJson.snapshot({operation:'set',key,value},['operation','key','value'],true,[],{bytes:5*1024*1024+4096,nodes:5*1024*1024,depth:125}) }
+        catch { throw panelJson.error('InvalidValue') }
+        await storageCall(op)
+      },
+      remove: async key => { await storageCall({operation:'remove',key:storageKey(key)}) },
+    }),
     ...(runtimeActions ? {request: panelRequest} : {}),
     onActions(provider) {
       if (!active) throw historyError('ExpiredPanelSession')

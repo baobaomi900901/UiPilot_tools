@@ -41,7 +41,7 @@ it('delivers one frozen update to its own document and acknowledges only after i
   const { window, post } = documentPort(async () => JSON.stringify(update))
   const ready = vi.fn()
   const received = vi.fn(async payload => { expect(Object.isFrozen(payload.data)).toBe(true); await work })
-  expect(Object.keys(window.uipilotPluginPanel).sort()).toEqual(['clipboardHistory','onActions','onHostKey','onReady','onUpdate','setStatus'])
+  expect(Object.keys(window.uipilotPluginPanel).sort()).toEqual(['clipboardHistory','onActions','onHostKey','onReady','onUpdate','setStatus','storage'])
   window.uipilotPluginPanel.onReady(ready)
   window.uipilotPluginPanel.onUpdate(received)
   await vi.waitFor(() => expect(received).toHaveBeenCalledOnce())

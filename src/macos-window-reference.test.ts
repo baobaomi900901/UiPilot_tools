@@ -64,3 +64,20 @@ it('delivers each concurrent timer revision once and rejects malformed start asy
   pending[0](ready('1')); await a
   expect(received).toEqual(['2'])
 })
+
+it('closes only the calling window and expires the captured storage facade', async () => {
+  const first = start('demo-win',{}), second = start('json-workbench',{})
+  type Api = {uipilotPluginWindow:{close():Promise<void>;storage:{get(k:string):Promise<unknown>}}}
+  const a = (first.view as unknown as Api).uipilotPluginWindow
+  const b = (second.view as unknown as Api).uipilotPluginWindow
+  await vi.waitFor(() => expect(first.messages).toContain('ack\n'+first.update.requestId))
+  await vi.waitFor(() => expect(second.messages).toContain('ack\n'+second.update.requestId))
+  const old = a.storage
+  await a.close()
+  expect(first.messages).toContain('close')
+  expect(second.messages).not.toContain('close')
+  await expect(old.get('notes')).rejects.toMatchObject({name:'ExpiredWindowSessionError'})
+  await expect(a.close()).rejects.toMatchObject({name:'ExpiredWindowSessionError'})
+  await b.close()
+  expect(second.messages).toContain('close')
+})

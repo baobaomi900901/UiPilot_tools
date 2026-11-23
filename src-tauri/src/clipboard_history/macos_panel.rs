@@ -59,14 +59,12 @@ impl PanelHistory {
     pub(crate) fn current(&self) -> bool {
         self.token.current()
     }
-    pub(crate) fn mutate(&self, remove: Option<&str>) -> Result<(), Error> {
-        match remove {
-            Some(id) => self.history.remove(&self.token, id).map(|_| ()),
-            None => self.history.clear(&self.token),
-        }.map_err(|error| match error {
-            HistoryError::PermissionDenied | HistoryError::Stopped => Error::PermissionDenied,
-            _ => Error::Unavailable,
-        })
+    pub(crate) fn mutate(&self, doc: &crate::panel_effects::EffectLease, remove: Option<&str>) -> Result<(), Error> {
+        self.history.mutate_panel(&self.token, doc, remove)
+            .map_err(|error| match error {
+                HistoryError::PermissionDenied | HistoryError::Stopped => Error::PermissionDenied,
+                _ => Error::Unavailable,
+            })?.ok_or(Error::ExpiredPanelSession)
     }
     pub(crate) fn list(&self, query: &str) -> Result<ClipboardHistorySnapshot, Error> {
         self.history
@@ -113,25 +111,26 @@ mod tests {
         with_sample_panel_history(id, |root, history| {
             let own = PanelHistory::bind(history, root, id, false).unwrap();
             let other = PanelHistory::bind(history, root, "com.test.unrelated", false).unwrap();
+            let doc = crate::panel_effects::EffectLease::new();
             let before = own.list("").unwrap();
             let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let count = seen.clone();
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || { count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); });
             own.watch(&wake);
-            own.mutate(Some(&before.entries[0].id())).unwrap();
+            own.mutate(&doc, Some(&before.entries[0].id())).unwrap();
             let removed = own.list("").unwrap();
             assert!(removed.entries.is_empty());
             assert_ne!(removed.revision, before.revision);
-            own.mutate(Some(&before.entries[0].id())).unwrap();
+            own.mutate(&doc, Some(&before.entries[0].id())).unwrap();
             assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
             history.ingest_unbound_for_test(&ClipboardEvent::synthetic_text("temporary"), history.bind_capture().unwrap()).unwrap();
             let other_before = other.list("").unwrap();
-            own.mutate(None).unwrap();
+            own.mutate(&doc, None).unwrap();
             assert!(own.list("").unwrap().entries.is_empty());
             assert_eq!(other_before, other.list("").unwrap());
             assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 3);
             history.revoke(id).unwrap();
-            assert_eq!(own.mutate(None), Err(Error::PermissionDenied));
+            assert_eq!(own.mutate(&doc, None), Err(Error::PermissionDenied));
         });
     }
 

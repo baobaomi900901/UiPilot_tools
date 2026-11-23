@@ -298,13 +298,17 @@ impl MacPluginLifecycle {
         let timer=[PublicPermission::TimerControl,PublicPermission::NotificationsPublish,PublicPermission::UiWindow].iter()
             .all(|p|row.grants.contains(p)&&package.manifest().permissions.contains(p));
         let content=super::package_macos::WindowContent::from_installed(package,files,timer,generation).map_err(|_|LifecycleError::InvalidPackage)?;
+        let storage=self.document_storage(id,generation,session)?;
+        Ok((content,storage))
+    }
+    fn document_storage(&mut self,id:&str,generation:u64,session:u64)->Result<Arc<super::storage::WindowStorage>> {
         let storage=self.runtime.as_ref().ok_or(LifecycleError::Runtime)?.window_storage(id,generation,session).map_err(|_|LifecycleError::Runtime)?;
         let windows=self.window_storage.entry(id.to_owned()).or_default();
         windows.retain(|w|w.strong_count()>0);
         windows.push(Arc::downgrade(&storage));
-        Ok((content,storage))
+        Ok(storage)
     }
-    pub(super) fn panel_content(&mut self, appdata: &Path, history: Option<&Arc<crate::clipboard_history::MacHistory>>, id: &str, generation: u64, revision: u64) -> Result<super::package_macos::PanelContent> {
+    pub(super) fn panel_content(&mut self, appdata: &Path, history: Option<&Arc<crate::clipboard_history::MacHistory>>, id: &str, generation: u64, revision: u64, session: u64) -> Result<super::package_macos::PanelContent> {
         self.current()?;
         let row = self.document.plugins.get(id).ok_or(LifecycleError::NotInstalled)?;
         if row.generation != generation || self.revision() != revision { return Err(LifecycleError::Stale); }
@@ -323,6 +327,7 @@ impl MacPluginLifecycle {
             let copy = row.grants.contains(&PublicPermission::ClipboardHistoryCopy) && pkg.manifest().permissions.contains(&PublicPermission::ClipboardHistoryCopy);
             content.history = history.and_then(|service| crate::clipboard_history::PanelHistory::bind(service, appdata, id, copy)).map(Arc::new);
         }
+        content.storage = Some(self.document_storage(id, generation, session)?);
         Ok(content)
     }
     pub(super) fn selection_panel_revision(&mut self)->Result<u64>{

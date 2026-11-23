@@ -274,11 +274,31 @@ impl Endpoint {
             };
             return Some((1, serde_json::to_vec(&result).ok()?));
         }
+        if op == 39 {
+            use super::window_document_macos::StorageOperation;
+            use super::storage_document::PluginStorageError;
+            let op: StorageOperation = serde_json::from_slice(bytes).ok()?;
+            let mutable = !matches!(&op, StorageOperation::Get { .. });
+            let scope = self.host.panels.lock().ok()?.storage(&self.doc, mutable);
+            let result = scope.and_then(|store| op.apply(&store).map_err(|e| match e {
+                PluginStorageError::InvalidScope => "ExpiredWindowSessionError",
+                PluginStorageError::InvalidKey => "InvalidKey",
+                PluginStorageError::InvalidValue => "InvalidValue",
+                PluginStorageError::QuotaExceeded => "QuotaExceeded",
+                _ => "Storage",
+            }));
+            let reply = match result {
+                Ok(value) => serde_json::json!({"data":value}),
+                Err(error) => serde_json::json!({"error":error}),
+            };
+            return Some((1, serde_json::to_vec(&reply).ok()?));
+        }
+        if op == 40 { return self.host.panels.lock().ok()?.attached_entry(&self.doc).map(|_| (1,b"true".to_vec())); }
         if matches!(op, 37 | 38) {
             let id = std::str::from_utf8(bytes).ok()?;
             if (op == 38 && !id.is_empty()) || id.len() > 2048 { return None; }
             let scope = self.host.panels.lock().ok()?.mutable_history(&self.doc);
-            let result = scope.and_then(|scope| scope.mutate((op == 37).then_some(id)));
+            let result = scope.and_then(|(scope, doc)| scope.mutate(&doc, (op == 37).then_some(id)));
             let reply = match result {
                 Ok(()) => serde_json::json!({}),
                 Err(error) => serde_json::json!({"error":error.code()}),
@@ -529,7 +549,7 @@ trait PrivateEndpoint: Send + Sync {
     fn route(&self,op:u32,input:&[u8])->Option<(u32,Vec<u8>)>;
 }
 impl PrivateEndpoint for Endpoint {
-    fn limit(op:u32)->usize {match op {11=>4096,22=>65_792,34=>16_384,36=>100_000,_=>2048}}
+    fn limit(op:u32)->usize {match op {11=>4096,22=>65_792,34=>16_384,36=>100_000,39=>super::storage_document::limits::VALUE_FRAME,_=>2048}}
     fn route(&self,op:u32,input:&[u8])->Option<(u32,Vec<u8>)>{self.message(op,input)}
 }
 unsafe extern "C" fn dispatch<E:PrivateEndpoint>(
@@ -945,6 +965,48 @@ mod tests {
     }
 
     #[test]
+    fn released_notes_document_reads_writes_and_reopens_its_private_store() {
+        use crate::public_plugins::{launcher_runtime_macos::LauncherRuntime, lifecycle_macos::tests::Temp};
+        use serde_json::{json, Value};
+        let temp = Temp::new();
+        let root = temp.root();
+        let host = Arc::new(ManagementState::default());
+        let _runtime = LauncherRuntime::local_service(host.clone());
+        let id = "com.uipilot.notes";
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins").join(id).join("package").canonicalize().unwrap();
+        let package = PanelContent::released_fixture(&path, false, &PublicPluginHost::current(PublicPlatform::Windows)).unwrap();
+        host.with(root, |m| { m.seed_candidate_panel(package); Ok(()) }).unwrap();
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        let attach = |session| {
+            let guard = authority.issue(WebViewGuardOwner::Content {label:"notes-test".into(),plugin_id:id.into(),session_generation:session}).unwrap();
+            complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+            let ctx = PluginRequestContext {plugin_id:id.into(),plugin_generation:1,request_id:"public-request-0000000000000001".into()};
+            let doc = host.attach_guarded_panel(root, &host.epoch().unwrap(), &ctx, 1, session, authority.clone(), guard, None, None).unwrap();
+            Endpoint { host:host.clone(),doc,share:None }
+        };
+        let call = |end:&Endpoint, op:Value| -> Value {
+            serde_json::from_slice(&end.message(39,&serde_json::to_vec(&op).unwrap()).unwrap().1).unwrap()
+        };
+        let get = json!({"operation":"get","key":"notes.entries"});
+        let notes = json!([{"title":"测试", "content":"  正文🙂\n"}]);
+        let set = json!({"operation":"set","key":"notes.entries","value":notes});
+        let first = attach(1);
+        assert_eq!(call(&first,get.clone()),json!({"data":null}));
+        assert_eq!(call(&first,set.clone())["error"],"ExpiredWindowSessionError");
+        assert!(host.panels.lock().unwrap().key_receiver(&first.doc));
+        assert!(host.panels.lock().unwrap().ready(&first.doc));
+        assert_eq!(call(&first,set),json!({"data":null}));
+        let reopened = attach(2);
+        assert_eq!(call(&reopened,get.clone())["data"],notes);
+        let remove=json!({"operation":"remove","key":"notes.entries"});
+        assert_eq!(call(&first,remove.clone())["error"],"ExpiredWindowSessionError");
+        assert!(host.panels.lock().unwrap().key_receiver(&reopened.doc));
+        assert!(host.panels.lock().unwrap().ready(&reopened.doc));
+        assert_eq!(call(&reopened,remove),json!({"data":null}));
+        assert_eq!(call(&reopened,get),json!({"data":null}));
+    }
+
+    #[test]
     fn fixed_document_messages_use_the_private_port_and_retire_only_their_own_instance() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../examples/public-plugins/com.uipilot.demo-panel/package")
@@ -1145,6 +1207,13 @@ mod tests {
                 serde_json::json!([])
             );
             assert_eq!(list(&allowed, &"字".repeat(513))["error"], "InvalidQuery");
+            assert!(host.panels.lock().unwrap().key_receiver(&allowed.doc));
+            assert!(host.panels.lock().unwrap().ready(&allowed.doc));
+            let (queued, old_doc) = host.panels.lock().unwrap().mutable_history(&allowed.doc).unwrap();
+            host.panels.lock().unwrap().close_document(&allowed.doc);
+            let replacement = attach(3, true);
+            assert_eq!(queued.mutate(&old_doc, None), Err(crate::clipboard_history::ClipboardHistoryBridgeError::ExpiredPanelSession));
+            assert_eq!(list(&replacement, "")["snapshot"]["revision"], "1");
             let denied = attach(2, false);
             assert_eq!(list(&allowed, "")["error"], "ExpiredPanelSession");
             assert_eq!(list(&denied, "")["error"], "PermissionDenied");
