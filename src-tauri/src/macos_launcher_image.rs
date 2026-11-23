@@ -270,6 +270,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires macOS pasteboard service; uses only a unique private pasteboard"]
     fn private_native_pasteboard_preserves_alpha_and_applies_jpeg_orientation() {
         objc2::rc::autoreleasepool(|_| {
             let board = NSPasteboard::pasteboardWithUniqueName();
