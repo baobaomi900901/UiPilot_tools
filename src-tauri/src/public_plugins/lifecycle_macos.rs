@@ -400,6 +400,14 @@ impl MacPluginLifecycle {
             .and_then(|package| package.resource(super::icon::ICON_PATH))
             .map(<[u8]>::to_vec))
     }
+    pub(super) fn history_grants(&self) -> crate::clipboard_history::macos_owner::Grants {
+        self.document.plugins.iter().filter_map(|(id, row)| {
+            let manifest = self.packages.get(id)?.manifest();
+            let granted = |p| row.grants.contains(&p) && manifest.permissions.contains(&p);
+            (row.enabled && !row.cleanup_pending && granted(PublicPermission::ClipboardHistoryRead))
+                .then(|| (id.clone(), (row.generation, granted(PublicPermission::ClipboardHistoryCopy))))
+        }).collect()
+    }
     pub(crate) fn management_snapshot(&mut self) -> Result<(u64, Vec<InstalledView>)> {
         self.current()?;
         let rows = self

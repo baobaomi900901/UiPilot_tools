@@ -772,6 +772,7 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    pub(crate) history_owner: std::sync::OnceLock<crate::clipboard_history::macos_owner::HistoryOwner>,
     pub(crate) registered_shortcut: std::sync::OnceLock<RegisteredShortcut>,
     pub(crate) hotkeys_changed: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) timers:std::sync::OnceLock<Arc<super::timer_macos::Timers>>,
@@ -1000,6 +1001,14 @@ impl ManagementState {
         // finishes. It never waits on this IO lock and never claims disk rollback.
         let previous_revision = manager.host.revision();
         let result = operation(manager);
+        if let Some(owner) = self.history_owner.get() {
+            let grants = if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
+                Default::default()
+            } else {
+                manager.host.history_grants()
+            };
+            owner.update(appdata, grants);
+        }
         if manager.host.revision() != previous_revision || matches!(&result, Err(Error::CommitUncertain)) {
             if let Some(refresh) = self.hotkeys_changed.get() { refresh(); }
         }
@@ -1125,7 +1134,8 @@ impl ManagementState {
     ) -> Result<super::share_macos::Document> {
         if !context.valid_shape() || session_epoch == 0 { return Err(Error::Stale); }
         self.with_epoch(root, epoch.clone(), |m| {
-            let content = m.host.panel_content(root, history, &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
+            let owned_history = self.history_owner.get().and_then(|owner| owner.current(root));
+            let content = m.host.panel_content(root, history.or(owned_history.as_ref()), &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
             let mut panels = self.panels.lock().map_err(|_| Error::Storage)?;
             let doc = panels.attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)?;
             if let Some(opening) = opening {

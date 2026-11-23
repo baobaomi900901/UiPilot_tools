@@ -20,6 +20,8 @@ mod macos_history;
 #[cfg(target_os = "macos")]
 mod macos_collector;
 #[cfg(target_os = "macos")]
+pub(crate) mod macos_owner;
+#[cfg(target_os = "macos")]
 mod macos_copy;
 #[cfg(target_os = "macos")]
 pub(crate) use macos_copy::{copy_host_text, CopyError as HostCopyError, CopyOutcome as HostCopyOutcome};
