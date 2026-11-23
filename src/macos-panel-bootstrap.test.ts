@@ -5,10 +5,11 @@ import { expect, it, vi } from 'vitest'
 const script = readFileSync(new URL('../src-tauri/macos-plugin-panel/bootstrap.js', import.meta.url), 'utf8')
 const update = { sessionEpoch: '7', requestId: 'public-request-0000000000000001', data: { note: '示例' } }
 
-function documentPort(take: () => Promise<string>) {
+function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true') {
   const post = vi.fn(async (message: string) => {
     expect(message.startsWith('fixed-synthetic-key\n')).toBe(true)
-    return message === 'fixed-synthetic-key\ntake' ? take() : 'true'
+    const payload = message.split('\n')[1]
+    return payload === 'take' ? take() : payload === 'ready' ? 'true' : ack(payload)
   })
   const events = new Map<string, () => void>()
   const window = {
@@ -69,4 +70,28 @@ it.each(['pending', 'throws', 'rejects'])('keeps delivering after a %s ready cal
   expect(seen.mock.calls.map(([value]) => value.requestId)).toEqual(['1', '2'])
   unsubscribe()
   expect(() => window.uipilotPluginPanel.onReady(vi.fn())).toThrow()
+})
+
+it.each([true, false])('drains a replacement while an earlier acknowledgement is pending (expired=%s)', async expired => {
+  let next = 0
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const ack = vi.fn(async (payload: string) => {
+    if (JSON.parse(payload).requestId === '1') {
+      await pending
+      if (expired) throw new Error('expiredDocument')
+    }
+    return 'true'
+  })
+  const { window } = documentPort(async () => JSON.stringify({ ...update, requestId: String(++next) }), ack)
+  const noticed = vi.fn()
+  const seen = vi.fn()
+  window.uipilotPluginPanel.onReady(noticed)
+  window.uipilotPluginPanel.onUpdate(seen)
+  await vi.waitFor(() => expect(ack).toHaveBeenCalledOnce())
+  await window.__UIPILOT_PANEL_TAKE__()
+  release()
+  await vi.waitFor(() => expect(noticed).toHaveBeenCalledTimes(1))
+  expect(seen.mock.calls.map(([value]) => value.requestId)).toEqual(['1', '2'])
+  expect(noticed.mock.calls[0][0].requestId).toBe('2')
 })

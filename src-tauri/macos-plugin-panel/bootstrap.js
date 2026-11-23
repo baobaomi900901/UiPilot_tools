@@ -20,14 +20,16 @@
     try {
       do {
         queued = false
-        const update = parse(await post('take'))
-        if (!active || !update) continue
-        await updateHandler(immutable(update))
-        if (!active) return
-        const notice = freeze({ sessionEpoch: update.sessionEpoch, requestId: update.requestId })
-        if (parse(await post(stringify(notice))) && active && readyHandler) {
-          try { Promise.resolve(readyHandler(notice)).catch(() => {}) } catch {}
-        }
+        try {
+          const update = parse(await post('take'))
+          if (!active || !update || !updateHandler) continue
+          await updateHandler(immutable(update))
+          if (!active) return
+          const notice = freeze({ sessionEpoch: update.sessionEpoch, requestId: update.requestId })
+          if (parse(await post(stringify(notice))) && active && !queued && readyHandler) {
+            try { Promise.resolve(readyHandler(notice)).catch(() => {}) } catch {}
+          }
+        } catch { /* A replacement can expire a pending take or acknowledgement. */ }
       } while (active && queued)
     } finally { running = false }
   }
