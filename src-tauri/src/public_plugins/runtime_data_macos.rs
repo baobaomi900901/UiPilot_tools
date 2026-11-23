@@ -198,17 +198,17 @@ impl RuntimeDataBinding {
             },
             DataOperation::StorageGet { key } => self
                 .storage
-                .get(&self.scope, identity, id, &key)
+                .get_under(&self.gate, &self.scope, identity, id, &key)
                 .map(|value| value.unwrap_or(Value::Null))
                 .map_err(storage_error),
             DataOperation::StorageSet { key, value } => self
                 .storage
-                .set(&self.scope, identity, id, &key, value)
+                .set_under(&self.gate, &self.scope, identity, id, &key, value)
                 .map(|()| Value::Null)
                 .map_err(storage_error),
             DataOperation::StorageRemove { key } => self
                 .storage
-                .remove(&self.scope, identity, id, &key)
+                .remove_under(&self.gate, &self.scope, identity, id, &key)
                 .map(|()| Value::Null)
                 .map_err(storage_error),
             DataOperation::SecretConfigured { key } => match &self.settings {
@@ -276,6 +276,17 @@ impl RuntimeDataHost {
         })
     }
 
+    /// Installed window calls have an independent identity/retirement gate.
+    /// Values and quotas still belong to the same plugin storage owner.
+    pub(super) fn window_lane(&mut self, network:bool) -> Result<Self> {
+        if network && self.network_broker.is_none() {
+            self.network_broker=Some(NetworkBinding::native_broker().map_err(DataRuntimeError::Network)?);
+        }
+        let gate=Arc::new(PluginDataCallGate::default());
+        Ok(Self { session:Arc::new(CallSession::new(gate.clone())), gate, settings:self.settings.clone(), storage:self.storage.clone(),
+            network_broker:self.network_broker.clone(), prepare_youdao:self.prepare_youdao.clone(), prepare_baidu:self.prepare_baidu.clone(),
+            secret_presence:self.secret_presence.clone(), read_bearer:self.read_bearer.clone(), active:None, next_epoch:0, failed:false })
+    }
     pub(super) fn window_storage(&self,plugin:&str,generation:u64,session:u64)->Result<Arc<super::storage::WindowStorage>> {
         super::storage::WindowStorage::new(self.storage.clone(),plugin,generation,session).map_err(storage_error)
     }

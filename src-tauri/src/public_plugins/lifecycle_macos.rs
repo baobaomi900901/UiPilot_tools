@@ -35,6 +35,7 @@ pub(crate) enum LifecycleError {
     Storage,
     CommitUncertain,
     Runtime,
+    Busy,
 }
 pub(crate) type Retirement = Box<dyn FnOnce() -> std::result::Result<(), DataRuntimeError> + Send>;
 type Result<T> = std::result::Result<T, LifecycleError>;
@@ -196,6 +197,7 @@ pub(crate) struct MacPluginLifecycle {
     packages: BTreeMap<String, VerifiedPackage>,
     owner: Arc<()>,
     runtime: Option<RuntimeDataHost>,
+    window_lanes: BTreeMap<String,(Arc<()>,RuntimeDataHost,Retirement)>,
     retirement: Option<Retirement>,
     window_storage: BTreeMap<String,Vec<std::sync::Weak<super::storage::WindowStorage>>>,
 }
@@ -246,6 +248,7 @@ impl MacPluginLifecycle {
             packages,
             owner: Arc::new(()),
             runtime: Some(runtime),
+            window_lanes:Default::default(),
             retirement: None, window_storage:Default::default(),
         })
     }
@@ -270,6 +273,7 @@ impl MacPluginLifecycle {
             _ => {
                 // Retire the captured owner and cancel the captured transport,
                 // including read-only management failures. No stale authority.
+                let _ = self.close_windows();
                 let _ = self.close();
                 self.runtime.take();
                 Err(LifecycleError::InvalidState)
@@ -378,6 +382,7 @@ impl MacPluginLifecycle {
         if !self.document.plugins.get(id).is_some_and(|entry| entry.cleanup_pending && entry.generation == receipt) {
             return Err(LifecycleError::Stale);
         }
+        self.close_windows()?;
         self.close()?;
         self.runtime.as_ref().ok_or(LifecycleError::Runtime)?.purge_retired_owner(id)
             .map_err(|_| LifecycleError::CleanupPending)?;
@@ -629,6 +634,7 @@ impl MacPluginLifecycle {
         if let Some(windows)=self.window_storage.remove(id) {
             for window in windows.into_iter().filter_map(|w|w.upgrade()) {window.drain().map_err(|_|LifecycleError::Runtime)?;}
         }
+        self.close_windows()?;
         self.close()?;
         if let Err(error) = self.file.commit(&self.root, self.raw.as_deref(), &bytes) {
             if error == FileError::CommitUncertain {
@@ -647,6 +653,17 @@ impl MacPluginLifecycle {
     /// expired while attachment was running; cleanup must not wait on our drains.
     pub(crate) fn open_request(
         &mut self,
+        id: &str,
+        command_id: &str,
+        request_id: &str,
+        deadline: Instant,
+        attach: impl FnOnce(&InstalledRequest) -> Result<Retirement>,
+    ) -> Result<InstalledRequest> {
+        self.open_lane(None,id,command_id,request_id,deadline,attach)
+    }
+    pub(super) fn open_lane(
+        &mut self,
+        window_owner: Option<Arc<()>>,
         id: &str,
         command_id: &str,
         request_id: &str,
@@ -685,12 +702,13 @@ impl MacPluginLifecycle {
         let settings = entry.settings.clone();
         let grants = entry.grants.clone();
         let bindings = entry.network_credentials_grant.tuples().to_vec();
-        self.close()?;
-        let binding = self
-            .runtime
-            .as_mut()
-            .ok_or(LifecycleError::InvalidState)?
-            .open_installed_request(
+        let mut independent = if window_owner.is_some() {
+            if self.window_lanes.contains_key(id) { return Err(LifecycleError::Busy); }
+            Some(self.runtime.as_mut().ok_or(LifecycleError::InvalidState)?
+                .window_lane(grants.contains(&PublicPermission::NetworkHttps)).map_err(|_| LifecycleError::Runtime)?)
+        } else { self.close()?; None };
+        let lane = independent.as_mut().or(self.runtime.as_mut()).ok_or(LifecycleError::InvalidState)?;
+        let binding = lane.open_installed_request(
                 context,
                 &package.manifest().settings,
                 &settings,
@@ -720,18 +738,32 @@ impl MacPluginLifecycle {
         };
         match attach(&request) {
             Ok(retirement) => {
-                self.retirement = Some(retirement);
+                if let (Some(owner),Some(runtime)) = (window_owner.as_ref(),independent.take()) {
+                    self.window_lanes.insert(id.into(),(owner.clone(),runtime,retirement));
+                } else { self.retirement = Some(retirement); }
                 if Instant::now() >= deadline {
-                    let _ = self.close();
+                    if let Some(owner)=window_owner { let _=self.close_window_owner(&owner); } else { let _=self.close(); }
                     return Err(LifecycleError::Runtime);
                 }
                 Ok(request)
             }
             Err(error) => {
-                let _ = self.close();
+                if let Some(mut runtime)=independent { let _=runtime.close(||Ok(())); } else { let _=self.close(); }
                 Err(error)
             }
         }
+    }
+    pub(super) fn close_window_owner(&mut self, owner:&Arc<()>) -> Result<()> {
+        let Some(id)=self.window_lanes.iter().find(|(_, (current,_,_))|Arc::ptr_eq(current,owner)).map(|(id,_)|id.clone()) else { return Ok(()); };
+        let (_,mut runtime,retire)=self.window_lanes.remove(&id).unwrap();
+        runtime.close(retire).map_err(|_|LifecycleError::Runtime)
+    }
+    fn close_windows(&mut self) -> Result<()> {
+        let mut failed=false;
+        for (_,(_,mut runtime,retire)) in std::mem::take(&mut self.window_lanes) {
+            if runtime.close(retire).is_err() { failed=true; }
+        }
+        if failed { Err(LifecycleError::Runtime) } else { Ok(()) }
     }
     /// Captured cleanup retires the actual result owner and cancels/reaps the
     /// transport before waiting. It must not wait for this host's drains.
@@ -753,6 +785,7 @@ impl Drop for MacPluginLifecycle {
     fn drop(&mut self) {
         // Drop closes authority and invokes owned cancellation, but does not
         // claim a permit drain. Explicit close is the verified drain boundary.
+        let _ = self.close_windows();
         self.runtime.take();
         if let Some(retire) = self.retirement.take() {
             let _ = retire();

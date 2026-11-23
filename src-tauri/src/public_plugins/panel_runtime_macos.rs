@@ -380,7 +380,7 @@ impl LauncherRuntime {
                     }))
                 },
             )
-            .map_err(|_| "ExpiredPanelSession")?;
+            .map_err(|error| if matches!(error, super::super::management_macos::Error::Busy) { "WindowRequestBusyError" } else { "ExpiredPanelSession" })?;
         let run = || {
             let binding = receipt.binding();
             let image = if let Some(id) = input.image_id.as_ref() {

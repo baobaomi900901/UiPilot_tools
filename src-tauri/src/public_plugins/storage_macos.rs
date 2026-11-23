@@ -114,7 +114,7 @@ impl PluginStorageStore {
     ) -> Result<Option<Value>, PluginStorageError> {
         self.get_under(&self.gate, scope, identity, id, key)
     }
-    fn get_under(
+    pub(super) fn get_under(
         &self,
         gate:&PluginDataCallGate,
         scope: &PluginDataScope,
@@ -141,7 +141,7 @@ impl PluginStorageStore {
     ) -> Result<(), PluginStorageError> {
         self.set_under(&self.gate, scope, identity, id, key, value)
     }
-    fn set_under(
+    pub(super) fn set_under(
         &self,
         gate:&PluginDataCallGate,
         scope: &PluginDataScope,
@@ -183,7 +183,7 @@ impl PluginStorageStore {
     ) -> Result<(), PluginStorageError> {
         self.remove_under(&self.gate, scope, identity, id, key)
     }
-    fn remove_under(
+    pub(super) fn remove_under(
         &self,
         gate:&PluginDataCallGate,
         scope: &PluginDataScope,

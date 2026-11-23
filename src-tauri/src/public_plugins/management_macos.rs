@@ -88,6 +88,7 @@ impl From<LifecycleError> for Error {
             LifecycleError::InvalidSetting => Self::InvalidSetting,
             LifecycleError::CommandConflict => Self::Conflict,
             LifecycleError::Capacity => Self::Capacity,
+            LifecycleError::Busy => Self::Busy,
             LifecycleError::CommitUncertain => Self::CommitUncertain,
             _ => Self::Storage,
         }
@@ -1162,7 +1163,7 @@ impl ManagementState {
             let revision = manager.host.revision();
             if revision != expected_revision { return Err(Error::Stale); }
             let deadline = Instant::now() + Duration::from_secs(30);
-            let installed = manager.host.open_request(plugin,command,request,deadline,|installed| {
+            let installed = manager.host.open_lane(Some(owner.clone()),plugin,command,request,deadline,|installed| {
                 let manifest = installed.package().manifest();
                 if !installed.granted(PublicPermission::UiWindow) || manifest.window.is_none()
                     || !manifest.normalized_commands().any(|(id,c)|id == command && c.output_mode==PublicOutputMode::Window && c.activation_mode==PublicActivationMode::Submit) {
@@ -1170,7 +1171,6 @@ impl ManagementState {
                 }
                 attach(installed)
             })?;
-            manager.runtime_owner = Some(owner);
             Ok((installed,revision,deadline))
         })
     }
@@ -1182,7 +1182,7 @@ impl ManagementState {
         if !self.current_epoch(&epoch.0) || !Arc::ptr_eq(&manager.epoch,&epoch.0) || manager.host.revision() != revision { return Err(Error::Stale); }
         manager.available_for_change()?;
         if !current() { return Err(Error::Stale); }
-        let installed = manager.host.open_request(plugin,"default",request,deadline, |installed| {
+        let installed = manager.host.open_lane(window.then(||owner.clone()),plugin,"default",request,deadline, |installed| {
             let manifest = installed.package().manifest();
             let permitted = if window {
                 manifest.window.as_ref().is_some_and(|w| w.runtime_actions) && installed.granted(PublicPermission::UiWindow)
@@ -1192,7 +1192,7 @@ impl ManagementState {
             if installed.binding().context().plugin_generation != generation || !permitted { return Err(LifecycleError::Stale); }
             attach(installed)
         })?;
-        manager.runtime_owner = Some(owner);
+        if !window { manager.runtime_owner = Some(owner); }
         Ok(installed)
     }
     pub(crate) fn open_runtime(
@@ -1238,6 +1238,7 @@ impl ManagementState {
     pub(crate) fn close_runtime(&self, owner: &Arc<()>) -> Result<()> {
         let mut state = self.inner.lock().map_err(|_| Error::Storage)?;
         if let Some(manager) = state.as_mut() {
+            manager.host.close_window_owner(owner)?;
             if manager
                 .runtime_owner
                 .as_ref()

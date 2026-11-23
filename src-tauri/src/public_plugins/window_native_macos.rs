@@ -400,4 +400,64 @@ mod tests {
             assert!(reopened.acknowledge(&update.request_id));
         }
     }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    #[test]
+    fn separate_windows_can_run_while_one_handler_is_in_flight() {
+        use crate::public_plugins::{launcher_runtime_macos::LauncherRuntime,window_document_macos::StorageOperation};
+        use std::time::{Duration,Instant};
+        let temp=Temp::new();
+        let root=temp.root();
+        let host=Arc::new(ManagementState::default());
+        let runtime=LauncherRuntime::local_service(host.clone());
+        let authority=Arc::new(WebViewGuardAuthority::default());
+        let profile=PublicPluginHost {platform:PublicPlatform::Windows,version:[0,22,0],api_version:1};
+        let ids=["com.test.window-a","com.test.window-b"];
+        for id in ids {
+            let pkg=root.join(id);
+            fs::create_dir_all(pkg.join("dist")).unwrap();
+            let mut manifest:Value=serde_json::from_str(include_str!("../../../tests/fixtures/public-plugins/macos-window/json-workbench/plugin.json")).unwrap();
+            manifest["pluginId"]=json!(id);
+            fs::write(pkg.join("plugin.json"),manifest.to_string()).unwrap();
+            fs::write(pkg.join("dist/window.html"),"<html></html>").unwrap();
+            fs::write(pkg.join("dist/runtime.js"),r#"
+                export async function onCommand(i){return {requestId:i.requestId,data:null}}
+                export async function onWindowAction(i,api){
+                    if(i.action==='hold') { await api.storage.set('started',true); while(true){} }
+                    await api.storage.set('last',i.payload);
+                    return {requestId:i.requestId,data:i.payload}
+                }
+            "#).unwrap();
+            let sealed=PanelContent::released_fixture(&pkg,false,&profile).unwrap();
+            host.with(root,|m| {m.seed_candidate_panel(sealed);Ok(())}).unwrap();
+        }
+        let open=|id:&str,session| {
+            let init=runtime.initialize_window(root,&host.epoch().unwrap(),id,"default",2,"",PluginInvocationTheme::Dark,1).unwrap();
+            let guard=authority.issue(WebViewGuardOwner::Content {label:format!("window-{session}"),plugin_id:id.into(),session_generation:session}).unwrap();
+            complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+            let doc=init.attach(session,authority.clone(),guard).unwrap();
+            let update=doc.take().unwrap();
+            assert!(doc.acknowledge(&update.request_id));
+            doc
+        };
+        let a=open(ids[0],1);
+        let action=|doc:&WindowDocument,name:&str| runtime.window_action(doc,serde_json::from_value(json!({
+            "requestId":doc.context.request_id,"action":name,"payload":"界面"
+        })).unwrap());
+        std::thread::scope(|scope| {
+            let in_flight=scope.spawn(||action(&a,"hold"));
+            let until=Instant::now()+Duration::from_secs(4);
+            while a.storage(&a.context.request_id,StorageOperation::Get{key:"started".into()}).unwrap()!=json!(true) {
+                assert!(Instant::now()<until && !in_flight.is_finished());
+                std::thread::yield_now();
+            }
+            assert_eq!(action(&a,"echo"),Err("WindowRequestBusyError"));
+            let b=open(ids[1],2);
+            assert_eq!(action(&b,"echo"),Ok(json!("界面")));
+            assert!(!in_flight.is_finished());
+            a.close();
+            assert_eq!(in_flight.join().unwrap(),Err("WindowRequestCancelledError"));
+            assert_eq!(action(&b,"echo"),Ok(json!("界面")));
+        });
+    }
+
 }
