@@ -79,6 +79,17 @@
       if (query !== undefined && (query.length > 1024 || [...query].length > 512)) throw historyError('InvalidQuery')
       return readHistory(query)
     },
+    async copy(input) {
+      if (!active) throw historyError('ExpiredPanelSession')
+      if (!input || typeof input !== 'object' || Array.isArray(input) || ownKeys(input).length !== 1 ||
+          ownKeys(input)[0] !== 'id' || typeof input.id !== 'string' || !input.id) throw new TypeError('invalid clipboard history copy input')
+      const id = /^[1-9][0-9]{0,19}$/.test(input.id) ? input.id : 'invalid'
+      const reply = parse(await post('history.copy\n' + id))
+      if (!active) throw historyError('ExpiredPanelSession')
+      if (reply.error) throw historyError(reply.error)
+      if (reply.outcome !== 'copied') throw historyError('ClipboardWriteFailed')
+      return freeze({ outcome:'copied' })
+    },
     onChanged(handler) {
       if (!active || subscriber || typeof handler !== 'function') throw new TypeError('one clipboard history receiver required')
       const owner = {handler, revision: undefined}

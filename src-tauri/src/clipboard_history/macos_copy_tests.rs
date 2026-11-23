@@ -268,3 +268,21 @@ fn trusted_host_changed_count_does_not_consume_action_or_claim_clipboard() {
     assert_eq!(copy_host_with("4", || panic!("nonmutating failure must leave ticket live"), || Ok(driver)), Err(CopyError::ClipboardChanged));
     assert_eq!(b.lock().unwrap().text, "B");
 }
+
+#[test]
+fn panel_copy_checks_current_document_at_both_admissions_and_writes_the_full_record_once() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let text="synthetic full record ".repeat(45);
+    let f=Fixture::new(&text);
+    let b=board();
+    let alive=Arc::new(AtomicBool::new(true));
+    let mut replaced=Fake::new(&b);
+    let retire=alive.clone();
+    replaced.after_prepare=Some(Box::new(move || retire.store(false,Ordering::Release)));
+    assert_eq!(execute_checked(&f.history,f.request(),||alive.load(Ordering::Acquire),||Ok(replaced)),Err(CopyError::PermissionDenied));
+    assert_eq!(b.lock().unwrap().text,"initial");
+    assert_eq!(execute_checked(&f.history,f.request(),||true,||Ok(Fake::new(&b))),Ok(CopyOutcome::Accepted));
+    let board=b.lock().unwrap();
+    assert_eq!(board.text,text);
+    assert_eq!(board.trace.iter().filter(|op| **op=="set").count(),1);
+}

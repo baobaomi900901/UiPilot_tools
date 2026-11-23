@@ -5,7 +5,7 @@
 
 // Host-only transport. The context owner handles RESOURCE, READY, TAKE, ACK and CLOSE.
 // Replies are copied synchronously by the receiver before the callback returns.
-enum UiPanelOp { UI_PANEL_RESOURCE = 1, UI_PANEL_READY, UI_PANEL_TAKE, UI_PANEL_ACK, UI_PANEL_CLOSE, UI_PANEL_HISTORY_LIST, UI_PANEL_HISTORY_CURRENT, UI_PANEL_KEYS_REQUIRED, UI_PANEL_KEYS_READY, UI_PANEL_KEYS_TAKE, UI_PANEL_STATUS };
+enum UiPanelOp { UI_PANEL_RESOURCE = 1, UI_PANEL_READY, UI_PANEL_TAKE, UI_PANEL_ACK, UI_PANEL_CLOSE, UI_PANEL_HISTORY_LIST, UI_PANEL_HISTORY_CURRENT, UI_PANEL_KEYS_REQUIRED, UI_PANEL_KEYS_READY, UI_PANEL_KEYS_TAKE, UI_PANEL_STATUS, UI_PANEL_HISTORY_COPY };
 enum UiPanelMime { UI_PANEL_JSON = 1, UI_PANEL_HTML, UI_PANEL_JS, UI_PANEL_CSS };
 typedef void (*UiPanelReceive)(void *, uint32_t, const uint8_t *, size_t);
 typedef bool (*UiPanelDispatch)(void *, uint32_t, const uint8_t *, size_t, void *, UiPanelReceive);

@@ -1,6 +1,8 @@
 //! Explicit one-shot copy only. Never a temporary backup/restore transaction.
 //! Count-check -> declare is NOT a cross-process compare-and-swap on macOS.
-use std::{panic::AssertUnwindSafe, sync::Arc, thread::{self, JoinHandle}};
+use std::panic::AssertUnwindSafe;
+#[cfg(test)]
+use std::{sync::Arc, thread};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2_app_kit::NSPasteboard;
 use objc2_foundation::{NSArray, NSData, NSString};
@@ -39,31 +41,36 @@ trait CopyDriver {
 
 fn execute_with<D: CopyDriver>(history: &MacHistory, request: CopyRequest,
     factory: impl FnOnce() -> Result<D, CopyError>) -> Result<CopyOutcome, CopyError> {
+    execute_checked(history, request, || true, factory)
+}
+
+fn execute_checked<D: CopyDriver>(history: &MacHistory, request: CopyRequest, current: impl Fn() -> bool,
+    factory: impl FnOnce() -> Result<D, CopyError>) -> Result<CopyOutcome, CopyError> {
+    if !current() { return Err(CopyError::PermissionDenied); }
     // Reject stale authority or missing records before constructing a native driver.
     let text = history.with_copy_record(&request.token, &request.id, |text| Ok(text.to_owned()))?;
     if text.len() > MAX_TEXT { return Err(CopyError::RecordUnavailable); }
     let mut driver = factory()?;
     let baseline = driver.change_count()?;
     let prepared = driver.prepare(&text)?;
-    history.with_copy_record(&request.token, &request.id, |current| {
-        if current != text { return Err(CopyError::RecordUnavailable); }
+    history.with_copy_record(&request.token, &request.id, |record| {
+        if record != text { return Err(CopyError::RecordUnavailable); }
         if driver.change_count()? != baseline { return Err(CopyError::ClipboardChanged); }
         // Not CAS: an external write after this check but before declaration may
         // be replaced by this explicit copy. No restoration is offered.
+        if !current() { return Err(CopyError::PermissionDenied); }
         driver.publish(prepared)?;
         Ok(CopyOutcome::Accepted)
     })
 }
 
-/// Unassembled native entry point. Native objects live entirely in this worker.
-/// The caller must still validate future UI/session ownership at final admission.
-pub(super) fn copy_to_general(history: Arc<MacHistory>, request: CopyRequest)
-    -> Result<JoinHandle<Result<CopyOutcome, CopyError>>, CopyError> {
-    thread::Builder::new().name("uipilot-macos-copy".into()).spawn(move || autoreleasepool(|_| {
-        execute_with(&history, request, || {
-            objc2::exception::catch(|| NativeDriver(NSPasteboard::generalPasteboard())).map_err(|_| CopyError::Unavailable)
-        })
-    })).map_err(|_| CopyError::Unavailable)
+/// Runs on the private Panel worker. Native pasteboard objects stay on that
+/// worker and the originating document is checked again at final admission.
+pub(super) fn copy_panel_record(history: &MacHistory, request: CopyRequest, current: &dyn Fn() -> bool)
+    -> Result<CopyOutcome, CopyError> {
+    autoreleasepool(|_| execute_checked(history, request, current, || {
+        objc2::exception::catch(|| NativeDriver(NSPasteboard::generalPasteboard())).map_err(|_| CopyError::Unavailable)
+    }))
 }
 
 /// Trusted host values only: caller obtains text from its registry, never from

@@ -14,6 +14,7 @@ it('starts the unchanged clipboard reference Panel and updates its actual rows t
   Object.defineProperty(window,'webkit',{configurable:true,value:{messageHandlers:{uipilotPanel:{postMessage:async (message: string) => {
     const op=message.slice('sample\n'.length)
     ops.push(op)
+    if (op.startsWith('history.copy\n')) return JSON.stringify({outcome:'copied'})
     if (op === 'take') return JSON.stringify(update)
     if (op.startsWith('history.list\n')) return JSON.stringify({snapshot:{revision,entries:[{kind:'text',id:revision,capturedAt:'2026-11-24T01:00:00Z',textPreview:'sample '+revision}]}})
     return 'true'
@@ -28,5 +29,10 @@ it('starts the unchanged clipboard reference Panel and updates its actual rows t
   revision='2'
   await (window as unknown as {__UIPILOT_PANEL_HISTORY_CHANGED__(): Promise<void>}).__UIPILOT_PANEL_HISTORY_CHANGED__()
   expect(document.querySelector('#history-list')?.textContent).toContain('sample 2')
+  const row=document.querySelector<HTMLButtonElement>('.entry-select')!
+  row.click()
+  document.querySelector('.entry-select')!.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))
+  await vi.waitFor(() => expect(ops).toContain('history.copy\n2'))
+  expect(ops.filter(op => op.startsWith('history.copy\n'))).toHaveLength(1)
   window.dispatchEvent(new Event('pagehide'))
 })

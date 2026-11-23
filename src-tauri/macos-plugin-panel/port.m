@@ -111,14 +111,15 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         return;
     }
     NSString *body = [message.body substringFromIndex:self.keyPrefix.length];
-    if ([body hasPrefix:@"history.list\n"]) {
+    bool copying = [body hasPrefix:@"history.copy\n"];
+    if (copying || [body hasPrefix:@"history.list\n"]) {
         NSData *query = [[body substringFromIndex:@"history.list\n".length] dataUsingEncoding:NSUTF8StringEncoding];
         if (!query || query.length > 2048) { answer(@"{\"error\":\"InvalidQuery\"}", nil); return; }
         static dispatch_semaphore_t reads;
         static dispatch_once_t once;
         dispatch_once(&once, ^{ reads = dispatch_semaphore_create(4); });
         if (dispatch_semaphore_wait(reads, DISPATCH_TIME_NOW)) {
-            answer(@"{\"error\":\"ClipboardHistoryUnavailable\"}", nil); return;
+            answer(copying ? @"{\"error\":\"ClipboardWriteFailed\"}" : @"{\"error\":\"ClipboardHistoryUnavailable\"}", nil); return;
         }
         void *context = self.context;
         UiPanelDispatch call = self.dispatch;
@@ -126,7 +127,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         self.hold(context);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             UIPanelReply *result = [UIPanelReply new];
-            bool ok = call(context, UI_PANEL_HISTORY_LIST, query.bytes, query.length, (__bridge void *)result, receive);
+            bool ok = call(context, copying ? UI_PANEL_HISTORY_COPY : UI_PANEL_HISTORY_LIST, query.bytes, query.length, (__bridge void *)result, receive);
             release(context);
             dispatch_async(dispatch_get_main_queue(), ^{
                 dispatch_semaphore_signal(reads);
@@ -139,7 +140,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
                     answer([error isEqual:@"\"PermissionDenied\""] ? @"{\"error\":\"PermissionDenied\"}" : @"{\"error\":\"ExpiredPanelSession\"}", nil); return;
                 }
                 NSString *json = ok && result.mime == UI_PANEL_JSON && result.data ? [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding] : nil;
-                answer(json ?: @"{\"error\":\"ClipboardHistoryUnavailable\"}", nil);
+                answer(json ?: (copying ? @"{\"error\":\"ClipboardWriteFailed\"}" : @"{\"error\":\"ClipboardHistoryUnavailable\"}"), nil);
             });
         });
         return;

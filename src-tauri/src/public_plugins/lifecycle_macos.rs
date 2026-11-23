@@ -288,7 +288,8 @@ impl MacPluginLifecycle {
         }
         let mut content = super::package_macos::PanelContent::from_installed(pkg).map_err(|_| LifecycleError::InvalidPackage)?;
         if row.grants.contains(&PublicPermission::ClipboardHistoryRead) && pkg.manifest().permissions.contains(&PublicPermission::ClipboardHistoryRead) {
-            content.history = history.and_then(|service| crate::clipboard_history::PanelHistory::bind(service, appdata, id)).map(Arc::new);
+            let copy = row.grants.contains(&PublicPermission::ClipboardHistoryCopy) && pkg.manifest().permissions.contains(&PublicPermission::ClipboardHistoryCopy);
+            content.history = history.and_then(|service| crate::clipboard_history::PanelHistory::bind(service, appdata, id, copy)).map(Arc::new);
         }
         Ok(content)
     }

@@ -67,6 +67,24 @@ impl Endpoint {
             };
             return Some((1, serde_json::to_vec(&result).ok()?));
         }
+        if op == 12 {
+            let id = std::str::from_utf8(bytes).ok()?;
+            let result = match self.host.history_scope(&self.doc) {
+                Err(error) => serde_json::json!({"error":error.code()}),
+                Ok(history) => {
+                    let current = || {
+                        self.host
+                            .history_scope(&self.doc)
+                            .is_ok_and(|h| Arc::ptr_eq(&h, &history))
+                    };
+                    match history.copy(id, &current) {
+                        Ok(()) => serde_json::json!({"outcome":"copied"}),
+                        Err(error) => serde_json::json!({"error":error.code()}),
+                    }
+                }
+            };
+            return Some((1, serde_json::to_vec(&result).ok()?));
+        }
         if op == 7 {
             let result = self.host.history_scope(&self.doc).err().map(|e| e.code());
             return Some((1, serde_json::to_vec(&result).ok()?));
@@ -433,8 +451,9 @@ mod tests {
                 .unwrap();
                 assert_eq!(content.plugin_id, plugin);
                 if granted {
-                    content.history =
-                        Some(Arc::new(PanelHistory::bind(service, root, plugin).unwrap()));
+                    content.history = Some(Arc::new(
+                        PanelHistory::bind(service, root, plugin, false).unwrap(),
+                    ));
                 }
                 let guard = authority
                     .issue(WebViewGuardOwner::Content {

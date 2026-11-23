@@ -109,6 +109,13 @@ impl MacHistory {
         }
         Ok(AccessToken { owner: Arc::downgrade(&self.inner), id: id.into(), epoch })
     }
+    pub(super) fn existing_panel_copy(&self, read: &AccessToken) -> Option<CopyToken> {
+        let state = lock(&self.inner.state);
+        if !Weak::ptr_eq(&read.owner, &Arc::downgrade(&self.inner)) || !read.current() || state.stopped
+            || !state.active.get(&read.id).is_some_and(|epoch| Arc::ptr_eq(epoch, &read.epoch)) { return None; }
+        let epoch = state.copies.get(&read.id)?;
+        epoch.active.load(Ordering::Acquire).then(|| CopyToken {read:read.clone(),epoch:epoch.clone()})
+    }
     /// Host-private explicit copy approval. Read access alone never creates it.
     pub(super) fn authorize_copy(&self, read: &AccessToken) -> std::result::Result<CopyToken, super::macos_copy::CopyError> {
         use super::macos_copy::CopyError;
