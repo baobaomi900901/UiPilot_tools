@@ -278,6 +278,18 @@ mod tests {
             *bad.pointer_mut(path).unwrap() = json!("other");
             assert!(probe(&serde_json::to_vec(&response).unwrap(), &bad).is_err())
         }
+        // Same request and raw object, with a scroll ancestor clipping the right half.
+        // Moving just the clip edge across the point changes acceptance.
+        let mut partial = response.clone();
+        let x = req["params"]["point"]["x"].as_f64().unwrap();
+        partial["result"]["clipped_bounds"]["width"] = json!(x - clip.x + 1.);
+        assert!(probe(&serde_json::to_vec(&partial).unwrap(), &req).is_ok());
+        for width in [x - clip.x, x - clip.x - 1.] {
+            partial["result"]["clipped_bounds"]["width"] = json!(width);
+            assert_eq!(probe(&serde_json::to_vec(&partial).unwrap(), &req).unwrap_err(),
+                       "candidate relation mismatch");
+        }
+
         let mut bad = response.clone();
         bad["result"]["clipped_bounds"]["width"] = json!(999999.);
         assert!(probe(&serde_json::to_vec(&bad).unwrap(), &req).is_err());

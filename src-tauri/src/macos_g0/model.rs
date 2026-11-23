@@ -497,6 +497,22 @@ mod tests {
         let (mut d, snapshot, point) = setup();
         d.excluded_count = Some(1); d.raw_count = Some(2);
         assert!(associate(&d, &snapshot, point).is_err());
+
+        // Synthetic 3/2/1 directory. R may represent either the matching
+        // AXWindow or the excluded entry. The host sees identical evidence.
+        let mut other = d.windows[0].clone();
+        other.reference.element_ref = "other".into();
+        other.bounds.x += other.bounds.width;
+        d.windows.push(other);
+        d.raw_count = Some(3);
+        let control = Rect { x: point.x, y: point.y, width: 20., height: 12. };
+        assert!(stable_visible_rect(&snapshot, &snapshot, point, control));
+        assert!(!publication_is_valid(&d, &snapshot, &snapshot, &snapshot, point, control));
+        // Control: removing the exclusion, with a consistent count, restores
+        // the existing candidate-2 decision for exactly the same geometry.
+        d.excluded_count = Some(0);
+        d.raw_count = Some(2);
+        assert!(publication_is_valid(&d, &snapshot, &snapshot, &snapshot, point, control));
     }
     #[test]
     fn exact_bidirectional_geometry_is_required() {
