@@ -152,6 +152,9 @@ impl Tree {
         {
             return Err(PublicPackageError::InvalidPackage);
         }
+        self.seal_package(manifest)
+    }
+    fn seal_package(self, manifest: PublicManifestV1) -> Result<VerifiedPackage> {
         self.validate_assets()?;
         let directories: Vec<String> = self
             .directories
@@ -193,24 +196,23 @@ pub(super) struct PanelContent {
     files: BTreeMap<String, Vec<u8>>,
 }
 impl PanelContent {
+    // Only the host's inventory can provide an installed, immutable package.
+    pub(super) fn from_installed(package: &VerifiedPackage) -> Result<Self> {
+        let manifest = package.manifest();
+        let panel = manifest.panel.as_ref().ok_or(PublicPackageError::UnsupportedPermission)?;
+        if package.resource(&panel.entry).is_none() || package.resource(&manifest.runtime.entry).is_none() {
+            return Err(PublicPackageError::InvalidPackage);
+        }
+        let files = package.resources().filter(|(path, _)| {
+            *path != manifest.runtime.entry && (*path == panel.entry || path.ends_with(".css") || path.ends_with(".js"))
+        }).map(|(path, bytes)| (path.to_owned(), bytes.to_vec())).collect();
+        Ok(Self { plugin_id: manifest.plugin_id.clone(), entry: panel.entry.clone(), files })
+    }
+    #[cfg(test)]
     pub(super) fn read(path: &Path, archive: bool, host: &PublicPluginHost) -> Result<Self> {
         let tree = if archive { archive_tree(path)? } else { directory_tree(path)? };
-        if tree.resources.keys().any(|p| tree.directories.contains_key(&fold_path(p))) {
-            return Err(PublicPackageError::InvalidPackage);
-        }
-        let bytes = tree.resources.get("plugin.json").ok_or(PublicPackageError::InvalidPackage)?;
-        validate_mac_json(bytes).ok_or(PublicPackageError::InvalidPackage)?;
-        let manifest = parse_manifest_profile(bytes, host, false)?;
-        let panel = manifest.panel.ok_or(PublicPackageError::UnsupportedPermission)?;
-        if !tree.resources.contains_key(&panel.entry) || !tree.resources.contains_key(&manifest.runtime.entry) {
-            return Err(PublicPackageError::InvalidPackage);
-        }
-        tree.validate_assets()?;
-        let mut files = tree.resources;
-        files.retain(|path, _| {
-            path != &manifest.runtime.entry && (path == &panel.entry || path.ends_with(".css") || path.ends_with(".js"))
-        });
-        Ok(Self { plugin_id: manifest.plugin_id, entry: panel.entry, files })
+        let manifest = parse_manifest_profile(tree.resources.get("plugin.json").ok_or(PublicPackageError::InvalidPackage)?, host, false)?;
+        Self::from_installed(&tree.seal_package(manifest)?)
     }
 
     pub(super) fn resource(&self, path: &str) -> Option<(&'static str, &[u8])> {

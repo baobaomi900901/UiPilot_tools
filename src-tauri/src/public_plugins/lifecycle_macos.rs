@@ -228,6 +228,20 @@ impl MacPluginLifecycle {
             }
         }
     }
+    pub(super) fn panel_content(&mut self, id: &str, generation: u64, revision: u64) -> Result<super::package_macos::PanelContent> {
+        self.current()?;
+        let row = self.document.plugins.get(id).ok_or(LifecycleError::NotInstalled)?;
+        if row.generation != generation || self.revision() != revision { return Err(LifecycleError::Stale); }
+        if row.cleanup_pending || !row.enabled { return Err(LifecycleError::Disabled); }
+        let pkg = self.packages.get(id).ok_or(LifecycleError::InvalidState)?;
+        if pkg.manifest().plugin_id != id || row.package.get("digest").and_then(Value::as_str) != Some(pkg.digest()) {
+            return Err(LifecycleError::InvalidState);
+        }
+        if !row.grants.contains(&PublicPermission::UiPanel) || !pkg.manifest().permissions.contains(&PublicPermission::UiPanel) {
+            return Err(LifecycleError::ConsentRequired);
+        }
+        super::package_macos::PanelContent::from_installed(pkg).map_err(|_| LifecycleError::InvalidPackage)
+    }
     pub(crate) fn clipboard_write_current(&mut self, id: &str, generation: u64) -> Result<bool> {
         self.current()?;
         Ok(self.document.plugins.get(id).is_some_and(|entry| {
