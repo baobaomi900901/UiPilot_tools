@@ -894,13 +894,13 @@ impl ManagementState {
     }
 
     pub(crate) fn begin_document_share(
-        &self, root: &Path, epoch: &ManagementEpoch, source: &super::share_macos::Document,
+        &self, root: &Path, epoch: &ManagementEpoch, source: &super::share_macos::Document, request: &str,
         payload: super::share_macos::Payload,
     ) -> Result<super::share_macos::Choice> {
         self.with_epoch(root, epoch.clone(), |m| {
             let (revision, rows) = m.host.management_snapshot()?;
             let panels = self.panels.lock().map_err(|_| Error::Storage)?;
-            panels.attached_entry(source).ok_or(Error::Stale)?;
+            if panels.share_request(source) != Some(request) { return Err(Error::Stale); }
             self.shares.lock().map_err(|_| Error::Storage)?
                 .begin(source, revision, &rows, payload).ok_or(Error::Stale)
         })

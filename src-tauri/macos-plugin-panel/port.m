@@ -33,6 +33,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
 @property(nonatomic) BOOL closed;
 @property(nonatomic) BOOL committed;
 @property(nonatomic) BOOL firstAction;
+@property(nonatomic) BOOL sharingSnapshot;
 - (void)close;
 @end
 @implementation UIPanelPort
@@ -154,9 +155,10 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     if ([body isEqual:@"keys.leave"]) { [self close]; answer(@"true",nil); return; }
     if (body.length > 512) { answer(nil, @"invalidMessage"); return; }
     NSString *sharePrefix = [body hasPrefix:@"share.claim\n"] ? @"share.claim\n" :
-        [body hasPrefix:@"share.received\n"] ? @"share.received\n" : nil;
+        [body hasPrefix:@"share.received\n"] ? @"share.received\n" :
+        [body hasPrefix:@"share.failed\n"] ? @"share.failed\n" : nil;
     NSData *data = [(sharePrefix ? [body substringFromIndex:sharePrefix.length] : body) dataUsingEncoding:NSUTF8StringEncoding];
-    uint32_t op = sharePrefix ? ([sharePrefix isEqual:@"share.claim\n"] ? UI_PANEL_SHARE_CLAIM : UI_PANEL_SHARE_RECEIVED) : [body isEqual:@"ready"] ? UI_PANEL_READY : [body isEqual:@"take"] ? UI_PANEL_TAKE :
+    uint32_t op = sharePrefix ? ([sharePrefix isEqual:@"share.claim\n"] ? UI_PANEL_SHARE_CLAIM : [sharePrefix isEqual:@"share.failed\n"] ? UI_PANEL_SHARE_READY_FAILED : UI_PANEL_SHARE_RECEIVED) : [body isEqual:@"ready"] ? UI_PANEL_READY : [body isEqual:@"take"] ? UI_PANEL_TAKE :
         [body isEqual:@"keys.ready"] ? UI_PANEL_KEYS_READY : [body isEqual:@"keys.take"] ? UI_PANEL_KEYS_TAKE : UI_PANEL_ACK;
     UIPanelReply *result = [self call:op data:data];
     if (!result || result.mime != UI_PANEL_JSON || !result.data) { answer(nil, @"expiredDocument"); return; }
@@ -212,7 +214,10 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     UIPanelReply *receiver = [port call:UI_PANEL_SHARE_RECEIVER data:nil];
     NSString *receives = receiver.data ? [[NSString alloc] initWithData:receiver.data encoding:NSUTF8StringEncoding] : nil;
     if (!([receives isEqual:@"true"] || [receives isEqual:@"false"])) { [port close]; return false; }
-    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@,%@)", port.bootstrap, key, declared, receives];
+    UIPanelReply *source = [port call:UI_PANEL_SHARE_SOURCE data:nil];
+    NSString *offers = source.data ? [[NSString alloc] initWithData:source.data encoding:NSUTF8StringEncoding] : nil;
+    if (!([offers isEqual:@"true"] || [offers isEqual:@"false"])) { [port close]; return false; }
+    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@)", port.bootstrap, key, declared, receives, offers];
     [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSURLComponents *components = [NSURLComponents new];
     components.scheme = scheme;
@@ -257,6 +262,25 @@ bool uipilot_panel_wake_keys(void *opaque, bool focus) {
     [port.view callAsyncJavaScript:@"return await window.__UIPILOT_PANEL_KEYS__()" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
     return true;
 }
+bool uipilot_panel_share_snapshot(void *opaque, const uint8_t *request, size_t len, void *context, void (*complete)(void *, const uint8_t *, size_t)) {
+    if (!NSThread.isMainThread || !opaque || !request || len == 0 || len > 128 || !context || !complete) return false;
+    UIPanelPort *port = (__bridge UIPanelPort *)opaque;
+    if (port.closed || !port.committed || ![port.view.URL isEqual:port.entry]) return false;
+    NSString *requestID = [[NSString alloc] initWithBytes:request length:len encoding:NSUTF8StringEncoding];
+    if (!requestID || port.sharingSnapshot) return false;
+    port.sharingSnapshot = YES;
+    [port.view callAsyncJavaScript:@"return window.__UIPILOT_PANEL_SHARE_SNAPSHOT__(requestID)" arguments:@{@"requestID":requestID} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id value, NSError *error) {
+        port.sharingSnapshot = NO;
+        NSData *data = nil;
+        if (!error && !port.closed && [port.view.URL isEqual:port.entry] && [value isKindOfClass:NSString.class] && [value length] <= 65536) {
+            data = [value dataUsingEncoding:NSUTF8StringEncoding];
+        }
+        if (data.length > 65536) data = nil;
+        complete(context, data.bytes, data.length);
+    }];
+    return true;
+}
+
 void uipilot_panel_wake(void *opaque) {
     if (!NSThread.isMainThread || !opaque) return;
     UIPanelPort *port = (__bridge UIPanelPort *)opaque;

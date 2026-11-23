@@ -1,4 +1,4 @@
-((sessionKey, requiresKeys, receivesShares) => {
+((sessionKey, requiresKeys, receivesShares, offersShares) => {
   'use strict'
   /*__PANEL_CONTEXT_ACTIONS__*/
   const channel = window.webkit.messageHandlers.uipilotPanel
@@ -15,7 +15,7 @@
     return value
   }
   let statusSequence = 0n, sessionEpoch
-  let shareReceiver, settledRequest
+  let shareSource, shareReceiver, settledRequest
   const receiveShare = async requestId => {
     const event = parse(await post('share.claim\n' + requestId))
     if (!event || !active || settledRequest !== requestId) return
@@ -45,8 +45,16 @@
           const notice = freeze({ sessionEpoch: update.sessionEpoch, requestId: update.requestId })
           if (parse(await post(stringify(notice))) && active && !queued) {
             settledRequest = notice.requestId
-            if (receivesShares) void receiveShare(notice.requestId).catch(() => {})
-            if (readyHandler) { try { Promise.resolve(readyHandler(notice)).catch(() => {}) } catch {} }
+            const handler = readyHandler
+            void Promise.resolve().then(async () => {
+              if (!active || settledRequest !== notice.requestId || handler !== readyHandler) return
+              try {
+                if (handler) await handler(notice)
+                if (receivesShares && active && settledRequest === notice.requestId) await receiveShare(notice.requestId)
+              } catch {
+                if (receivesShares && active && settledRequest === notice.requestId) await post('share.failed\n' + notice.requestId)
+              }
+            }).catch(() => {})
           }
         } catch { /* A replacement can expire a pending take or acknowledgement. */ }
       } while (active && queued)
@@ -161,12 +169,19 @@
         void post('keys.leave').catch(() => {})
       }
     },
-    ...(receivesShares ? { share: freeze({
+    ...(receivesShares || offersShares ? { share: freeze({
+      ...(offersShares ? { onSource(handler) {
+        if (!active || shareSource || typeof handler !== 'function') throw new TypeError('one share source required')
+        shareSource = handler
+        return () => { if (shareSource === handler) shareSource = undefined }
+      } } : {}),
+      ...(receivesShares ? {
       onReceive(handler) {
-        if (!active || shareReceiver || typeof handler !== 'function') throw new TypeError('one share receiver required')
+        if (!active || everRegistered || shareReceiver || typeof handler !== 'function') throw new TypeError('one share receiver required')
         shareReceiver = handler
         return () => { if (shareReceiver === handler) shareReceiver = undefined }
       },
+      } : {}),
     }) } : {}),
     clipboardHistory: history,
     onReady(handler) {
@@ -184,7 +199,19 @@
   }
   Object.defineProperty(window, 'uipilotPluginPanel', { value: freeze(api) })
   Object.defineProperty(window, '__UIPILOT_PANEL_TAKE__', { value: take })
+  if (offersShares) Object.defineProperty(window, '__UIPILOT_PANEL_SHARE_SNAPSHOT__', { value: request => {
+    if (!active || request !== settledRequest || !settledRequest || !shareSource) return null
+    try {
+      const value = shareSource()
+      if (value && typeof value.then === 'function') { Promise.resolve(value).catch(() => {}); return null }
+      const type = value?.type, text = value?.text
+      if (type !== 'text/plain' || typeof text !== 'string' || !text.trim() || text.includes('\0') ||
+          /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text) ||
+          text.length > 16384 || new TextEncoder().encode(text).length > 16384 || !active || request !== settledRequest) return null
+      return stringify({type,text})
+    } catch { return null }
+  } })
   Object.defineProperty(window, '__UIPILOT_PANEL_KEYS__', { value: takeKeys })
   Object.defineProperty(window, '__UIPILOT_PANEL_HISTORY_CHANGED__', { value: refreshHistory })
-  window.addEventListener('pagehide', () => { active = false; actions.reset(); subscriber = cachedHistory = undefined; shareReceiver = updateHandler = readyHandler = undefined }, { once: true })
+  window.addEventListener('pagehide', () => { active = false; actions.reset(); subscriber = cachedHistory = undefined; shareSource = shareReceiver = updateHandler = readyHandler = undefined }, { once: true })
 })

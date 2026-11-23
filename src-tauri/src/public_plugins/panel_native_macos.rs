@@ -20,6 +20,7 @@ type Dispatch =
     unsafe extern "C" fn(*mut c_void, u32, *const u8, usize, *mut c_void, Option<Receive>) -> bool;
 extern "C" {
     fn uipilot_panel_create(script: *const u8, count: usize) -> *mut c_void;
+    fn uipilot_panel_share_snapshot(port: *mut c_void, request: *const u8, len: usize, context: *mut c_void, complete: unsafe extern "C" fn(*mut c_void, *const u8, usize)) -> bool;
     fn uipilot_panel_view(port: *mut c_void) -> *mut c_void;
     fn uipilot_panel_open(
         port: *mut c_void,
@@ -134,6 +135,14 @@ impl Endpoint {
             10 if bytes == b"keys.take" && panels.attached_entry(&self.doc).is_some() => {
                 Some((1, serde_json::to_vec(&panels.take_key(&self.doc)).ok()?))
             }
+            17 => {
+                let request = std::str::from_utf8(bytes).ok()?;
+                let revision = panels.receiver_revision(&self.doc)?;
+                if !panels.settled(&self.doc, request) { return None; }
+                self.host.shares.lock().ok()?.ready_failed(revision, &self.doc, request);
+                Some((1, b"true".to_vec()))
+            }
+            16 => Some((1, serde_json::to_vec(&panels.can_share(&self.doc)).ok()?)),
             13 => Some((1, serde_json::to_vec(&panels.receiver_revision(&self.doc).is_some()).ok()?)),
             14 => {
                 let request = std::str::from_utf8(bytes).ok()?;
@@ -289,6 +298,33 @@ impl PrivatePanel {
         }
         opened
     }
+    /// Called by the trusted chooser controller on an explicit share action.
+    /// No page-to-host message initiates a transfer.
+    pub(super) async fn choose_share(&self, root: std::path::PathBuf) -> Option<super::share_macos::Choice> {
+        type Response = tokio::sync::oneshot::Sender<Option<super::share_macos::Payload>>;
+        unsafe extern "C" fn complete(context: *mut c_void, bytes: *const u8, len: usize) {
+            let sender = unsafe { Box::from_raw(context.cast::<Response>()) };
+            let value = if bytes.is_null() || len > 65536 { None } else {
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(bytes, len) }).ok()
+            };
+            let _ = sender.send(value);
+        }
+        let endpoint = self.endpoint.as_ref()?;
+        let host = endpoint.host.clone();
+        let doc = endpoint.doc.clone();
+        let epoch = host.epoch().ok()?;
+        let request = host.panels.lock().ok()?.share_request(&doc)?.to_owned();
+        let (sender, reply) = tokio::sync::oneshot::channel::<Option<super::share_macos::Payload>>();
+        let context = Box::into_raw(Box::new(sender));
+        if !unsafe { uipilot_panel_share_snapshot(self.port.as_ptr(), request.as_ptr(), request.len(), context.cast(), complete) } {
+            drop(unsafe { Box::from_raw(context) });
+            return None;
+        }
+        let payload = tokio::time::timeout(std::time::Duration::from_secs(2), reply).await.ok()?.ok()??;
+        tauri::async_runtime::spawn_blocking(move || host.begin_document_share(&root, &epoch, &doc, &request, payload))
+            .await.ok()?.ok()
+    }
+
     pub(super) fn route_key(&self, input: super::panel_keys::HostKeyEnqueueInput) -> bool {
         let Some(endpoint) = &self.endpoint else {
             return false;

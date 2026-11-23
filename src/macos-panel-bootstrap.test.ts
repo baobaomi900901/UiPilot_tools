@@ -6,7 +6,7 @@ const sharedMenu = ['context-actions-ui.js','panel-context-actions.js'].map(file
 const script = readFileSync(new URL('../src-tauri/macos-plugin-panel/bootstrap.js', import.meta.url), 'utf8').replace('/*__PANEL_CONTEXT_ACTIONS__*/', () => sharedMenu)
 const update = { sessionEpoch: '7', requestId: 'public-request-0000000000000001', data: { note: '示例' } }
 
-function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false, receives = false) {
+function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false, receives = false, offers = false) {
   const post = vi.fn(async (message: string) => {
     expect(message.startsWith('fixed-synthetic-key\n')).toBe(true)
     const payload = message.slice(message.indexOf('\n') + 1)
@@ -18,10 +18,11 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
     addEventListener: (key: string, fn: () => void) => events.set(key, fn),
   } as unknown as {
     __UIPILOT_PANEL_TAKE__(): Promise<void>
+    __UIPILOT_PANEL_SHARE_SNAPSHOT__(request:string): string | null
     __UIPILOT_PANEL_KEYS__(): Promise<void>
     __UIPILOT_PANEL_HISTORY_CHANGED__(): Promise<void>
     uipilotPluginPanel: {
-      share?: {onReceive(handler:(event:{transferId:string,payload:{text:string}}) => unknown):() => void}
+      share?: {onSource(handler:()=>unknown):()=>void; onReceive(handler:(event:{transferId:string,payload:{text:string}}) => unknown):() => void}
       setStatus(input:{message:string,tone?:string}):Promise<void>
       clipboardHistory: {list(input?: {query?: string}): Promise<{ revision: string, entries: unknown[] }>, onChanged(handler: (snapshot: {revision:string}) => void): () => void}
       onHostKey(callback: (event: {key:string}) => Promise<void> | void): () => void
@@ -29,7 +30,7 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
       onReady(callback: (value: unknown) => void): void
     }
   }
-  runInNewContext(`(${script})('fixed-synthetic-key',${keys},${receives})`, { window, document: {addEventListener:vi.fn()} })
+  runInNewContext(`(${script})('fixed-synthetic-key',${keys},${receives},${offers})`, { window, TextEncoder, document: {addEventListener:vi.fn()} })
   return { window, events, post }
 }
 
@@ -196,4 +197,53 @@ it.each([true, false])('acknowledges the selected document before sharing and re
   window.uipilotPluginPanel.onUpdate(() => {})
   await vi.waitFor(() => expect(receipts).toEqual([{requestId:update.requestId,transferId:'17',accepted:synchronous}]))
   expect(receive).toHaveBeenCalledOnce()
+})
+
+it.each(['resolve', 'reject', 'replace', 'close'])('waits for asynchronous Ready before claiming (%s)', async mode => {
+  let release!: () => void, fail!: () => void, sequence = 0
+  const pending = new Promise<void>((ok,no) => { release = ok; fail = no })
+  const messages: string[] = []
+  const {window,events} = documentPort(async () => JSON.stringify({...update,requestId:String(++sequence)}), async message => {
+    messages.push(message)
+    return message.startsWith('share.claim') ? 'null' : 'true'
+  }, false, true)
+  const started = vi.fn((notice:unknown) => (notice as {requestId:string}).requestId === '1' ? pending : undefined)
+  window.uipilotPluginPanel.onReady(started)
+  window.uipilotPluginPanel.onUpdate(() => {})
+  await vi.waitFor(() => expect(started).toHaveBeenCalledOnce())
+  expect(() => window.uipilotPluginPanel.share!.onReceive(() => ({accepted:true}))).toThrow()
+  expect(messages.filter(m => m.startsWith('share.'))).toEqual([])
+  if (mode === 'replace') {
+    await window.__UIPILOT_PANEL_TAKE__()
+    await vi.waitFor(() => expect(messages).toContain('share.claim\n2'))
+  }
+  if (mode === 'close') events.get('pagehide')!()
+  if (mode === 'reject') fail(); else release()
+  await new Promise(resolve => setTimeout(resolve,0))
+  expect(messages.filter(m => m.startsWith('share.'))).toEqual(mode === 'replace' ? ['share.claim\n2'] : mode === 'resolve' ? ['share.claim\n1'] : mode === 'reject' ? ['share.failed\n1'] : [])
+})
+
+it('snapshots only a declared source for its settled request and enforces the UTF-8 text limit', async () => {
+  let value:unknown = {type:'text/plain',text:'  保留换行\n🙂  '}
+  const {window,events,post} = documentPort(async () => JSON.stringify(update), undefined, false,false,true)
+  const panel = window.uipilotPluginPanel
+  const unsubscribe = panel.share!.onSource(() => value)
+  expect(window.__UIPILOT_PANEL_SHARE_SNAPSHOT__(update.requestId)).toBeNull()
+  panel.onUpdate(() => {})
+  const snapshot = () => window.__UIPILOT_PANEL_SHARE_SNAPSHOT__(update.requestId)
+  await vi.waitFor(() => expect(JSON.parse(snapshot()!)).toEqual(value))
+  expect(window.__UIPILOT_PANEL_SHARE_SNAPSHOT__('other')).toBeNull()
+  value = {type:'text/plain',text:'🙂'.repeat(4096)}
+  expect(JSON.parse(snapshot()!).text).toHaveLength(8192)
+  for (const invalid of ['🙂'.repeat(4097),'\ud800',' \n','a\0b']) {
+    value = {type:'text/plain',text:invalid}
+    expect(snapshot()).toBeNull()
+  }
+  value = Promise.reject(new Error('invalid source'))
+  expect(snapshot()).toBeNull()
+  expect(post.mock.calls.every(([message]) => !message.includes('保留换行'))).toBe(true)
+  unsubscribe()
+  expect(snapshot()).toBeNull()
+  events.get('pagehide')!()
+  expect(snapshot()).toBeNull()
 })

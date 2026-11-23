@@ -128,6 +128,16 @@ impl PanelDocuments {
         doc.status_sequence = n;
         Some(crate::panel_status::PanelStatusEvent { session_epoch:doc.epoch.to_string(), sequence:sequence.to_owned(), status })
     }
+    pub(super) fn can_share(&self, caller: &Document) -> bool {
+        self.current(caller) && self.active.as_ref().is_some_and(|doc| doc.content.share_source)
+    }
+    pub(super) fn share_request(&self, caller: &Document) -> Option<&str> {
+        if !self.can_share(caller) { return None; }
+        match &self.active.as_ref()?.update {
+            UpdateState::Acknowledged(request) => Some(request),
+            _ => None,
+        }
+    }
     pub(super) fn receiver_revision(&self, caller: &Document) -> Option<u64> {
         if !self.current(caller) { return None; }
         let doc = self.active.as_ref()?;

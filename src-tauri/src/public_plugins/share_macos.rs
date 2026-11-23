@@ -297,6 +297,12 @@ impl Shares {
         };
         true
     }
+    pub(super) fn ready_failed(&mut self, revision: u64, caller: &Document, request_id: &str) {
+        if self.active.as_ref().is_some_and(|s| s.revision == revision &&
+            matches!(&s.phase, Phase::Delivering {target, request, claimed:false, ..} if target.same(caller) && request == request_id)) {
+            self.reset();
+        }
+    }
     pub(super) fn claim_settled(&mut self, revision: u64, caller: &Document, request: &str, now: Instant) -> Option<Delivery> {
         let id = self.active.as_ref()?.id;
         self.target_ready(id, revision, caller, request, now);
