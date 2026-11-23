@@ -587,6 +587,7 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    shares: Arc<Mutex<super::share_macos::Shares>>,
     inner: Mutex<Option<Management>>,
     secret_presence: Option<super::runtime_data_macos::SecretPresence>,
     secret_write: Option<SecretWrite>,
@@ -737,8 +738,10 @@ impl ManagementState {
         // A close can retire ownership while an already-admitted disk operation
         // finishes. It never waits on this IO lock and never claims disk rollback.
         let result = operation(manager);
+        self.shares.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
         let retired = !self.current_epoch(&epoch.0);
         if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
+            self.reset_shares();
             // Never retry a mutation. Release the poisoned controller/locks and
             // discard consent; the next explicit command may strictly reload
             // the actual durable document, including a completed uncertain write.
@@ -761,7 +764,11 @@ impl ManagementState {
     pub(crate) fn selection_current(&self, selection: &Selection) -> bool {
         self.current_epoch(&selection.epoch) && selection.owner.active.load(Ordering::Acquire)
     }
+    pub(crate) fn reset_shares(&self) {
+        if let Ok(mut shares) = self.shares.lock() { shares.reset(); }
+    }
     pub(crate) fn reset(&self) {
+        self.reset_shares();
         let retired = match self.epoch.lock() {
             Ok(mut epoch) => ManagementEpoch(std::mem::replace(&mut *epoch, Arc::new(()))),
             Err(_) => return,
@@ -795,6 +802,40 @@ impl ManagementState {
     pub(crate) fn runtime_epoch_current(&self, epoch: &ManagementEpoch) -> bool {
         self.current_epoch(&epoch.0)
     }
+    /// Caller identities are supplied by a native Panel controller. No WebView IPC
+    /// accepts an identity, generation, or inventory revision supplied by a package.
+    pub(crate) fn begin_document_share(
+        &self, root: &Path, epoch: &ManagementEpoch, source: &super::share_macos::Document,
+        payload: super::share_macos::Payload,
+    ) -> Result<super::share_macos::Choice> {
+        self.with_epoch(root, epoch.clone(), |m| {
+            let (revision, rows) = m.host.management_snapshot()?;
+            self.shares.lock().map_err(|_| Error::Storage)?
+                .begin(source, revision, &rows, payload).ok_or(Error::Stale)
+        })
+    }
+    pub(crate) fn document_shares<T>(&self, root: &Path, epoch: &ManagementEpoch,
+        operation: impl FnOnce(&mut super::share_macos::Shares, u64) -> Option<T>) -> Result<T> {
+        self.with_epoch(root, epoch.clone(), |m| {
+            let (revision, _) = m.host.management_snapshot()?;
+            let mut shares = self.shares.lock().map_err(|_| Error::Storage)?;
+            operation(&mut shares, revision).ok_or(Error::Stale)
+        })
+    }
+    pub(crate) fn select_share_receiver(&self, root: &Path, epoch: &ManagementEpoch,
+        id: u64, source: &super::share_macos::Document, plugin: &str, receiver: &str) -> Result<super::share_macos::Opening> {
+        let now = std::time::Instant::now();
+        let target = self.document_shares(root, epoch, |s, revision| s.select(id, revision, source, plugin, receiver, now))?;
+        let shares = Arc::downgrade(&self.shares);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep_until((now + std::time::Duration::from_secs(30)).into()).await;
+            if let Some(shares) = shares.upgrade() {
+                if let Ok(mut shares) = shares.lock() { shares.expire(std::time::Instant::now()); }
+            }
+        });
+        Ok(target)
+    }
+
     /// A metadata-only query from image mode. Empty installations stay empty on disk.
     pub(crate) fn installed_image_commands(&self, root: &Path) -> Result<Vec<ImageCommand>> {
         if !root.join("plugin-management-v1").try_exists().map_err(|_| Error::Storage)? {

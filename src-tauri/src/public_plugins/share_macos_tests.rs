@@ -1,0 +1,139 @@
+use super::*;
+use crate::manifest::{parse_manifest, PublicPlatform, PublicPluginHost};
+use std::collections::BTreeMap;
+const OCR: &[u8] = include_bytes!("../../../tests/fixtures/public-plugins/macos-share/ocr.json");
+const TRANSLATE: &[u8] =
+    include_bytes!("../../../tests/fixtures/public-plugins/macos-share/translate.json");
+fn package(bytes: &[u8]) -> InstalledView {
+    let host = PublicPluginHost {
+        platform: PublicPlatform::Windows,
+        version: [0, 22, 0],
+        api_version: 1,
+    };
+    let manifest = parse_manifest(bytes, &host).unwrap();
+    assert!(parse_manifest(bytes, &PublicPluginHost::current(PublicPlatform::Macos)).is_err());
+    InstalledView {
+        enabled: true,
+        cleanup_pending: false,
+        grants: manifest.permissions.iter().copied().collect(),
+        manifest,
+        commands: BTreeMap::new(),
+        settings: BTreeMap::new(),
+    }
+}
+fn text(value: &str) -> Payload {
+    Payload {
+        r#type: "text/plain".into(),
+        text: value.into(),
+    }
+}
+fn source() -> Document {
+    Document::attached("com.uipilot.ocr".into(), "default".into(), 1)
+}
+fn target() -> Document {
+    Document::attached("com.uipilot.translate".into(), "default".into(), 2)
+}
+#[test]
+fn official_ocr_to_translation_preserves_edits_and_only_the_selected_document_claims_once() {
+    let mut shares = Shares::default();
+    let source = source();
+    let target = target();
+    let now = Instant::now();
+    let rows = [package(OCR), package(TRANSLATE)];
+    let value = "  第一次\n编辑后的 OCR 文字  ";
+    let choice = shares.begin(&source, 1, &rows, text(value)).unwrap();
+    assert_eq!(choice.receivers.len(), 1);
+    assert_eq!(choice.receivers[0].max_bytes, 8192);
+    assert!(!serde_json::to_string(&choice)
+        .unwrap()
+        .contains(value.trim()));
+    let id = choice.transfer_id.parse().unwrap();
+    assert!(shares.claim(id, 1, &target, "init", now).is_none());
+    assert!(shares
+        .select(
+            id,
+            1,
+            &super::tests::source(),
+            &target.plugin,
+            "translate",
+            now
+        )
+        .is_none());
+    let opening = shares
+        .select(id, 1, &source, &target.plugin, "translate", now)
+        .unwrap();
+    assert_eq!(
+        (&opening.plugin_id, &opening.command_id),
+        (&target.plugin, &target.command)
+    );
+    assert!(!shares.target_ready(id, 1, &target, "init", now));
+    assert!(shares.attach_target(&opening, 1, &target, "init", now));
+    assert!(!shares.target_ready(id, 1, &super::tests::target(), "init", now));
+    assert!(shares.claim(id, 1, &target, "init", now).is_none());
+    assert!(shares
+        .select(id, 1, &source, &target.plugin, "translate", now)
+        .is_none());
+    assert!(shares.target_ready(id, 1, &target, "init", now));
+    assert!(!shares.target_ready(id, 1, &target, "init", now));
+    assert!(shares
+        .claim(id, 1, &super::tests::target(), "init", now)
+        .is_none());
+    assert!(shares.claim(id, 1, &target, "previous", now).is_none());
+    let delivery = shares.claim(id, 1, &target, "init", now).unwrap();
+    assert_eq!(delivery.payload.text, value);
+    assert!(shares.claim(id, 1, &target, "init", now).is_none());
+    assert_eq!(
+        shares.received(id, 1, &target, "init", true, now),
+        Some(Receipt::Accepted)
+    );
+    assert!(shares.received(id, 1, &target, "init", true, now).is_none());
+    let again = shares
+        .begin(&target, 1, &rows, text("翻译后的结果"))
+        .unwrap();
+    assert!(again.receivers.is_empty()); // OCR is source-only and self is excluded.
+}
+#[test]
+fn limits_grants_invalidation_and_deadline_release_the_only_payload() {
+    let mut shares = Shares::default();
+    let source = source();
+    let target = target();
+    let now = Instant::now();
+    let mut rows = [package(OCR), package(TRANSLATE)];
+    for invalid in [
+        "  ".into(),
+        "a\0b".into(),
+        "字".repeat(5462),
+        "\u{1}".repeat(16384),
+    ] {
+        assert!(shares.begin(&source, 2, &rows, text(&invalid)).is_none());
+    }
+    let choice = shares
+        .begin(&source, 2, &rows, text(&"X".repeat(16384)))
+        .unwrap();
+    assert!(choice.receivers[0].disabled_reason.is_some());
+    assert!(shares
+        .select(1, 2, &source, &target.plugin, "translate", now)
+        .is_none());
+    assert!(!shares.cancel_choosing(1, 2, &target, now));
+    assert!(shares.cancel_choosing(1, 2, &source, now));
+    rows[1].grants.remove(&PublicPermission::UiPanel);
+    assert!(shares
+        .begin(&source, 2, &rows, text("a"))
+        .unwrap()
+        .receivers
+        .is_empty());
+    shares.inventory_changed(3);
+    assert!(shares.active.is_none());
+    rows[1].grants.insert(PublicPermission::UiPanel);
+    let choice = shares
+        .begin(&source, 3, &rows, text(&"X".repeat(8192)))
+        .unwrap();
+    let id = choice.transfer_id.parse().unwrap();
+    shares
+        .select(id, 3, &source, &target.plugin, "translate", now)
+        .unwrap();
+    assert!(!shares.target_ready(id, 3, &target, "init", now + Duration::from_secs(30)));
+    assert!(shares.active.is_none());
+    rows[0].cleanup_pending = true;
+    assert!(shares.begin(&source, 4, &rows, text("a")).is_none());
+}

@@ -71,6 +71,9 @@ mod tests {
 #[path = "public_plugins/lifecycle_registry_macos_tests.rs"]
 mod lifecycle_registry_macos_tests;
 
+#[path = "public_plugins/share_macos.rs"]
+pub(crate) mod share_macos;
+
 #[path = "public_plugins/management_macos.rs"]
 pub(crate) mod management_macos;
 

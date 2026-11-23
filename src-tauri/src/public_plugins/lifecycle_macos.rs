@@ -242,6 +242,7 @@ impl MacPluginLifecycle {
         self.file.failure = Some(failure);
     }
     /// Management reads validate the current durable file just like mutations.
+    pub(crate) fn revision(&self) -> u64 { self.document.revision }
     pub(crate) fn management_snapshot(&mut self) -> Result<(u64, Vec<InstalledView>)> {
         self.current()?;
         let rows = self
