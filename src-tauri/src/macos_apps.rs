@@ -65,6 +65,9 @@ impl MacApplications {
     }
 }
 
+pub(crate) fn command_runtime_available(app: &AppHandle) -> bool {
+    app.try_state::<Arc<MacApplications>>().is_some_and(|service| service.runtime.available())
+}
 pub(crate) fn plugin_main_results_available(window: &WebviewWindow) -> bool {
     window.try_state::<Arc<MacApplications>>().is_some_and(|service| service.runtime.available())
 }
@@ -140,15 +143,22 @@ pub(crate) struct ImageCommandTarget { plugin_id: String, command_id: String }
 #[tauri::command]
 pub(crate) async fn search_apps(
     window: WebviewWindow, query: String, invocation_id: String, query_sequence: u64, submit: Option<bool>,
-    completion_origin: Option<CompletionOrigin>, stable_command_target: Option<serde_json::Value>,
+    completion_origin: Option<CompletionOrigin>, stable_command_target: Option<crate::macos_host::command_hotkeys::Entry>,
     stable_builtin_target: Option<serde_json::Value>, image_id: Option<String>, image_command: Option<ImageCommandTarget>,
 ) -> Result<Option<SearchResponse>, Error> {
     require_main(&window).map_err(|_| Error::caller())?;
-    if stable_command_target.is_some() || stable_builtin_target.is_some() {
+    if stable_builtin_target.is_some() {
         return Err(Error { code: "searchUnavailable", message: "此平台未启用命令搜索" });
     }
     let app = window.app_handle();
     let service = app.state::<Arc<MacApplications>>();
+    if let Some(entry) = &stable_command_target {
+        let id = invocation_id.parse::<u64>().map_err(|_| Error::stale())?;
+        if id.to_string() != invocation_id || !service.runtime.available() || image_id.is_some() || image_command.is_some() ||
+            crate::macos_host::command_hotkeys::entry_for(app, id).as_ref() != Some(entry) {
+            return Err(Error::stale());
+        }
+    }
     if image_id.is_some() || image_command.is_some() {
         let (Some(display), Some(target)) = (image_id, image_command) else { return Err(Error::stale()); };
         if submit != Some(true) || completion_origin.is_some() || !service.runtime.available() { return Err(Error::stale()); }
@@ -175,7 +185,7 @@ pub(crate) async fn search_apps(
         if id.to_string() != invocation_id { return Err(Error::stale()); }
         let theme = runtime_theme(app.state::<SettingsStore>().snapshot().theme, window.theme().ok());
         let runtime_query = query.clone();
-        let route = tauri::async_runtime::spawn_blocking(move || runtime.route(&root, id, query_sequence, &runtime_query, theme, submit.unwrap_or(false), completion_origin))
+        let route = tauri::async_runtime::spawn_blocking(move || runtime.route_bound(&root, id, query_sequence, &runtime_query, theme, submit.unwrap_or(false), completion_origin, stable_command_target.as_ref()))
             .await.map_err(|_| Error::unavailable())?
             .map_err(plugin_query_error)?;
         match route {

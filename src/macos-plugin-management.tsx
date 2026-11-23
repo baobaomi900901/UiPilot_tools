@@ -365,7 +365,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
               pluginId:plugin.pluginId,commandId:command.id,nameOverride:command.nameOverride,favorite:command.favorite,expectedRevision:snapshot.revision,shortcut:{hotkey:null}
             }),'已清除命令快捷键。')}>清除</Button>
           </div>
-          <span>{command.hotkey ? '已保存，当前宿主尚未注册此命令快捷键。' : '未设置命令快捷键'}</span>
+          <span>{command.hotkeyActive ? '此命令快捷键已生效。' : command.hotkeyActive === false ? '系统无法注册此快捷键，请尝试其他组合。' : command.hotkey ? '已保存，当前宿主尚未注册此命令快捷键。' : '未设置命令快捷键'}</span>
         </div> : null}
         <div className="mac-plugin-form-actions"><Button type="primary" htmlType="submit" disabled={disabled || drafts.size > 0 || commandDraft === null || invalidCommand}>保存启动名称</Button><Button disabled={disabled || drafts.size > 0 || (commandDraft ?? command.name) === command.defaultName} onClick={() => setCommandDraft(command.defaultName)}>恢复默认名称</Button><Button disabled={busy || commandDraft === null} onClick={() => setCommandDraft(null)}>取消名称修改</Button></div>
       </form> : null}

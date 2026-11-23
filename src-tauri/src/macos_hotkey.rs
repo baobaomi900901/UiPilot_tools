@@ -83,6 +83,9 @@ fn gesture(text: &str) -> Result<Gesture, HotkeyError> {
     Ok(Gesture::Chord(shortcut))
 }
 
+pub(super) fn chord(text: &str) -> Option<Shortcut> {
+    match gesture(text).ok()? { Gesture::Chord(chord) => Some(chord), Gesture::DoubleCommand => None }
+}
 pub(crate) fn chord_id(text:&str)->Option<u32> {
     match gesture(text).ok()? { Gesture::Chord(chord)=>Some(chord.id()), Gesture::DoubleCommand=>None }
 }

@@ -442,6 +442,19 @@ impl LauncherRuntime {
         submit: bool,
         origin: Option<CompletionOrigin>,
     ) -> Result<Route, Error> {
+        self.route_bound(appdata, invocation, sequence, query, theme, submit, origin, None)
+    }
+    pub(crate) fn route_bound(
+        &self,
+        appdata: &Path,
+        invocation: u64,
+        sequence: u64,
+        query: &str,
+        theme: InvocationTheme,
+        submit: bool,
+        origin: Option<CompletionOrigin>,
+        target: Option<&crate::macos_host::command_hotkeys::Entry>,
+    ) -> Result<Route, Error> {
         if !self.available() {
             return Ok(Route::NotHandled);
         }
@@ -450,7 +463,7 @@ impl LauncherRuntime {
             return Ok(Route::Stale);
         };
         let Some((name, input)) = split_query(query) else {
-            return Ok(if origin.is_some() {
+            return Ok(if origin.is_some() || target.is_some() {
                 Route::Stale
             } else {
                 Route::NotHandled
@@ -471,12 +484,16 @@ impl LauncherRuntime {
             Err(_) => return Err(Error::Storage),
         };
         let Some(first) = commands.first() else {
-            return Ok(if origin.is_some() {
+            return Ok(if origin.is_some() || target.is_some() {
                 Route::Stale
             } else {
                 Route::NotHandled
             });
         };
+        if target.is_some_and(|entry| entry.plugin_id != first.plugin_id || entry.command_id != first.command_id ||
+            entry.binding_revision != first.revision || name != first.name) {
+            return Ok(Route::Stale);
+        }
         if first.name != name {
             let items = commands
                 .into_iter()
