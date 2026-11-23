@@ -112,7 +112,16 @@ pub(crate) struct SettingsInput {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ShortcutChange { hotkey: Option<String> }
+pub(crate) struct ShortcutChange {
+    #[serde(deserialize_with="Option::<String>::deserialize")]
+    hotkey: Option<String>
+}
+#[test]
+fn only_an_explicit_null_clears_a_plugin_shortcut() {
+    assert!(serde_json::from_str::<ShortcutChange>("{}").is_err());
+    assert!(serde_json::from_str::<ShortcutChange>(r#"{"hotkey":null}"#).unwrap().hotkey.is_none());
+    assert!(serde_json::from_str::<CommandInput>(r#"{"pluginId":"com.test.notes","commandId":"default","nameOverride":null,"favorite":true,"expectedRevision":"1"}"#).unwrap().shortcut.is_none());
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CommandInput {
