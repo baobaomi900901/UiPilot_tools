@@ -40,13 +40,24 @@ static BOOL permitsText(id focus,double deadline) {
 static BOOL isElement(id value) {
     return value && CFGetTypeID((__bridge CFTypeRef)value)==AXUIElementGetTypeID();
 }
-static BOOL current(UiSelectionTarget *target,double deadline) {
-    NSRunningApplication *app=NSWorkspace.sharedWorkspace.frontmostApplication;
-    if (now()>deadline || !app || target.application.terminated || ![app isEqual:target.application]) return NO;
+static BOOL matchesTarget(UiSelectionTarget *target,double deadline) {
+    if (now()>deadline || !target || target.application.terminated) return NO;
     id window=attribute(target.axApplication,kAXFocusedWindowAttribute,deadline);
     id focus=attribute(target.axApplication,kAXFocusedUIElementAttribute,deadline);
     if (!isElement(window)||!isElement(focus)||![window isEqual:target.windowElement]||![focus isEqual:target.focusedElement]) return NO;
     return [attribute(focus,kAXWindowAttribute,deadline) isEqual:window];
+}
+static BOOL current(UiSelectionTarget *target,double deadline) {
+    return [NSWorkspace.sharedWorkspace.frontmostApplication isEqual:target.application] && matchesTarget(target,deadline);
+}
+bool uipilot_paste_target_current(void *opaque,bool foreground) {
+    UiSelectionTarget *target=(__bridge UiSelectionTarget *)opaque;
+    const double deadline=now()+0.15;
+    return AXIsProcessTrusted() && target && (foreground ? current(target,deadline) : matchesTarget(target,deadline))
+        && permitsText(target.focusedElement,deadline);
+}
+NSRunningApplication *uipilot_paste_application(void *opaque) {
+    return ((__bridge UiSelectionTarget *)opaque).application;
 }
 void *uipilot_selection_bind(void) {
     @autoreleasepool {

@@ -78,6 +78,12 @@ pub(crate) fn setup(app: &mut tauri::App) {
     service.refresh();
 }
 
+#[path="macos_paste.rs"]
+mod paste;
+pub(crate) fn prepare_paste_target(app:&AppHandle,id:u64) {
+    let service=app.state::<Arc<MacApplications>>();
+    paste::begin(id,service.runtime.available() && service.management.paste_capture_needed());
+}
 pub(crate) fn begin_invocation(app: &AppHandle, id: u64) {
     app.state::<Arc<ManagementState>>().reset_shares();
     app.state::<crate::macos_launcher_image_session::Images>().reset(Some(id));
@@ -88,6 +94,7 @@ pub(crate) fn begin_invocation(app: &AppHandle, id: u64) {
 }
 
 pub(crate) fn end_invocation(app: &AppHandle) {
+    paste::end();
     app.state::<Arc<ManagementState>>().reset_shares();
     app.state::<crate::macos_launcher_image_session::Images>().reset(None);
     let service = app.state::<Arc<MacApplications>>();
@@ -449,6 +456,9 @@ pub(crate) async fn execute_result_action(window:WebviewWindow,request:crate::pu
     require_main(&window).map_err(|_|Error::caller())?;
     let runtime=window.state::<Arc<MacApplications>>().runtime.clone();
     let root=window.app_handle().path().app_data_dir().map_err(|_|Error::unavailable())?;
+    if let Some(id)=runtime.paste_invocation(&request) {
+        return paste::execute(window,runtime,root,request,id).await;
+    }
     tauri::async_runtime::spawn_blocking(move || runtime.execute_action(&root,&request,
         |text,admit|crate::clipboard_history::copy_host_text(text,admit).is_ok(),
         |url,admit|crate::macos_browser_open::open_url(url,admit).is_ok()

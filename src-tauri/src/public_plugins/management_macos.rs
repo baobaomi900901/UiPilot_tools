@@ -968,6 +968,9 @@ impl ManagementState {
         })).is_err(){return false;}
         self.timers.set(timers).is_ok()
     }
+    pub(crate) fn paste_capture_needed(&self) -> bool {
+        self.inner.try_lock().is_ok_and(|state| state.as_ref().is_some_and(|m| m.host.paste_capture_needed()))
+    }
     pub(crate) fn reset_shares(&self) {
         if let Ok(mut panels) = self.panels.lock() { panels.close(); }
         if let Ok(mut shares) = self.shares.lock() { shares.reset(); }

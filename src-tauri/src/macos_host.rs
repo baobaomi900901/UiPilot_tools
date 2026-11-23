@@ -211,6 +211,7 @@ fn present(app: &AppHandle, id: u64) {
     let Some(window) = app.get_webview_window("main") else { return; };
     let state = app.state::<Mutex<Presentation>>();
     if !state.lock().expect("presentation state").begin_present(id) { return; }
+    crate::macos_apps::prepare_paste_target(app, id);
     if let Err(error) = position_on_active_display(&window) {
         eprintln!("UiPilot: could not position launcher: {error}");
     }

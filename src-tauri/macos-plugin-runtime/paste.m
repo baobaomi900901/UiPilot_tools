@@ -1,0 +1,121 @@
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#import <ApplicationServices/ApplicationServices.h>
+
+extern void *uipilot_selection_bind(void);
+extern bool uipilot_paste_target_current(void *,bool);
+extern NSRunningApplication *uipilot_paste_application(void *);
+
+static NSString *const receiptType=@"org.uipilot.explicit-paste-receipt";
+static id target;
+static uint64_t targetShow;
+
+@interface UiPasteReceipt : NSObject
+@property(strong) id target;
+@property NSInteger change;
+@end
+@implementation UiPasteReceipt
+@end
+
+// All ownership changes and paste effects run on the main thread. Key-release
+// polling is the only function intended for a background worker.
+void uipilot_paste_begin(uint64_t show,bool eligible) {
+    if (!NSThread.isMainThread) return;
+    if (!eligible) { target=nil; targetShow=0; return; }
+    if (!targetShow || !NSRunningApplication.currentApplication.active) {
+        target=nil;
+        if (AXIsProcessTrusted() && CGPreflightPostEventAccess()) {
+            target=CFBridgingRelease(uipilot_selection_bind());
+            if (!uipilot_paste_target_current((__bridge void *)target,true)) target=nil;
+        }
+    }
+    targetShow=show;
+}
+void uipilot_paste_end(void) {
+    if (NSThread.isMainThread) { target=nil; targetShow=0; }
+}
+bool uipilot_paste_keys_released(void) {
+    CGEventFlags modifiers=kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
+    if (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)&modifiers) return false;
+    for (NSNumber *key in @[@(kVK_Return),@(kVK_Space),@(kVK_ANSI_KeypadEnter)]) {
+        if (CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,key.unsignedShortValue)) return false;
+    }
+    return true;
+}
+bool uipilot_paste_ready(uint64_t show,void *mainWindow) {
+    if (!NSThread.isMainThread || !show || show!=targetShow || !target || !mainWindow || !CGPreflightPostEventAccess()) return false;
+    NSWindow *window=(__bridge NSWindow *)mainWindow;
+    return window.isKeyWindow && window.isVisible && !window.attachedSheet && NSRunningApplication.currentApplication.active
+        && uipilot_paste_target_current((__bridge void *)target,false);
+}
+static NSInteger writeVerified(NSPasteboard *board, NSString *text) {
+    NSPasteboardItem *item=[NSPasteboardItem new];
+    NSString *nonce=NSUUID.UUID.UUIDString;
+    if (![item setString:nonce forType:receiptType] || ![item setString:text forType:NSPasteboardTypeString]) return -1;
+    NSInteger cleared=[board clearContents];
+    if (board.changeCount!=cleared || ![board writeObjects:@[item]]) return -1;
+    NSInteger sequence=board.changeCount;
+    NSArray<NSPasteboardItem *> *items=board.pasteboardItems;
+    // Compare the unguessable marker before requesting any text. Never read,
+    // back up or restore the previous contents, or read another owner's text.
+    if (sequence<=0 || items.count!=1 || ![[items.firstObject stringForType:receiptType] isEqual:nonce] ||
+        board.changeCount!=sequence || ![[[items.firstObject stringForType:NSPasteboardTypeString] dataUsingEncoding:NSUTF8StringEncoding]
+            isEqualToData:[text dataUsingEncoding:NSUTF8StringEncoding]] ||
+        board.changeCount!=sequence) return -1;
+    return sequence;
+}
+void *uipilot_paste_write(uint64_t show,void *mainWindow,const uint8_t *bytes,size_t len) {
+    if (!uipilot_paste_ready(show,mainWindow) || !uipilot_paste_keys_released() || !bytes || !len || len>8192 || memchr(bytes,0,len)) return NULL;
+    NSString *text=[[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+    if (!text) return NULL;
+    NSInteger sequence=writeVerified(NSPasteboard.generalPasteboard,text);
+    if (sequence<0) return NULL;
+    UiPasteReceipt *receipt=[UiPasteReceipt new];
+    receipt.target=target;receipt.change=sequence;
+    return (__bridge_retained void *)receipt;
+}
+// Resolve the Command-layer 'v' using the active keyboard layout. No key code,
+// modifier or destination is supplied by the plugin.
+static bool pasteKey(CGKeyCode *result) {
+    TISInputSourceRef source=TISCopyCurrentKeyboardLayoutInputSource();
+    if (!source) return false;
+    CFDataRef data=TISGetInputSourceProperty(source,kTISPropertyUnicodeKeyLayoutData);
+    bool found=false;
+    if (data && CFGetTypeID(data)==CFDataGetTypeID()) {
+        const UCKeyboardLayout *layout=(const UCKeyboardLayout *)CFDataGetBytePtr(data);
+        for (UInt16 key=0;layout && key<128;key++) {
+            UniChar chars[4]; UniCharCount count=0; UInt32 dead=0;
+            OSStatus status=UCKeyTranslate(layout,key,kUCKeyActionDown,cmdKey>>8,LMGetKbdType(),kUCKeyTranslateNoDeadKeysMask,&dead,4,&count,chars);
+            if (status==noErr && count==1 && (chars[0]=='v' || chars[0]=='V')) {
+                if (found) { found=false; break; }
+                found=true; *result=key;
+            }
+        }
+    }
+    CFRelease(source);
+    return found;
+}
+bool uipilot_paste_finish(void *opaque) {
+    if (!opaque || !NSThread.isMainThread || targetShow || !uipilot_paste_keys_released()) return false;
+    UiPasteReceipt *receipt=(__bridge UiPasteReceipt *)opaque;
+    void *owner=(__bridge void *)receipt.target;
+    NSRunningApplication *app=uipilot_paste_application(owner);
+    if (!app || app.terminated || !uipilot_paste_target_current(owner,false)) return false;
+    NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (![front isEqual:app]) {
+        if (![front isEqual:NSRunningApplication.currentApplication] || ![app activateWithOptions:0]) return false;
+    }
+    CGKeyCode key=0;
+    if (!pasteKey(&key) || !CGPreflightPostEventAccess()) return false;
+    CGEventRef down=CGEventCreateKeyboardEvent(NULL,key,true), up=CGEventCreateKeyboardEvent(NULL,key,false);
+    bool submit=down && up && uipilot_paste_target_current(owner,true) && uipilot_paste_keys_released()
+        && NSPasteboard.generalPasteboard.changeCount==receipt.change;
+    if (submit) {
+        CGEventSetFlags(down,kCGEventFlagMaskCommand); CGEventSetFlags(up,kCGEventFlagMaskCommand);
+        CGEventPostToPid(app.processIdentifier,down); CGEventPostToPid(app.processIdentifier,up);
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return submit;
+}
+void uipilot_paste_release(void *receipt) { if (receipt) CFRelease(receipt); }

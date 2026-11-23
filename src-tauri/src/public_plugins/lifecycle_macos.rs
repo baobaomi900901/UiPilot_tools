@@ -341,6 +341,14 @@ impl MacPluginLifecycle {
         }
         Ok(self.revision())
     }
+    pub(super) fn paste_capture_needed(&self) -> bool {
+        self.runtime.is_some() && self.document.plugins.iter().any(|(id,row)| {
+            let Some(package)=self.packages.get(id) else { return false };
+            let manifest=package.manifest();
+            row.enabled && !row.cleanup_pending && manifest.runtime.result_actions &&
+                [PublicPermission::ClipboardWrite,PublicPermission::ClipboardPaste].iter().all(|p|row.grants.contains(p)&&manifest.permissions.contains(p))
+        })
+    }
     pub(super) fn result_owner(&mut self,route:&super::PublicPluginRoute,rights:super::result_action::ResultActionRequirements)->Result<()> {
         self.current()?;
         let row=self.document.plugins.get(&route.plugin_id).ok_or(LifecycleError::Stale)?;

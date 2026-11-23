@@ -1431,6 +1431,10 @@ fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
         let row=&response.items[0];
         ExecuteResultActionRequest{request_id:response.request_id.clone(),result_id:row.result_id.clone(),action_id:row.result_actions.as_ref().unwrap().actions[index].action_id.clone()}
     };
+    let paste=select(&response,3);
+    assert_eq!(runtime.paste_invocation(&paste),Some(1));
+    let rejected=runtime.execute_with_paste(&temp.0,&paste,|_,_|panic!(),|_,_|panic!(),|_,_|Err(ResultActionErrorCode::PasteInputBusy));
+    assert!(matches!(rejected,ResultActionOutcome::Failed{code:ResultActionErrorCode::PasteInputBusy,source_consumed:false}));
     let open=select(&response,2);
     assert!(matches!(runtime.execute_action(&temp.0,&open,|_,_|panic!(),|url,admit|{assert_eq!(url,"https://example.org/a?q=1");admit()}),ResultActionOutcome::UrlOpened));
     assert!(matches!(runtime.execute_action(&temp.0,&open,|_,_|panic!(),|_,admit|admit()),ResultActionOutcome::Failed{code:ResultActionErrorCode::ActionAlreadyExecuted,..}));
@@ -1442,6 +1446,13 @@ fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
     assert_eq!(latest.items[0].detail.as_deref(),Some("save me"));
     let copy=select(&latest,0);
     assert!(matches!(runtime.execute_action(&temp.0,&copy,|text,admit|{assert_eq!(text,"save me");admit()},|_,_|panic!()),ResultActionOutcome::Copied));
+    let Route::Published(to_paste)=launch(&runtime,&temp.0,4,"/text-snippet 再次🙂",true).unwrap() else{panic!()};
+    let paste=select(&to_paste,2);
+    let attempt=||runtime.execute_with_paste(&temp.0,&paste,|_,_|panic!(),|_,_|panic!(),|text,claim| {
+        assert_eq!(text,"再次🙂"); if !claim(){return Err(ResultActionErrorCode::StaleRequest);} Ok(())
+    });
+    assert!(matches!(attempt(),ResultActionOutcome::PasteSent));
+    assert!(matches!(attempt(),ResultActionOutcome::Failed{source_consumed:true,..}));
     runtime.retire_actions(&latest.request_id);
     assert!(matches!(runtime.execute_action(&temp.0,&copy,|_,_|panic!(),|_,_|panic!()),ResultActionOutcome::Failed{code:ResultActionErrorCode::StaleRequest,..}));
 

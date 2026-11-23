@@ -83,12 +83,24 @@ impl LauncherRuntime {
         self.registry.retire_result_actions(id);
     }
 
+    pub(crate) fn paste_invocation(&self,request:&action::ExecuteResultActionRequest)->Option<u64> {
+        let origin=self.registry.resolve_result_action(request).ok()?;
+        matches!(origin.action,PublicResultAction::PasteText{..}).then(||origin.ticket.invocation_id().parse().ok()).flatten()
+    }
     pub(crate) fn execute_action(
+        &self, root: &Path, request: &action::ExecuteResultActionRequest,
+        copy: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> bool,
+        open: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> bool,
+    ) -> Outcome {
+        self.execute_with_paste(root,request,copy,open,|_,_|Err(Code::PasteTargetUnavailable))
+    }
+    pub(crate) fn execute_with_paste(
         &self,
         root: &Path,
         request: &action::ExecuteResultActionRequest,
         copy: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> bool,
         open: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> bool,
+        paste: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> ActionResult<()>,
     ) -> Outcome {
         if !self.available() {
             return Outcome::failed(Code::ActionUnavailable, false);
@@ -152,8 +164,9 @@ impl LauncherRuntime {
                     Code::UrlOpenFailed,
                 )
             }
-            PublicResultAction::PasteText { .. } => {
-                return Outcome::failed(Code::PasteTargetUnavailable, false)
+            PublicResultAction::PasteText { text, .. } => {
+                let result=paste(text,&mut admit);
+                (result.is_ok(),Outcome::PasteSent,result.err().unwrap_or(Code::PasteFailed))
             }
             _ => return Outcome::failed(Code::UnknownResult, false),
         };
