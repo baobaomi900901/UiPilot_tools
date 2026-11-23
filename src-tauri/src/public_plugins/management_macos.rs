@@ -594,6 +594,7 @@ impl Drop for PendingSecretWrite {
 pub(crate) struct ManagementState {
     network_candidate: AtomicBool,
     youdao: std::sync::OnceLock<super::runtime_data_macos::PrepareYoudao>,
+    panels: Mutex<super::panel_document_macos::PanelDocuments>,
     shares: Arc<Mutex<super::share_macos::Shares>>,
     inner: Mutex<Option<Management>>,
     secret_presence: Option<super::runtime_data_macos::SecretPresence>,
@@ -749,6 +750,7 @@ impl ManagementState {
         // A close can retire ownership while an already-admitted disk operation
         // finishes. It never waits on this IO lock and never claims disk rollback.
         let result = operation(manager);
+        self.panels.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
         self.shares.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
         let retired = !self.current_epoch(&epoch.0);
         if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
@@ -776,6 +778,7 @@ impl ManagementState {
         self.current_epoch(&selection.epoch) && selection.owner.active.load(Ordering::Acquire)
     }
     pub(crate) fn reset_shares(&self) {
+        if let Ok(mut panels) = self.panels.lock() { panels.close(); }
         if let Ok(mut shares) = self.shares.lock() { shares.reset(); }
     }
     pub(crate) fn reset(&self) {

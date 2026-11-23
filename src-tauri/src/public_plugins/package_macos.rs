@@ -105,6 +105,25 @@ impl Tree {
         }
         Ok(())
     }
+    fn validate_assets(&self) -> Result<()> {
+        for (path, bytes) in &self.resources {
+            match validate_package_resource_path(path)? {
+                "image/png" => {
+                    if path != icon::ICON_PATH {
+                        return Err(PublicPackageError::InvalidPackage);
+                    }
+                    icon::validate_png(bytes)?;
+                }
+                "text/css" => {
+                    validate_css_text(path, checked(std::str::from_utf8(bytes))?, &|p| {
+                        self.resources.contains_key(p)
+                    })?
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
     fn finish(self, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
         if self
             .resources
@@ -133,22 +152,7 @@ impl Tree {
         {
             return Err(PublicPackageError::InvalidPackage);
         }
-        for (path, bytes) in &self.resources {
-            match validate_package_resource_path(path)? {
-                "image/png" => {
-                    if path != icon::ICON_PATH {
-                        return Err(PublicPackageError::InvalidPackage);
-                    }
-                    icon::validate_png(bytes)?;
-                }
-                "text/css" => {
-                    validate_css_text(path, checked(std::str::from_utf8(bytes))?, &|p| {
-                        self.resources.contains_key(p)
-                    })?
-                }
-                _ => {}
-            }
-        }
+        self.validate_assets()?;
         let directories: Vec<String> = self
             .directories
             .into_values()
@@ -179,6 +183,39 @@ impl Tree {
             resources: self.resources,
             encoded,
         })
+    }
+}
+/// Owned content for the private Panel document controller. This type cannot be
+/// installed, restored as an executable package, or used as a Runtime module graph.
+pub(super) struct PanelContent {
+    pub(super) plugin_id: String,
+    pub(super) entry: String,
+    files: BTreeMap<String, Vec<u8>>,
+}
+impl PanelContent {
+    pub(super) fn read(path: &Path, archive: bool, host: &PublicPluginHost) -> Result<Self> {
+        let tree = if archive { archive_tree(path)? } else { directory_tree(path)? };
+        if tree.resources.keys().any(|p| tree.directories.contains_key(&fold_path(p))) {
+            return Err(PublicPackageError::InvalidPackage);
+        }
+        let bytes = tree.resources.get("plugin.json").ok_or(PublicPackageError::InvalidPackage)?;
+        validate_mac_json(bytes).ok_or(PublicPackageError::InvalidPackage)?;
+        let manifest = parse_manifest_profile(bytes, host, false)?;
+        let panel = manifest.panel.ok_or(PublicPackageError::UnsupportedPermission)?;
+        if !tree.resources.contains_key(&panel.entry) || !tree.resources.contains_key(&manifest.runtime.entry) {
+            return Err(PublicPackageError::InvalidPackage);
+        }
+        tree.validate_assets()?;
+        let mut files = tree.resources;
+        files.retain(|path, _| {
+            path != &manifest.runtime.entry && (path == &panel.entry || path.ends_with(".css") || path.ends_with(".js"))
+        });
+        Ok(Self { plugin_id: manifest.plugin_id, entry: panel.entry, files })
+    }
+
+    pub(super) fn resource(&self, path: &str) -> Option<(&'static str, &[u8])> {
+        let bytes = self.files.get(path)?;
+        Some((validate_package_resource_path(path).ok()?, bytes))
     }
 }
 fn seal(directories: &[String], resources: &BTreeMap<String, Vec<u8>>) -> String {
@@ -355,6 +392,9 @@ pub(super) fn read_directory(path: &Path, host: &PublicPluginHost) -> Result<Ver
     read_directory_profile(path, host, false)
 }
 pub(super) fn read_directory_profile(path: &Path, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
+    directory_tree(path)?.finish(host, mac_https_candidate)
+}
+fn directory_tree(path: &Path) -> Result<Tree> {
     let root = Arc::new(File::from(checked(
         crate::atomic_file::open_data_directory(path, false),
     )?));
@@ -382,12 +422,15 @@ pub(super) fn read_directory_profile(path: &Path, host: &PublicPluginHost, mac_h
     if stamp(&named)? != before {
         return Err(PublicPackageError::InvalidPackage);
     }
-    tree.finish(host, mac_https_candidate)
+    Ok(tree)
 }
 pub(super) fn read_archive(path: &Path, host: &PublicPluginHost) -> Result<VerifiedPackage> {
     read_archive_profile(path, host, false)
 }
 pub(super) fn read_archive_profile(path: &Path, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
+    archive_tree(path)?.finish(host, mac_https_candidate)
+}
+fn archive_tree(path: &Path) -> Result<Tree> {
     if path.extension().and_then(|s| s.to_str()) != Some("uipilot-plugin") {
         return Err(PublicPackageError::InvalidPackage);
     }
@@ -469,10 +512,39 @@ pub(super) fn read_archive_profile(path: &Path, host: &PublicPluginHost, mac_htt
         }
         tree.insert(&raw, Some(bytes))?;
     }
-    tree.finish(host, mac_https_candidate)
+    Ok(tree)
 }
 #[cfg(test)]
 thread_local! {static BEFORE_VALIDATE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=std::cell::RefCell::new(None);}
 #[cfg(test)]
 #[path = "package_macos_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod panel_content_tests {
+    use super::*;
+    use crate::manifest::PublicPlatform;
+
+    #[test]
+    fn content_reads_original_panel_assets_without_admitting_the_windows_package() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/public-plugins/com.uipilot.demo-panel/package")
+            .canonicalize().unwrap();
+        let windows = PublicPluginHost::current(PublicPlatform::Windows);
+        let mac = PublicPluginHost::current(PublicPlatform::Macos);
+        assert!(PanelContent::read(&path, false, &mac).is_err());
+        let content = PanelContent::read(&path, false, &windows).unwrap();
+        assert_eq!(content.plugin_id, "com.uipilot.demo-panel");
+        assert_eq!(content.entry, "dist/panel.html");
+        for (relative, mime) in [
+            ("dist/panel.html","text/html"),
+            ("dist/panel.js","text/javascript"),
+            ("dist/panel.css","text/css")
+        ] {
+            assert_eq!(content.resource(relative),Some((mime,std::fs::read(path.join(relative)).unwrap().as_slice())));
+        }
+        assert!(content.resource("plugin.json").is_none());
+        assert!(content.resource("dist/runtime.js").is_none());
+        assert!(read_directory(&path, &windows).is_err());
+    }
+}

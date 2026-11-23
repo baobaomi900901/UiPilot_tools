@@ -24,7 +24,7 @@ impl Document {
             document: Arc::new(()),
         }
     }
-    fn same(&self, other: &Self) -> bool {
+    pub(super) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.document, &other.document)
     }
 }
