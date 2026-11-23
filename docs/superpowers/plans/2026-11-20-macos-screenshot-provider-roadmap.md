@@ -2,9 +2,17 @@
 
 目标是在 UiPilot 冻结画面后，用户把鼠标移到支持的窗口控件上时，能看到并选中与该控件对应的矩形。UiPilot 负责冻结帧、Core Graphics（CG）窗口目录、遮罩、输入和选区。mac_acc 提供可嵌入的普通 CLI，在目标进程的 Accessibility（AX）窗口内验证命中及几何。
 
-**当前只执行 Task 1、2 和共同评审 Task 3。** 两个项目可立即并行补合同草案与合成测试设计。现行合同为 `g0-candidate-1`，状态为 `g0_pending`。运行逻辑、现有白框降级、旧验证包和普通产品入口保持原状。此路线细化[原截图计划](2026-11-16-macos-screenshot-mac-acc.md)和[原生验证器计划](2026-11-18-macos-g0-native-validator.md)。双方职责及已接受的弱几何关联边界见[消费设计「双方分工」](../specs/2026-11-16-macos-screenshot-mac-acc-design.md#双方分工)与[「2026-11-16 对方回传与消费方决定」](../specs/2026-11-16-macos-screenshot-mac-acc-design.md#2026-11-16-对方回传与消费方决定)。
+**2026-11-23 当前执行 Task 6。** 双方已签认并实现 `g0-candidate-2`，已交付独立内部宿主。阶段为 `g0_pending`。下文 Tasks 1–5 及其检查项保留立项时的工作说明，实施与签认记录见[宿主合同评审](../../testing/macos-g0-candidate-domain-review.md)。
 
-## 现状与证据
+| Task 6 验收项 | 实机结果及后续工作 |
+| --- | --- |
+| Fixture 控件与单击锁定 | 用户已看到控件绿框，确认单击由遮罩拦截，移开后虚线选框仍留在原处。悬停手感由宿主独立验证，先比较连续移动和停止时的采样派发。 |
+| Finder 目录及命中 | 目录完整。独立对照的 10 次应用级探测均命中非窗口对象；9 次裁剪后包含采样点。正式路径在窗口归属检查处回退，点击序号 56 锁定窗口。 |
+| Finder 控件绿框 | 待验。下一项可进入实现的证据须能区分同几何但归属互换的窗口，且保留整块选区的可见性检查。现有数据已足以复验本轮判断。 |
+
+原生证据按制品与会话分别记录在[宿主实机记录](../../testing/2026-11-18-macos-g0-native-delivery.md)和[Provider 归属评估](/Users/mobytang/Documents/RengarTang/code/mac_acc/docs/provider/g0-candidate-2/NATIVE_FINDER_EVIDENCE.md)。普通宿主接入与生产交付仍分别由 Tasks 7、8 管理。
+
+## 立项时的证据（2026-11-20）
 
 | 已有证据 | 对开发的影响 |
 | --- | --- |
