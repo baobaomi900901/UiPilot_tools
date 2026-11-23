@@ -506,11 +506,12 @@ it('shows a pending cleanup after refresh and offers only an explicit full clean
 
 it('displays every requested HTTPS host before the user grants network access', async () => {
   const client = fixture()
-  const plugin: MacPluginRow = { ...row, httpsHosts: ['api.example.com', 'new.example.com'], permissions: [{ permission: 'network.https', granted: false }] }
+  const plugin: MacPluginRow = { ...row, httpsHosts: ['api.example.com', 'new.example.com'], networkCredentials: [{ id: 'service', settingKey: 'api-token', host: 'new.example.com', type: 'bearer' }], permissions: [{ permission: 'network.https', granted: false }] }
   const prepare: MacPluginManagementClient['prepare'] = async () => ({ token: 'scope', expectedRevision: '12', plugin, requiredPermissions: ['network.https'] })
   await act(async () => root.render(<MacPluginManagement client={{ ...client, prepare }} />))
   await click('导入插件包')
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('允许通过 HTTPS 访问 api.example.com、new.example.com')
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('将密钥 api-token 以 Bearer 方式发送至 new.example.com（引用 service）')
   expect(client.commit).not.toHaveBeenCalled()
   await click('确认替换')
   expect(client.commit).toHaveBeenCalledWith({ token: 'scope', expectedRevision: '12', approvedPermissions: ['network.https'] })

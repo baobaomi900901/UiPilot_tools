@@ -51,6 +51,25 @@ impl CommandPreference {
     }
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+enum CredentialGrant {
+    Tuples(Vec<super::manifest::PluginNetworkCredential>),
+    Invalid(Value),
+}
+impl Default for CredentialGrant {
+    fn default() -> Self { Self::Tuples(Vec::new()) }
+}
+impl CredentialGrant {
+    fn approved(package: &VerifiedPackage, grants: &BTreeSet<PublicPermission>) -> Self {
+        Self::Tuples(if grants.contains(&PublicPermission::NetworkHttps) {
+            package.manifest().network.as_ref().and_then(|n| n.credentials.clone()).unwrap_or_default()
+        } else { Vec::new() })
+    }
+    fn tuples(&self) -> &[super::manifest::PluginNetworkCredential] {
+        match self { Self::Tuples(values) => values, Self::Invalid(_) => &[] }
+    }
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InstalledDocument {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -58,6 +77,8 @@ struct InstalledDocument {
     package: Value,
     enabled: bool,
     grants: BTreeSet<PublicPermission>,
+    #[serde(default)]
+    network_credentials_grant: CredentialGrant,
     generation: u64,
     settings: BTreeMap<String, Value>,
     #[serde(default)]
@@ -179,11 +200,11 @@ pub(crate) struct MacPluginLifecycle {
 impl MacPluginLifecycle {
     pub(crate) fn load(inventory: &Path, storage: &Path, settings: &Path) -> Result<Self> {
         let root = PrivateRoot::open(inventory).map_err(file_error)?;
-        let file = PrivateFile::open_kind(&root, OWNER, true, FileKind::Lifecycle)
+        let mut file = PrivateFile::open_kind(&root, OWNER, true, FileKind::Lifecycle)
             .map_err(file_error)?
             .ok_or(LifecycleError::Storage)?;
-        let raw = file.read(&root).map_err(file_error)?;
-        let document = match &raw {
+        let mut raw = file.read(&root).map_err(file_error)?;
+        let mut document = match &raw {
             None => Inventory::default(),
             Some(bytes) => {
                 if bytes.len() > STORAGE_QUOTA_BYTES {
@@ -194,6 +215,25 @@ impl MacPluginLifecycle {
             }
         };
         let packages = validate(&document)?;
+        // Only publish a recovered inventory after revocation is durable. Old
+        // host-only grants carry an empty tuple set and remain valid for plain HTTPS.
+        let mut repaired = false;
+        for (id, entry) in &mut document.plugins {
+            if entry.network_credentials_grant != CredentialGrant::approved(&packages[id], &entry.grants) {
+                entry.grants.remove(&PublicPermission::NetworkHttps);
+                entry.network_credentials_grant = CredentialGrant::default();
+                document.revision = document.revision.checked_add(1).ok_or(LifecycleError::Capacity)?;
+                document.next_generation = document.revision;
+                entry.generation = document.revision;
+                repaired = true;
+            }
+        }
+        if repaired {
+            let bytes = serde_json::to_vec(&document).map_err(|_| LifecycleError::Capacity)?;
+            if bytes.len() > STORAGE_QUOTA_BYTES { return Err(LifecycleError::Capacity); }
+            file.commit(&root, raw.as_deref(), &bytes).map_err(file_error)?;
+            raw = Some(bytes);
+        }
         let runtime =
             RuntimeDataHost::load(storage, settings).map_err(|_| LifecycleError::Runtime)?;
         Ok(Self {
@@ -212,6 +252,9 @@ impl MacPluginLifecycle {
     }
     pub(super) fn set_youdao(&mut self, prepare: super::runtime_data_macos::PrepareYoudao) {
         if let Some(runtime) = &mut self.runtime { runtime.prepare_youdao = Some(prepare); }
+    }
+    pub(super) fn set_read_bearer(&mut self, reader: super::network::macos::ReadBearer) {
+        if let Some(runtime) = &mut self.runtime { runtime.read_bearer = Some(reader); }
     }
     pub(super) fn set_secret_presence(&mut self, presence: super::runtime_data_macos::SecretPresence) {
         if let Some(runtime) = &mut self.runtime { runtime.secret_presence = Some(presence); }
@@ -289,6 +332,7 @@ impl MacPluginLifecycle {
             entry.cleanup_pending = true;
             entry.enabled = false;
             entry.grants.clear();
+            entry.network_credentials_grant = CredentialGrant::default();
             self.commit_changed(candidate, id)?;
         }
         let mut keys = self.document.secret_keys.get(id).cloned().unwrap_or_default();
@@ -336,7 +380,8 @@ impl MacPluginLifecycle {
         let mut required: BTreeSet<_> = declared.difference(&previous).copied().collect();
         if let Some(new) = &package.manifest().network {
             if self.packages.get(&package.manifest().plugin_id).and_then(|p| p.manifest().network.as_ref())
-                .is_some_and(|old| new.https_hosts.iter().any(|h| !old.https_hosts.contains(h))) {
+                .is_some_and(|old| new.https_hosts.iter().any(|h| !old.https_hosts.contains(h))
+                    || new.credentials.iter().flatten().any(|binding| !old.credentials.as_deref().unwrap_or_default().contains(binding))) {
                 required.insert(PublicPermission::NetworkHttps);
             }
         }
@@ -389,6 +434,7 @@ impl MacPluginLifecycle {
                 package: serde_json::from_slice(prepared.package.encode_snapshot())
                     .map_err(|_| LifecycleError::InvalidPackage)?,
                 enabled: old.map_or(true, |p| p.enabled),
+                network_credentials_grant: CredentialGrant::approved(&prepared.package, &grants),
                 grants,
                 generation: old.map_or(0, |p| p.generation),
                 settings,
@@ -437,6 +483,9 @@ impl MacPluginLifecycle {
             entry.grants.insert(permission);
         } else {
             entry.grants.remove(&permission);
+        }
+        if permission == PublicPermission::NetworkHttps {
+            entry.network_credentials_grant = CredentialGrant::approved(package, &entry.grants);
         }
         self.commit(candidate, id)
     }
@@ -580,6 +629,7 @@ impl MacPluginLifecycle {
         }
         let settings = entry.settings.clone();
         let grants = entry.grants.clone();
+        let bindings = entry.network_credentials_grant.tuples().to_vec();
         self.close()?;
         let binding = self
             .runtime
@@ -590,7 +640,7 @@ impl MacPluginLifecycle {
                 &package.manifest().settings,
                 &settings,
                 match &package.manifest().network {
-                    Some(n) if grants.contains(&PublicPermission::NetworkHttps) => NetworkAccess::Granted(&n.https_hosts),
+                    Some(n) if grants.contains(&PublicPermission::NetworkHttps) => NetworkAccess::Granted(&n.https_hosts, &bindings),
                     Some(_) => NetworkAccess::Denied,
                     None => NetworkAccess::Undeclared,
                 },

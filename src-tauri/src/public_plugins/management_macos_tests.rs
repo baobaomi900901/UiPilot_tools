@@ -949,3 +949,32 @@ fn signed_network_candidate_requires_new_host_consent_and_unsigned_reopen_preser
     assert_eq!(snapshot.plugins[0].https_hosts,["api.example.com"]);
     manager.permission(ID,PublicPermission::NetworkHttps,false,&snapshot.revision).unwrap();
 }
+
+#[test]
+fn changed_bearer_mapping_on_existing_hosts_requires_fresh_consent() {
+    let temp=Temp::new();
+    let path=temp.0.join("package/plugin.json");
+    let configure=|key:&str, host:&str| {
+        let mut m:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["minimumHostVersion"]=json!("0.4.0");
+        m["command"]["activationMode"]=json!("submit");
+        m["permissions"]=json!(["network.https"]);
+        m["settings"]=json!([{"type":"secret","key":"a","label":"A"},{"type":"secret","key":"b","label":"B"}]);
+        m["network"]=json!({"httpsHosts":["one.example.com","two.example.com"],"credentials":[{"id":"ref","settingKey":key,"host":host,"type":"bearer"}]});
+        fs::write(&path,serde_json::to_vec(&m).unwrap()).unwrap();
+    };
+    let mut manager=Management::load(&temp.0).unwrap();
+    manager.network_candidate=true;
+    configure("a","one.example.com");
+    temp.install(&mut manager);
+    for (key, host) in [("b","one.example.com"),("b","two.example.com")] {
+        configure(key,host);
+        let proposal=temp.preview(&mut manager);
+        assert_eq!(proposal.required_permissions,[PublicPermission::NetworkHttps]);
+        assert!(manager.commit(&proposal.token,&proposal.expected_revision,vec![]).is_err());
+        let snapshot=temp.install(&mut manager);
+        assert_eq!(snapshot.plugins[0].network_credentials[0].setting_key,key);
+        assert_eq!(snapshot.plugins[0].network_credentials[0].host,host);
+    }
+    assert!(temp.preview(&mut manager).required_permissions.is_empty());
+}

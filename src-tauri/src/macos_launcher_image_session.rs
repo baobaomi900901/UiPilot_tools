@@ -498,6 +498,7 @@ mod ocr_tests {
             1,
             &["aip.baidubce.com".into()],
             Instant::now() + Duration::from_secs(10),
+            &[], None,
         )
         .unwrap();
         let cancel = net.clone();

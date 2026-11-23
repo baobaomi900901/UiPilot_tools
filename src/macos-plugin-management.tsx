@@ -1,7 +1,7 @@
 import { Button, Checkbox, Input, Modal, Select, Switch, type SwitchProps } from 'antd'
 import { ArrowLeft, FolderOpen, RefreshCw, Star, Upload } from 'lucide-react'
 import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react'
-import type { MacBuiltinFeature, MacBuiltinRow, MacPluginManagementClient, MacPluginPreview, MacPluginSnapshot, OrdinarySetting, SettingValues } from './macos-plugin-management-client'
+import type { MacBuiltinFeature, MacBuiltinRow, MacPluginManagementClient, MacPluginPreview, MacPluginRow, MacPluginSnapshot, OrdinarySetting, SettingValues } from './macos-plugin-management-client'
 import './macos-plugin-management.css'
 
 export interface MacPluginManagementStatus { message: string; tone: 'default' | 'success' | 'error' }
@@ -49,9 +49,9 @@ function ConfigurationSwitch({ busy, disabled, onChange, ...props }: SwitchProps
   return <Switch {...props} disabled={disabled} aria-disabled={!!disabled || busy} aria-busy={busy}
     onChange={(checked, event) => { if (!disabled && !busy) onChange?.(checked, event) }} />
 }
-function permissionLabel(permission: 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation', hosts?: readonly string[]) {
+function permissionLabel(permission: 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation', row: MacPluginRow) {
   if (permission === 'credentials.youdaoTranslation') return '允许宿主使用已启用的有道翻译凭据'
-  return permission === 'network.https' ? `允许通过 HTTPS 访问 ${hosts?.join('、') ?? ''}` : '允许写入剪贴板'
+  return permission === 'network.https' ? `允许通过 HTTPS 访问 ${row.httpsHosts?.join('、') ?? ''}${row.networkCredentials?.map(c => `；将密钥 ${c.settingKey} 以 Bearer 方式发送至 ${c.host}（引用 ${c.id}）`).join('') ?? ''}${row.networkCredentials?.length ? '。目标服务将收到凭据，也可能在响应中返回凭据。' : ''}` : '允许写入剪贴板'
 }
 export function MacPluginManagement({ client, ref, onStatusChange, initialTarget, onTargetHandled, mainResults = false }: { mainResults?: boolean; client?: MacPluginManagementClient; ref?: Ref<MacPluginManagementHandle>; onStatusChange?: (status: MacPluginManagementStatus) => void; initialTarget?: MacPluginCommandTarget; onTargetHandled?: () => void }) {
   const [builtins, setBuiltins] = useState<readonly MacBuiltinRow[]>([])
@@ -299,7 +299,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         <div className="mac-plugin-form-actions"><Button type="primary" htmlType="submit" disabled={disabled || drafts.size > 0 || commandDraft === null || invalidCommand}>保存启动名称</Button><Button disabled={disabled || drafts.size > 0 || (commandDraft ?? command.name) === command.defaultName} onClick={() => setCommandDraft(command.defaultName)}>恢复默认名称</Button><Button disabled={busy || commandDraft === null} onClick={() => setCommandDraft(null)}>取消名称修改</Button></div>
       </form> : null}
       <label className="mac-plugin-switch"><span>保存启用配置</span><ConfigurationSwitch aria-label="保存启用配置" checked={plugin.enabled} busy={busy} disabled={configurationBlocked || dirty} onChange={enabled => setPluginEnabled(plugin.pluginId, enabled)} /></label>
-      {plugin.permissions.length ? <section aria-label="插件权限"><h3>权限配置</h3>{plugin.permissions.map(p => <label key={p.permission} className="mac-plugin-switch"><span>{permissionLabel(p.permission, plugin.httpsHosts)}{mainResults ? '' : '（运行可用后生效）'}</span><ConfigurationSwitch aria-label={permissionLabel(p.permission, plugin.httpsHosts)} checked={p.granted} busy={busy} disabled={configurationBlocked || dirty} onChange={granted => void mutate(() => client.permission({ pluginId: plugin.pluginId, permission: p.permission, granted, expectedRevision: snapshot.revision }), '权限配置已保存。')} /></label>)}</section> : null}
+      {plugin.permissions.length ? <section aria-label="插件权限"><h3>权限配置</h3>{plugin.permissions.map(p => <label key={p.permission} className="mac-plugin-switch"><span>{permissionLabel(p.permission, plugin)}{mainResults ? '' : '（运行可用后生效）'}</span><ConfigurationSwitch aria-label={permissionLabel(p.permission, plugin)} checked={p.granted} busy={busy} disabled={configurationBlocked || dirty} onChange={granted => void mutate(() => client.permission({ pluginId: plugin.pluginId, permission: p.permission, granted, expectedRevision: snapshot.revision }), '权限配置已保存。')} /></label>)}</section> : null}
       {plugin.secretFields?.length && client.secretStatus ? <section aria-label="密钥配置"><h3>密钥配置</h3>
         {plugin.secretFields.map(field => <div key={field.key} className="mac-plugin-switch"><span>{field.label}</span>
           <div className="mac-plugin-form-actions">
@@ -334,7 +334,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     </div> : <p>插件已不在当前安装清单中，请返回列表。</p>}
     <Modal title="放弃未保存修改？" open={!!leave} onCancel={() => setLeave(null)} footer={<><Button onClick={() => setLeave(null)}>取消</Button><Button danger onClick={() => { const action = leave; setLeave(null); clearDrafts(); action?.() }}>放弃修改</Button></>}><p>尚未保存的修改将被放弃。</p></Modal>
     <Modal title={installed ? '替换已安装插件' : '安装插件'} open={!!prepared} onCancel={() => void cancel()} closable={!busy} mask={{ closable: !busy }} keyboard={!busy} footer={<><Button disabled={busy} onClick={() => void cancel()}>取消</Button><Button type="primary" disabled={busy} onClick={() => void commit()}>{installed ? '确认替换' : '确认安装'}</Button></>}>
-      {prepared ? <><p>{prepared.plugin.name}</p>{installed ? <p>当前版本：{installed.version}</p> : null}<p>目标版本：{prepared.plugin.version}</p>{!mainResults && <p>当前 Mac 暂不能运行此插件。</p>}{prepared.requiredPermissions.length ? <p>{prepared.requiredPermissions.map(p => permissionLabel(p, prepared.plugin.httpsHosts)).join('；')}{mainResults ? '。' : '（运行可用后生效）。'}</p> : <p>本次安装没有新增权限。</p>}</> : null}
+      {prepared ? <><p>{prepared.plugin.name}</p>{installed ? <p>当前版本：{installed.version}</p> : null}<p>目标版本：{prepared.plugin.version}</p>{!mainResults && <p>当前 Mac 暂不能运行此插件。</p>}{prepared.requiredPermissions.length ? <p>{prepared.requiredPermissions.map(p => permissionLabel(p, prepared.plugin)).join('；')}{mainResults ? '。' : '（运行可用后生效）。'}</p> : <p>本次安装没有新增权限。</p>}</> : null}
     </Modal>
     <Modal title={secretEdit?.mode === 'clear' ? '清除密钥' : '设置密钥'} open={!!secretEdit} destroyOnHidden
       onCancel={() => setSecretEdit(null)} footer={<><Button onClick={() => setSecretEdit(null)}>取消</Button>

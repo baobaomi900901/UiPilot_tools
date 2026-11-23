@@ -115,6 +115,8 @@ pub(crate) struct PluginRow {
     pub(crate) permissions: Vec<PermissionRow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) https_hosts: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) network_credentials: Vec<super::manifest::PluginNetworkCredential>,
     pub(crate) settings: Vec<PublicSettingV1>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) secret_fields: Vec<SecretField>,
@@ -164,6 +166,7 @@ fn row(
         description: manifest.description.clone(),
         version: manifest.version.clone(),
         enabled,
+        network_credentials: manifest.network.as_ref().and_then(|n| n.credentials.clone()).unwrap_or_default(),
         https_hosts: manifest.network.as_ref().map(|n| n.https_hosts.clone()).unwrap_or_default(),
         permissions: manifest
             .permissions
@@ -616,6 +619,7 @@ pub(crate) struct ManagementState {
     inner: Mutex<Option<Management>>,
     secret_presence: Option<super::runtime_data_macos::SecretPresence>,
     secret_write: Option<SecretWrite>,
+    read_bearer: Option<super::network::macos::ReadBearer>,
     secret_write_pending: Arc<AtomicBool>,
     quicklinks: Mutex<Option<(PathBuf, Arc<crate::quicklinks::QuicklinksStore>)>>,
     // Short ownership lock, never held over the management mutex or any IO.
@@ -651,7 +655,12 @@ impl ManagementState {
                 _ => Error::SecretWriteUnavailable,
             })
         });
-        Self { secret_write: Some(write), ..Self::with_secret_presence(Arc::new(presence)) }
+        let read_bearer: super::network::macos::ReadBearer = Arc::new(|id, key| {
+            let vault: Vault<NativeKeychain> = Vault::new(NativeKeychain::default());
+            vault.authorize(Owner::Plugin(id.to_owned())).and_then(|token| vault.read(&token, key))
+                .ok().flatten().ok_or(super::network::PluginNetworkErrorCode::CredentialUnavailable)
+        });
+        Self { read_bearer: Some(read_bearer), secret_write: Some(write), ..Self::with_secret_presence(Arc::new(presence)) }
     }
     pub(crate) fn secret_status(
         &self, appdata: &Path, epoch: ManagementEpoch, id: &str, key: &str, revision: &str,
@@ -751,6 +760,7 @@ impl ManagementState {
             manager.secret_write_pending = self.secret_write_pending.clone();
             if let Some(prepare) = self.baidu.get() { manager.host.set_baidu(prepare.clone()); }
             if let Some(prepare) = self.youdao.get() { manager.host.set_youdao(prepare.clone()); }
+            if let Some(reader) = &self.read_bearer { manager.host.set_read_bearer(reader.clone()); }
             if let Some(presence) = &self.secret_presence {
                 manager.host.set_secret_presence(presence.clone());
             }
@@ -1071,6 +1081,7 @@ fn command_entries(snapshot: &Snapshot, query: &str, runtime_catalog: &[RuntimeC
 
 #[cfg(test)]
 impl Management {
+    pub(crate) fn use_test_bearer(&mut self, reader: super::network::macos::ReadBearer) { self.host.set_read_bearer(reader); }
     pub(crate) fn use_test_network(&mut self, broker: Arc<super::network::broker::PluginHttpsBroker>) {
         self.host.use_test_network(broker);
     }

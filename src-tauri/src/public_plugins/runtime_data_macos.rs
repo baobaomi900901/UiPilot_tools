@@ -69,7 +69,7 @@ pub(crate) struct ServiceAccess {
 pub(crate) enum NetworkAccess<'a> {
     Undeclared,
     Denied,
-    Granted(&'a [String]),
+    Granted(&'a [String], &'a [super::manifest::PluginNetworkCredential]),
 }
 
 #[derive(Clone)]
@@ -248,6 +248,7 @@ pub(crate) struct RuntimeDataHost {
     pub(super) prepare_youdao: Option<PrepareYoudao>,
     pub(super) prepare_baidu: Option<PrepareBaidu>,
     pub(super) secret_presence: Option<SecretPresence>,
+    pub(super) read_bearer: Option<super::network::macos::ReadBearer>,
     active: Option<RuntimeDataBinding>,
     next_epoch: u64,
     failed: bool,
@@ -269,6 +270,7 @@ impl RuntimeDataHost {
             prepare_youdao: None,
             prepare_baidu: None,
             secret_presence: None,
+            read_bearer: None,
             next_epoch: 0,
             failed: false,
         })
@@ -386,11 +388,11 @@ impl RuntimeDataHost {
             .checked_add(1)
             .ok_or(DataRuntimeError::InvalidContext)?;
         let epoch = self.next_epoch;
-        let network = if let NetworkAccess::Granted(hosts) = network_access {
+        let network = if let NetworkAccess::Granted(hosts, bindings) = network_access {
             if self.network_broker.is_none() {
                 self.network_broker = Some(NetworkBinding::native_broker().map_err(DataRuntimeError::Network)?);
             }
-            Some(NetworkBinding::bind(self.network_broker.as_ref().unwrap().clone(), &context, epoch, hosts, deadline).map_err(DataRuntimeError::Network)?)
+            Some(NetworkBinding::bind(self.network_broker.as_ref().unwrap().clone(), &context, epoch, hosts, deadline, bindings, self.read_bearer.clone()).map_err(DataRuntimeError::Network)?)
         } else { None };
         let identity = PluginDataCallIdentity::new(
             &context.plugin_id,

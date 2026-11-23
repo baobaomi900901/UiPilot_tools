@@ -1,5 +1,5 @@
-import { parsePublicSettingView, parseU64Decimal } from './protocol'
-import type { PublicSettingDefinition } from './protocol'
+import { parseNetworkCredentials, parsePublicSettingView, parseU64Decimal } from './protocol'
+import type { PluginNetworkCredential, PublicSettingDefinition } from './protocol'
 
 export type MacPluginPermission = 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation'
 function permission(v: unknown): v is MacPluginPermission { return v === 'clipboard.write' || v === 'network.https' || v === 'credentials.youdaoTranslation' }
@@ -10,6 +10,7 @@ export interface MacPluginRow {
   pluginId: string; name: string; description: string | null; version: string; enabled: boolean
   commands: readonly { id: string; name: string; defaultName: string; nameOverride: string | null; favorite: boolean }[]
   permissions: readonly { permission: MacPluginPermission; granted: boolean }[]
+  networkCredentials?: readonly PluginNetworkCredential[]
   httpsHosts?: readonly string[]
   secretFields?: readonly { key: string; label: string }[]
   settings: readonly OrdinarySetting[]; values: SettingValues
@@ -39,7 +40,7 @@ function record(v: unknown): v is Record<string, unknown> { return typeof v === 
 function exact(v: Record<string, unknown>, keys: readonly string[]) { return Object.keys(v).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(v, k)) }
 function text(v: unknown): v is string { return typeof v === 'string' && v.length > 0 && v.length <= 4096 }
 function row(v: unknown): MacPluginRow | null {
-  if (!record(v) || !exact(v, ['pluginId', 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values', ...(Object.prototype.hasOwnProperty.call(v, 'httpsHosts') ? ['httpsHosts'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'secretFields') ? ['secretFields'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'cleanupPending') ? ['cleanupPending'] : [])]) ||
+  if (!record(v) || !exact(v, ['pluginId', 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values', ...(Object.prototype.hasOwnProperty.call(v, 'networkCredentials') ? ['networkCredentials'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'httpsHosts') ? ['httpsHosts'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'secretFields') ? ['secretFields'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'cleanupPending') ? ['cleanupPending'] : [])]) ||
       !text(v.pluginId) || !text(v.name) || !text(v.version) || !(v.description === null || typeof v.description === 'string') || typeof v.enabled !== 'boolean' ||
       !Array.isArray(v.commands) || v.commands.length < 1 || v.commands.length > 16 || !Array.isArray(v.permissions) || v.permissions.length > 3 ||
       !Array.isArray(v.settings) || v.settings.length > 128 || !record(v.values)) return null
@@ -57,6 +58,8 @@ function row(v: unknown): MacPluginRow | null {
     new Set(v.httpsHosts).size !== v.httpsHosts.length || v.httpsHosts.some(host => typeof host !== 'string' ||
       host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)))) return null
   if (v.permissions.some(p => p.permission === 'credentials.youdaoTranslation') && (!hasNetwork || !Array.isArray(v.httpsHosts) || !v.httpsHosts.includes('openapi.youdao.com'))) return null
+  if (Object.prototype.hasOwnProperty.call(v, 'networkCredentials') && (!Array.isArray(v.httpsHosts) || !Array.isArray(v.networkCredentials) ||
+    !v.networkCredentials.length || !parseNetworkCredentials(v.networkCredentials, v.httpsHosts))) return null
   const keys = new Set<string>()
   for (const d of v.settings) {
     if (!record(d) || typeof d.key !== 'string' || keys.has(d.key) || d.type === 'secret' || !parsePublicSettingView({ definition: d, ...(Object.prototype.hasOwnProperty.call(v.values, d.key) ? { value: v.values[d.key] } : {}) })) return null

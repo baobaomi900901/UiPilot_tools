@@ -984,7 +984,7 @@ fn validate_manifest(
         && manifest.supported_platforms.contains(&PublicPlatform::Macos)
         && manifest.legacy_command().is_some_and(|c| c.activation_mode == PublicActivationMode::Submit && c.output_mode == PublicOutputMode::MainResult)
         && manifest.panel.is_none() && manifest.window.is_none() && !manifest.runtime.result_actions
-        && manifest.network.as_ref().is_some_and(|n| n.credentials.is_none());
+        && manifest.network.is_some();
     let scoped_youdao = scoped_https && manifest.network.as_ref().is_some_and(|n| n.https_hosts.iter().any(|h| h == "openapi.youdao.com"))
         && manifest.permissions.iter().filter(|p| p.is_host_service()).all(|p| *p == PublicPermission::CredentialsYoudaoTranslation);
     if manifest.permissions.iter().any(|p| p.is_host_service())

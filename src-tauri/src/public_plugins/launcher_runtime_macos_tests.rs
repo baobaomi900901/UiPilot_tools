@@ -1084,7 +1084,7 @@ fn official_demo_http_uses_the_product_service_port_and_offline_host_broker() {
         let request_id = format!("public-request-{n:016x}");
         let context = super::super::request_contract::PluginRequestContext { plugin_id:package.manifest().plugin_id.clone(), plugin_generation:1, request_id:request_id.clone() };
         let deadline = Instant::now()+Duration::from_secs(10);
-        let binding = host.open_installed_request(context,&[],&Default::default(),if granted { NetworkAccess::Granted(hosts) } else { NetworkAccess::Denied },Default::default(),deadline,|| Ok(())).unwrap();
+        let binding = host.open_installed_request(context,&[],&Default::default(),if granted { NetworkAccess::Granted(hosts, &[]) } else { NetworkAccess::Denied },Default::default(),deadline,|| Ok(())).unwrap();
         let input = RuntimeInput { invocation:serde_json::from_value(json!({"apiVersion":1,"requestId":request_id,"input":query,"context":{"platform":"macos","theme":"dark","invokedAt":"2026-11-24T00:00:00Z"}})).unwrap(),
             modules:package.runtime_modules().unwrap(),package:package.clone(),binding,deadline };
         let response = xpc::test_engine_port(input,Cancellation(Arc::new(Control::default()))).unwrap();
@@ -1257,7 +1257,7 @@ fn image_descriptor_and_sdk_call_cross_the_service_abi_without_transmitting_pixe
     let id = "public-request-0000000000000123";
     let ctx=PluginRequestContext{plugin_id:ID.into(),plugin_generation:1,request_id:id.into()};
     let deadline=Instant::now()+Duration::from_secs(10);
-    let binding=host.open_installed_request(ctx,&[],&Default::default(),NetworkAccess::Granted(&["aip.baidubce.com".into()]),ServiceAccess{ocr_command:true,baidu_granted:true,..Default::default()},deadline,||Ok(())).unwrap();
+    let binding=host.open_installed_request(ctx,&[],&Default::default(),NetworkAccess::Granted(&["aip.baidubce.com".into()], &[]),ServiceAccess{ocr_command:true,baidu_granted:true,..Default::default()},deadline,||Ok(())).unwrap();
     assert!(binding.attach_service_retirement(Arc::new(|| {})));
     let images = crate::macos_launcher_image_session::Images::default();
     let shown=images.synthetic_display(1);
@@ -1270,4 +1270,63 @@ fn image_descriptor_and_sdk_call_cross_the_service_abi_without_transmitting_pixe
     assert_eq!(value["results"][0]["title"],"fixture recognized");
     assert_eq!(sent().len(),2);
     host.close(||Ok(())).unwrap();
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn both_reference_bearer_scripts_use_installed_consent_and_exact_owner_after_reopen() {
+    use super::super::{manifest::PublicPermission, network::macos::offline_broker};
+    for (name, key, target, title) in [
+        ("auth-check", "test-token", "httpbun.com", "认证成功（HTTP 200）"),
+        ("demo-credentials", "api-token", "api.example.com", "HTTP 200"),
+    ] {
+        let temp = Temp::new();
+        let id = format!("com.uipilot.{name}");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins").join(&id).join("package");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(root.join("plugin.json")).unwrap()).unwrap();
+        assert_eq!(manifest["supportedPlatforms"], json!(["windows"]));
+        manifest["supportedPlatforms"] = json!(["macos"]);
+        manifest["runtime"]["entry"] = json!("runtime.js");
+        temp.edit(|m| *m = manifest);
+        fs::copy(root.join("dist/runtime.js"),temp.0.join("package/runtime.js")).unwrap();
+        let first = ManagementState::default();
+        first.enable_signed_network_candidate();
+        temp.install(&first);
+        drop(first);
+        let state = Arc::new(ManagementState::default());
+        state.enable_signed_network_candidate();
+        let (broker, sent) = offline_broker(vec![(200,b"synthetic response".to_vec())]);
+        let owner = id.clone();
+        let reads = Arc::new(AtomicU64::new(0));
+        let counted = reads.clone();
+        state.with(&temp.0, |m| {
+            let inventory = m.list()?;
+            assert_eq!(inventory.plugins[0].network_credentials[0].host, target);
+            assert_eq!(inventory.plugins[0].network_credentials[0].setting_key,key);
+            m.use_test_bearer(Arc::new(move |plugin, setting| {
+                assert_eq!((plugin,setting),(owner.as_str(),key));
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(crate::macos_keychain::SecretBytes::new(b"sample-token".to_vec()))
+            }));
+            m.use_test_network(broker);
+            Ok(())
+        }).unwrap();
+        let registry=registry();
+        let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
+        start(&runtime,&registry);
+        let query = format!("/{name} request");
+        let Route::Published(ok)=launch(&runtime,&temp.0,1,&query,true).unwrap() else {panic!("missing command")};
+        assert_eq!(ok.items[0].title,title);
+        assert_eq!(sent()[0].0,target);
+        state.with(&temp.0, |m| {
+            let rev=m.list()?.revision;
+            m.permission(&id,PublicPermission::NetworkHttps,false,&rev)?;
+            Ok(())
+        }).unwrap();
+        let Route::Published(denied)=launch(&runtime,&temp.0,2,&query,true).unwrap() else {panic!("missing command")};
+        assert_eq!(denied.items[0].title,"PermissionDeniedError");
+        assert_eq!(reads.load(Ordering::SeqCst),1);
+        assert!(sent().is_empty());
+        drain(&runtime,&state);
+    }
 }

@@ -636,3 +636,49 @@ fn changing_command_preference_retires_old_runtime_authority() {
     assert_eq!(get(&old, 2, "greeting"), Err(DataRuntimeError::InvalidContext));
     assert!(get(&open(&mut host), 1, "greeting").is_ok());
 }
+
+#[test]
+fn durable_bearer_tuples_narrow_on_removal_and_recover_legacy_or_malformed_grants() {
+    let temp=Temp::new();
+    let source=temp.0.join("package");
+    let baseline:Value=serde_json::from_str(include_str!("../../../examples/public-plugins/com.uipilot.demo-credentials/package/plugin.json")).unwrap();
+    let id=baseline["pluginId"].as_str().unwrap();
+    let package=|ids:&[&str]| {
+        let mut m=baseline.clone();
+        m["supportedPlatforms"]=json!(["macos"]);
+        m["runtime"]["entry"]=json!("runtime.js");
+        if ids.is_empty() {m["network"].as_object_mut().unwrap().remove("credentials");}
+        else {m["network"]["credentials"]=json!(ids.iter().map(|id|json!({"id":id,"settingKey":"api-token","host":"api.example.com","type":"bearer"})).collect::<Vec<_>>());}
+        fs::write(source.join("plugin.json"),serde_json::to_vec(&m).unwrap()).unwrap();
+        fs::write(source.join("runtime.js"),"export function onCommand() {}").unwrap();
+        super::super::package_macos::read_directory_profile(&source,&PublicPluginHost::current(PublicPlatform::Macos),true).unwrap()
+    };
+    let mut host=temp.host();
+    install(&mut host,package(&["b","a"]));
+    let reordered=host.prepare_install(package(&["a","b"])).unwrap();
+    assert!(reordered.required_permissions().is_empty());
+    assert_eq!(host.document.plugins[id].network_credentials_grant.tuples()[0].id,"a");
+    install(&mut host,package(&["b"]));
+    assert_eq!(host.document.plugins[id].network_credentials_grant.tuples().len(),1);
+    assert!(host.prepare_install(package(&["b","a"])).unwrap().required_permissions().contains(&PublicPermission::NetworkHttps));
+    for replacement in [None, Some(json!([{"id":"b","settingKey":"different","type":"bearer","host":"api.example.com"}])), Some(json!("invalid"))] {
+        let mut raw:Value=serde_json::from_slice(host.raw.as_ref().unwrap()).unwrap();
+        let row=raw["plugins"][id].as_object_mut().unwrap();
+        if let Some(value)=replacement { row.insert("networkCredentialsGrant".into(),value); } else { row.remove("networkCredentialsGrant"); }
+        host.file.commit(&host.root,host.raw.as_deref(),&serde_json::to_vec(&raw).unwrap()).unwrap();
+        drop(host);
+        host=temp.host();
+        assert!(!host.document.plugins[id].grants.contains(&PublicPermission::NetworkHttps));
+        let saved:Value=serde_json::from_slice(host.raw.as_ref().unwrap()).unwrap();
+        assert_eq!(saved["plugins"][id]["networkCredentialsGrant"],json!([]));
+        assert_eq!(saved["plugins"][id]["grants"],json!([]));
+        host.set_permission(id,PublicPermission::NetworkHttps,true).unwrap();
+        assert_eq!(host.document.plugins[id].network_credentials_grant.tuples()[0].id,"b");
+    }
+    install(&mut host,package(&[]));
+    let mut raw:Value=serde_json::from_slice(host.raw.as_ref().unwrap()).unwrap();
+    raw["plugins"][id].as_object_mut().unwrap().remove("networkCredentialsGrant");
+    host.file.commit(&host.root,host.raw.as_deref(),&serde_json::to_vec(&raw).unwrap()).unwrap();
+    drop(host);
+    assert!(temp.host().document.plugins[id].grants.contains(&PublicPermission::NetworkHttps));
+}

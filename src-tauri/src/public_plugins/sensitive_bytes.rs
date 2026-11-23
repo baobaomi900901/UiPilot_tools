@@ -3,6 +3,21 @@ use std::fmt;
 
 pub(crate) struct SensitiveBytes(Vec<u8>);
 
+pub(crate) fn valid_bearer(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 8192 {
+        return false;
+    }
+    let token_end = bytes
+        .iter()
+        .position(|byte| *byte == b'=')
+        .unwrap_or(bytes.len());
+    token_end != 0
+        && bytes[..token_end]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._~+/-".contains(byte))
+        && bytes[token_end..].iter().all(|byte| *byte == b'=')
+}
+
 impl SensitiveBytes {
     pub(crate) fn new(bytes: Vec<u8>) -> Self {
         Self(bytes)

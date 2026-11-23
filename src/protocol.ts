@@ -1274,7 +1274,7 @@ function parseHttpsHosts(value: unknown, allowEmpty = false): string[] | null {
   return hosts
 }
 
-function parseNetworkCredentials(value: unknown, hosts: readonly string[]): PluginNetworkCredential[] | null {
+export function parseNetworkCredentials(value: unknown, hosts: readonly string[]): PluginNetworkCredential[] | null {
   if (!Array.isArray(value) || !exactDenseArray(value) || value.length > 8) return null
   const credentials: PluginNetworkCredential[] = []
   for (const item of value) {
