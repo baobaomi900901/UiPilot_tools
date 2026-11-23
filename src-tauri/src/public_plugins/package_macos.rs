@@ -36,10 +36,10 @@ pub(super) struct VerifiedPackage {
     encoded: Vec<u8>,
 }
 impl VerifiedPackage {
-    pub(super) fn readiness_profile(&self) -> (bool, bool) {
+    pub(super) fn readiness_profile(&self) -> (bool, bool, bool) {
         let manifest = self.manifest();
         (manifest.panel.as_ref().is_some_and(|p| p.runtime_actions),
-         manifest.window.as_ref().is_some_and(|w| w.runtime_actions))
+         manifest.window.as_ref().is_some_and(|w| w.runtime_actions),manifest.runtime.result_actions)
     }
     pub(super) fn runtime_modules(&self) -> Result<super::runtime_modules::RuntimeModuleGraph> {
         super::runtime_modules::RuntimeModuleGraph::new(

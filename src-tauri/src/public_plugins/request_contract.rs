@@ -48,6 +48,18 @@ pub(crate) struct PluginInvocation {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PluginResultActionInvocation {
+    pub(crate) api_version:u32,
+    pub(crate) request_id:String,
+    pub(crate) command_id:String,
+    pub(crate) result_id:String,
+    pub(crate) action_id:String,
+    pub(crate) payload:serde_json::Value,
+    pub(crate) input:String,
+    pub(crate) context:PluginInvocationEnvironment,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PluginPanelActionInvocation {
     pub(crate) api_version: u32,
     pub(crate) request_id: String,

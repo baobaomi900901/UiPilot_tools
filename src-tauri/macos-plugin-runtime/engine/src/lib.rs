@@ -67,6 +67,8 @@ struct Request {
     network_enabled: bool,
     #[serde(default)]
     window_action: bool,
+    #[serde(default)]
+    result_action: bool,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +78,8 @@ struct Readiness {
     readiness: String,
     panel_actions: bool,
     window_actions: bool,
+    #[serde(default)]
+    result_actions: bool,
     graph: Graph,
     remaining_ms: u32,
 }
@@ -84,6 +88,7 @@ struct Readiness {
 enum Invocation {
     Command(request_contract::PluginInvocation),
     Panel(request_contract::PluginPanelActionInvocation),
+    ResultAction(request_contract::PluginResultActionInvocation),
 }
 
 fn run(
@@ -102,14 +107,22 @@ fn run(
         if request.version != 1 || request.readiness.len() != 64 || !request.readiness.bytes().all(|c| c.is_ascii_hexdigit())
             || !(1..=5000).contains(&request.remaining_ms) { return None; }
         let graph = runtime_modules::RuntimeModuleGraph::new(&request.graph.entry, request.graph.modules.iter().map(|(k,v)| (k.as_str(),v.as_bytes()))).ok()?;
-        uipilot_plugin_runtime_engine::ready(graph, request.panel_actions, request.window_actions, start + Duration::from_millis(request.remaining_ms.into()), cancelled).ok()?;
+        uipilot_plugin_runtime_engine::ready(graph, request.panel_actions, request.window_actions, request.result_actions, start + Duration::from_millis(request.remaining_ms.into()), cancelled).ok()?;
         return Some(json!({"ready":request.readiness}).to_string());
     }
     let request: Request = serde_json::from_slice(bytes).ok()?;
     let (version, id, environment, entry_point) = match &request.invocation {
-        Invocation::Command(i) if !request.window_action => (i.api_version, &i.request_id, &i.context, EntryPoint::Command),
+        Invocation::Command(i) if !request.window_action && !request.result_action => (i.api_version, &i.request_id, &i.context, EntryPoint::Command),
         Invocation::Command(_) => return None,
+        Invocation::ResultAction(i) => {
+            let id = |s:&str| s.len()<=32 && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase) && s.bytes().all(|c|c.is_ascii_lowercase() || c.is_ascii_digit() || c==b'-');
+            if !request.result_action || request.window_action || !id(&i.action_id) || !id(&i.command_id)
+                || i.result_id.is_empty() || i.result_id.len()>128 || i.result_id.chars().any(char::is_control)
+                || !content_json::valid_json(&i.payload) { return None; }
+            (i.api_version,&i.request_id,&i.context,EntryPoint::ResultAction)
+        }
         Invocation::Panel(i) => {
+            if request.result_action {return None;}
             if !request_contract::valid_panel_action(&i.action) || !content_json::valid_json(&i.payload) { return None; }
             if request.window_action && i.image.is_some() {return None;}
             (i.api_version, &i.request_id, &i.context, if request.window_action {EntryPoint::WindowAction} else {EntryPoint::PanelAction})
@@ -136,6 +149,7 @@ fn run(
     let invocation = match request.invocation {
         Invocation::Command(i) => serde_json::to_value(i),
         Invocation::Panel(i) => serde_json::to_value(i),
+        Invocation::ResultAction(i) => serde_json::to_value(i),
     }.ok()?;
     let deadline = start + Duration::from_millis(u64::from(request.remaining_ms));
     let next = Cell::new(1_u64);
@@ -325,6 +339,43 @@ mod service_tests {
     }
 
     #[test]
+    fn released_snippet_saves_then_reads_in_separate_owned_requests() {
+        use std::{rc::Rc,cell::RefCell};
+        let mut frame=request();
+        frame["graph"]["modules"]["runtime.js"]=json!(include_str!("../../../../examples/public-plugins/com.uipilot.text-snippet/package/dist/runtime.js"));
+        frame["invocation"]["commandId"]=json!("transform");
+        let saved=Rc::new(RefCell::new(Value::Null));
+        let execute=|frame:&Value|{
+            let saved=saved.clone();
+            let response=run(&serde_json::to_vec(frame).unwrap(),||false,move |_,_,op|{
+                let value=match op{
+                    DataOperation::StorageGet(_)=>saved.borrow().clone(),
+                    DataOperation::StorageSet(_,value)=>{*saved.borrow_mut()=value;Value::Null},
+                    _=>panic!("unexpected effect")
+                };
+                Ok(json!({"ok":true,"value":value}))
+            })?;
+            serde_json::from_str::<Value>(&response).ok()
+        };
+        let response=execute(&frame).unwrap();
+        let save=&response["results"][0]["actions"][1];
+        frame["invocation"]["actionId"]=save["id"].clone();
+        frame["invocation"]["resultId"]=response["results"][0]["id"].clone();
+        frame["invocation"]["payload"]=save["payload"].clone();
+        assert!(execute(&frame).is_none());
+        frame["resultAction"]=json!(true);
+        frame["invocation"]["requestId"]=json!("public-request-0000000000000002");
+        assert!(execute(&frame).is_none());
+        frame["owner"]["requestId"]=frame["invocation"]["requestId"].clone();
+        assert!(execute(&frame).is_some());
+        assert_eq!(saved.borrow()["text"],"hello");
+        frame["invocation"]["commandId"]=json!("latest");
+        frame["invocation"]["resultId"]=json!("read");
+        frame["invocation"]["actionId"]=json!("read");
+        frame["invocation"]["payload"]=Value::Null;
+        assert_eq!(execute(&frame).unwrap()["results"][0]["detail"],"hello");
+    }
+    #[test]
     fn released_ocr_panel_action_calls_baidu_only_with_its_request_image() {
         let mut value = request();
         value["networkEnabled"] = json!(true);
@@ -432,6 +483,11 @@ fn readiness_checks_each_installed_output_declaration_without_calling_handlers()
     let check = |v:Value| run(&serde_json::to_vec(&v).unwrap(),|| false, |_,_,_| panic!("readiness has no data port")).is_some();
     let command = "export function onCommand(){throw Error()}";
     assert!(check(frame(false,false,command)));
+    let mut opted=frame(false,false,command);
+    opted["resultActions"]=json!(true);
+    assert!(!check(opted.clone()));
+    opted["graph"]["modules"]["runtime.js"]=json!("export function onCommand(){};export function onAction(){throw Error()}");
+    assert!(check(opted));
     assert!(!check(frame(true,false,command)));
     assert!(!check(frame(false,true,command)));
     assert!(check(frame(true,false,"export function onCommand(){};export function onPanelAction(){}")));

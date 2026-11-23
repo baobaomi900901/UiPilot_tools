@@ -117,11 +117,11 @@ pub fn evaluate<G: PackageModules>(
 }
 
 #[derive(Clone, Copy)]
-pub enum EntryPoint { Command, PanelAction, WindowAction }
+pub enum EntryPoint { Command, PanelAction, WindowAction, ResultAction }
 
 /// Link and evaluate only the staged module graph in an isolated VM. No SDK,
 /// host data port or command invocation is installed for this operation.
-pub fn ready<G: PackageModules>(graph: G, panel_actions: bool, window_actions: bool, deadline: Instant, cancelled: impl Fn() -> bool + 'static) -> Result<(), EngineError> {
+pub fn ready<G: PackageModules>(graph: G, panel_actions: bool, window_actions: bool, result_actions: bool, deadline: Instant, cancelled: impl Fn() -> bool + 'static) -> Result<(), EngineError> {
     if cancelled() || Instant::now() >= deadline { return Err(EngineError); }
     let runtime = Runtime::new().map_err(|_| EngineError)?;
     runtime.set_memory_limit(16 * 1024 * 1024);
@@ -136,6 +136,7 @@ pub fn ready<G: PackageModules>(graph: G, panel_actions: bool, window_actions: b
         let (module, evaluated) = Module::declare(ctx, entry, graph.source(entry).ok_or_else(bridge_error)?)?.eval()?;
         evaluated.finish::<()>()?;
         module.get::<_, Function>("onCommand")?;
+        if result_actions { module.get::<_, Function>("onAction")?; }
         if panel_actions { module.get::<_, Function>("onPanelAction")?; }
         if window_actions { module.get::<_, Function>("onWindowAction")?; }
         Ok(())
@@ -223,7 +224,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
             )?;
             let (module, evaluated) = module.eval()?;
             evaluated.finish::<()>()?;
-            let handler: Function = module.get(match entry_point {EntryPoint::Command => "onCommand", EntryPoint::PanelAction => "onPanelAction", EntryPoint::WindowAction => "onWindowAction"})?;
+            let handler: Function = module.get(match entry_point {EntryPoint::Command => "onCommand", EntryPoint::PanelAction => "onPanelAction", EntryPoint::WindowAction => "onWindowAction", EntryPoint::ResultAction => "onAction"})?;
             let promise: Promise = handler.call((input, api))?;
             let result: rquickjs::Value = promise.finish()?;
             ctx.json_stringify(result)?

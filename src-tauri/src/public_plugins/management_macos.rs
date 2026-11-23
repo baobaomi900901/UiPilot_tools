@@ -843,7 +843,7 @@ impl ManagementState {
     pub(crate) fn commit_install(&self, root: &Path, epoch: ManagementEpoch, token: &str, revision: &str, approved: Vec<PublicPermission>) -> Result<Snapshot> {
         enum Admission {
             Complete(Snapshot),
-            Verify(Arc<super::launcher_runtime_macos::LauncherRuntime>, super::runtime_modules::RuntimeModuleGraph, (bool,bool), Arc<AtomicBool>),
+            Verify(Arc<super::launcher_runtime_macos::LauncherRuntime>, super::runtime_modules::RuntimeModuleGraph, (bool,bool,bool), Arc<AtomicBool>),
         }
         let admission = self.with_epoch(root, epoch.clone(), |m| {
             m.expected(revision)?;
