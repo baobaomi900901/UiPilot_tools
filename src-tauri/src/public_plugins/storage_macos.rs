@@ -44,6 +44,7 @@ impl PluginStorageStore {
     }
     fn admit(
         &self,
+        gate:&PluginDataCallGate,
         scope: &PluginDataScope,
         identity: &PluginDataCallIdentity,
         plugin_id: &str,
@@ -53,7 +54,7 @@ impl PluginStorageStore {
         if identity.plugin_id() != plugin_id {
             return Err(PluginStorageError::InvalidScope);
         }
-        self.gate
+        gate
             .try_acquire(identity)
             .map_err(|_| PluginStorageError::InvalidScope)
     }
@@ -111,7 +112,17 @@ impl PluginStorageStore {
         id: &str,
         key: &str,
     ) -> Result<Option<Value>, PluginStorageError> {
-        let _lease = self.admit(scope, identity, id, key)?;
+        self.get_under(&self.gate, scope, identity, id, key)
+    }
+    fn get_under(
+        &self,
+        gate:&PluginDataCallGate,
+        scope: &PluginDataScope,
+        identity: &PluginDataCallIdentity,
+        id: &str,
+        key: &str,
+    ) -> Result<Option<Value>, PluginStorageError> {
+        let _lease = self.admit(gate, scope, identity, id, key)?;
         let mut owners = self
             .owners
             .lock()
@@ -128,7 +139,18 @@ impl PluginStorageStore {
         key: &str,
         value: Value,
     ) -> Result<(), PluginStorageError> {
-        let _lease = self.admit(scope, identity, id, key)?;
+        self.set_under(&self.gate, scope, identity, id, key, value)
+    }
+    fn set_under(
+        &self,
+        gate:&PluginDataCallGate,
+        scope: &PluginDataScope,
+        identity: &PluginDataCallIdentity,
+        id: &str,
+        key: &str,
+        value: Value,
+    ) -> Result<(), PluginStorageError> {
+        let _lease = self.admit(gate, scope, identity, id, key)?;
         if !valid_json_value(&value) {
             return Err(PluginStorageError::InvalidValue);
         }
@@ -159,7 +181,17 @@ impl PluginStorageStore {
         id: &str,
         key: &str,
     ) -> Result<(), PluginStorageError> {
-        let _lease = self.admit(scope, identity, id, key)?;
+        self.remove_under(&self.gate, scope, identity, id, key)
+    }
+    fn remove_under(
+        &self,
+        gate:&PluginDataCallGate,
+        scope: &PluginDataScope,
+        identity: &PluginDataCallIdentity,
+        id: &str,
+        key: &str,
+    ) -> Result<(), PluginStorageError> {
+        let _lease = self.admit(gate, scope, identity, id, key)?;
         let mut owners = self
             .owners
             .lock()
@@ -189,6 +221,34 @@ impl PluginStorageStore {
         owner.raw = Some(raw);
         owner.document = candidate;
         Ok(())
+    }
+}
+/// A Window has its own revocable data identity and shares the exact Runtime store, lock and quota.
+pub(super) struct WindowStorage {
+    store:Arc<PluginStorageStore>,
+    gate:PluginDataCallGate,
+    identity:PluginDataCallIdentity,
+    scope:PluginDataScope,
+}
+impl WindowStorage {
+    pub(super) fn new(store:Arc<PluginStorageStore>,id:&str,generation:u64,session:u64)->Result<Arc<Self>,PluginStorageError>{
+        let identity=PluginDataCallIdentity::new(id,generation,session,session).map_err(|_|PluginStorageError::InvalidScope)?;
+        let gate=PluginDataCallGate::default();
+        gate.activate(identity.clone()).map_err(|_|PluginStorageError::InvalidScope)?;
+        Ok(Arc::new(Self{store,gate,identity,scope:PluginDataScope::new(id).map_err(|_|PluginStorageError::InvalidScope)?}))
+    }
+    pub(super) fn retire(&self) { let _=self.gate.close(&self.identity); }
+    pub(super) fn drain(&self)->Result<(),PluginStorageError>{
+        self.gate.close(&self.identity).and_then(|d|d.wait()).map_err(|_|PluginStorageError::InvalidScope)
+    }
+    pub(super) fn get(&self,key:&str)->Result<Option<Value>,PluginStorageError>{
+        self.store.get_under(&self.gate,&self.scope,&self.identity,self.identity.plugin_id(),key)
+    }
+    pub(super) fn set(&self,key:&str,value:Value)->Result<(),PluginStorageError>{
+        self.store.set_under(&self.gate,&self.scope,&self.identity,self.identity.plugin_id(),key,value)
+    }
+    pub(super) fn remove(&self,key:&str)->Result<(),PluginStorageError>{
+        self.store.remove_under(&self.gate,&self.scope,&self.identity,self.identity.plugin_id(),key)
     }
 }
 #[cfg(test)]

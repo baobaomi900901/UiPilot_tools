@@ -466,7 +466,17 @@ impl Endpoint {
         }
     }
 }
-unsafe extern "C" fn dispatch(
+#[path = "window_native_macos.rs"]
+pub(super) mod window;
+trait PrivateEndpoint: Send + Sync {
+    fn limit(op:u32)->usize;
+    fn route(&self,op:u32,input:&[u8])->Option<(u32,Vec<u8>)>;
+}
+impl PrivateEndpoint for Endpoint {
+    fn limit(op:u32)->usize {match op {11=>4096,22=>65_792,_=>2048}}
+    fn route(&self,op:u32,input:&[u8])->Option<(u32,Vec<u8>)>{self.message(op,input)}
+}
+unsafe extern "C" fn dispatch<E:PrivateEndpoint>(
     context: *mut c_void,
     op: u32,
     bytes: *const u8,
@@ -476,24 +486,19 @@ unsafe extern "C" fn dispatch(
 ) -> bool {
     std::panic::catch_unwind(AssertUnwindSafe(|| {
         if context.is_null()
-            || len
-                > match op {
-                    11 => 4096,
-                    22 => 65_792,
-                    _ => 2048,
-                }
+            || len > E::limit(op)
             || (len > 0 && bytes.is_null())
         {
             return false;
         }
         // Main-thread callbacks borrow the port owner. Background reads hold their own retained Arc.
-        let endpoint = unsafe { &*context.cast::<Endpoint>() };
+        let endpoint = unsafe { &*context.cast::<E>() };
         let input = if len == 0 {
             &[][..]
         } else {
             unsafe { std::slice::from_raw_parts(bytes, len) }
         };
-        let Some((mime, result)) = endpoint.message(op, input) else {
+        let Some((mime, result)) = endpoint.route(op, input) else {
             return false;
         };
         if op == 5 {
@@ -511,14 +516,14 @@ unsafe extern "C" fn dispatch(
     .unwrap_or(false)
 }
 
-unsafe extern "C" fn retain_endpoint(context: *mut c_void) {
+unsafe extern "C" fn retain_endpoint<E:PrivateEndpoint>(context: *mut c_void) {
     unsafe {
-        Arc::increment_strong_count(context.cast::<Endpoint>());
+        Arc::increment_strong_count(context.cast::<E>());
     }
 }
-unsafe extern "C" fn release_endpoint(context: *mut c_void) {
+unsafe extern "C" fn release_endpoint<E:PrivateEndpoint>(context: *mut c_void) {
     unsafe {
-        Arc::decrement_strong_count(context.cast::<Endpoint>());
+        Arc::decrement_strong_count(context.cast::<E>());
     }
 }
 // The retained native holder contains only a weak view reference and marshals
@@ -589,9 +594,9 @@ impl PrivatePanel {
             uipilot_panel_open(
                 self.port.as_ptr(),
                 Arc::as_ptr(endpoint).cast_mut().cast(),
-                dispatch,
-                retain_endpoint,
-                release_endpoint,
+                dispatch::<Endpoint>,
+                retain_endpoint::<Endpoint>,
+                release_endpoint::<Endpoint>,
                 entry.as_ptr(),
                 entry.len(),
             )

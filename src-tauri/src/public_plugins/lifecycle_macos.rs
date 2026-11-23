@@ -197,6 +197,7 @@ pub(crate) struct MacPluginLifecycle {
     owner: Arc<()>,
     runtime: Option<RuntimeDataHost>,
     retirement: Option<Retirement>,
+    window_storage: BTreeMap<String,Vec<std::sync::Weak<super::storage::WindowStorage>>>,
 }
 impl MacPluginLifecycle {
     pub(crate) fn load(inventory: &Path, storage: &Path, settings: &Path) -> Result<Self> {
@@ -245,7 +246,7 @@ impl MacPluginLifecycle {
             packages,
             owner: Arc::new(()),
             runtime: Some(runtime),
-            retirement: None,
+            retirement: None, window_storage:Default::default(),
         })
     }
     pub(super) fn set_baidu(&mut self, prepare: super::runtime_data_macos::PrepareBaidu) {
@@ -274,6 +275,22 @@ impl MacPluginLifecycle {
                 Err(LifecycleError::InvalidState)
             }
         }
+    }
+    pub(super) fn window_content(&mut self,id:&str,generation:u64,revision:u64,session:u64)->Result<(super::package_macos::WindowContent,Arc<super::storage::WindowStorage>)> {
+        self.current()?;
+        let row=self.document.plugins.get(id).ok_or(LifecycleError::NotInstalled)?;
+        if row.generation!=generation || self.revision()!=revision {return Err(LifecycleError::Stale);}
+        if row.cleanup_pending || !row.enabled {return Err(LifecycleError::Disabled);}
+        let package=self.packages.get(id).ok_or(LifecycleError::InvalidState)?;
+        if package.manifest().plugin_id!=id || row.package.get("digest").and_then(Value::as_str)!=Some(package.digest()) {return Err(LifecycleError::InvalidState);}
+        if !row.grants.contains(&PublicPermission::UiWindow) || !package.manifest().permissions.contains(&PublicPermission::UiWindow) {return Err(LifecycleError::ConsentRequired);}
+        let files=row.grants.contains(&PublicPermission::FilesOpenText) && package.manifest().permissions.contains(&PublicPermission::FilesOpenText);
+        let content=super::package_macos::WindowContent::from_installed(package,files).map_err(|_|LifecycleError::InvalidPackage)?;
+        let storage=self.runtime.as_ref().ok_or(LifecycleError::Runtime)?.window_storage(id,generation,session).map_err(|_|LifecycleError::Runtime)?;
+        let windows=self.window_storage.entry(id.to_owned()).or_default();
+        windows.retain(|w|w.strong_count()>0);
+        windows.push(Arc::downgrade(&storage));
+        Ok((content,storage))
     }
     pub(super) fn panel_content(&mut self, appdata: &Path, history: Option<&Arc<crate::clipboard_history::MacHistory>>, id: &str, generation: u64, revision: u64) -> Result<super::package_macos::PanelContent> {
         self.current()?;
@@ -595,6 +612,9 @@ impl MacPluginLifecycle {
         }
         // Validate everything before retiring the old epoch. The callback must
         // retire any actual ResultRegistry owner and cancel/reap its transport.
+        if let Some(windows)=self.window_storage.remove(id) {
+            for window in windows.into_iter().filter_map(|w|w.upgrade()) {window.drain().map_err(|_|LifecycleError::Runtime)?;}
+        }
         self.close()?;
         if let Err(error) = self.file.commit(&self.root, self.raw.as_deref(), &bytes) {
             if error == FileError::CommitUncertain {

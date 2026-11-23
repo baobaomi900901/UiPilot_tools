@@ -48,6 +48,7 @@ fn main() {
             cc::Build::new().file("macos-plugin-panel/port.m")
                 .flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=15.7.4").compile("uipilot_panel_port");
             println!("cargo:rustc-link-lib=framework=WebKit");
+            println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
         }
         build.files(["macos-plugin-runtime/identity.m", "macos-plugin-runtime/host.m"])
             .flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=15.7.4").compile("uipilot_runtime_identity");

@@ -190,6 +190,36 @@ impl Tree {
 }
 /// Owned content for the private Panel document controller. This type cannot be
 /// installed, restored as an executable package, or used as a Runtime module graph.
+struct ViewAssets(BTreeMap<String,Vec<u8>>);
+impl ViewAssets {
+    fn from_installed(package:&VerifiedPackage,entry:&str)->Result<Self> {
+        let runtime=&package.manifest().runtime.entry;
+        if package.resource(entry).is_none() || package.resource(runtime).is_none() {return Err(PublicPackageError::InvalidPackage);}
+        Ok(Self(package.resources().filter(|(path,_)| *path!=runtime && (*path==entry || path.ends_with(".css") || path.ends_with(".js")))
+            .map(|(path,bytes)|(path.to_owned(),bytes.to_vec())).collect()))
+    }
+    fn resource(&self,path:&str)->Option<(&'static str,&[u8])> {
+        Some((validate_package_resource_path(path).ok()?,self.0.get(path)?))
+    }
+}
+pub(super) struct WindowContent {
+    pub(super) plugin_id:String,
+    pub(super) entry:String,
+    pub(super) actions:bool,
+    pub(super) files_declared:bool,
+    pub(super) files_granted:bool,
+    assets:ViewAssets,
+}
+impl WindowContent {
+    pub(super) fn from_installed(package:&VerifiedPackage,files_granted:bool)->Result<Self>{
+        let manifest=package.manifest();
+        let window=manifest.window.as_ref().ok_or(PublicPackageError::UnsupportedPermission)?;
+        Ok(Self{plugin_id:manifest.plugin_id.clone(),entry:window.entry.clone(),actions:window.runtime_actions,
+            files_declared:manifest.permissions.contains(&super::manifest::PublicPermission::FilesOpenText),files_granted,
+            assets:ViewAssets::from_installed(package,&window.entry)?})
+    }
+    pub(super) fn resource(&self,path:&str)->Option<(&'static str,&[u8])>{self.assets.resource(path)}
+}
 pub(super) struct PanelContent {
     pub(super) plugin_id: String,
     pub(super) entry: String,
@@ -200,19 +230,14 @@ pub(super) struct PanelContent {
     pub(super) share_receiver: bool,
     pub(super) host_keys: Vec<super::manifest::PanelHostKeyDeclaration>,
     pub(super) host_key_focus: super::manifest::PanelHostKeyFocus,
-    files: BTreeMap<String, Vec<u8>>,
+    files: ViewAssets,
 }
 impl PanelContent {
     // Only the host's inventory can provide an installed, immutable package.
     pub(super) fn from_installed(package: &VerifiedPackage) -> Result<Self> {
         let manifest = package.manifest();
         let panel = manifest.panel.as_ref().ok_or(PublicPackageError::UnsupportedPermission)?;
-        if package.resource(&panel.entry).is_none() || package.resource(&manifest.runtime.entry).is_none() {
-            return Err(PublicPackageError::InvalidPackage);
-        }
-        let files = package.resources().filter(|(path, _)| {
-            *path != manifest.runtime.entry && (*path == panel.entry || path.ends_with(".css") || path.ends_with(".js"))
-        }).map(|(path, bytes)| (path.to_owned(), bytes.to_vec())).collect();
+        let files=ViewAssets::from_installed(package,&panel.entry)?;
         Ok(Self { plugin_id: manifest.plugin_id.clone(), entry: panel.entry.clone(), history: None, runtime_actions:panel.runtime_actions, image_input: panel.runtime_actions && manifest.legacy_command().is_some_and(|c| c.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr)), share_source: manifest.share.as_ref().is_some_and(|s| s.source == Some(true)), share_receiver: manifest.share.as_ref().and_then(|s| s.receivers.as_ref()).is_some_and(|r| !r.is_empty()), host_keys: panel.canonical_host_keys(), host_key_focus: panel.host_key_focus(), files })
     }
     #[cfg(test)]
@@ -227,8 +252,7 @@ impl PanelContent {
     }
 
     pub(super) fn resource(&self, path: &str) -> Option<(&'static str, &[u8])> {
-        let bytes = self.files.get(path)?;
-        Some((validate_package_resource_path(path).ok()?, bytes))
+        self.files.resource(path)
     }
 }
 fn seal(directories: &[String], resources: &BTreeMap<String, Vec<u8>>) -> String {

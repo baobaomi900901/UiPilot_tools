@@ -276,6 +276,9 @@ impl RuntimeDataHost {
         })
     }
 
+    pub(super) fn window_storage(&self,plugin:&str,generation:u64,session:u64)->Result<Arc<super::storage::WindowStorage>> {
+        super::storage::WindowStorage::new(self.storage.clone(),plugin,generation,session).map_err(storage_error)
+    }
     pub(super) fn purge_retired_owner(&self, id: &str) -> Result<()> {
         if self.active.is_some() || self.failed { return Err(DataRuntimeError::InvalidContext); }
         self.storage.purge_retired_owner(id).map_err(|_| DataRuntimeError::Storage)?;

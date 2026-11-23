@@ -22,3 +22,4 @@ examples/public-plugins/com.uipilot.demo-multi/package/dist/runtime.js text eol=
 tests/fixtures/public-plugins/macos-share/ocr.json -text whitespace=cr-at-eol
 tests/fixtures/public-plugins/macos-share/translate.json -text whitespace=cr-at-eol
 tests/fixtures/public-plugins/macos-ocr/*.js -text whitespace=cr-at-eol
+tests/fixtures/public-plugins/macos-window/*/* -text whitespace=cr-at-eol

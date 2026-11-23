@@ -1,0 +1,359 @@
+//! The independent Window shares native resource, navigation, frame checks and
+//! media proof with the Panel, with a distinct origin and an exact Window port.
+use super::*;
+use crate::public_plugins::{
+    file_open::FileOpenError,
+    window_document_macos::{StorageOperation, WindowDocument},
+};
+use serde_json::json;
+use std::{os::unix::ffi::OsStringExt, path::PathBuf};
+extern "C" {
+    fn uipilot_window_create(script: *const u8, len: usize) -> *mut c_void;
+    fn uipilot_window_pick_text(
+        signal: *mut c_void,
+        context: *mut c_void,
+        complete: unsafe extern "C" fn(*mut c_void, i32, *const u8, usize),
+    ) -> bool;
+    fn uipilot_window_finish_picker(signal: *mut c_void, focus: bool);
+}
+trait Picker: Send + Sync {
+    fn choose(&self) -> Result<Option<PathBuf>, FileOpenError>;
+    fn finish(&self, focus: bool);
+}
+impl Picker for HistorySignal {
+    fn choose(&self) -> Result<Option<PathBuf>, FileOpenError> {
+        type Reply = Result<Option<PathBuf>, FileOpenError>;
+        unsafe extern "C" fn complete(
+            context: *mut c_void,
+            status: i32,
+            bytes: *const u8,
+            len: usize,
+        ) {
+            let tx = unsafe { Box::from_raw(context.cast::<std::sync::mpsc::Sender<Reply>>()) };
+            let result = match status {
+                0 => Ok(None),
+                1 if !bytes.is_null() && len > 0 && len < libc::PATH_MAX as usize => {
+                    let raw = unsafe { std::slice::from_raw_parts(bytes, len) };
+                    Ok(Some(PathBuf::from(std::ffi::OsString::from_vec(
+                        raw.to_vec(),
+                    ))))
+                }
+                _ => Err(FileOpenError::FileOpenFailedError),
+            };
+            let _ = tx.send(result);
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Reply>();
+        let context = Box::into_raw(Box::new(tx));
+        if !unsafe { uipilot_window_pick_text(self.0.as_ptr(), context.cast(), complete) } {
+            drop(unsafe { Box::from_raw(context) });
+            return Err(FileOpenError::FileOpenFailedError);
+        }
+        rx.recv().map_err(|_| FileOpenError::FileOpenFailedError)?
+    }
+    fn finish(&self, focus: bool) {
+        unsafe { uipilot_window_finish_picker(self.0.as_ptr(), focus) };
+    }
+}
+struct WindowEndpoint {
+    host: Arc<ManagementState>,
+    doc: Arc<WindowDocument>,
+    picker: Box<dyn Picker>,
+}
+impl PrivateEndpoint for WindowEndpoint {
+    fn limit(op: u32) -> usize {
+        match op {
+            28 => crate::public_plugins::storage_document::limits::VALUE_FRAME,
+            30 => 65_792,
+            _ => 1024,
+        }
+    }
+    fn route(&self, op: u32, input: &[u8]) -> Option<(u32, Vec<u8>)> {
+        if op == 5 {
+            self.doc.close();
+            return Some((1, vec![]));
+        }
+        if !self.doc.current() {
+            return None;
+        }
+        let reply = match op {
+            1 => {
+                let (mime, bytes) = self.doc.resource(std::str::from_utf8(input).ok()?)?;
+                return Some((
+                    match mime {
+                        "text/html" => 2,
+                        "text/javascript" => 3,
+                        "text/css" => 4,
+                        _ => return None,
+                    },
+                    bytes.to_vec(),
+                ));
+            }
+            3 => serde_json::to_value(self.doc.take()?).ok()?,
+            4 if self.doc.acknowledge(std::str::from_utf8(input).ok()?) => json!(true),
+            27 => json!({"files":self.doc.content.files_declared,"actions":false}),
+            28 => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Call {
+                    request_id: String,
+                    op: StorageOperation,
+                }
+                let call: Call = serde_json::from_slice(input).ok()?;
+                match self.doc.storage(&call.request_id, call.op) {
+                    Ok(value) => json!({"data":value}),
+                    Err(error) => json!({"error":error}),
+                }
+            }
+            29 => {
+                let request = std::str::from_utf8(input).ok()?;
+                let result = self.doc.open_text(
+                    request,
+                    &self.host.file_pickers,
+                    || self.picker.choose(),
+                    |focus| self.picker.finish(focus),
+                );
+                match result {
+                    Ok(value) => json!({"data":value}),
+                    Err(error) => json!({"error":error}),
+                }
+            }
+            31 => json!(true),
+            _ => return None,
+        };
+        Some((1, serde_json::to_vec(&reply).ok()?))
+    }
+}
+pub(in crate::public_plugins) struct PrivateWindow {
+    port: NonNull<c_void>,
+    endpoint: Option<Arc<WindowEndpoint>>,
+    instance: Rc<()>,
+}
+impl PrivateWindow {
+    pub(in crate::public_plugins) fn inert(_: MainThreadMarker) -> Option<Self> {
+        let script = include_str!("../../macos-plugin-panel/window.js")
+            .replace("/*__WINDOW_JSON__*/", include_str!("panel_action_json.js"));
+        let port = NonNull::new(unsafe { uipilot_window_create(script.as_ptr(), script.len()) })?;
+        Some(Self {
+            port,
+            endpoint: None,
+            instance: Rc::new(()),
+        })
+    }
+    pub(in crate::public_plugins) fn open(
+        &mut self,
+        host: Arc<ManagementState>,
+        doc: Arc<WindowDocument>,
+        proof: &NativeMediaProof,
+    ) -> bool {
+        if self.endpoint.is_some()
+            || !proof.instance.ptr_eq(&Rc::downgrade(&self.instance))
+            || unsafe { uipilot_panel_view(self.port.as_ptr()) } != proof.view.as_ptr()
+            || !doc.guarded(&proof.guard)
+        {
+            return false;
+        }
+        let Some(signal) =
+            NonNull::new(unsafe { uipilot_panel_history_signal(self.port.as_ptr()) })
+        else {
+            return false;
+        };
+        let entry = doc.content.entry.clone();
+        let end = self.endpoint.insert(Arc::new(WindowEndpoint {
+            host,
+            doc,
+            picker: Box::new(HistorySignal(signal)),
+        }));
+        unsafe {
+            uipilot_panel_open(
+                self.port.as_ptr(),
+                Arc::as_ptr(end).cast_mut().cast(),
+                dispatch::<WindowEndpoint>,
+                retain_endpoint::<WindowEndpoint>,
+                release_endpoint::<WindowEndpoint>,
+                entry.as_ptr(),
+                entry.len(),
+            )
+        }
+    }
+}
+impl Drop for PrivateWindow {
+    fn drop(&mut self) {
+        unsafe { uipilot_panel_close(self.port.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::public_plugins::{
+        lifecycle_macos::tests::Temp,
+        manifest::{PublicPlatform, PublicPluginHost},
+        package_macos::PanelContent,
+        request_contract::{PluginInvocationTheme, PluginRequestContext},
+        webview_audio_guard::{
+            complete_bootstrap, NativeNavigation, WebViewGuardAuthority, WebViewGuardError,
+            WebViewGuardOwner,
+        },
+        window_document_macos::WindowUpdate,
+    };
+    use serde_json::Value;
+    use std::{
+        fs,
+        path::Path,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    struct Navigation;
+    impl NativeNavigation for Navigation {
+        fn navigate(&mut self) -> Result<(), WebViewGuardError> {
+            Ok(())
+        }
+    }
+    struct FakePicker {
+        path: Option<PathBuf>,
+        choose: Arc<dyn Fn() + Send + Sync>,
+        focus: Arc<AtomicU64>,
+    }
+    impl Picker for FakePicker {
+        fn choose(&self) -> Result<Option<PathBuf>, FileOpenError> {
+            (self.choose)();
+            Ok(self.path.clone())
+        }
+        fn finish(&self, focus: bool) {
+            if focus {
+                self.focus.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    #[test]
+    fn isolated_window_resources_storage_picker_and_replacement_use_the_same_owner() {
+        let temp = Temp::new();
+        let root = temp.root();
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let package = root.join("workbench");
+        fs::create_dir_all(package.join("dist")).unwrap();
+        let fixtures = project.join("tests/fixtures/public-plugins/macos-window/json-workbench");
+        fs::copy(fixtures.join("plugin.json"), package.join("plugin.json")).unwrap();
+        fs::copy(
+            fixtures.join("window.html"),
+            package.join("dist/window.html"),
+        )
+        .unwrap();
+        for name in ["runtime.js", "window.js", "window.css"] {
+            fs::copy(
+                project
+                    .join("examples/public-plugins/com.uipilot.json-workbench/package/dist")
+                    .join(name),
+                package.join("dist").join(name),
+            )
+            .unwrap();
+        }
+        let sealed = PanelContent::released_fixture(
+            &package,
+            false,
+            &PublicPluginHost {
+                platform: PublicPlatform::Windows,
+                version: [0, 22, 0],
+                api_version: 1,
+            },
+        )
+        .unwrap();
+        let host = Arc::new(ManagementState::default());
+        host.with(root, |m| {
+            m.seed_candidate_panel(sealed);
+            Ok(())
+        })
+        .unwrap();
+        fs::remove_dir_all(&package).unwrap();
+        let context = PluginRequestContext {
+            plugin_id: "com.uipilot.json-workbench".into(),
+            plugin_generation: 1,
+            request_id: "public-request-0000000000000001".into(),
+        };
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        let attach = |session: u64| {
+            let guard = authority
+                .issue(WebViewGuardOwner::Content {
+                    label: format!("fixture-{session}"),
+                    plugin_id: context.plugin_id.clone(),
+                    session_generation: session,
+                })
+                .unwrap();
+            complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
+            let update = WindowUpdate {
+                request_id: context.request_id.clone(),
+                input: "selected".into(),
+                platform: "macos",
+                theme: PluginInvocationTheme::Light,
+                instance_number: 1,
+                invoked_at: "2026-11-24T00:00:00Z".into(),
+                data: json!({"ok":true}),
+            };
+            host.attach_guarded_window(
+                root,
+                &host.epoch().unwrap(),
+                &context,
+                1,
+                session,
+                authority.clone(),
+                guard,
+                update,
+            )
+            .unwrap()
+        };
+        let doc = attach(1);
+        let file = root.join("chosen.json");
+        fs::write(&file, "\u{feff}  文本🙂\n").unwrap();
+        let focus = Arc::new(AtomicU64::new(0));
+        let endpoint =
+            |doc: Arc<WindowDocument>, path, choose: Arc<dyn Fn() + Send + Sync>| WindowEndpoint {
+                host: host.clone(),
+                doc,
+                picker: Box::new(FakePicker {
+                    path,
+                    choose,
+                    focus: focus.clone(),
+                }),
+            };
+        let first = endpoint(doc.clone(), Some(file.clone()), Arc::new(|| {}));
+        let call = |end: &WindowEndpoint, op, bytes: &[u8]| {
+            serde_json::from_slice::<Value>(&end.route(op, bytes).unwrap().1).unwrap()
+        };
+        let get = serde_json::to_vec(
+            &json!({"requestId":context.request_id,"op":{"operation":"get","key":"draft"}}),
+        )
+        .unwrap();
+        let set=serde_json::to_vec(&json!({"requestId":context.request_id,"op":{"operation":"set","key":"draft","value":"私有值"}})).unwrap();
+        assert_eq!(first.route(1, b"dist/window.html").unwrap().0, 2);
+        assert!(first.route(1, b"dist/runtime.js").is_none());
+        assert_eq!(call(&first, 28, &get)["data"], Value::Null);
+        assert_eq!(call(&first, 28, &set)["error"], "ExpiredWindowSessionError");
+        assert_eq!(call(&first, 3, b"")["instanceNumber"], 1);
+        assert!(first.route(4, b"stale").is_none());
+        assert_eq!(call(&first, 4, context.request_id.as_bytes()), true);
+        assert_eq!(call(&first, 28, &set)["data"], Value::Null);
+        let selected = call(&first, 29, context.request_id.as_bytes());
+        assert_eq!(
+            selected["data"],
+            json!({"name":"chosen.json","text":"  文本🙂\n","byteLength":16})
+        );
+        assert!(!selected.to_string().contains(root.to_str().unwrap()));
+        assert_eq!(focus.load(Ordering::Relaxed), 1);
+        let replaced = endpoint(attach(2), None, Arc::new(|| {}));
+        assert!(first.route(28, &get).is_none());
+        assert_eq!(call(&replaced, 28, &get)["data"], "私有值");
+        call(&replaced, 3, b"");
+        call(&replaced, 4, context.request_id.as_bytes());
+        assert_eq!(
+            call(&replaced, 29, context.request_id.as_bytes())["data"],
+            Value::Null
+        );
+        let doc2 = replaced.doc.clone();
+        let retire = doc2.clone();
+        let stale = endpoint(doc2, Some(file), Arc::new(move || retire.close()));
+        assert_eq!(
+            call(&stale, 29, context.request_id.as_bytes())["error"],
+            "ExpiredWindowSessionError"
+        );
+        assert_eq!(focus.load(Ordering::Relaxed), 2);
+    }
+}

@@ -1,25 +1,32 @@
 #import <WebKit/WebKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "port.h"
 
 static NSString *const scheme = @"uipilot-panel";
-static NSString *const bridgeName = @"uipilotPanel";
+
 static NSString *const policy = @"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
 
 @interface UIPanelReply : NSObject
 @property(nonatomic, strong) NSData *data;
 @property(nonatomic) uint32_t mime;
+@property(nonatomic) NSUInteger limit;
 @end
 @implementation UIPanelReply
 @end
 static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t size) {
     UIPanelReply *reply = (__bridge UIPanelReply *)context;
-    if (reply.data || !bytes || size > 2 * 1024 * 1024) return;
+    if (reply.data || !bytes || size > (reply.limit ?: 2 * 1024 * 1024)) return;
     reply.data = [NSData dataWithBytes:bytes length:size];
     reply.mime = mime;
 }
 
 @interface UIPanelPort : NSObject <WKNavigationDelegate, WKURLSchemeHandler, WKScriptMessageHandlerWithReply>
 @property(nonatomic, strong) WKWebView *view;
+@property(nonatomic, copy) NSString *channel;
+@property(nonatomic, copy) NSString *urlScheme;
+@property(nonatomic) BOOL independent;
+@property(nonatomic, strong) NSOpenPanel *filePicker;
+@property(nonatomic, strong) NSURL *selectedScope;
 @property(nonatomic, strong) WKUserContentController *controller;
 @property(nonatomic, strong) NSURL *entry;
 @property(nonatomic, copy) NSString *keyPrefix;
@@ -46,7 +53,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     return self.dispatch(self.context, operation, data.bytes, data.length, (__bridge void *)reply, receive) ? reply : nil;
 }
 - (BOOL)matches:(NSURL *)url {
-    return self.entry && [url.scheme isEqualToString:scheme] && [url.host isEqualToString:self.entry.host]
+    return self.entry && [url.scheme isEqualToString:self.urlScheme] && [url.host isEqualToString:self.entry.host]
         && !url.user && !url.password && !url.port && !url.query && !url.fragment;
 }
 - (void)close {
@@ -54,10 +61,12 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     self.closed = YES;
     if (self.shareChooser.window.sheetParent) [self.shareChooser.window.sheetParent endSheet:self.shareChooser.window returnCode:NSModalResponseCancel];
     if (self.dispatch && self.context) self.dispatch(self.context, UI_PANEL_CLOSE, NULL, 0, NULL, NULL);
+    if (self.filePicker.sheetParent) [self.filePicker.sheetParent endSheet:self.filePicker returnCode:NSModalResponseCancel];
+    [self.selectedScope stopAccessingSecurityScopedResource]; self.selectedScope=nil;
     self.keyPrefix = nil;
     self.dispatch = NULL;
     self.context = NULL;
-    [self.controller removeScriptMessageHandlerForName:bridgeName contentWorld:WKContentWorld.pageWorld];
+    [self.controller removeScriptMessageHandlerForName:self.channel contentWorld:WKContentWorld.pageWorld];
     [self.controller removeAllUserScripts];
     self.view.navigationDelegate = nil;
     [self.view stopLoading];
@@ -111,11 +120,48 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     WKFrameInfo *frame = message.frameInfo;
     if (self.closed || !self.committed || !self.view || message.webView != self.view || controller != self.controller
         || message.world != WKContentWorld.pageWorld || !frame.isMainFrame || ![frame.request.URL isEqual:self.entry] || ![self.view.URL isEqual:self.entry]
-        || ![message.name isEqualToString:bridgeName] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > 65856 || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
+        || ![message.name isEqualToString:self.channel] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > (self.independent ? 5 * 1024 * 1024 + 4160 : 65856) || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
         answer(nil, @"expiredDocument");
         return;
     }
     NSString *body = [message.body substringFromIndex:self.keyPrefix.length];
+    if (self.independent) {
+        if ([body isEqual:@"take"] || [body hasPrefix:@"ack\n"]) {
+            BOOL take=[body isEqual:@"take"];
+            NSData *data=take ? nil : [[body substringFromIndex:4] dataUsingEncoding:NSUTF8StringEncoding];
+            UIPanelReply *reply= data.length <= 128 ? [self call:take?UI_PANEL_TAKE:UI_PANEL_ACK data:data] : nil;
+            NSString *json=reply.data ? [[NSString alloc] initWithData:reply.data encoding:NSUTF8StringEncoding] : nil;
+            if (json) answer(json,nil); else answer(nil,@"ExpiredWindowSessionError");
+            return;
+        }
+        NSString *prefix=[body hasPrefix:@"storage\n"] ? @"storage\n" : [body hasPrefix:@"action\n"] ? @"action\n" : [body hasPrefix:@"file\n"] ? @"file\n" : nil;
+        if (!prefix) {answer(nil,@"ExpiredWindowSessionError");return;}
+        uint32_t op=[prefix isEqual:@"storage\n"]?UI_WINDOW_STORAGE:[prefix isEqual:@"action\n"]?UI_WINDOW_ACTION:UI_WINDOW_FILE;
+        NSUInteger max=op==UI_WINDOW_STORAGE ? 5*1024*1024+4096 : op==UI_WINDOW_ACTION ? 65792 : 128;
+        NSData *data=[[body substringFromIndex:prefix.length] dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data || data.length>max) {answer(nil,@"InvalidWindowRequestError");return;}
+        // Content cannot start unbounded work while a previous operation is pending.
+        static dispatch_semaphore_t workers;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{workers=dispatch_semaphore_create(8);});
+        if (dispatch_semaphore_wait(workers,DISPATCH_TIME_NOW)) {answer(nil,op==UI_WINDOW_FILE?@"FileOpenBusyError":@"WindowRequestBusyError");return;}
+        void *context=self.context;
+        UiPanelDispatch call=self.dispatch;
+        UiPanelContextRef release=self.releaseContext;
+        self.hold(context);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            UIPanelReply *result=[UIPanelReply new]; result.limit=max+4096;
+            bool ok=call(context,op,data.bytes,data.length,(__bridge void *)result,receive);
+            release(context);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                dispatch_semaphore_signal(workers);
+                if (self.closed || !self.committed || ![self.view.URL isEqual:self.entry] || ![self call:UI_WINDOW_CURRENT data:nil]) {answer(nil,@"ExpiredWindowSessionError");return;}
+                NSString *json=ok && result.data ? [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding] : nil;
+                if(json)answer(json,nil);else answer(nil,@"WindowRequestUnavailableError");
+            });
+        });
+        return;
+    }
     if ([body hasPrefix:@"share.choose\n"]) {
         NSData *request = [[body substringFromIndex:@"share.choose\n".length] dataUsingEncoding:NSUTF8StringEncoding];
         if (!request || request.length > 128 || self.sharePending) { answer(@"false",nil); return; }
@@ -228,7 +274,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
 }
 @end
 
-void *uipilot_panel_create(const uint8_t *bytes, size_t count) {
+static void *create_view(const uint8_t *bytes, size_t count, BOOL independent) {
     if (!NSThread.isMainThread || !bytes || count == 0 || count > 65536) return NULL;
     NSString *script = [[NSString alloc] initWithBytes:bytes length:count encoding:NSUTF8StringEncoding];
     if (!script) return NULL;
@@ -237,6 +283,9 @@ void *uipilot_panel_create(const uint8_t *bytes, size_t count) {
     port.keyPrefix = [key stringByAppendingString:@"\n"];
     // Only the host-created document-start closure gets the key. No fetchable asset contains it.
     port.bootstrap = script;
+    port.independent=independent;
+    port.channel=independent ? @"uipilotWindow" : @"uipilotPanel";
+    port.urlScheme=independent ? @"uipilot-window" : scheme;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     config.allowsAirPlayForMediaPlayback = NO;
@@ -244,13 +293,15 @@ void *uipilot_panel_create(const uint8_t *bytes, size_t count) {
     config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
     port.controller = [WKUserContentController new];
     config.userContentController = port.controller;
-    [port.controller addScriptMessageHandlerWithReply:port contentWorld:WKContentWorld.pageWorld name:bridgeName];
+    [port.controller addScriptMessageHandlerWithReply:port contentWorld:WKContentWorld.pageWorld name:port.channel];
 
-    [config setURLSchemeHandler:port forURLScheme:scheme];
+    [config setURLSchemeHandler:port forURLScheme:port.urlScheme];
     port.view = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:config];
     port.view.navigationDelegate = port;
     return (__bridge_retained void *)port;
 }
+void *uipilot_panel_create(const uint8_t *bytes,size_t count){ return create_view(bytes,count,NO); }
+void *uipilot_window_create(const uint8_t *bytes,size_t count){ return create_view(bytes,count,YES); }
 void *uipilot_panel_view(void *opaque) {
     if (!NSThread.isMainThread || !opaque) return NULL;
     return (__bridge void *)[(__bridge UIPanelPort *)opaque view];
@@ -268,10 +319,17 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     port.releaseContext = release;
     UIPanelReply *allowed = [port call:UI_PANEL_RESOURCE data:[path dataUsingEncoding:NSUTF8StringEncoding]];
     if (allowed.mime != UI_PANEL_HTML) { [port close]; return false; }
+    NSString *key = [port.keyPrefix substringToIndex:port.keyPrefix.length-1];
+    NSString *script = nil;
+    if (port.independent) {
+        UIPanelReply *profile=[port call:UI_WINDOW_PROFILE data:nil];
+        NSDictionary *flags=profile.data ? [NSJSONSerialization JSONObjectWithData:profile.data options:0 error:NULL] : nil;
+        if (![flags isKindOfClass:NSDictionary.class] || ![flags[@"files"] isKindOfClass:NSNumber.class] || ![flags[@"actions"] isKindOfClass:NSNumber.class]) { [port close]; return false; }
+        script=[NSString stringWithFormat:@"(%@)('%@',%@,%@)",port.bootstrap,key,[flags[@"files"] boolValue]?@"true":@"false",[flags[@"actions"] boolValue]?@"true":@"false"];
+    } else {
     UIPanelReply *keys = [port call:UI_PANEL_KEYS_REQUIRED data:nil];
     NSString *declared = keys.data ? [[NSString alloc] initWithData:keys.data encoding:NSUTF8StringEncoding] : nil;
     if (!([declared isEqual:@"true"] || [declared isEqual:@"false"])) { [port close]; return false; }
-    NSString *key = [port.keyPrefix substringToIndex:port.keyPrefix.length-1];
     UIPanelReply *receiver = [port call:UI_PANEL_SHARE_RECEIVER data:nil];
     NSString *receives = receiver.data ? [[NSString alloc] initWithData:receiver.data encoding:NSUTF8StringEncoding] : nil;
     if (!([receives isEqual:@"true"] || [receives isEqual:@"false"])) { [port close]; return false; }
@@ -287,10 +345,11 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     UIPanelReply *menu = [port call:UI_PANEL_SHARE_MENU data:nil];
     NSString *shareMenu = menu.data ? [[NSString alloc] initWithData:menu.data encoding:NSUTF8StringEncoding] : nil;
     if (!([shareMenu isEqual:@"true"] || [shareMenu isEqual:@"false"])) { [port close]; return false; }
-    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch, runtimeActions, shareMenu];
+    script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch, runtimeActions, shareMenu];
+    }
     [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSURLComponents *components = [NSURLComponents new];
-    components.scheme = scheme;
+    components.scheme = port.urlScheme;
     components.host = NSUUID.UUID.UUIDString.lowercaseString;
     components.path = [@"/" stringByAppendingString:path];
     port.entry = components.URL;
@@ -343,7 +402,7 @@ bool uipilot_panel_wake_keys(void *opaque, bool focus) {
     [self.options removeAllItems];
     [self.options addItemWithTitle:@"选择接收者…"];
     self.options.lastItem.tag = -1;
-    [self.rows enumerateObjectsUsingBlock:^(NSDictionary *row, NSUInteger index, BOOL *stop) {
+    [self.rows enumerateObjectsUsingBlock:^(NSDictionary *row, NSUInteger index, __unused BOOL *stop) {
         NSString *title = [NSString stringWithFormat:@"%@ — %@", row[@"title"], row[@"pluginName"]];
         if (query.length && [title rangeOfString:query options:NSCaseInsensitiveSearch].location == NSNotFound) return;
         NSString *reason = [row[@"disabledReason"] isKindOfClass:NSString.class] ? row[@"disabledReason"] : nil;
@@ -467,4 +526,46 @@ void uipilot_panel_close(void *opaque) {
     if (!NSThread.isMainThread || !opaque) return;
     UIPanelPort *port = (__bridge_transfer UIPanelPort *)opaque;
     [port close];
+}
+
+bool uipilot_window_pick_text(void *opaque, void *context, void (*complete)(void *,int32_t,const uint8_t *,size_t)) {
+    if (!opaque || !context || !complete) return false;
+    UIPanelSignal *signal=(__bridge UIPanelSignal *)opaque;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIPanelPort *port=signal.port;
+        NSWindow *parent=port.view.window;
+        if (!port || !port.independent || port.closed || !port.committed || !parent.isVisible ||
+            ![port.view.URL isEqual:port.entry] || port.filePicker || parent.attachedSheet || ![port call:UI_WINDOW_CURRENT data:nil]) {
+            complete(context,-1,NULL,0);return;
+        }
+        NSOpenPanel *picker=[NSOpenPanel openPanel];
+        picker.canChooseFiles=YES; picker.canChooseDirectories=NO; picker.allowsMultipleSelection=NO;
+        picker.resolvesAliases=NO;
+        picker.allowedContentTypes=@[UTTypePlainText,UTTypeJSON,UTTypeData];
+        picker.prompt=@"导入"; picker.title=@"选择文本文件";
+        port.filePicker=picker;
+        [picker beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
+            port.filePicker=nil;
+            if (port.closed || ![port call:UI_WINDOW_CURRENT data:nil]) {complete(context,-1,NULL,0);return;}
+            if (response==NSModalResponseCancel) {complete(context,0,NULL,0);return;}
+            NSURL *url=picker.URL;
+            const char *path=url.isFileURL && response==NSModalResponseOK ? url.fileSystemRepresentation : NULL;
+            if (!path) {complete(context,-1,NULL,0);return;}
+            if ([url startAccessingSecurityScopedResource]) port.selectedScope=url;
+            complete(context,1,(const uint8_t *)path,strlen(path));
+        }];
+    });
+    return true;
+}
+void uipilot_window_finish_picker(void *opaque,bool focus) {
+    if (!opaque) return;
+    UIPanelSignal *signal=(__bridge UIPanelSignal *)opaque;
+    void (^finish)(void)=^{
+        UIPanelPort *port=signal.port;
+        [port.selectedScope stopAccessingSecurityScopedResource]; port.selectedScope=nil;
+        if (focus && port.independent && !port.closed && port.view.window.isVisible && [port call:UI_WINDOW_CURRENT data:nil]) {
+            [port.view.window makeFirstResponder:port.view];
+        }
+    };
+    if (NSThread.isMainThread) finish(); else dispatch_sync(dispatch_get_main_queue(),finish);
 }

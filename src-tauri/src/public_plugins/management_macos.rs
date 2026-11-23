@@ -624,6 +624,8 @@ pub(crate) struct ManagementState {
     pub(super) panel_status: std::sync::OnceLock<Arc<dyn Fn(crate::panel_status::PanelStatusEvent) -> bool + Send + Sync>>,
     baidu: std::sync::OnceLock<super::runtime_data_macos::PrepareBaidu>,
     youdao: std::sync::OnceLock<super::runtime_data_macos::PrepareYoudao>,
+    pub(super) windows: Mutex<super::window_document_macos::WindowDocuments>,
+    pub(super) file_pickers: super::window_document_macos::FilePickers,
     pub(super) panels: Mutex<super::panel_document_macos::PanelDocuments>,
     pub(super) shares: Arc<Mutex<super::share_macos::Shares>>,
     inner: Mutex<Option<Management>>,
@@ -793,6 +795,7 @@ impl ManagementState {
         // finishes. It never waits on this IO lock and never claims disk rollback.
         let result = operation(manager);
         self.panels.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
+        self.windows.lock().map_err(|_|Error::Storage)?.inventory_changed(manager.host.revision());
         self.shares.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
         let retired = !self.current_epoch(&epoch.0);
         if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
@@ -820,6 +823,7 @@ impl ManagementState {
         self.current_epoch(&selection.epoch) && selection.owner.active.load(Ordering::Acquire)
     }
     pub(crate) fn reset_shares(&self) {
+        if let Ok(mut windows)=self.windows.lock(){windows.close();}
         if let Ok(mut panels) = self.panels.lock() { panels.close(); }
         if let Ok(mut shares) = self.shares.lock() { shares.reset(); }
     }
@@ -860,6 +864,14 @@ impl ManagementState {
     }
     /// Caller identities are supplied by a native Panel controller. No WebView IPC
     /// accepts an identity, generation, or inventory revision supplied by a package.
+    pub(super) fn attach_guarded_window(&self,root:&Path,epoch:&ManagementEpoch,context:&super::request_contract::PluginRequestContext,
+        revision:u64,session:u64,authority:Arc<super::webview_audio_guard::WebViewGuardAuthority>,guard:super::webview_audio_guard::WebViewGuardHandle,
+        update:super::window_document_macos::WindowUpdate)->Result<Arc<super::window_document_macos::WindowDocument>>{
+        self.with_epoch(root,epoch.clone(),|m|{
+            let (content,storage)=m.host.window_content(&context.plugin_id,context.plugin_generation,revision,session)?;
+            self.windows.lock().map_err(|_|Error::Storage)?.attach(content,storage,context.clone(),revision,session,authority,guard,update).ok_or(Error::Stale)
+        })
+    }
     pub(super) fn attach_guarded_panel(&self, root: &Path, epoch: &ManagementEpoch,
         context: &super::request_contract::PluginRequestContext, revision: u64, session_epoch: u64,
         authority: Arc<super::webview_audio_guard::WebViewGuardAuthority>,
