@@ -167,9 +167,16 @@ mod process_tests {
     async fn real_session_token_reaches_fake_helper_and_returns_matching_response() {
         let _guard=TEST_LOCK.lock().await;
         let token=super::super::native::token().unwrap();
-        let session=session_uuid(&token).unwrap();
         let app=App{pid:81,launch_id:"p81-1-2".into()};
-        let args=sample_args(&session,42,&app,super::super::dto::Point{x:10.,y:10.},super::super::dto::Rect{x:0.,y:0.,width:100.,height:100.}).unwrap();
+        let directory: Directory = serde_json::from_value(serde_json::json!({"app":app,"session_id":"s","generation":1,
+            "coordinate_space":"ax_screen_points","elapsed_ms":0,"effective_budget_ms":2000,"status":"available",
+            "directory_complete":true,"contract_revision":"g0-candidate-2","domain_id":"axwindow_rooted_v1",
+            "association_policy":"reject_if_exclusions_v1","raw_catalog_complete":true,"eligible_domain_complete":true,
+            "raw_count":1,"excluded_count":1,"directory_revision":1,"windows":[]})).unwrap();
+        let point=super::super::dto::Point{x:10.,y:10.};
+        let bounds=super::super::dto::Rect{x:0.,y:0.,width:100.,height:100.};
+        assert!(prepare(false,true,true,&app,&directory,&token,42,point,bounds).unwrap().is_none());
+        let (session,args)=prepare(true,true,true,&app,&directory,&token,42,point,bounds).unwrap().unwrap();
         let script=r#"printf '{"mode":"sample","experiment_revision":"app-hit-comparison-1","comparison_only":true,"publish_allowed":false,"cg_identity_proven":false,"session":"%s","sequence":%s,"stage":"hit","reason":"no_value","hit_attempted":true,"hit_class":"no_hit","parent_chain":"not_run","ax_window_relation":"not_read","clipping":"not_run","window_geometry":"not_read"}\n' "$3" "$5""#;
         let mut command=vec!["-c".to_owned(),script.to_owned(),"fake-helper".to_owned()];
         command.extend(args);
@@ -223,6 +230,15 @@ mod process_tests {
 pub fn session_uuid(token: &str) -> Option<String> {
     if token.len() != 48 || !token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) { return None; }
     Some(format!("{}-{}-4{}-8{}-{}", &token[0..8], &token[8..12], &token[13..16], &token[17..20], &token[20..32]))
+}
+
+pub fn prepare(enabled: bool, finder: bool, current: bool, app: &App, directory: &Directory,
+    token: &str, sequence: u64, point: super::dto::Point, bounds: super::dto::Rect)
+    -> Result<Option<(String, Vec<String>)>, &'static str> {
+    if !eligible(enabled, finder, current, current, current, app, directory) { return Ok(None); }
+    let session = session_uuid(token).ok_or("session")?;
+    let args = sample_args(&session, sequence, app, point, bounds)?;
+    Ok(Some((session, args)))
 }
 
 /// Build argv directly (never through a shell); coordinates are input only.

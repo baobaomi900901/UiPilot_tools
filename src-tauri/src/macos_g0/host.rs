@@ -943,11 +943,12 @@ async fn comparison_current(app: &AppHandle, token: &str, sample: &Sample, targe
 
 // All result handling remains diagnostic-only; stale work is cancelled and reaped.
 async fn comparison_sample(app: &AppHandle, token: &str, sample: &Sample, target: &App,
-    cg: &model::CgWindow, path: &std::path::Path, receiver: &watch::Receiver<Option<Sample>>) {
-    if !comparison_current(app, token, sample, target, cg).await.unwrap_or(false) { return; }
-    let Some(session) = super::comparison::session_uuid(token) else { return; };
-    let args = match super::comparison::sample_args(&session, sample.sequence, target, sample.point, cg.bounds) {
-        Ok(args) => args,
+    cg: &model::CgWindow, directory: &dto::Directory, finder: bool, path: &std::path::Path, receiver: &watch::Receiver<Option<Sample>>) {
+    let current = comparison_current(app, token, sample, target, cg).await.unwrap_or(false);
+    let prepared = super::comparison::prepare(true, finder, current, target, directory, token, sample.sequence, sample.point, cg.bounds);
+    let (session, args) = match prepared {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return,
         Err(_) => {
             let state = state(app); let mut state = state.lock().unwrap();
             if current_sample_mut(state.active.as_mut(), token, sample).is_some() {
@@ -1148,10 +1149,7 @@ async fn run_session(
    let (_, _, directory) = cache.as_ref().unwrap();
    if exclusion_gate(directory) {
     if let Some(path) = comparison_path.as_deref() {
-     let current = comparison_current(&app, &token, &sample, &target, cg).await.unwrap_or(false);
-     if super::comparison::eligible(true, finder_pids.contains(&target.pid), current, current, current, &target, directory) {
-      comparison_sample(&app, &token, &sample, &target, cg, path, &receiver).await;
-     }
+     comparison_sample(&app, &token, &sample, &target, cg, directory, finder_pids.contains(&target.pid), path, &receiver).await;
     }
     state(&app).lock().unwrap().log(json!({"event":"window_association_rejected", "stage":"excluded_identity_gate",
      "sequence":sample.sequence, "excluded_count":directory.excluded_count,
