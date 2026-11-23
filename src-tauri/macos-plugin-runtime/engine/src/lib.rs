@@ -7,7 +7,9 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
-use uipilot_plugin_runtime_engine::{DataOperation, EngineError, PackageModules};
+use uipilot_plugin_runtime_engine::{DataOperation, EngineError, EntryPoint, PackageModules};
+#[path = "../../../src/public_plugins/content_json.rs"]
+mod content_json;
 
 #[path = "../../../src/public_plugins/data_wire_limits.rs"]
 mod limits;
@@ -58,11 +60,18 @@ struct Graph {
 struct Request {
     version: u8,
     owner: request_contract::PluginRequestContext,
-    invocation: request_contract::PluginInvocation,
+    invocation: Invocation,
     graph: Graph,
     remaining_ms: u32,
     #[serde(default)]
     network_enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Invocation {
+    Command(request_contract::PluginInvocation),
+    Panel(request_contract::PluginPanelActionInvocation),
 }
 
 fn run(
@@ -78,11 +87,18 @@ fn run(
     let start = Instant::now();
     bounded_json::validate_bounded_mac_json(bytes, runtime_modules::MAX_MODULE_INIT_BYTES)?;
     let request: Request = serde_json::from_slice(bytes).ok()?;
+    let (version, id, environment, entry_point) = match &request.invocation {
+        Invocation::Command(i) => (i.api_version, &i.request_id, &i.context, EntryPoint::Command),
+        Invocation::Panel(i) => {
+            if !request_contract::valid_panel_action(&i.action) || !content_json::valid_json(&i.payload) { return None; }
+            (i.api_version, &i.request_id, &i.context, EntryPoint::PanelAction)
+        }
+    };
     if request.version != 1
         || !request.owner.valid_shape()
-        || request.invocation.api_version != 1
-        || request.invocation.request_id != request.owner.request_id
-        || request.invocation.context.platform != request_contract::PluginInvocationPlatform::Macos
+        || version != 1
+        || id != &request.owner.request_id
+        || environment.platform != request_contract::PluginInvocationPlatform::Macos
         || !(1..=30_000).contains(&request.remaining_ms)
     {
         return None;
@@ -96,7 +112,10 @@ fn run(
             .map(|(name, source)| (name.as_str(), source.as_bytes())),
     )
     .ok()?;
-    let invocation = serde_json::to_value(request.invocation).ok()?;
+    let invocation = match request.invocation {
+        Invocation::Command(i) => serde_json::to_value(i),
+        Invocation::Panel(i) => serde_json::to_value(i),
+    }.ok()?;
     let deadline = start + Duration::from_millis(u64::from(request.remaining_ms));
     let next = Cell::new(1_u64);
     let result = uipilot_plugin_runtime_engine::evaluate_cancellable(
@@ -131,8 +150,14 @@ fn run(
         // Bounded product heap fits the quota-sized string, JSON serialization
         // and parsed response concurrently. Diagnostic helper keeps its 8 MiB.
         64 * 1024 * 1024,
+        entry_point,
     )
     .ok()?;
+    if matches!(entry_point, EntryPoint::PanelAction) {
+        let envelope: Value = serde_json::from_str(&result).ok()?;
+        let fields = envelope.as_object()?;
+        if fields.len() != 2 || !fields.contains_key("data") || !content_json::valid_json(&envelope) { return None; }
+    }
     (Instant::now() < deadline).then_some(result)
 }
 
@@ -254,6 +279,34 @@ mod service_tests {
         "graph":{"entry":"runtime.js","modules":{"runtime.js":"export async function onCommand(i) {return {requestId:i.requestId, data:i.input};}"}},
         "remainingMs":500})
     }
+    #[test]
+    fn released_ocr_panel_action_calls_baidu_only_with_its_request_image() {
+        let mut value = request();
+        value["networkEnabled"] = json!(true);
+        let invocation = &mut value["invocation"];
+        invocation.as_object_mut().unwrap().remove("input");
+        invocation["action"] = json!("recognize");
+        invocation["payload"] = json!({"providerId":"baidu"});
+        invocation["image"] = json!({"id":"request-image-example","width":1,"height":1,"mimeType":"image/png","byteLength":68});
+        value["graph"]["modules"] = json!({
+            "runtime.js":include_str!("../../../../tests/fixtures/public-plugins/macos-ocr/runtime.js"),
+            "providers.js":include_str!("../../../../tests/fixtures/public-plugins/macos-ocr/providers.js")
+        });
+        let execute = |value: &Value| run(&serde_json::to_vec(value).unwrap(), || false, |owner, seq, operation| {
+            assert_eq!(seq, 1);
+            assert_eq!(owner.request_id, "public-request-0000000000000001");
+            let DataOperation::BaiduOcr(image) = operation else { panic!("unexpected data operation") };
+            assert_eq!(image, json!({"imageId":"request-image-example"}));
+            Ok(json!({"ok":true,"value":{"text":"识别🙂\n第二行"}}))
+        });
+        let result: Value = serde_json::from_str(&execute(&value).unwrap()).unwrap();
+        assert_eq!(result["data"], json!({"ok":true,"text":"识别🙂\n第二行","lines":["识别🙂","第二行"]}));
+        value["invocation"].as_object_mut().unwrap().remove("image");
+        assert!(execute(&value).unwrap().contains("InvalidServiceRequestError"));
+        value["invocation"]["input"] = json!("invalid mixed envelope");
+        assert!(execute(&value).is_none());
+    }
+
     #[test]
     fn disconnect_interrupts_a_running_engine_before_its_deadline() {
         let mut value = request();

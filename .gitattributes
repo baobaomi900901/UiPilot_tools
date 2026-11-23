@@ -21,3 +21,4 @@ examples/public-plugins/com.uipilot.demo-multi/package/dist/runtime.js text eol=
 # Verbatim plugin.json files from the released Windows sharing archives.
 tests/fixtures/public-plugins/macos-share/ocr.json -text whitespace=cr-at-eol
 tests/fixtures/public-plugins/macos-share/translate.json -text whitespace=cr-at-eol
+tests/fixtures/public-plugins/macos-ocr/*.js -text whitespace=cr-at-eol

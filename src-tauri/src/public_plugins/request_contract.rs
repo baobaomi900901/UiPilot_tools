@@ -46,6 +46,24 @@ pub(crate) struct PluginInvocation {
     pub(crate) context: PluginInvocationEnvironment,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PluginPanelActionInvocation {
+    pub(crate) api_version: u32,
+    pub(crate) request_id: String,
+    pub(crate) action: String,
+    pub(crate) payload: serde_json::Value,
+    pub(crate) context: PluginInvocationEnvironment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image: Option<PluginImageInput>,
+}
+pub(crate) fn valid_panel_action(action: &str) -> bool {
+    let bytes = action.as_bytes();
+    !bytes.is_empty() && bytes.len() <= 64 && bytes[0].is_ascii_lowercase()
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b,b'.' | b'-'))
+        && !matches!(action, "prototype" | "constructor")
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PluginInvocationEnvironment {

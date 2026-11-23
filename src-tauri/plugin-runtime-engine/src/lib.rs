@@ -104,8 +104,12 @@ pub fn evaluate<G: PackageModules>(
         || false,
         false,
         8 * 1024 * 1024,
+        EntryPoint::Command,
     )
 }
+
+#[derive(Clone, Copy)]
+pub enum EntryPoint { Command, PanelAction }
 
 pub fn evaluate_cancellable<G: PackageModules>(
     graph: G,
@@ -115,6 +119,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
     cancelled: impl Fn() -> bool + 'static,
     network_enabled: bool,
     heap_bytes: usize,
+    entry_point: EntryPoint,
 ) -> Result<String, EngineError> {
     if cancelled() || Instant::now() >= deadline {
         return Err(EngineError);
@@ -168,9 +173,10 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 None
             };
             let api: rquickjs::Value = factory.call((bridge, network))?;
+            ctx.eval::<(),_>(include_str!("text_encoder.js"))?;
             let input = ctx.json_parse(invocation.to_string())?;
             let freeze: Function = ctx.eval(
-                "(input) => { Object.freeze(input.context); if (input.image) Object.freeze(input.image); return Object.freeze(input); }",
+                "(input) => { const freeze = value => { if (value && typeof value === 'object') { for (const child of Object.values(value)) freeze(child); Object.freeze(value); } }; freeze(input); return input; }",
             )?;
             let input: rquickjs::Value = freeze.call((input,))?;
             let entry = graph.entry();
@@ -181,7 +187,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
             )?;
             let (module, evaluated) = module.eval()?;
             evaluated.finish::<()>()?;
-            let handler: Function = module.get("onCommand")?;
+            let handler: Function = module.get(match entry_point {EntryPoint::Command => "onCommand", EntryPoint::PanelAction => "onPanelAction"})?;
             let promise: Promise = handler.call((input, api))?;
             let result: rquickjs::Value = promise.finish()?;
             ctx.json_stringify(result)?
