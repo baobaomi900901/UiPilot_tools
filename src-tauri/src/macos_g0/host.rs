@@ -22,6 +22,13 @@ struct Sample {
     point: Point,
     click: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerCursor {
+    Current,
+    DisplacedHover,
+    Rejected,
+}
+
 const HOVER_SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
 // The former sampler needed one tick to observe a new point and two to settle.
 const HOVER_DISPATCH_INTERVAL: Duration = Duration::from_millis(150);
@@ -203,6 +210,34 @@ impl Active {
     fn hover_matches_cursor(&self, sample: &Sample) -> bool {
         self.sample_matches(sample, native::pointer_location(), objc2_app_kit::NSEvent::pressedMouseButtons() != 0)
     }
+    // Only the probe and publication gates can rearm a dispatched hover. A
+    // terminal failure (permission, exclusion, no candidate, etc.) stays settled.
+    fn check_worker_cursor(
+        &mut self,
+        sample: &Sample,
+        cursor: Point,
+        buttons_down: bool,
+        allow_resample: impl FnOnce() -> bool,
+    ) -> WorkerCursor {
+        if !self.sample_matches(sample, sample.point, buttons_down) {
+            return WorkerCursor::Rejected;
+        }
+        if sample.click || cursor == sample.point {
+            return WorkerCursor::Current;
+        }
+        if !cursor.x.is_finite() || !cursor.y.is_finite() || self.manual_only
+            || self.pending_hover.is_some() || self.sender.as_ref().is_none_or(|s| s.is_closed())
+            || !allow_resample() {
+            return WorkerCursor::Rejected;
+        }
+        // The worker saw motion the sampler may miss. Retire now, before a
+        // return to this coordinate could make the same reply look current.
+        self.sequence.invalidate();
+        self.fallback = None;
+        self.last_point = None;
+        WorkerCursor::DisplacedHover
+    }
+
     fn retire_pending_click(&mut self, sample: &Sample) -> bool {
         if !sample.click || !self.pending_click.as_ref().is_some_and(|pending|
             pending.sequence == sample.sequence && pending.point == sample.point)
@@ -1174,16 +1209,24 @@ async fn run_session(
     }
    };
    let (token_at_probe, sample_at_probe) = (token.clone(), sample.clone());
-   let still_current = main_thread(&app, move |a| {
+   let cursor_check = main_thread(&app, move |a| {
     let s = state(&a);
-    let s = s.lock().unwrap();
-    s.active.as_ref().is_some_and(|active| {
-     active.token == token_at_probe
-      && active.hover_matches_cursor(&sample_at_probe)
-      && intercepts_point(&a, &active.frozen.displays, sample_at_probe.point, &active.token)
-    })
+    let mut s = s.lock().unwrap();
+    let Some(active) = current_sample_mut(s.active.as_mut(), &token_at_probe, &sample_at_probe)
+     else { return WorkerCursor::Rejected };
+    if !intercepts_point(&a, &active.frozen.displays, sample_at_probe.point, &active.token) {
+     return WorkerCursor::Rejected;
+    }
+    let check = active.check_worker_cursor(&sample_at_probe, native::pointer_location(),
+     objc2_app_kit::NSEvent::pressedMouseButtons() != 0, native::preflight);
+    if check == WorkerCursor::DisplacedHover {
+     s.view = active.outline_view("光标已移动，等待下一次采样");
+     drop(s); render(&a);
+    }
+    check
    }).await?;
-   if !still_current { failure(&app, &token, &sample, "sample_retired", "悬停已变化或遮罩不再拦截").await?; continue; }
+   if cursor_check == WorkerCursor::DisplacedHover { continue; }
+   if cursor_check == WorkerCursor::Rejected { failure(&app, &token, &sample, "sample_retired", "悬停已变化或遮罩不再拦截").await?; continue; }
    let tag=format!("g0/{}/{}/layout-1",&token[..12],sample.sequence);let request=dto::request(&tag,&target,&window,directory.directory_revision.unwrap(),sample.point,vec![std::process::id(),provider.pid()]);
    let started=Instant::now();let raw=provider.call("screenshot.probe",request["params"].clone(),Duration::from_millis(650)).await;
    let probe=raw.and_then(|v|dto::probe(&v,&request));
@@ -1210,15 +1253,6 @@ async fn run_session(
     }) && intercepts_point(&a, &baseline.displays, sample.point, &token0);
     let mut accepted=false;let reason;
     {let s=state(&a);let mut s=s.lock().unwrap();if let Some(active)=current_sample_mut(s.active.as_mut(), &token0, &sample){
-     if !active.hover_matches_cursor(&sample) {
-      if active.retire_pending_click(&sample) {
-       let view = active.outline_view("点击已取消，可继续框选");
-       s.view = view;
-       s.log(json!({"event":"selection_state","source":"click","state":"cancelled","sequence":sample.sequence,"selection_locked":false}));
-       drop(s); render(&a);
-      }
-      return;
-     }
      let can_show_outline = opaque;
      let cg_valid = current.as_ref().is_ok_and(|now| {
        evidence.clipped_bounds.is_some_and(|rect| model::publication_is_valid(
@@ -1231,6 +1265,22 @@ async fn run_session(
       else if native::launch_id(target0.pid).as_deref() != Some(target0.launch_id.as_str()) { "process_identity" }
       else { "accepted" };
      let valid = reason == "accepted";
+     match active.check_worker_cursor(&sample, native::pointer_location(),
+      objc2_app_kit::NSEvent::pressedMouseButtons() != 0, || valid) {
+      WorkerCursor::Current => {}
+      WorkerCursor::DisplacedHover => {
+       s.view = active.outline_view("光标已移动，等待下一次采样");
+       drop(s); render(&a); return;
+      }
+      WorkerCursor::Rejected => {
+       if active.retire_pending_click(&sample) {
+        s.view = active.outline_view("点击已取消，可继续框选");
+        s.log(json!({"event":"selection_state","source":"click","state":"cancelled","sequence":sample.sequence,"selection_locked":false}));
+        drop(s); render(&a);
+       }
+       return;
+      }
+     }
      if valid{accepted=active.publish_sample(&sample,evidence.clipped_bounds.unwrap());}
      if !accepted && !can_show_outline { active.retire_pending_click(&sample); }
      if !accepted && !active.fallback.is_some_and(|rect| current.as_ref().is_ok_and(|now|
@@ -1662,6 +1712,106 @@ mod tests {
         tick(&mut active, 50., 450);
         assert!(!rx.has_changed().unwrap());
         assert!(!active.publish_sample(&latest, child));
+    }
+
+    #[test]
+    fn replay_dispatched_hover_returning_between_sampler_ticks() {
+        let (mut active, snapshot, mut rx) = native_fixture();
+        let start = Instant::now();
+        let p = Point { x: 10., y: 10. };
+        let q = Point { x: 20., y: 10. };
+        let tick_p = |active: &mut Active, ms: u64| {
+            active.hover_tick(p, || start + Duration::from_millis(ms), Some(&snapshot), false,
+                |_| true, |active, sample| active.sample_matches(sample, p, false));
+        };
+        tick_p(&mut active, 0);
+        let old = rx.borrow_and_update().clone().unwrap();
+        assert!(active.pending_hover.is_none());
+        // Worker sees Q while the sampler only ever sees P.
+        assert_eq!(active.check_worker_cursor(&old, q, false, || true), WorkerCursor::DisplacedHover);
+        assert!(current_sample_mut(Some(&mut active), "session", &old).is_none());
+        let rect = Rect { x: 5., y: 5., width: 20., height: 20. };
+        assert!(!active.publish_sample(&old, rect));
+        for ms in [50, 100] {
+            tick_p(&mut active, ms);
+            assert!(!rx.has_changed().unwrap());
+        }
+        tick_p(&mut active, 150);
+        assert!(rx.has_changed().unwrap());
+        let fresh = rx.borrow_and_update().clone().unwrap();
+        assert_eq!(fresh.point, p);
+        assert!(fresh.sequence > old.sequence);
+        assert_eq!(active.check_worker_cursor(&old, q, false, || true), WorkerCursor::Rejected);
+        assert!(!active.reject_sample(&old));
+        assert_eq!(active.check_worker_cursor(&fresh, p, false, || true), WorkerCursor::Current);
+        assert!(active.publish_sample(&fresh, rect));
+        for ms in [200, 250, 300] {
+            tick_p(&mut active, ms);
+            assert!(!rx.has_changed().unwrap());
+        }
+    }
+
+    #[test]
+    fn publication_after_cursor_excursion_requires_new_evidence_even_after_cooldown() {
+        let (mut active, snapshot, mut rx) = native_fixture();
+        let start = Instant::now();
+        let p = Point { x: 10., y: 10. };
+        let q = Point { x: 12., y: 10. };
+        let tick = |active: &mut Active, ms| {
+            active.hover_tick(p, || start + Duration::from_millis(ms), Some(&snapshot), false,
+                |_| true, |active, sample| active.sample_matches(sample, p, false));
+        };
+        tick(&mut active, 0);
+        let old = rx.borrow_and_update().clone().unwrap();
+        assert_eq!(active.check_worker_cursor(&old, p, false, || true), WorkerCursor::Current);
+        for ms in [50, 100, 150] {
+            tick(&mut active, ms);
+            assert!(!rx.has_changed().unwrap());
+        }
+        // The candidate is ready for publication after the 150 ms cooldown.
+        assert_eq!(active.check_worker_cursor(&old, q, false, || true), WorkerCursor::DisplacedHover);
+        assert!(!active.publish_sample(&old, snapshot.windows[0].bounds));
+        tick(&mut active, 200);
+        let fresh = rx.borrow_and_update().clone().unwrap();
+        assert_eq!(fresh.point, p);
+        assert!(fresh.sequence > old.sequence);
+        assert!(active.sequence.ax.is_none());
+        assert!(!active.reject_sample(&old));
+        assert!(active.publish_sample(&fresh, snapshot.windows[0].bounds));
+    }
+
+    #[test]
+    fn worker_displacement_cannot_rearm_on_other_rejections_or_input_owners() {
+        let (mut active, snapshot, mut rx) = native_fixture();
+        let start = Instant::now();
+        let p = Point { x: 10., y: 10. };
+        let q = Point { x: 11., y: 10. };
+        let tick = |active: &mut Active, ms| {
+            active.hover_tick(p, || start + Duration::from_millis(ms), Some(&snapshot), false,
+                |_| true, |active, sample| active.sample_matches(sample, p, false));
+        };
+        tick(&mut active, 0);
+        let sample = rx.borrow_and_update().clone().unwrap();
+        assert_eq!(active.check_worker_cursor(&sample, q, true, || true), WorkerCursor::Rejected);
+        assert_eq!(active.check_worker_cursor(&sample, q, false, || false), WorkerCursor::Rejected);
+        active.ready.clear();
+        assert_eq!(active.check_worker_cursor(&sample, q, false, || true), WorkerCursor::Rejected);
+        active.ready.insert(1);
+        assert_eq!(active.last_point, Some(p));
+        assert!(active.reject_sample(&sample));
+        tick(&mut active, 150);
+        assert!(!rx.has_changed().unwrap());
+
+        assert!(active.native_down(p, 7, Some(&snapshot)));
+        assert_eq!(active.check_worker_cursor(&sample, q, false, || true), WorkerCursor::Rejected);
+        let click = active.native_up(p, 7, Some(&snapshot)).unwrap();
+        rx.borrow_and_update();
+        assert_eq!(active.check_worker_cursor(&click, q, false, || true), WorkerCursor::Current);
+        tick(&mut active, 300);
+        assert!(!rx.has_changed().unwrap());
+        active.sequence.closed = true;
+        assert_eq!(active.check_worker_cursor(&click, q, false, || true), WorkerCursor::Rejected);
+        assert_eq!(active.last_point, Some(p));
     }
 
     #[test]
