@@ -11,23 +11,56 @@ fn fixture_path(variable: &str) -> PathBuf {
     path
 }
 
+enum ArchiveEvidence {
+    Process(Arc<QuickJsProbe>),
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    Service(Arc<Mutex<Option<usize>>>),
+}
+impl ArchiveEvidence {
+    fn transport() -> (Self, Arc<dyn RuntimeTransport>) {
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        if std::env::var_os("UIPILOT_ARCHIVE_TEST_SERVICE_ABI").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            let evidence = Arc::new(Mutex::new(None));
+            let copy = evidence.clone();
+            let transport = Fake(move |input, cancel| {
+                let (response, calls) = xpc::test_engine_port_measured(input, cancel)?;
+                *copy.lock().unwrap() = Some(calls);
+                Ok(response)
+            });
+            return (Self::Service(evidence), Arc::new(transport));
+        }
+        let probe = QuickJsProbe::new(None);
+        (Self::Process(probe.clone()), probe)
+    }
+    fn assert_calls(&self, calls: Option<usize>) {
+        match self {
+            Self::Process(probe) => if let Some(expected) = calls {
+                let report = probe.take_report();
+                assert_eq!((report.data_calls, report.replies), (expected, expected));
+            } else { assert!(probe.report.lock().unwrap().is_none()); },
+            #[cfg(feature = "macos-plugin-runtime-acceptance")]
+            Self::Service(replies) => assert_eq!(replies.lock().unwrap().take(), calls),
+        }
+    }
+}
+
 struct ArchiveHost {
     root: PathBuf,
     state: Arc<ManagementState>,
     runtime: Arc<LauncherRuntime>,
     registry: ResultRegistry,
-    probe: Arc<QuickJsProbe>,
+    probe: ArchiveEvidence,
 }
 
 impl ArchiveHost {
     fn new(root: PathBuf) -> Self {
         let state = Arc::new(ManagementState::default());
         let registry = registry();
-        let probe = QuickJsProbe::new(None);
+        let (probe, transport) = ArchiveEvidence::transport();
         let runtime = LauncherRuntime::with_transport(
             state.clone(),
             registry.clone(),
-            probe.clone(),
+            transport,
             Duration::from_secs(5),
         );
         start(&runtime, &registry);
@@ -80,11 +113,7 @@ impl ArchiveHost {
         let Route::Published(response) = self.query(sequence, query, submit).unwrap() else {
             panic!("expected a published result for {query}")
         };
-        let report = self.probe.take_report();
-        assert_eq!(
-            (report.data_calls, report.replies),
-            (data_calls, data_calls)
-        );
+        self.probe.assert_calls(Some(data_calls));
         response
     }
 
@@ -153,7 +182,7 @@ fn multi_archive_dispatches_live_and_submit_with_shared_storage() {
         panic!("expected submit hint")
     };
     assert_eq!(preview.command_hint.as_deref(), Some("Enter text"));
-    assert!(host.probe.report.lock().unwrap().is_none());
+    host.probe.assert_calls(None);
     let upper = host.run(2, "/demo-upper MiXeD", false, 4);
     assert_eq!(upper.items[0].title, "[验收] MIXED");
     assert_eq!(
@@ -229,7 +258,7 @@ fn return_archive_copies_with_grant_and_rejects_after_revocation() {
             host.query(sequence, "/demo-return 中文", true),
             Err(Error::PermissionDenied)
         ));
-        assert_eq!(host.probe.take_report().data_calls, 0);
+        host.probe.assert_calls(Some(0));
         host.state.with(&host.root, |manager| {
             assert!(manager.list()?.plugins.iter().find(|p| p.plugin_id == plugin).unwrap().enabled);
             Ok(())

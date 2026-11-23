@@ -167,9 +167,17 @@ pub(super) fn test_engine_port(
     input: RuntimeInput,
     cancel: Cancellation,
 ) -> Result<TerminalResult, Error> {
+    test_engine_port_measured(input, cancel).map(|(response, _)| response)
+}
+#[cfg(test)]
+pub(super) fn test_engine_port_measured(
+    input: RuntimeInput,
+    cancel: Cancellation,
+) -> Result<(TerminalResult, usize), Error> {
     // Only the unit-test binary links the service. Normal application builds contain
     // the client alone; the signed acceptance path always uses XPC.
     struct Local {
+        replies: std::cell::Cell<usize>,
         port: Port,
         cancel: Cancellation,
     }
@@ -194,6 +202,7 @@ pub(super) fn test_engine_port(
                 }
                 unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), out, body.len()) };
                 count = body.len();
+                local.replies.set(local.replies.get() + 1);
                 true
             })
             .map_or(0, |_| count)
@@ -205,6 +214,7 @@ pub(super) fn test_engine_port(
         .min(30_000) as u32;
     let frame = request_frame(&input, remaining)?;
     let local = Local {
+        replies: Default::default(),
         port: Port {
             binding: input.binding,
             deadline: input.deadline,
@@ -228,5 +238,5 @@ pub(super) fn test_engine_port(
         return Err(Error::Unavailable);
     }
     output.truncate(count);
-    Ok(TerminalResult { raw: output })
+    Ok((TerminalResult { raw: output }, local.replies.get()))
 }
