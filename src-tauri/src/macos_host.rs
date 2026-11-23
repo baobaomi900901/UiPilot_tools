@@ -441,7 +441,6 @@ pub fn run() {
             crate::macos_plugin_management::purge_macos_plugin,
             crate::macos_plugin_management::change_macos_plugin_secret,
             crate::macos_plugin_management::get_macos_plugin_secret_status,
-            crate::macos_launcher_image_session::get_macos_launcher_clipboard_sequence,
             crate::macos_launcher_image_session::list_macos_launcher_image_commands,
             crate::macos_launcher_image_session::import_macos_launcher_image,
             crate::macos_launcher_image_session::clear_macos_launcher_image,

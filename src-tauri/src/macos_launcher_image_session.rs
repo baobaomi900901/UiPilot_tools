@@ -1,7 +1,6 @@
 //! Main-launcher image ownership. Only the derived preview crosses the WebView boundary.
-use super::macos_launcher_image::{read_paste, ImportError, Snapshot};
+use super::macos_launcher_image::{ImportError, Snapshot};
 use base64::Engine;
-use objc2_app_kit::NSPasteboard;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{Manager, WebviewWindow};
@@ -67,21 +66,6 @@ pub(crate) struct Preview {
     preview_data_url: String,
 }
 
-#[tauri::command]
-pub(crate) fn get_macos_launcher_clipboard_sequence(
-    window: WebviewWindow,
-    invocation_id: String,
-) -> Result<isize, &'static str> {
-    crate::host_capabilities::require_main(&window)?;
-    let images = window.state::<Images>();
-    let state = images.0.lock().map_err(|_| "imageUnavailable")?;
-    if state.owner.as_ref() != Some(&invocation_id) {
-        return Err("expiredImage");
-    }
-    drop(state);
-    Ok(NSPasteboard::generalPasteboard().changeCount())
-}
-
 #[derive(Deserialize)]
 #[serde(
     tag = "kind",
@@ -90,7 +74,6 @@ pub(crate) fn get_macos_launcher_clipboard_sequence(
     deny_unknown_fields
 )]
 pub(crate) enum ImageSource {
-    Clipboard { clipboard_sequence: isize },
     Bytes { mime_type: String, bytes: Vec<u8> },
 }
 
@@ -116,9 +99,6 @@ pub(crate) async fn import_macos_launcher_image(
         }
     }
     let image = tauri::async_runtime::spawn_blocking(move || match source {
-        ImageSource::Clipboard { clipboard_sequence } => objc2::rc::autoreleasepool(|_| {
-            read_paste(&NSPasteboard::generalPasteboard(), clipboard_sequence)
-        }),
         ImageSource::Bytes { mime_type, bytes } => {
             let format = match mime_type.as_str() {
                 "image/png" => image::ImageFormat::Png,

@@ -9,11 +9,10 @@ export interface LauncherImagePreview {
   previewDataUrl: string
 }
 
-export type ImagePasteSource = { kind: 'clipboard'; clipboardSequence: number } | { kind: 'bytes'; mimeType: string; bytes: number[] }
+export type ImagePasteSource = { kind: 'bytes'; mimeType: string; bytes: number[] }
 
 export interface MacLauncherImageClient {
   commands?(invocationId: string, sequence: number): Promise<{ pluginId: string; commandId: string; name: string }[]>
-  clipboardSequence(invocationId: string): Promise<number>
   import(invocationId: string, sequence: number, source: ImagePasteSource): Promise<LauncherImagePreview>
   clear(invocationId: string, sequence: number): Promise<void>
 }
@@ -42,10 +41,13 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
     if (!item && !file) return
     event.preventDefault()
     const ticket = ++sequence.current
+    if (!file) {
+      setStatus('当前粘贴未提供图片文件，请重新复制图片后粘贴。')
+      return
+    }
     active.current = true
     setStatus('正在读取图片')
     const read = async (): Promise<ImagePasteSource> => {
-      if (!file) return { kind: 'clipboard', clipboardSequence: await client.clipboardSequence(owner) }
       if (file.size > 8 * 1024 * 1024) throw new Error('imageTooLarge')
       return { kind: 'bytes', mimeType: file.type || item!.type, bytes: Array.from(new Uint8Array(await file.arrayBuffer())) }
     }

@@ -6,8 +6,8 @@ import { expect, it, vi } from 'vitest'
 import { useMacLauncherImage, type LauncherImagePreview } from './macos-launcher-image'
 
 const image: LauncherImagePreview = { id: '1', width: 4, height: 5, mimeType: 'image/png', byteLength: 1, previewDataUrl: 'data:image/png;base64,AA==' }
-function event(type: string) {
-  return { clipboardData: { items: [{ type }] }, preventDefault: vi.fn() } as unknown as ClipboardEvent<HTMLInputElement>
+function event(type: string, withFile = false) {
+  return { clipboardData: { items: [{ type, getAsFile: () => withFile ? { type, size: 1, arrayBuffer: async () => Uint8Array.of(1).buffer } : null }] }, preventDefault: vi.fn() } as unknown as ClipboardEvent<HTMLInputElement>
 }
 
 it('leaves text paste alone, keeps a good image after a bad paste, and releases it on exit', async () => {
@@ -24,10 +24,16 @@ it('leaves text paste alone, keeps a good image after a bad paste, and releases 
   await act(async () => current.paste(text))
   expect(text.preventDefault).not.toHaveBeenCalled()
   expect(client.clipboardSequence).not.toHaveBeenCalled()
-  const png = event('image/png')
+  const png = event('image/png', true)
   await act(async () => current.paste(png))
   expect(current.image).toEqual(image)
   expect(png.preventDefault).toHaveBeenCalled()
+  client.clipboardSequence.mockResolvedValue(99)
+  await act(async () => current.paste(event('image/png')))
+  expect(current.status).toContain('未提供图片文件')
+  expect(current.image).toEqual(image)
+  expect(client.clipboardSequence).not.toHaveBeenCalled()
+  expect(client.import).toHaveBeenCalledTimes(1)
   client.import.mockRejectedValueOnce('invalidImage')
   await act(async () => current.paste(png))
   expect(current.status).toContain('无法读取')
