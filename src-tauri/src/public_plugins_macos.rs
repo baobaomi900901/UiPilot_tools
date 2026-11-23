@@ -13,6 +13,10 @@ pub(crate) use manifest::PublicPackageError;
 pub(crate) mod panel_keys;
 #[path = "public_plugins/data_scope.rs"]
 mod data_scope;
+#[path = "public_plugins/delayed_messages.rs"]
+mod delayed_messages;
+#[path = "public_plugins/notifications_macos.rs"]
+pub(crate) mod notifications_macos;
 #[path = "public_plugins/icon.rs"]
 mod icon;
 #[path = "public_plugins/package_macos.rs"]

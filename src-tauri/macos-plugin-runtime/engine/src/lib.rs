@@ -145,14 +145,14 @@ fn run(
         deadline,
         move |op| {
             let key = match &op {
-                DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => "",
+                DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_) | DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => "",
                 DataOperation::SettingGet(key)
                 | DataOperation::SecretConfigured(key)
                 | DataOperation::StorageGet(key)
                 | DataOperation::StorageRemove(key)
                 | DataOperation::StorageSet(key, _) => key,
             };
-            if !matches!(&op, DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_))
+            if !matches!(&op, DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_) | DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_))
                 && (key.is_empty() || key.len() > 64)
             {
                 return Ok(json!({"ok":false,"error":"invalidOperation"}));
@@ -171,6 +171,7 @@ fn run(
         // Bounded product heap fits the quota-sized string, JSON serialization
         // and parsed response concurrently. Diagnostic helper keeps its 8 MiB.
         64 * 1024 * 1024,
+        true,
         entry_point,
     )
     .ok()?;
@@ -205,6 +206,8 @@ fn exchange(
         _ => (CONTROL_FRAME, CONTROL_FRAME),
     };
     let request = match operation {
+        DataOperation::NotificationPublish(input) => json!({"operation":"notificationPublish","input":input}),
+        DataOperation::NotificationSchedule(input) => json!({"operation":"notificationSchedule","input":input}),
         DataOperation::BaiduOcr(input) => json!({"operation":"baiduOcr","input":input}),
         DataOperation::YoudaoTranslate(input) => json!({"operation":"youdaoTranslate","input":input}),
         DataOperation::NetworkRequest(request) => {

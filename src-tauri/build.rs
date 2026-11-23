@@ -35,7 +35,7 @@ fn main() {
     }
     #[cfg(target_os = "macos")]
     {
-        for file in ["host.m", "identity.m", "identity.h", "product.h", "exit_watch.c", "exit_watch.h"] {
+        for file in ["notification.m", "host.m", "identity.m", "identity.h", "product.h", "exit_watch.c", "exit_watch.h"] {
             println!("cargo:rerun-if-changed=macos-plugin-runtime/{file}");
         }
         let mut build = cc::Build::new();
@@ -50,7 +50,8 @@ fn main() {
             println!("cargo:rustc-link-lib=framework=WebKit");
             println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
         }
-        build.files(["macos-plugin-runtime/identity.m", "macos-plugin-runtime/host.m"])
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
+        build.files(["macos-plugin-runtime/notification.m", "macos-plugin-runtime/identity.m", "macos-plugin-runtime/host.m"])
             .flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=15.7.4").compile("uipilot_runtime_identity");
         println!("cargo:rustc-link-lib=framework=Security");
         println!("cargo:rustc-link-lib=framework=Foundation");

@@ -383,7 +383,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let settings = SettingsStore::load(&app.path().app_data_dir()?)?;
     app.manage(settings);
-    app.manage(std::sync::Arc::new(crate::macos_messages::Messages::load(&app.path().app_data_dir()?)));
+    let messages=std::sync::Arc::new(crate::macos_messages::Messages::load(&app.path().app_data_dir()?));
+    app.manage(messages.clone());
     let credentials = std::sync::Arc::new(crate::credentials::macos::Store::new(app.path().app_data_dir()?, crate::macos_keychain::NativeKeychain::default() as crate::macos_keychain::NativeKeychain));
     app.manage(credentials.clone());
     let ocr_credentials = credentials.clone();
@@ -404,6 +405,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     crate::macos_apps::setup(app);
+    let app_handle=app.handle().clone();
+    let notifications=crate::public_plugins::notifications_macos::Notifications::new(messages,move |event,name,text| {
+        crate::macos_messages::present(name,text);
+        let _=tauri::Emitter::emit_to(&app_handle,"main","message-center://state-changed",event);
+    });
+    let plugins=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>();
+    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.available()) && notifications.start() {
+        let _=plugins.notifications.set(notifications);
+    }
     #[cfg(feature = "macos-find-preview")]
     if crate::host_capabilities::mac_find_enabled() { crate::macos_find_host::setup(app)?; }
     let open = MenuItem::with_id(app, "show", "显示 UiPilot", true, None::<&str>)?;
@@ -536,6 +546,7 @@ pub fn run() {
                 tauri::RunEvent::Reopen { .. } => show(app),
                 tauri::RunEvent::ExitRequested { code, api, .. } => {
                     crate::macos_apps::end_invocation(app);
+                    if let Some(n)=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().notifications.get(){n.shutdown();}
                     #[cfg(not(feature = "macos-find-preview"))]
                     let _ = (code, &api);
                     app.state::<Mutex<Presentation>>().lock().expect("presentation state").quitting = true;

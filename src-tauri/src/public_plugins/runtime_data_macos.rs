@@ -30,6 +30,8 @@ type Result<T> = std::result::Result<T, DataRuntimeError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum DataOperation {
+    NotificationPublish {input:Value},
+    NotificationSchedule {input:Value},
     BaiduOcr { input: super::baidu_ocr::BaiduInput },
     YoudaoTranslate { input: super::host_services::YoudaoInput },
     NetworkRequest { request: super::network::PluginNetworkRequest },
@@ -58,6 +60,7 @@ pub(crate) type PrepareBaidu = Arc<dyn Fn(&crate::credentials::macos::Retire) ->
 
 #[derive(Default, Clone)]
 pub(crate) struct ServiceAccess {
+    pub(crate) notification_name: Option<String>,
     pub(crate) baidu_granted: bool,
     pub(crate) ocr_command: bool,
     pub(crate) granted: bool,
@@ -74,6 +77,8 @@ pub(crate) enum NetworkAccess<'a> {
 
 #[derive(Clone)]
 pub(crate) struct RuntimeDataBinding {
+    notifications: Option<Arc<super::notifications_macos::Notifications>>,
+    notification_used: Arc<std::sync::Mutex<bool>>,
     gate: Arc<PluginDataCallGate>,
     session: Arc<CallSession>,
     endpoint: CallEndpoint,
@@ -126,6 +131,12 @@ impl RuntimeDataBinding {
         Ok(descriptor)
     }
 
+    fn notify(&self,installed:bool,delay:bool,input:&Value)->Result<Value>{
+        if !installed || self.services.notification_name.is_none() {return Err(DataRuntimeError::Service("permissionDenied"));}
+        let mut used=self.notification_used.lock().map_err(|_|DataRuntimeError::Storage)?;
+        self.notifications.as_ref().ok_or(DataRuntimeError::Service("messageStoreUnavailable"))?.submit(&self.context,delay,input,&mut used).map_err(DataRuntimeError::Service)?;
+        Ok(Value::Null)
+    }
     fn recognize(&self, input: super::baidu_ocr::BaiduInput) -> std::result::Result<Value, &'static str> {
         if !self.services.baidu_granted { return Err("servicePermissionDenied"); }
         let image = self.image.get().ok_or("expiredRequest")?;
@@ -187,6 +198,8 @@ impl RuntimeDataBinding {
         let identity = call.identity();
         let id = identity.plugin_id();
         let result = match request.request {
+            DataOperation::NotificationPublish{input} => self.notify(installed,false,&input),
+            DataOperation::NotificationSchedule{input} => self.notify(installed,true,&input),
             DataOperation::BaiduOcr { input } if installed => self.recognize(input).map_err(DataRuntimeError::Service),
             DataOperation::BaiduOcr { .. } => Err(DataRuntimeError::InvalidOperation),
             DataOperation::YoudaoTranslate { input } if installed => self.translate(input).map_err(DataRuntimeError::Service),
@@ -240,6 +253,7 @@ impl RuntimeDataBinding {
 /// Trusted-host controller for ONE active request. &mut transitions serialize
 /// configuration; bindings can execute on workers without borrowing the host.
 pub(crate) struct RuntimeDataHost {
+    pub(super) notifications: Option<Arc<super::notifications_macos::Notifications>>,
     gate: Arc<PluginDataCallGate>,
     session: Arc<CallSession>,
     settings: Arc<MacSettingsStore>,
@@ -267,6 +281,7 @@ impl RuntimeDataHost {
             gate,
             active: None,
             network_broker: None,
+            notifications: None,
             prepare_youdao: None,
             prepare_baidu: None,
             secret_presence: None,
@@ -284,7 +299,7 @@ impl RuntimeDataHost {
         }
         let gate=Arc::new(PluginDataCallGate::default());
         Ok(Self { session:Arc::new(CallSession::new(gate.clone())), gate, settings:self.settings.clone(), storage:self.storage.clone(),
-            network_broker:self.network_broker.clone(), prepare_youdao:self.prepare_youdao.clone(), prepare_baidu:self.prepare_baidu.clone(),
+            network_broker:self.network_broker.clone(), notifications:self.notifications.clone(), prepare_youdao:self.prepare_youdao.clone(), prepare_baidu:self.prepare_baidu.clone(),
             secret_presence:self.secret_presence.clone(), read_bearer:self.read_bearer.clone(), active:None, next_epoch:0, failed:false })
     }
     pub(super) fn window_storage(&self,plugin:&str,generation:u64,session:u64)->Result<Arc<super::storage::WindowStorage>> {
@@ -427,6 +442,7 @@ impl RuntimeDataHost {
                 .open(context.clone(), epoch, epoch, deadline)
                 .map_err(|_| DataRuntimeError::InvalidContext)?;
             Ok(RuntimeDataBinding {
+                notifications:self.notifications.clone(), notification_used:Default::default(),
                 gate: self.gate.clone(),
                 session: self.session.clone(),
                 endpoint,

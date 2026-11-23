@@ -252,6 +252,9 @@ impl MacPluginLifecycle {
             retirement: None, window_storage:Default::default(),
         })
     }
+    pub(super) fn set_notifications(&mut self, host:Arc<super::notifications_macos::Notifications>) {
+        if let Some(runtime)=self.runtime.as_mut(){runtime.notifications=Some(host);}
+    }
     pub(super) fn set_baidu(&mut self, prepare: super::runtime_data_macos::PrepareBaidu) {
         if let Some(runtime) = &mut self.runtime { runtime.prepare_baidu = Some(prepare); }
     }
@@ -273,6 +276,9 @@ impl MacPluginLifecycle {
             _ => {
                 // Retire the captured owner and cancel the captured transport,
                 // including read-only management failures. No stale authority.
+                if let Some(host)=self.runtime.as_ref().and_then(|r|r.notifications.as_ref()){
+                    for id in self.packages.keys(){host.revoke(id);}
+                }
                 let _ = self.close_windows();
                 let _ = self.close();
                 self.runtime.take();
@@ -636,6 +642,7 @@ impl MacPluginLifecycle {
         }
         self.close_windows()?;
         self.close()?;
+        if let Some(host)=self.runtime.as_ref().and_then(|r|r.notifications.as_ref()){host.revoke(id);}
         if let Err(error) = self.file.commit(&self.root, self.raw.as_deref(), &bytes) {
             if error == FileError::CommitUncertain {
                 self.runtime.take();
@@ -708,6 +715,8 @@ impl MacPluginLifecycle {
                 .window_lane(grants.contains(&PublicPermission::NetworkHttps)).map_err(|_| LifecycleError::Runtime)?)
         } else { self.close()?; None };
         let lane = independent.as_mut().or(self.runtime.as_mut()).ok_or(LifecycleError::InvalidState)?;
+        let notification_name = grants.contains(&PublicPermission::NotificationsPublish).then(||package.manifest().name.clone());
+        if let (Some(host),Some(name))=(&lane.notifications,&notification_name) {host.authorize(id,context.plugin_generation,name);}
         let binding = lane.open_installed_request(
                 context,
                 &package.manifest().settings,
@@ -718,6 +727,7 @@ impl MacPluginLifecycle {
                     None => NetworkAccess::Undeclared,
                 },
                 super::runtime_data_macos::ServiceAccess {
+                    notification_name,
                     baidu_granted: grants.contains(&PublicPermission::CredentialsBaiduOcr) && package.manifest().permissions.contains(&PublicPermission::CredentialsBaiduOcr),
                     ocr_command: package.manifest().command_by_id(command_id).is_some_and(|c| c.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr)),
 
@@ -785,6 +795,9 @@ impl Drop for MacPluginLifecycle {
     fn drop(&mut self) {
         // Drop closes authority and invokes owned cancellation, but does not
         // claim a permit drain. Explicit close is the verified drain boundary.
+        if let Some(host)=self.runtime.as_ref().and_then(|r|r.notifications.as_ref()){
+            for id in self.packages.keys(){host.revoke(id);}
+        }
         let _ = self.close_windows();
         self.runtime.take();
         if let Some(retire) = self.retirement.take() {

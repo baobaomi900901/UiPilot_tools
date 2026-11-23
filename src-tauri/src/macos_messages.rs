@@ -8,6 +8,10 @@ use std::{path::Path,sync::Arc};
 use tauri::{Emitter,Manager,WebviewWindow};
 use store::{MessageStore,MessageStoreError,PublishInput,MessageSnapshot};
 
+pub(crate) fn present(name:&str,content:&str) {
+    extern "C" {fn uipilot_present_plugin_message(name:*const u8,name_len:usize,text:*const u8,text_len:usize);}
+    unsafe {uipilot_present_plugin_message(name.as_ptr(),name.len(),content.as_ptr(),content.len());}
+}
 pub(crate) struct Messages(Option<MessageStore>);
 type Result<T> = std::result::Result<T,MessageStoreError>;
 impl Messages {

@@ -50,6 +50,8 @@ impl<G: PackageModules> Loader for SnapshotLoader<G> {
 }
 
 pub enum DataOperation {
+    NotificationPublish(Value),
+    NotificationSchedule(Value),
     NetworkRequest(Value),
     YoudaoTranslate(Value),
     BaiduOcr(Value),
@@ -63,7 +65,7 @@ pub enum DataOperation {
 #[derive(Debug)]
 pub struct EngineError;
 
-const API_FACTORY: &str = r#"(call, extensions) => {
+const API_FACTORY: &str = r#"(call, extensions, notificationsEnabled) => {
     const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze;
     const invoke = async (op, key, value) => {
         const reply = parse(call(op, key, value));
@@ -72,6 +74,10 @@ const API_FACTORY: &str = r#"(call, extensions) => {
     };
     return freeze({
         ...extensions,
+        ...(notificationsEnabled ? {notifications: freeze({
+            publish: async input => {await invoke('notificationPublish','',stringify(input) ?? 'null')},
+            schedule: async input => {await invoke('notificationSchedule','',stringify(input) ?? 'null')},
+        })} : {}),
         settings: freeze({
             get: key => invoke('settingGet', key, ''),
             isSecretConfigured: async key => {
@@ -104,6 +110,7 @@ pub fn evaluate<G: PackageModules>(
         || false,
         false,
         8 * 1024 * 1024,
+        false,
         EntryPoint::Command,
     )
 }
@@ -142,6 +149,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
     cancelled: impl Fn() -> bool + 'static,
     network_enabled: bool,
     heap_bytes: usize,
+    notifications_enabled: bool,
     entry_point: EntryPoint,
 ) -> Result<String, EngineError> {
     if cancelled() || Instant::now() >= deadline {
@@ -165,6 +173,8 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 ctx.clone(),
                 move |op: String, key: String, value: String| {
                     let operation = match op.as_str() {
+                        "notificationPublish" if notifications_enabled => DataOperation::NotificationPublish(serde_json::from_str(&value).map_err(|_|bridge_error())?),
+                        "notificationSchedule" if notifications_enabled => DataOperation::NotificationSchedule(serde_json::from_str(&value).map_err(|_|bridge_error())?),
                         "baiduOcr" if network_enabled => DataOperation::BaiduOcr(serde_json::from_str(&value).map_err(|_| bridge_error())?),
                         "youdaoTranslate" if network_enabled => DataOperation::YoudaoTranslate(serde_json::from_str(&value).map_err(|_| bridge_error())?),
                         "networkRequest" if network_enabled => DataOperation::NetworkRequest(
@@ -195,7 +205,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
             } else {
                 None
             };
-            let api: rquickjs::Value = factory.call((bridge, network))?;
+            let api: rquickjs::Value = factory.call((bridge, network, notifications_enabled))?;
             ctx.eval::<(),_>(include_str!("text_encoder.js"))?;
             let input = ctx.json_parse(invocation.to_string())?;
             let freeze: Function = ctx.eval(

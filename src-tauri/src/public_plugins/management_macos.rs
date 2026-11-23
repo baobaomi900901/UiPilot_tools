@@ -715,8 +715,9 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    pub(crate) notifications:std::sync::OnceLock<Arc<super::notifications_macos::Notifications>>,
     observations: Arc<super::diagnostics::Observations>,
-    pub(super) panel_runtime: std::sync::OnceLock<Weak<super::launcher_runtime_macos::LauncherRuntime>>,
+    pub(crate) panel_runtime: std::sync::OnceLock<Weak<super::launcher_runtime_macos::LauncherRuntime>>,
     network_candidate: AtomicBool,
     pub(super) panel_status: std::sync::OnceLock<Arc<dyn Fn(crate::panel_status::PanelStatusEvent) -> bool + Send + Sync>>,
     baidu: std::sync::OnceLock<super::runtime_data_macos::PrepareBaidu>,
@@ -898,6 +899,7 @@ impl ManagementState {
         }
         if state.is_none() {
             let mut manager = Management::load(appdata)?;
+            if let Some(host)=self.notifications.get(){manager.host.set_notifications(host.clone());}
             manager.observations = self.observations.clone();
             manager.quicklinks = self.quicklinks(appdata)?;
             manager.secret_write_pending = self.secret_write_pending.clone();
