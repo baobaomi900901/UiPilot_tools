@@ -686,20 +686,11 @@ mod tests {
             tokio::task::yield_now().await;
         }
 
-        let second = tokio::spawn({
-            let resolver = resolver.clone();
-            async move {
-                resolver
-                    .resolve(
-                        "second.example.com",
-                        443,
-                        Instant::now() + Duration::from_secs(5),
-                        &CancellationToken::new(),
-                    )
-                    .await
-            }
-        });
-        tokio::task::yield_now().await;
+        let (polled, queued) = oneshot::channel();
+        let second = tokio::spawn(resolve_after_first_poll(
+            resolver.clone(), "second.example.com".into(), CancellationToken::new(), polled,
+        ));
+        queued.await.unwrap();
         first_cancel.cancel();
         assert_eq!(first.await.unwrap(), Err(DnsResolveError::Cancelled));
 
