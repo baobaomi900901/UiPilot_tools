@@ -914,9 +914,14 @@ impl ManagementState {
         })
     }
     pub(crate) fn select_share_receiver(&self, root: &Path, epoch: &ManagementEpoch,
-        id: u64, source: &super::share_macos::Document, plugin: &str, receiver: &str) -> Result<super::share_macos::Opening> {
+        id: u64, source: &super::share_macos::Document, request: &str, plugin: &str, receiver: &str) -> Result<super::share_macos::Opening> {
         let now = std::time::Instant::now();
-        let target = self.document_shares(root, epoch, |s, revision| s.select(id, revision, source, plugin, receiver, now))?;
+        let target = self.with_epoch(root, epoch.clone(), |manager| {
+            let (revision, _) = manager.host.management_snapshot()?;
+            let panels = self.panels.lock().map_err(|_| Error::Storage)?;
+            if panels.share_request(source) != Some(request) { return Err(Error::Stale); }
+            self.shares.lock().map_err(|_| Error::Storage)?.select(id, revision, source, plugin, receiver, now).ok_or(Error::Stale)
+        })?;
         let shares = Arc::downgrade(&self.shares);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep_until((now + std::time::Duration::from_secs(30)).into()).await;

@@ -20,6 +20,7 @@ type Dispatch =
     unsafe extern "C" fn(*mut c_void, u32, *const u8, usize, *mut c_void, Option<Receive>) -> bool;
 extern "C" {
     fn uipilot_panel_create(script: *const u8, count: usize) -> *mut c_void;
+    fn uipilot_panel_choose_receiver(port: *mut c_void, bytes: *const u8, len: usize, context: *mut c_void, complete: unsafe extern "C" fn(*mut c_void, i32)) -> bool;
     fn uipilot_panel_share_snapshot(port: *mut c_void, request: *const u8, len: usize, context: *mut c_void, complete: unsafe extern "C" fn(*mut c_void, *const u8, usize)) -> bool;
     fn uipilot_panel_view(port: *mut c_void) -> *mut c_void;
     fn uipilot_panel_open(
@@ -165,6 +166,7 @@ impl Endpoint {
             }
             5 => {
                 panels.close_document(&self.doc);
+                self.host.shares.lock().ok()?.document_closed(&self.doc);
                 Some((1, vec![]))
             }
             _ => None,
@@ -300,7 +302,7 @@ impl PrivatePanel {
     }
     /// Called by the trusted chooser controller on an explicit share action.
     /// No page-to-host message initiates a transfer.
-    pub(super) async fn choose_share(&self, root: std::path::PathBuf) -> Option<super::share_macos::Choice> {
+    pub(super) async fn choose_share(&self, root: std::path::PathBuf) -> Option<super::share_macos::Opening> {
         type Response = tokio::sync::oneshot::Sender<Option<super::share_macos::Payload>>;
         unsafe extern "C" fn complete(context: *mut c_void, bytes: *const u8, len: usize) {
             let sender = unsafe { Box::from_raw(context.cast::<Response>()) };
@@ -321,8 +323,41 @@ impl PrivatePanel {
             return None;
         }
         let payload = tokio::time::timeout(std::time::Duration::from_secs(2), reply).await.ok()?.ok()??;
-        tauri::async_runtime::spawn_blocking(move || host.begin_document_share(&root, &epoch, &doc, &request, payload))
-            .await.ok()?.ok()
+        struct Selection {
+            host: Arc<ManagementState>,
+            source: Document,
+            choice: super::share_macos::Choice,
+        }
+        impl Drop for Selection {
+            fn drop(&mut self) {
+                if let Ok(mut shares) = self.host.shares.lock() {
+                    shares.abandon_chooser(self.choice.id(), &self.source);
+                }
+            }
+        }
+        let selection = {
+            let (root, epoch, doc, request) = (root.clone(), epoch.clone(), doc.clone(), request.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                let choice = host.begin_document_share(&root, &epoch, &doc, &request, payload).ok()?;
+                Some(Selection { host, source:doc, choice })
+            }).await.ok()??
+        };
+        unsafe extern "C" fn selected(context: *mut c_void, row: i32) {
+            let sender = unsafe { Box::from_raw(context.cast::<tokio::sync::oneshot::Sender<i32>>()) };
+            let _ = sender.send(row);
+        }
+        let json = serde_json::to_vec(&selection.choice).ok()?;
+        let (sender, reply) = tokio::sync::oneshot::channel::<i32>();
+        let context = Box::into_raw(Box::new(sender));
+        if !unsafe { uipilot_panel_choose_receiver(self.port.as_ptr(), json.as_ptr(), json.len(), context.cast(), selected) } {
+            drop(unsafe { Box::from_raw(context) });
+            return None;
+        }
+        let index = usize::try_from(reply.await.ok()?).ok()?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let (plugin, receiver) = selection.choice.receiver(index)?;
+            selection.host.select_share_receiver(&root, &epoch, selection.choice.id(), &doc, &request, plugin, receiver).ok()
+        }).await.ok()?
     }
 
     pub(super) fn route_key(&self, input: super::panel_keys::HostKeyEnqueueInput) -> bool {

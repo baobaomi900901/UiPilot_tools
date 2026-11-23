@@ -56,6 +56,13 @@ pub(crate) struct Choice {
     source_epoch: String,
     receivers: Vec<Receiver>,
 }
+impl Choice {
+    pub(super) fn id(&self) -> u64 { self.transfer_id.parse().expect("host-issued transfer id") }
+    pub(super) fn receiver(&self, index: usize) -> Option<(&str,&str)> {
+        let row = self.receivers.get(index)?;
+        row.disabled_reason.is_none().then_some((&row.plugin_id,&row.receiver_id))
+    }
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Delivery {
@@ -111,6 +118,18 @@ pub(crate) struct Shares {
     active: Option<Transfer>,
 }
 impl Shares {
+    pub(super) fn abandon_chooser(&mut self, id: u64, source: &Document) {
+        if self.active.as_ref().is_some_and(|s| s.id == id && s.source.same(source) && matches!(s.phase,Phase::Choosing(_))) {
+            self.reset();
+        }
+    }
+    pub(super) fn document_closed(&mut self, doc: &Document) {
+        if self.active.as_ref().is_some_and(|s| match &s.phase {
+            Phase::Choosing(_) => s.source.same(doc),
+            Phase::Delivering {target,..} => target.same(doc),
+            Phase::Opening(_,_) => false,
+        }) { self.reset(); }
+    }
     pub(crate) fn reset(&mut self) {
         self.active = None;
     }

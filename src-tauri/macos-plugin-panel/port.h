@@ -14,6 +14,7 @@ void *uipilot_panel_create(const uint8_t *script, size_t bytes);
 void *uipilot_panel_view(void *port);
 // Attach exactly once. The caller retains context through close. Main thread only.
 bool uipilot_panel_open(void *port, void *context, UiPanelDispatch dispatch, UiPanelContextRef hold, UiPanelContextRef release, const uint8_t *entry, size_t bytes);
+bool uipilot_panel_choose_receiver(void *port, const uint8_t *json, size_t len, void *context, void (*complete)(void *, int32_t));
 bool uipilot_panel_share_snapshot(void *port, const uint8_t *request, size_t len, void *context, void (*complete)(void *, const uint8_t *, size_t));
 void uipilot_panel_wake(void *port);
 bool uipilot_panel_wake_keys(void *port, bool focus);

@@ -139,3 +139,30 @@ fn limits_grants_invalidation_and_deadline_release_the_only_payload() {
     rows[0].cleanup_pending = true;
     assert!(shares.begin(&source, 4, &rows, text("a")).is_none());
 }
+
+#[test]
+fn cancelling_or_closing_a_native_chooser_releases_only_its_own_transfer() {
+    let rows = [package(OCR), package(TRANSLATE)];
+    let mut shares = Shares::default();
+    let source = source();
+    let now = Instant::now();
+    let choice = shares.begin(&source, 3, &rows, text("selected text")).unwrap();
+    assert_eq!(choice.receiver(0), Some(("com.uipilot.translate", "translate")));
+    assert!(choice.receiver(1).is_none());
+    shares.abandon_chooser(choice.id(), &super::tests::source());
+    shares.document_closed(&super::tests::source());
+    assert!(shares.active.is_some());
+    shares.abandon_chooser(choice.id(), &source);
+    assert!(shares.active.is_none());
+    let next = shares.begin(&source, 3, &rows, text("next")).unwrap();
+    shares.abandon_chooser(choice.id(), &source);
+    let opening = shares.select(next.id(), 3, &source, "com.uipilot.translate", "translate", now).unwrap();
+    shares.document_closed(&source);
+    shares.abandon_chooser(next.id(), &source);
+    let target = target();
+    assert!(shares.attach_target(&opening, 3, &target, "request", now));
+    shares.document_closed(&super::tests::target());
+    assert!(shares.active.is_some());
+    shares.document_closed(&target);
+    assert!(shares.active.is_none());
+}
