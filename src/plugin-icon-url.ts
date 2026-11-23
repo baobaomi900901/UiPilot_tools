@@ -32,3 +32,9 @@ export function safePublicPluginIconUrl(value: unknown): string | undefined {
     ? value
     : undefined
 }
+
+export function installedMacPluginIcon(value: unknown, pluginId: string): boolean {
+  return typeof value === 'string' && safePublicPluginIconUrl(value) === value &&
+    value.startsWith(`uipilot-public-plugin://localhost/__uipilot_icon/installed/${pluginId}/`) &&
+    value === new URL(value).href
+}

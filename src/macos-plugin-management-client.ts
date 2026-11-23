@@ -1,3 +1,4 @@
+import { installedMacPluginIcon } from './plugin-icon-url'
 import { parsePublicPluginDiagnostics, parseNetworkCredentials, parsePublicSettingView, parseU64Decimal } from './protocol'
 import type { PublicPluginDiagnosticReport, PluginNetworkCredential, PublicSettingDefinition } from './protocol'
 
@@ -6,6 +7,7 @@ function permission(v: unknown): v is MacPluginPermission { return v === 'url.op
 export type OrdinarySetting = Exclude<PublicSettingDefinition, { type: 'secret' }>
 export type SettingValues = Readonly<Record<string, string | number | boolean>>
 export interface MacPluginRow {
+  iconUrl?: string
   cleanupPending?: true
   pluginId: string; name: string; description: string | null; version: string; enabled: boolean
   commands: readonly { hotkey?: string; id: string; name: string; defaultName: string; nameOverride: string | null; favorite: boolean }[]
@@ -42,11 +44,12 @@ function record(v: unknown): v is Record<string, unknown> { return typeof v === 
 function exact(v: Record<string, unknown>, keys: readonly string[]) { return Object.keys(v).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(v, k)) }
 function text(v: unknown): v is string { return typeof v === 'string' && v.length > 0 && v.length <= 4096 }
 function row(v: unknown): MacPluginRow | null {
-  if (!record(v) || !exact(v, ['pluginId', 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values', ...(Object.prototype.hasOwnProperty.call(v, 'networkCredentials') ? ['networkCredentials'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'httpsHosts') ? ['httpsHosts'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'secretFields') ? ['secretFields'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'cleanupPending') ? ['cleanupPending'] : [])]) ||
+  if (!record(v) || !exact(v, ['pluginId', ...('iconUrl' in v ? ['iconUrl'] : []), 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values', ...(Object.prototype.hasOwnProperty.call(v, 'networkCredentials') ? ['networkCredentials'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'httpsHosts') ? ['httpsHosts'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'secretFields') ? ['secretFields'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'cleanupPending') ? ['cleanupPending'] : [])]) ||
       !text(v.pluginId) || !text(v.name) || !text(v.version) || !(v.description === null || typeof v.description === 'string') || typeof v.enabled !== 'boolean' ||
       !Array.isArray(v.commands) || v.commands.length < 1 || v.commands.length > 16 || !Array.isArray(v.permissions) || v.permissions.length > 3 ||
       !Array.isArray(v.settings) || v.settings.length > 128 || !record(v.values)) return null
   if (Object.prototype.hasOwnProperty.call(v, 'cleanupPending') && (v.cleanupPending !== true || v.enabled)) return null
+  if ('iconUrl' in v && !installedMacPluginIcon(v.iconUrl, v.pluginId)) return null
   const commands = new Set<string>()
   for (const c of v.commands) {
     if (!record(c) || !exact(c, ['id', 'name', 'defaultName', 'nameOverride', 'favorite', ...(Object.prototype.hasOwnProperty.call(c,'hotkey') ? ['hotkey'] : [])]) || (Object.prototype.hasOwnProperty.call(c,'hotkey') && (typeof c.hotkey !== 'string' || c.hotkey.length>96 || !c.hotkey.length)) || !text(c.id) || !text(c.name) || !text(c.defaultName) || !(c.nameOverride === null || text(c.nameOverride)) || c.name !== (c.nameOverride ?? c.defaultName) || typeof c.favorite !== 'boolean' || commands.has(c.id)) return null

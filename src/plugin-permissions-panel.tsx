@@ -109,7 +109,7 @@ export function PluginPermissionsPanel({ client, active, mac = false }: { client
         if (!client.macPluginManagement) throw new Error('unavailable')
         const snapshot=await client.macPluginManagement.list()
         next={revision:snapshot.revision,items:snapshot.plugins.map(p=>({
-          pluginId:p.pluginId,name:p.name,enabled:p.enabled,iconUrl:null,
+          pluginId:p.pluginId,name:p.name,enabled:p.enabled,iconUrl:p.iconUrl ?? null,
           permissions:p.permissions.map(permission=>({...permission,supported:!p.cleanupPending})),
           network:p.httpsHosts ? {httpsHosts:p.httpsHosts,credentials:p.networkCredentials??[]} : null,
           settings:(p.secretFields??[]).map(f=>({definition:{...f,type:'secret'}})),

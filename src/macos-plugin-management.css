@@ -32,3 +32,7 @@
 
 .mac-builtin-description { cursor: default; }
 .mac-builtin-description:hover { background: transparent; }
+
+.mac-plugin-row > .plugin-icon { align-self: center; flex: none; }
+.mac-plugin-row > .plugin-icon + span { flex: 1; }
+.mac-plugin-detail h2 > .plugin-icon { vertical-align: middle; margin-right: 8px; }

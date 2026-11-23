@@ -120,6 +120,8 @@ pub(crate) struct SecretField {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) icon_url: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) cleanup_pending: bool,
     pub(crate) plugin_id: String,
@@ -175,6 +177,7 @@ fn row(
     values: BTreeMap<String, Value>,
 ) -> PluginRow {
     PluginRow {
+        icon_url: None,
         cleanup_pending: false,
         plugin_id: manifest.plugin_id.clone(),
         name: manifest.name.clone(),
@@ -214,6 +217,7 @@ fn row(
 }
 fn view(view: InstalledView) -> PluginRow {
     let mut row = row(&view.manifest, view.enabled, &view.grants, view.settings);
+    row.icon_url = view.icon_url;
     row.cleanup_pending = view.cleanup_pending;
     row.secret_fields = view.manifest.settings.iter().filter_map(|setting| match setting {
         PublicSettingV1::Secret { key, label } => Some(SecretField { key: key.clone(), label: label.clone() }),
@@ -899,6 +903,11 @@ impl ManagementState {
             .ok()
             .is_some_and(|e| Arc::ptr_eq(&e, epoch))
     }
+    pub(crate) fn installed_icon(&self, appdata: &Path, path: &str) -> Option<Vec<u8>> {
+        let super::icon::IconRequest::Installed { plugin_id, generation } =
+            super::icon::parse_request_path(path)? else { return None };
+        self.with(appdata, |manager| Ok(manager.host.installed_icon(&plugin_id, generation)?)).ok().flatten()
+    }
     pub(crate) fn with<T>(
         &self,
         appdata: &Path,
@@ -1395,7 +1404,7 @@ fn command_entries(snapshot: &Snapshot, query: &str, runtime_catalog: &[RuntimeC
                 activation: activation.unwrap_or_else(|| LauncherResultActivation::UnavailablePlugin { plugin_id: plugin.plugin_id.clone(), command_id: command.id.clone(), favorite: command.favorite }),
                 title: format!("/{}", command.name),
                 subtitle: Some(subtitle),
-                detail: None, icon: None, plugin_icon_url: None, icon_kind: None,
+                detail: None, icon: None, plugin_icon_url: plugin.icon_url.clone(), icon_kind: None,
                 favorite: ResultFavorite::public_plugin(plugin.plugin_id.clone(), command.id.clone(), command.favorite),
                 has_default_action: false,
             });

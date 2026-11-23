@@ -921,6 +921,7 @@ fn image_discovery_reads_only_eligible_installed_command_metadata() {
     manifest["command"]["inputCapabilities"] = json!(["image.ocr"]);
     manifest["permissions"] = json!(["clipboard.write"]);
     let mut row = InstalledView {
+        icon_url: None,
         manifest: serde_json::from_value(manifest).unwrap(),
         enabled: true, cleanup_pending: false, grants: BTreeSet::new(), settings: BTreeMap::new(), commands: BTreeMap::new(),
     };
@@ -1130,4 +1131,20 @@ fn cancel_staged_refresh_while_evaluating_invalidates_its_lease() {
         assert!(matches!(pending.join().unwrap(), Err(Error::Stale)));
     });
     assert_eq!(state.with(&temp.0, |m| m.list()).unwrap().revision, revision);
+}
+
+#[test]
+fn installed_icon_uses_the_immutable_verified_package_and_exact_generation() {
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    let png = include_bytes!("../../../examples/public-plugins/com.uipilot.demo-return/package/icon.png");
+    let source = temp.0.join("package/icon.png");
+    fs::write(&source, png).unwrap();
+    let snapshot = state.with(&temp.0, |manager| Ok(temp.install(manager))).unwrap();
+    let url = snapshot.plugins[0].icon_url.as_ref().unwrap();
+    let path = url.strip_prefix("uipilot-public-plugin://localhost").unwrap();
+    fs::remove_file(source).unwrap();
+    assert_eq!(state.installed_icon(&temp.0, path).as_deref(), Some(png.as_slice()));
+    assert!(state.installed_icon(&temp.0, &path.replace("/1/icon.png", "/999/icon.png")).is_none());
+    assert!(state.installed_icon(&temp.0, &path.replace("icon.png", "plugin.json")).is_none());
 }

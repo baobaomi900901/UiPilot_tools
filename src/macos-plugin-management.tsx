@@ -1,3 +1,4 @@
+import { PluginIcon } from './plugin-icon'
 import { HotkeyRecorderInput } from './hotkey-recorder-input'
 import type { HotkeyRecordingPhase } from './launcher-core'
 import { Button, Checkbox, Input, Modal, Select, Switch, type SwitchProps } from 'antd'
@@ -313,14 +314,14 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         {builtins.length && list.length ? <h3>已安装插件</h3> : null}
         {list.map(p => <div className="mac-plugin-list-item" key={p.pluginId}>
           <button className="mac-plugin-row" data-plugin-id={p.pluginId} disabled={busy} onClick={() => { setSelected(p.pluginId); setSelectedCommand(null); clearDrafts(); setNotice('') }}>
-          <span><strong>{p.name}</strong><small>{p.commands.map(c => `/${c.name}`).join(' · ')}</small></span><span>{p.version}<small>{p.cleanupPending ? '待清理' : p.enabled ? '启用配置已保存' : '已停用'}</small></span>
+          <PluginIcon iconUrl={p.iconUrl} size={28} /><span><strong>{p.name}</strong><small>{p.commands.map(c => `/${c.name}`).join(' · ')}</small></span><span>{p.version}<small>{p.cleanupPending ? '待清理' : p.enabled ? '启用配置已保存' : '已停用'}</small></span>
           </button>
           <ConfigurationSwitch aria-label={`启用插件：${p.name}`} checked={p.enabled} busy={busy} disabled={configurationBlocked || p.cleanupPending} onChange={enabled => setPluginEnabled(p.pluginId, enabled)} />
         </div>)}
         {!list.length && !visibleBuiltins.length && snapshot ? <p className="mac-plugin-empty">{snapshot.plugins.length ? '没有匹配的插件。' : '尚未安装插件，请导入插件包或开发目录。'}</p> : null}
       </div>
     </> : plugin && snapshot && client ? <div className="mac-plugin-detail">
-      <h2 ref={heading} tabIndex={-1}>{plugin.name}</h2><p>{plugin.description || '暂无插件说明'}</p><p className="mac-plugin-metadata">{plugin.pluginId} · {plugin.version}</p>
+      <h2 ref={heading} tabIndex={-1}><PluginIcon iconUrl={plugin.iconUrl} size={32} />{plugin.name}</h2><p>{plugin.description || '暂无插件说明'}</p><p className="mac-plugin-metadata">{plugin.pluginId} · {plugin.version}</p>
       {!plugin.cleanupPending && <Button disabled={disabled} onClick={() => requestLeave(() => void choose('directory', plugin.pluginId, true))}>重新载入</Button>}
       {client.diagnose && client.copyDiagnostic ? <section aria-label="插件诊断">
         <Button disabled={busy} onClick={async () => {

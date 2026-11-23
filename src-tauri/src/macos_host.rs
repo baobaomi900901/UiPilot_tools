@@ -456,6 +456,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(not(feature = "macos-g0-validator"))]
 pub fn run() {
     tauri::Builder::default()
+        .register_uri_scheme_protocol("uipilot-public-plugin", |ctx, request| {
+            let app = ctx.app_handle();
+            let bytes = (ctx.webview_label() == "main" && request.method() == tauri::http::Method::GET
+                && request.uri().authority().is_some_and(|a| a.as_str() == "localhost")
+                && request.uri().query().is_none()).then(|| {
+                    app.try_state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()?
+                        .installed_icon(&app.path().app_data_dir().ok()?, request.uri().path())
+                }).flatten();
+            tauri::http::Response::builder().status(if bytes.is_some() { 200 } else { 404 })
+                .header("Content-Type", "image/png").header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff").body(bytes.unwrap_or_default()).unwrap()
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(crate::webview_reload_guard::init())
         .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("local-navigation")

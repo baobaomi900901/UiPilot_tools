@@ -1,3 +1,4 @@
+import { installedMacPluginIcon } from './plugin-icon-url'
 import type { LauncherResultActivation, ResultItem } from './protocol'
 
 const flags = ['plugins', 'files', 'screenshot', 'messages', 'credentials', 'builtinFeatures',
@@ -51,12 +52,12 @@ export function settingsTabAvailable(host: HostCapabilities, tab: string): boole
 }
 
 export function resultAvailable(host: HostCapabilities, activation: LauncherResultActivation, item: ResultItem): boolean {
-  if (activation.kind === 'unavailablePlugin') return host.platform === 'macos' && host.pluginManagement === true && !host.plugins && !item.actions && !item.pluginIconUrl && !item.iconKind && item.hasDefaultAction === false
+  if (activation.kind === 'unavailablePlugin') return host.platform === 'macos' && host.pluginManagement === true && !host.plugins && !item.actions && (!item.pluginIconUrl || installedMacPluginIcon(item.pluginIconUrl, activation.pluginId)) && !item.iconKind && item.hasDefaultAction === false
   if (host.platform === 'macos' && host.macPluginMainResults && item.actions && activation.kind === 'executeResult' && !item.favorite && !item.iconKind && !item.pluginIconUrl) return true
-  if (host.platform === 'macos' && host.macPluginMainResults && !item.actions && !item.pluginIconUrl && !item.iconKind) {
-    if (activation.kind === 'mainResultActivation' && item.hasDefaultAction === false &&
+  if (host.platform === 'macos' && host.macPluginMainResults && !item.actions && !item.iconKind) {
+    if (activation.kind === 'mainResultActivation' && (!item.pluginIconUrl || installedMacPluginIcon(item.pluginIconUrl, activation.pluginId)) && item.hasDefaultAction === false &&
         (!item.favorite || item.favorite.target.kind === 'publicPlugin')) return true
-    if (activation.kind === 'informational' && item.hasDefaultAction === false && !item.favorite) return true
+    if (activation.kind === 'informational' && !item.pluginIconUrl && item.hasDefaultAction === false && !item.favorite) return true
   }
   if (!host.plugins && (item.actions || item.pluginIconUrl || item.favorite?.target?.kind === 'publicPlugin')) return false
   if (host.platform === 'macos' && host.quicklinks === true) {

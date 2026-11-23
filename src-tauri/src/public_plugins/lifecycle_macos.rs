@@ -183,6 +183,7 @@ impl InstalledRequest {
 }
 
 pub(crate) struct InstalledView {
+    pub(crate) icon_url: Option<String>,
     pub(crate) cleanup_pending: bool,
     pub(crate) manifest: super::manifest::PublicManifestV1,
     pub(crate) enabled: bool,
@@ -391,6 +392,14 @@ impl MacPluginLifecycle {
             },
         })
     }
+    pub(super) fn installed_icon(&mut self, id: &str, generation: u64) -> Result<Option<Vec<u8>>> {
+        self.current()?;
+        Ok(self.document.plugins.get(id)
+            .filter(|entry| entry.generation == generation)
+            .and_then(|_| self.packages.get(id))
+            .and_then(|package| package.resource(super::icon::ICON_PATH))
+            .map(<[u8]>::to_vec))
+    }
     pub(crate) fn management_snapshot(&mut self) -> Result<(u64, Vec<InstalledView>)> {
         self.current()?;
         let rows = self
@@ -398,6 +407,7 @@ impl MacPluginLifecycle {
             .plugins
             .iter()
             .map(|(id, entry)| InstalledView {
+                icon_url: self.packages[id].resource(super::icon::ICON_PATH).map(|_| super::icon::installed_url(id, entry.generation)),
                 cleanup_pending: entry.cleanup_pending,
                 manifest: self.packages[id].manifest().clone(),
                 enabled: entry.enabled,
