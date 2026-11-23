@@ -247,6 +247,18 @@ impl<B: Backend> Store<B> {
         .map_err(|_| "expiredRequest")?;
         Ok(request)
     }
+    pub(crate) fn baidu_ocr_disabled_reason(&self) -> Option<&'static str> {
+        self.access(|doc, _| {
+            let status = match doc.rows.get(&Service::BaiduOcr) {
+                Some(row) if row.pending => Some("无法确认百度 OCR 配置，请在设置中检查"),
+                Some(row) if row.saved.is_some() && !row.enabled => Some("请在设置中启用百度 OCR 配置"),
+                Some(row) if row.saved.is_some() => None,
+                _ => Some("请在设置中配置百度 OCR"),
+            };
+            Ok((status, false))
+        }).unwrap_or(Some("无法确认百度 OCR 配置，请在设置中检查"))
+    }
+
     fn list(&self) -> Result<Inventory, Error> {
         self.access(|doc, _| Ok((doc.inventory(), false)))
     }

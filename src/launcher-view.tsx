@@ -84,6 +84,7 @@ export interface LauncherViewProps {
 interface BoundInputProps extends Omit<InputProps, 'onChange' | 'value'> {
   core: LauncherCore
   control: ControlKey
+  consumeText?: (record: import('./protocol').ClassifiedTextRecord) => boolean
   value: string
   onBound?: (input: HTMLInputElement) => void
   onUnbound?: (input: HTMLInputElement) => void
@@ -102,8 +103,10 @@ type QuicklinksUiStatus = {
   tone: 'success' | 'error'
 }
 
-function BoundInput({ core, control, value, onBound, onUnbound, onBindingFailed, ...props }: BoundInputProps) {
+function BoundInput({ core, control, consumeText, value, onBound, onUnbound, onBindingFailed, ...props }: BoundInputProps) {
   const ref = useRef<InputRef>(null)
+  const consume = useRef(consumeText)
+  useLayoutEffect(() => { consume.current = consumeText }, [consumeText])
   useLayoutEffect(() => {
     const input = ref.current?.input
     if (!input) {
@@ -129,7 +132,7 @@ function BoundInput({ core, control, value, onBound, onUnbound, onBindingFailed,
     }
     try {
       unbindKeys = bindCompositionKeys(input)
-      unbind = bindNativeTextInput(input, control, core.text)
+      unbind = bindNativeTextInput(input, control, record => { if (!consume.current?.(record)) core.text(record) })
       onBound?.(input)
       return cleanup
     } catch {
@@ -348,7 +351,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const [quicklinksStatus, setQuicklinksStatus] = useState<QuicklinksUiStatus | null>(null)
   const colorScheme = resolveUiColorScheme(snapshot.theme, systemDark)
   const imagePaste = useMacLauncherImage(core.capabilities.platform === 'macos' ? core.client.macLauncherImage : undefined,
-    snapshot.view === 'launcher' && !snapshot.mainResultCommand && !snapshot.file && !snapshot.panel ? snapshot.invocationId : undefined, core.submitMacImage, core.resetMacImageSearch)
+    snapshot.view === 'launcher' && !snapshot.mainResultCommand && !snapshot.file && !snapshot.panel ? snapshot.invocationId : undefined, core.submitMacImage, core.resetMacImageSearch, snapshot.queryControlValue)
   const queryRef = useRef<HTMLInputElement | null>(null)
   const mainResultInputRef = useRef<HTMLInputElement | null>(null)
   const panelInputRef = useRef<HTMLInputElement | null>(null)
@@ -1530,15 +1533,20 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         ) : (
           <>
             <label className="visually-hidden" htmlFor={`launcher-query-${snapshot.queryControl}`}>
-              搜索应用
+              {imagePaste.image ? '筛选图片插件命令' : '搜索应用'}
             </label>
             <BoundInput
               core={core}
               control={snapshot.queryControl}
-              value={snapshot.queryControlValue}
+              value={imagePaste.image ? imagePaste.query : snapshot.queryControlValue}
+              consumeText={record => {
+                if (!imagePaste.image) return false
+                if ('value' in record) imagePaste.filter(record.value)
+                return true
+              }}
               id={`launcher-query-${snapshot.queryControl}`}
               name={`launcher-query-${snapshot.queryControl}`}
-              placeholder="搜索应用"
+              placeholder={imagePaste.image ? "筛选图片插件命令" : "搜索应用"}
               autoComplete="off"
               spellCheck={false}
               disabled={!snapshot.invocationId || snapshot.view !== 'launcher'}
@@ -1565,7 +1573,9 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
           <span>{imagePaste.image.width} × {imagePaste.image.height}</span>
           <button type="button" onClick={imagePaste.clear}>清除图片</button>
           {imagePaste.commands.map(command => <button key={JSON.stringify([command.pluginId, command.commandId])} type="button"
-            disabled={imagePaste.status === '正在识别图片'} onClick={() => void imagePaste.run(command)}>/{command.name}</button>)}
+            disabled={!command.runnable || Boolean(command.disabledReason) || imagePaste.status === '正在识别图片'} onClick={() => void imagePaste.run(command)}>
+            /{command.name}{command.disabledReason ? ` · ${command.disabledReason}` : command.runnable ? '' : ' · 当前 Mac 版本暂不可运行'}
+          </button>)}
         </div>}
         <Spin spinning={!imageMode && snapshot.searchPending} size="small">
         <div className="launcher-result-surface">

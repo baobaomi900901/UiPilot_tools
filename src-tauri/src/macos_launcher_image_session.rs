@@ -324,8 +324,18 @@ pub(crate) async fn list_macos_launcher_image_commands(
         .app_data_dir()
         .map_err(|_| "imageUnavailable")?;
     let runtime_available = crate::macos_apps::plugin_main_results_available(&window);
-    let rows =
-        tauri::async_runtime::spawn_blocking(move || manager.installed_image_commands(&root, runtime_available))
+    let credentials = window.state::<Arc<crate::credentials::macos::Store<crate::macos_keychain::NativeKeychain>>>().inner().clone();
+    let rows = tauri::async_runtime::spawn_blocking(move || {
+        let mut rows = manager.installed_image_commands(&root, runtime_available)?;
+        if rows.iter().any(|row| row.baidu && row.disabled_reason.is_none()) {
+            let disabled = credentials.baidu_ocr_disabled_reason();
+            for row in rows.iter_mut().filter(|row| row.baidu && row.disabled_reason.is_none()) {
+                row.disabled_reason = disabled;
+                row.runnable &= disabled.is_none();
+            }
+        }
+        Ok::<_, crate::public_plugins::management_macos::Error>(rows)
+    })
             .await
             .map_err(|_| "imageUnavailable")?
             .map_err(|e| e.code())?;

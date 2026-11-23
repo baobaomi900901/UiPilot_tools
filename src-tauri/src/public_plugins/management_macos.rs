@@ -241,6 +241,12 @@ pub(crate) struct RuntimeCommand {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImageCommand {
     pub(crate) runnable: bool,
+    pub(crate) disabled_reason: Option<&'static str>,
+    pub(crate) display_name: String,
+    #[serde(skip)]
+    pub(crate) baidu: bool,
+    #[serde(skip)]
+    favorite: bool,
     pub(crate) plugin_id: String,
     pub(crate) command_id: String,
     pub(crate) name: String,
@@ -249,12 +255,20 @@ pub(crate) struct ImageCommand {
 fn image_commands(rows: &[InstalledView]) -> Vec<ImageCommand> {
     let mut result = Vec::new();
     for row in rows {
-        if !row.enabled || row.cleanup_pending || !row.manifest.permissions.iter().all(|p| row.grants.contains(p)) {
+        if !row.enabled || row.cleanup_pending {
             continue;
         }
         for (id, command) in row.manifest.normalized_commands() {
             if command.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr) {
+                let baidu = row.manifest.permissions.contains(&PublicPermission::CredentialsBaiduOcr);
+                let disabled_reason = if row.manifest.permissions.iter().any(|p| !row.grants.contains(p)) {
+                    Some("请在设置中授予 OCR 所需权限")
+                } else if baidu && !row.manifest.network.as_ref().is_some_and(|n| n.https_hosts.iter().any(|h| h == "aip.baidubce.com")) {
+                    Some("请在设置中授权百度服务主机")
+                } else { None };
                 result.push(ImageCommand {
+                    disabled_reason, baidu, display_name: row.manifest.name.clone(),
+                    favorite: row.commands.get(id).is_some_and(|p| p.favorite),
                     runnable: false,
                     plugin_id: row.manifest.plugin_id.clone(), command_id: id.into(),
                     name: row.commands.get(id).and_then(|p| p.name_override.clone()).unwrap_or_else(|| command.default_name.clone()),
@@ -262,7 +276,7 @@ fn image_commands(rows: &[InstalledView]) -> Vec<ImageCommand> {
             }
         }
     }
-    result.sort_by(|a, b| (&a.name, &a.plugin_id, &a.command_id).cmp(&(&b.name, &b.plugin_id, &b.command_id)));
+    result.sort_by(|a, b| b.favorite.cmp(&a.favorite).then_with(|| (&a.name, &a.plugin_id, &a.command_id).cmp(&(&b.name, &b.plugin_id, &b.command_id))));
     result
 }
 
@@ -873,7 +887,7 @@ impl ManagementState {
         self.with_epoch(root, epoch.clone(), |manager| {
             manager.list()?;
             let (_, rows) = manager.host.management_snapshot()?;
-            if !image_commands(&rows).iter().any(|item| item.plugin_id == plugin && item.command_id == command) {
+            if !image_commands(&rows).iter().any(|item| item.plugin_id == plugin && item.command_id == command && item.disabled_reason.is_none()) {
                 return Err(Error::Stale);
             }
             manager.runtime_catalog.iter().find(|item| item.plugin_id == plugin && item.command_id == command).cloned().ok_or(Error::Unsupported)
@@ -887,7 +901,7 @@ impl ManagementState {
             manager.list()?;
             let mut commands = image_commands(&manager.host.management_snapshot()?.1);
             for item in &mut commands {
-                item.runnable = runtime_available && manager.runtime_catalog.iter().any(|command| command.plugin_id == item.plugin_id && command.command_id == item.command_id);
+                item.runnable = item.disabled_reason.is_none() && runtime_available && manager.runtime_catalog.iter().any(|command| command.plugin_id == item.plugin_id && command.command_id == item.command_id);
             }
             Ok(commands)
         })

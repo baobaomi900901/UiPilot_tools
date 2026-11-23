@@ -285,3 +285,23 @@ fn credential_retirement_reaches_active_users_before_a_secret_edit_is_written() 
         Err("credentialDisabled")
     ));
 }
+
+#[test]
+fn ocr_discovery_reads_only_metadata_and_distinguishes_absent_disabled_and_uncertain() {
+    let dir = Temp::new();
+    let vault = Fake::default();
+    let store = Store::new(dir.0.clone(), vault.clone());
+    assert_eq!(store.baidu_ocr_disabled_reason(), Some("请在设置中配置百度 OCR"));
+    let added = store.add(MutationInput { service: Service::BaiduOcr, expected_revision: "0".into() }).unwrap();
+    let saved = store.change_secret(&added.revision, Service::BaiduOcr, Some(Record {
+        service: Service::BaiduOcr, name: "Synthetic".into(), enabled: false,
+        values: BTreeMap::from([("appId".into(),"fixture-app".into()),("apiKey".into(),"fixture-api".into()),("secretKey".into(),"fixture-secret".into())]),
+    })).unwrap();
+    let reads = vault.0.calls.load(Ordering::Relaxed);
+    assert_eq!(store.baidu_ocr_disabled_reason(),Some("请在设置中启用百度 OCR 配置"));
+    store.enabled(EnabledInput {service: Service::BaiduOcr, expected_revision:saved.revision, enabled:true}).unwrap();
+    assert_eq!(store.baidu_ocr_disabled_reason(),None);
+    store.access(|doc,_| { let r=doc.rows.get_mut(&Service::BaiduOcr).unwrap(); r.pending=true; r.enabled=false; Ok(((),true)) }).unwrap();
+    assert_eq!(store.baidu_ocr_disabled_reason(),Some("无法确认百度 OCR 配置，请在设置中检查"));
+    assert_eq!(vault.0.calls.load(Ordering::Relaxed), reads);
+}

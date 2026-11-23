@@ -11,7 +11,7 @@ export interface LauncherImagePreview {
 
 export type ImagePasteSource = { kind: 'bytes'; mimeType: string; bytes: number[] }
 
-export interface ImageCommand { pluginId: string; commandId: string; name: string; runnable?: boolean }
+export interface ImageCommand { pluginId: string; commandId: string; name: string; displayName?: string; disabledReason?: string | null; runnable?: boolean }
 export interface MacLauncherImageClient {
   commands?(invocationId: string, sequence: number): Promise<ImageCommand[]>
   import(invocationId: string, sequence: number, source: ImagePasteSource, displayedImageId?: string): Promise<LauncherImagePreview>
@@ -20,10 +20,11 @@ export interface MacLauncherImageClient {
 
 const types = new Set(['image/png', 'image/jpeg', 'image/bmp', 'image/x-ms-bmp'])
 
-export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: string, submit?: (displayId: string, command: ImageCommand, current: () => boolean) => Promise<number | undefined>, resetSearch?: () => void) {
+export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: string, submit?: (displayId: string, command: ImageCommand, current: () => boolean) => Promise<number | undefined>, resetSearch?: () => void, initialQuery = '') {
   const sequence = useRef(0)
   const [image, setImage] = useState<LauncherImagePreview>()
   const [status, setStatus] = useState('')
+  const [query, setQuery] = useState('')
   const [commands, setCommands] = useState<ImageCommand[]>([])
   const [resultsSequence, setResultsSequence] = useState<number>()
   const recognizing = useRef(false)
@@ -70,14 +71,14 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
       if (!result || ticket !== sequence.current) return
       displayed.current = result.id
       setCommands([])
+      setQuery(initialQuery)
       setImage(result)
       setStatus('正在查找图片插件命令')
       try {
         const rows = await client.commands?.(owner, ticket) ?? []
         if (ticket === sequence.current) {
-          setCommands(rows.filter(row => row.runnable === true))
-          setStatus(rows.some(row => row.runnable) ? '选择图片插件命令' :
-            rows.length ? rows.map(row => `/${row.name}（当前 Mac 版本暂不可运行）`).join('、') : '当前没有可用的图片插件命令')
+          setCommands(rows)
+          setStatus(rows.length ? '选择图片插件命令' : '当前没有可用的图片插件命令')
         }
       } catch {
         if (ticket === sequence.current) setStatus('无法读取图片插件命令')
@@ -88,7 +89,7 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
   }
 
   const run = async (command: ImageCommand) => {
-    if (!image || !submit || recognizing.current || !commands.includes(command)) return
+    if (!image || !submit || recognizing.current || !command.runnable || command.disabledReason || !commands.includes(command)) return
     const ticket = sequence.current
     recognizing.current = searched.current = true
     setResultsSequence(undefined)
@@ -105,6 +106,14 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
     } finally {
       if (current()) recognizing.current = false
     }
+  }
+  const filtered = commands.filter(row => row.name.startsWith(query.trim()) ||
+    row.displayName?.toLowerCase().includes(query.trim().toLowerCase()))
+  const filter = (value: string) => {
+    setQuery(value)
+    setResultsSequence(undefined)
+    if (recognizing.current) { ++sequence.current; recognizing.current = false }
+    setStatus('选择图片插件命令')
   }
   const clear = () => {
     if (!client || !owner) return
@@ -125,5 +134,5 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
       if (ticket === sequence.current) setStatus('无法清除图片')
     })
   }
-  return { paste, image, status, clear, run, commands, resultsSequence, capturing: status === '正在读取图片' }
+  return { paste, image, status: status === '选择图片插件命令' && !filtered.length ? '没有匹配的图片插件命令' : status, clear, run, query, filter, commands: filtered, resultsSequence, capturing: status === '正在读取图片' }
 }

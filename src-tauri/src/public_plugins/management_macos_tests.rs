@@ -910,7 +910,7 @@ fn image_discovery_reads_only_eligible_installed_command_metadata() {
         manifest: serde_json::from_value(manifest).unwrap(),
         enabled: true, cleanup_pending: false, grants: BTreeSet::new(), settings: BTreeMap::new(), commands: BTreeMap::new(),
     };
-    assert!(image_commands(std::slice::from_ref(&row)).is_empty());
+    assert_eq!(image_commands(std::slice::from_ref(&row))[0].disabled_reason, Some("请在设置中授予 OCR 所需权限"));
     row.grants.insert(PublicPermission::ClipboardWrite);
     assert_eq!(image_commands(std::slice::from_ref(&row))[0].command_id, "default");
     row.cleanup_pending = true;

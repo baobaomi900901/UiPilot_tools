@@ -12041,10 +12041,11 @@ it('submits the selected Mac image receiver and exposes only its registered resu
   } : { requestId: 'ordinary', items: [{ resultId: 'app', title: '普通应用', activation: { kind: 'openQuicklinks' } }] })
   const macLauncherImage = {
     import: vi.fn(async () => ({ id: 'shown-id', width: 2, height: 2, mimeType: 'image/png' as const, byteLength: 1, previewDataUrl: 'data:image/png;base64,AA==' })),
-    commands: vi.fn(async () => [{ ...target, name: 'qa-ocr', runnable: true }]), clear: vi.fn(async () => {}),
+    commands: vi.fn(async () => [{ ...target, name: 'qa-ocr', displayName: 'Image Reader', runnable: true }, { pluginId: 'com.uipilot.more', commandId: 'default', name: 'second', displayName: 'Second', disabledReason: '请在设置中授予 OCR 所需权限', runnable: false }]), clear: vi.fn(async () => {}),
   }
   const core = createLauncherCore({ ...client, macLauncherImage }, undefined, { ...previewCapabilities, platform: 'macos', plugins: false, macPluginMainResults: true })
   await core.start()
+  const bind = vi.spyOn(nativeInput, 'bindNativeTextInput')
   const view = await mountLauncherView(core)
   try {
     await act(async () => emit(shown('image-owner')))
@@ -12054,6 +12055,15 @@ it('submits the selected Mac image receiver and exposes only its registered resu
     Object.defineProperty(paste, 'clipboardData', { value: { items: [{ type: file.type, getAsFile: () => file }], files: [file] } })
     await act(async () => { input.dispatchEvent(paste) })
     expect(view.host.textContent).not.toContain('普通应用')
+    const blocked = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-preview button')].find(button => button.textContent?.includes('请在设置中授予 OCR 所需权限'))
+    expect(blocked?.disabled).toBe(true)
+    const ordinaryCalls = vi.mocked(client.searchApps).mock.calls.length
+    await act(async () => {
+      const registration = bind.mock.calls.find(([node]) => node === input)!
+      registration[2]({ kind: 'ordinaryInput', control: registration[1], value: 'READER', inputType: 'insertText' })
+    })
+    expect(view.host.textContent).not.toContain('/second')
+    expect(client.searchApps).toHaveBeenCalledTimes(ordinaryCalls)
     const receiver = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-preview button')].find(button => button.textContent === '/qa-ocr')
     expect(receiver).toBeDefined()
     await act(async () => receiver!.click())
@@ -12062,5 +12072,5 @@ it('submits the selected Mac image receiver and exposes only its registered resu
     expect(client.executeResult).not.toHaveBeenCalled()
     await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
     await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'image-request', resultId: 'ocr-copy' }))
-  } finally { await view.unmount(); core.destroy() }
+  } finally { await view.unmount(); bind.mockRestore(); core.destroy() }
 })
