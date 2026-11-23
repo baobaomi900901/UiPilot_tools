@@ -72,6 +72,7 @@ fn launcher_data_call(
     operation: DataOperation,
 ) -> Result<Value, EngineError> {
     let request = match operation {
+        DataOperation::SecretConfigured(key) => json!({"operation": "secretConfigured", "key": key}),
         DataOperation::SettingGet(key) => json!({"operation": "settingGet", "key": key}),
         DataOperation::StorageGet(key) => json!({"operation": "storageGet", "key": key}),
         DataOperation::StorageSet(key, value) => {

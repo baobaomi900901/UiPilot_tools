@@ -17,6 +17,7 @@ const errors: Record<string, string> = {
   pluginManagementCapacity: '插件或安装清单超过当前容量限制。',
   pluginManagementConflict: '启动命令与内置命令或已安装插件冲突。',
   pluginManagementInvalidCommand: '启动名称无效，请使用小写字母、数字或短横线，以字母开头，最多 32 个字符。',
+  pluginSecretStatusUnavailable: '无法确认钥匙串中的密钥状态。',
   pluginManagementInvalidSetting: '设置值无效，请核对后重新保存。',
   pluginManagementStorage: '无法读取或保存插件配置，请刷新核对。',
   pluginManagementBusy: '另一项插件管理操作尚未结束。',
@@ -139,6 +140,16 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       preparedRef.current = p; setPrepared(p)
     } catch (e) { if (owns(epoch)) { setError(message(e)); setNeedsReview(true) } }
     finally { finish(epoch) }
+  }
+  const checkSecret = async (field: { key: string; label: string }) => {
+    if (!plugin || !snapshot || !client?.secretStatus || needsReview || !begin()) return
+    const epoch = generation.current
+    try {
+      const configured = await client.secretStatus({ pluginId: plugin.pluginId, key: field.key, expectedRevision: snapshot.revision })
+      if (owns(epoch)) setNotice(`${field.label}：${configured ? '已配置' : '未配置'}。`)
+    } catch (e) {
+      if (owns(epoch)) { setError(message(e)); if (errorCode(e) === 'pluginManagementStale') setNeedsReview(true) }
+    } finally { finish(epoch) }
   }
   const cancel = async () => {
     if (!prepared || !client || !begin()) return
@@ -264,6 +275,11 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       </form> : null}
       <label className="mac-plugin-switch"><span>保存启用配置</span><ConfigurationSwitch aria-label="保存启用配置" checked={plugin.enabled} busy={busy} disabled={configurationBlocked || dirty} onChange={enabled => setPluginEnabled(plugin.pluginId, enabled)} /></label>
       {plugin.permissions.length ? <section aria-label="插件权限"><h3>权限配置</h3>{plugin.permissions.map(p => <label key={p.permission} className="mac-plugin-switch"><span>允许写入剪贴板（运行可用后生效）</span><ConfigurationSwitch aria-label="允许写入剪贴板" checked={p.granted} busy={busy} disabled={configurationBlocked || dirty} onChange={granted => void mutate(() => client.permission({ pluginId: plugin.pluginId, permission: p.permission, granted, expectedRevision: snapshot.revision }), '权限配置已保存。')} /></label>)}</section> : null}
+      {plugin.secretFields?.length && client.secretStatus ? <section aria-label="密钥配置"><h3>密钥配置</h3>
+        {plugin.secretFields.map(field => <div key={field.key} className="mac-plugin-switch"><span>{field.label}</span>
+          <Button aria-label={`检查密钥状态：${field.label}`} disabled={disabled} onClick={() => void checkSecret(field)}>检查状态</Button>
+        </div>)}
+      </section> : null}
       {plugin.settings.length ? <form className="mac-plugin-settings" aria-label="普通设置" noValidate onSubmit={e => { e.preventDefault(); if (!invalid && drafts.size && !disabled && commandDraft === null) void mutate(() => client.settings({ pluginId: plugin.pluginId, expectedRevision: snapshot.revision, updates }), '设置已保存。') }}>
         <h3>普通设置</h3>
         {plugin.settings.map((d, index) => {

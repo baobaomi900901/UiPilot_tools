@@ -402,3 +402,16 @@ it('does not optimistically toggle or repeat a failed builtin write until an exp
   expect(button('启用内置功能：快速链接').disabled).toBe(false)
   expect(client.builtinEnabled).toHaveBeenCalledTimes(1)
 })
+
+it('checks a declared secret only on explicit request and distinguishes an unavailable status', async () => {
+  const client = Object.assign(fixture(), { secretStatus: vi.fn().mockRejectedValueOnce('pluginSecretStatusUnavailable').mockResolvedValueOnce(false) })
+  client.list.mockResolvedValueOnce({ ...snapshot, plugins: [{ ...row, secretFields: [{ key: 'token', label: '访问令牌' }] }] })
+  const { onStatusChange } = await render(client)
+  await select()
+  expect(client.secretStatus).not.toHaveBeenCalled()
+  await click('检查密钥状态：访问令牌')
+  expect(onStatusChange).toHaveBeenLastCalledWith({ message: '无法确认钥匙串中的密钥状态。', tone: 'error' })
+  await click('检查密钥状态：访问令牌')
+  expect(client.secretStatus).toHaveBeenCalledWith({ pluginId: row.pluginId, key: 'token', expectedRevision: snapshot.revision })
+  expect(onStatusChange).toHaveBeenLastCalledWith({ message: '访问令牌：未配置。', tone: 'default' })
+})

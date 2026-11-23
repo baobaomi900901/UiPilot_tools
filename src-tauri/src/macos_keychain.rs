@@ -66,6 +66,7 @@ impl Address {
 
 /// Implementations use one exact address; never enumerate or search by prefix.
 pub(crate) trait Backend: Send + Sync {
+    fn contains(&self, address: &Address) -> Result<bool>;
     fn get(&self, address: &Address, max_bytes: usize) -> Result<Option<SecretBytes>>;
     fn put(&self, address: &Address, value: &SecretBytes) -> Result<()>;
     fn delete(&self, address: &Address) -> Result<bool>;
@@ -106,6 +107,10 @@ impl<B: Backend> Vault<B> {
             }
         }
         action(token.owner.address(key)?, token.owner.limit())
+    }
+    /// Presence only. Do not request a value or copy password bytes into Rust.
+    pub(crate) fn contains(&self, token: &Token, key: &str) -> Result<bool> {
+        self.admitted(token, key, |address, _| self.backend.contains(&address))
     }
     pub(crate) fn read(&self, token: &Token, key: &str) -> Result<Option<SecretBytes>> {
         self.admitted(token, key, |address, limit| {

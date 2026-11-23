@@ -34,6 +34,7 @@ pub(crate) enum Error {
     Unsupported,
     ConsentRequired,
     InvalidSetting,
+    SecretStatusUnavailable,
     InvalidCommand,
     Conflict,
     Capacity,
@@ -43,6 +44,7 @@ pub(crate) enum Error {
 impl Error {
     pub(crate) fn code(self) -> &'static str {
         match self {
+            Self::SecretStatusUnavailable => "pluginSecretStatusUnavailable",
             Self::Storage => "pluginManagementStorage",
             Self::Stale => "pluginManagementStale",
             Self::InvalidPackage => "pluginManagementInvalidPackage",
@@ -89,6 +91,11 @@ pub(crate) struct CommandRow {
     pub(crate) favorite: bool,
 }
 #[derive(Clone, Serialize)]
+pub(crate) struct SecretField {
+    pub(crate) key: String,
+    pub(crate) label: String,
+}
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginRow {
     pub(crate) plugin_id: String,
@@ -98,6 +105,8 @@ pub(crate) struct PluginRow {
     pub(crate) enabled: bool,
     pub(crate) permissions: Vec<PermissionRow>,
     pub(crate) settings: Vec<PublicSettingV1>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) secret_fields: Vec<SecretField>,
     pub(crate) values: BTreeMap<String, Value>,
     pub(crate) commands: Vec<CommandRow>,
 }
@@ -151,6 +160,7 @@ fn row(
                 granted: grants.contains(p),
             })
             .collect(),
+        secret_fields: Vec::new(),
         settings: manifest
             .settings
             .iter()
@@ -172,6 +182,10 @@ fn row(
 }
 fn view(view: InstalledView) -> PluginRow {
     let mut row = row(&view.manifest, view.enabled, &view.grants, view.settings);
+    row.secret_fields = view.manifest.settings.iter().filter_map(|setting| match setting {
+        PublicSettingV1::Secret { key, label } => Some(SecretField { key: key.clone(), label: label.clone() }),
+        _ => None,
+    }).collect();
     for command in &mut row.commands {
         if let Some(preference) = view.commands.get(&command.id) {
             command.name = preference.name(&command.default_name).into();
@@ -517,6 +531,7 @@ impl ManagementEpoch {
 #[derive(Default)]
 pub(crate) struct ManagementState {
     inner: Mutex<Option<Management>>,
+    secret_presence: Option<super::runtime_data_macos::SecretPresence>,
     quicklinks: Mutex<Option<(PathBuf, Arc<crate::quicklinks::QuicklinksStore>)>>,
     // Short ownership lock, never held over the management mutex or any IO.
     epoch: Mutex<Arc<()>>,
@@ -525,6 +540,35 @@ pub(crate) struct ManagementState {
     pub(crate) before_reset_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl ManagementState {
+    pub(crate) fn with_secret_presence(presence: super::runtime_data_macos::SecretPresence) -> Self {
+        Self { secret_presence: Some(presence), ..Self::default() }
+    }
+    pub(crate) fn native() -> Self {
+        use crate::macos_keychain::{NativeKeychain, Owner, Vault};
+        let presence = |id: &str, key: &str| {
+            let vault: Vault<NativeKeychain> = Vault::new(NativeKeychain::default());
+            vault.authorize(Owner::Plugin(id.to_owned()))
+                .and_then(|token| vault.contains(&token, key))
+                .map_err(|_| super::runtime_data_macos::DataRuntimeError::Storage)
+        };
+        Self::with_secret_presence(Arc::new(presence))
+    }
+    pub(crate) fn secret_status(
+        &self, appdata: &Path, epoch: ManagementEpoch, id: &str, key: &str, revision: &str,
+    ) -> Result<bool> {
+        let validate = |m: &mut Management| {
+            let current = m.expected(revision)?;
+            let plugin = current.plugins.iter().find(|p| p.plugin_id == id).ok_or(Error::Stale)?;
+            if !plugin.secret_fields.iter().any(|f| f.key == key) { return Err(Error::InvalidSetting); }
+            Ok(())
+        };
+        self.with_epoch(appdata, epoch.clone(), validate)?;
+        let probe = self.secret_presence.as_ref().ok_or(Error::SecretStatusUnavailable)?;
+        // Keychain may block. Never hold the management or epoch mutex during SecItemCopyMatching.
+        let result = probe(id, key).map_err(|_| Error::SecretStatusUnavailable);
+        self.with_epoch(appdata, epoch, validate)?;
+        result
+    }
     pub(crate) fn quicklinks(&self, appdata: &Path) -> Result<Arc<crate::quicklinks::QuicklinksStore>> {
         let mut slot = self.quicklinks.lock().map_err(|_| Error::Storage)?;
         if let Some((root, store)) = slot.as_ref() {
@@ -566,6 +610,9 @@ impl ManagementState {
         if state.is_none() {
             let mut manager = Management::load(appdata)?;
             manager.quicklinks = self.quicklinks(appdata)?;
+            if let Some(presence) = &self.secret_presence {
+                manager.host.set_secret_presence(presence.clone());
+            }
             *state = Some(manager);
         }
         let manager = state.as_mut().unwrap();

@@ -46,6 +46,7 @@ fn main() {
             "set_macos_plugin_enabled",
             "set_macos_plugin_permission",
             "save_macos_plugin_settings",
+            "get_macos_plugin_secret_status",
             "save_macos_plugin_command",
             "remove_macos_plugin",
 

@@ -4,7 +4,7 @@ pub(crate) use crate::public_plugins::management_macos::ManagementState;
 use crate::{
     host_capabilities::require_main,
     public_plugins::management_macos::{
-        Error, Management, Preview, Selection, Snapshot, SourceKind,
+        Error, Management, ManagementEpoch, Preview, Selection, Snapshot, SourceKind,
     },
 };
 use block2::RcBlock;
@@ -35,6 +35,12 @@ async fn work<T: Send + 'static>(
     window: &WebviewWindow,
     operation: impl FnOnce(&mut Management) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, &'static str> {
+    state_work(window, move |state, root, epoch| state.with_epoch(root, epoch, operation)).await
+}
+async fn state_work<T: Send + 'static>(
+    window: &WebviewWindow,
+    operation: impl FnOnce(&ManagementState, &std::path::Path, ManagementEpoch) -> Result<T, Error> + Send + 'static,
+) -> Result<T, &'static str> {
     require_main(window)?;
     let app = window.app_handle();
     let state = app
@@ -45,9 +51,7 @@ async fn work<T: Send + 'static>(
     let epoch = state.epoch().map_err(Error::code)?;
     let root = app.path().app_data_dir().map_err(|_| FAILED)?;
     tauri::async_runtime::spawn_blocking(move || {
-        state
-            .with_epoch(&root, epoch, operation)
-            .map_err(Error::code)
+        operation(&state, &root, epoch).map_err(Error::code)
     })
     .await
     .map_err(|_| FAILED)?
@@ -100,6 +104,22 @@ pub(crate) struct CommandInput {
     name_override: Option<String>,
     favorite: bool,
     expected_revision: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SecretStatusInput {
+    plugin_id: String,
+    key: String,
+    expected_revision: String,
+}
+#[tauri::command]
+pub(crate) async fn get_macos_plugin_secret_status(
+    window: WebviewWindow, input: SecretStatusInput,
+) -> Result<bool, &'static str> {
+    require_main(&window)?;
+    state_work(&window, move |state, root, epoch| {
+        state.secret_status(root, epoch, &input.plugin_id, &input.key, &input.expected_revision)
+    }).await
 }
 #[tauri::command]
 pub(crate) async fn save_macos_plugin_command(

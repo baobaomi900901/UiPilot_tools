@@ -29,6 +29,7 @@ pub(crate) enum DataOperation {
     StorageSet { key: String, value: Value },
     StorageRemove { key: String },
     SettingGet { key: String },
+    SecretConfigured { key: String },
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -37,6 +38,9 @@ pub(crate) struct DataCall {
     pub(crate) call_id: u64,
     pub(crate) request: DataOperation,
 }
+
+/// Host-assigned service. The plugin owner always comes from the admitted call.
+pub(crate) type SecretPresence = Arc<dyn Fn(&str, &str) -> std::result::Result<bool, DataRuntimeError> + Send + Sync>;
 
 // Fields and constructor are private. A transport receives a captured binding,
 // never authority reconstructed from a child's JSON.
@@ -48,6 +52,7 @@ pub(crate) struct RuntimeDataBinding {
     context: PluginRequestContext,
     identity: PluginDataCallIdentity,
     scope: PluginDataScope,
+    secret_presence: Option<SecretPresence>,
     settings: BoundSettings,
     storage: Arc<PluginStorageStore>,
 }
@@ -112,6 +117,11 @@ impl RuntimeDataBinding {
                 .remove(&self.scope, identity, id, &key)
                 .map(|()| Value::Null)
                 .map_err(storage_error),
+            DataOperation::SecretConfigured { key } => match &self.settings {
+                BoundSettings::Snapshot { definitions, .. } if definitions.iter().any(|d| d.is_secret() && d.key() == key) => self.secret_presence
+                    .as_ref().ok_or(DataRuntimeError::Storage).and_then(|presence| presence(id, &key)).map(Value::Bool),
+                _ => Err(DataRuntimeError::InvalidOperation),
+            },
             DataOperation::SettingGet { key } => match &self.settings {
                 BoundSettings::Persisted { store, handle } => store
                     .setting(&self.scope, identity, handle, &key)
@@ -140,6 +150,7 @@ pub(crate) struct RuntimeDataHost {
     session: Arc<CallSession>,
     settings: Arc<MacSettingsStore>,
     storage: Arc<PluginStorageStore>,
+    pub(super) secret_presence: Option<SecretPresence>,
     active: Option<RuntimeDataBinding>,
     next_epoch: u64,
     failed: bool,
@@ -157,6 +168,7 @@ impl RuntimeDataHost {
             ),
             gate,
             active: None,
+            secret_presence: None,
             next_epoch: 0,
             failed: false,
         })
@@ -287,6 +299,7 @@ impl RuntimeDataHost {
                 context,
                 identity: identity.clone(),
                 scope,
+                secret_presence: self.secret_presence.clone(),
                 settings,
                 storage: self.storage.clone(),
             })

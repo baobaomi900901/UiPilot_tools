@@ -51,6 +51,7 @@ impl<G: PackageModules> Loader for SnapshotLoader<G> {
 
 pub enum DataOperation {
     SettingGet(String),
+    SecretConfigured(String),
     StorageGet(String),
     StorageSet(String, Value),
     StorageRemove(String),
@@ -67,7 +68,14 @@ const API_FACTORY: &str = r#"(call) => {
         return reply.value;
     };
     return freeze({
-        settings: freeze({get: key => invoke('settingGet', key, '')}),
+        settings: freeze({
+            get: key => invoke('settingGet', key, ''),
+            isSecretConfigured: async key => {
+                const configured = await invoke('secretConfigured', key, '');
+                if (typeof configured !== 'boolean') throw new Error('invalidOperation');
+                return configured;
+            },
+        }),
         storage: freeze({
             get: key => invoke('storageGet', key, ''),
             set: (key, value) => invoke('storageSet', key, stringify(value)).then(() => undefined),
@@ -103,6 +111,7 @@ pub fn evaluate<G: PackageModules>(
                 ctx.clone(),
                 move |op: String, key: String, value: String| {
                     let operation = match op.as_str() {
+                        "secretConfigured" => DataOperation::SecretConfigured(key),
                         "settingGet" => DataOperation::SettingGet(key),
                         "storageGet" => DataOperation::StorageGet(key),
                         "storageRemove" => DataOperation::StorageRemove(key),

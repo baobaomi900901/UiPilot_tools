@@ -310,6 +310,69 @@ fn dialog_cancellation_and_secret_metadata_never_write_or_expose_secret_values()
 }
 
 #[test]
+fn secret_status_checks_current_inventory_and_never_probes_an_ordinary_or_foreign_key() {
+    let temp = Temp::new();
+    let path = temp.0.join("package/plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["settings"].as_array_mut().unwrap().push(json!({"type":"secret","key":"token","label":"Access token"}));
+    fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let state = ManagementState::with_secret_presence(Arc::new(move |id, key| {
+        assert_eq!((id, key), (ID, "token"));
+        seen.fetch_add(1, Ordering::SeqCst);
+        Ok(true)
+    }));
+    let installed = state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+    let rev = installed.revision.as_str();
+    assert_eq!(installed.plugins[0].secret_fields[0].label, "Access token");
+    let check = |id, key, rev| state.secret_status(&temp.0, state.epoch().unwrap(), id, key, rev);
+    assert_eq!(check(ID, "greeting", rev), Err(Error::InvalidSetting));
+    assert_eq!(check("com.test.other", "token", rev), Err(Error::Stale));
+    assert_eq!(check(ID, "token", "0"), Err(Error::Stale));
+    assert_eq!(check(ID, "token", rev), Ok(true));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn blocked_secret_status_allows_list_remove_and_reset_and_discards_the_late_result() {
+    use std::{sync::mpsc, thread};
+    for reset_epoch in [false, true] {
+        let temp = Temp::new();
+        let path = temp.0.join("package/plugin.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest["settings"].as_array_mut().unwrap().push(json!({"type":"secret","key":"token","label":"Token"}));
+        fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let state = Arc::new(ManagementState::with_secret_presence(Arc::new(move |_, _| {
+            entered_tx.send(()).unwrap();
+            release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(true)
+        })));
+        let installed = state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+        let read_state = state.clone();
+        let root = temp.0.clone();
+        let read = thread::spawn(move || read_state.secret_status(&root, read_state.epoch().unwrap(), ID, "token", &installed.revision));
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let root = temp.0.clone();
+        let change = thread::spawn(move || {
+            let revision = state.with(&root, |m| Ok(m.list()?.revision)).unwrap();
+            if reset_epoch { state.reset(); }
+            else { state.with(&root, |m| m.remove(ID, &revision)).unwrap(); }
+            done_tx.send(()).unwrap();
+        });
+        let progressed = done_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+        release_tx.send(()).unwrap();
+        change.join().unwrap();
+        assert_eq!(read.join().unwrap(), Err(Error::Stale));
+        assert!(progressed);
+    }
+}
+
+#[test]
 fn close_retires_immediately_while_management_io_mutex_is_occupied() {
     use std::{sync::mpsc, thread};
     let temp = Temp::new();

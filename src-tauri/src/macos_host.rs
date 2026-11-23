@@ -426,7 +426,7 @@ pub fn run() {
             .build())
         .manage(hotkey::LauncherHotkey::default())
         .manage(Mutex::new(Presentation::default()))
-        .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::default()))
+        .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::native()))
         .invoke_handler(tauri::generate_handler![
             crate::macos_builtin_management::list_macos_builtin_features,
             crate::macos_builtin_management::set_macos_builtin_enabled,
@@ -437,6 +437,7 @@ pub fn run() {
             crate::macos_plugin_management::set_macos_plugin_enabled,
             crate::macos_plugin_management::set_macos_plugin_permission,
             crate::macos_plugin_management::save_macos_plugin_settings,
+            crate::macos_plugin_management::get_macos_plugin_secret_status,
             crate::macos_plugin_management::save_macos_plugin_command,
             crate::macos_plugin_management::set_plugin_favorite,
             crate::macos_plugin_management::remove_macos_plugin,

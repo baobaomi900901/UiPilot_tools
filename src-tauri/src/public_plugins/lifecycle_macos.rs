@@ -198,6 +198,9 @@ impl MacPluginLifecycle {
             retirement: None,
         })
     }
+    pub(super) fn set_secret_presence(&mut self, presence: super::runtime_data_macos::SecretPresence) {
+        if let Some(runtime) = &mut self.runtime { runtime.secret_presence = Some(presence); }
+    }
     fn current(&mut self) -> Result<()> {
         if self.runtime.is_none() {
             return Err(LifecycleError::InvalidState);

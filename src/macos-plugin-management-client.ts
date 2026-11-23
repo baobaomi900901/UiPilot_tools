@@ -7,6 +7,7 @@ export interface MacPluginRow {
   pluginId: string; name: string; description: string | null; version: string; enabled: boolean
   commands: readonly { id: string; name: string; defaultName: string; nameOverride: string | null; favorite: boolean }[]
   permissions: readonly { permission: 'clipboard.write'; granted: boolean }[]
+  secretFields?: readonly { key: string; label: string }[]
   settings: readonly OrdinarySetting[]; values: SettingValues
 }
 export interface MacPluginSnapshot { revision: string; plugins: readonly MacPluginRow[] }
@@ -17,6 +18,7 @@ export interface MacPluginManagementClient {
   listBuiltins?(): Promise<readonly MacBuiltinRow[]>
   builtinEnabled?(input: { feature: MacBuiltinFeature; enabled: boolean }): Promise<readonly MacBuiltinRow[]>
 
+  secretStatus?(input: { pluginId: string; key: string; expectedRevision: string }): Promise<boolean>
   list(): Promise<MacPluginSnapshot>
   prepare(input: { kind: 'archive' | 'directory'; expectedRevision: string }): Promise<MacPluginPreview | null>
   commit(input: { token: string; expectedRevision: string; approvedPermissions: readonly 'clipboard.write'[] }): Promise<MacPluginSnapshot>
@@ -31,7 +33,7 @@ function record(v: unknown): v is Record<string, unknown> { return typeof v === 
 function exact(v: Record<string, unknown>, keys: readonly string[]) { return Object.keys(v).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(v, k)) }
 function text(v: unknown): v is string { return typeof v === 'string' && v.length > 0 && v.length <= 4096 }
 function row(v: unknown): MacPluginRow | null {
-  if (!record(v) || !exact(v, ['pluginId', 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values']) ||
+  if (!record(v) || !exact(v, ['pluginId', 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values', ...(Object.prototype.hasOwnProperty.call(v, 'secretFields') ? ['secretFields'] : [])]) ||
       !text(v.pluginId) || !text(v.name) || !text(v.version) || !(v.description === null || typeof v.description === 'string') || typeof v.enabled !== 'boolean' ||
       !Array.isArray(v.commands) || v.commands.length < 1 || v.commands.length > 16 || !Array.isArray(v.permissions) || v.permissions.length > 1 ||
       !Array.isArray(v.settings) || v.settings.length > 128 || !record(v.values)) return null
@@ -47,6 +49,13 @@ function row(v: unknown): MacPluginRow | null {
     keys.add(d.key)
   }
   if (Object.keys(v.values).some(k => !keys.has(k))) return null
+  if (Object.prototype.hasOwnProperty.call(v, 'secretFields')) {
+    if (!Array.isArray(v.secretFields) || keys.size + v.secretFields.length > 128) return null
+    for (const f of v.secretFields) {
+      if (!record(f) || !exact(f, ['key', 'label']) || !text(f.key) || !text(f.label) || keys.has(f.key)) return null
+      keys.add(f.key)
+    }
+  }
   return v as unknown as MacPluginRow
 }
 export function parseMacPluginSnapshot(v: unknown): MacPluginSnapshot | null {
@@ -88,6 +97,10 @@ export function createMacPluginManagementClient(invoke: (command: string, args?:
   return {
     listBuiltins: () => call('list_macos_builtin_features', undefined, builtins),
     builtinEnabled: input => call('set_macos_builtin_enabled', input, builtins),
+    secretStatus: input => call('get_macos_plugin_secret_status', input, value => {
+      if (typeof value !== 'boolean') throw 'pluginSecretStatusUnavailable'
+      return value
+    }),
     list: () => call('list_macos_plugins', undefined, snapshot),
     prepare: input => call('prepare_macos_plugin_install', input, v => { if (v === null) return null; const parsed = parseMacPluginPreview(v); if (!parsed) throw 'pluginManagementUnavailable'; return parsed }),
     commit: input => call('commit_macos_plugin_install', input, snapshot),
