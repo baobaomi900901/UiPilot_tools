@@ -6,8 +6,9 @@ use std::{
 
 use super::manifest::{valid_plugin_id, PublicActivationMode};
 
-const LIVE_TIMEOUT: Duration = Duration::from_secs(5);
-const SUBMIT_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const LIVE_TIMEOUT: Duration = PublicActivationMode::Live.request_timeout();
+const SUBMIT_TIMEOUT: Duration = PublicActivationMode::Submit.request_timeout();
 const MAX_RETAINED_CONTEXTS: usize = 4_096;
 
 pub(crate) use super::request_contract::PluginRequestContext;
@@ -1110,10 +1111,7 @@ fn dispatch(
     reserved: ReservedPluginRequest,
     now: Instant,
 ) -> Result<ScheduledPluginRequest, PluginScheduleError> {
-    let timeout = match reserved.candidate.activation_mode {
-        PublicActivationMode::Live => LIVE_TIMEOUT,
-        PublicActivationMode::Submit => SUBMIT_TIMEOUT,
-    };
+    let timeout = reserved.candidate.activation_mode.request_timeout();
     let request = ScheduledPluginRequest {
         context: reserved.context,
         candidate: reserved.candidate,

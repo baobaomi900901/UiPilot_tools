@@ -195,7 +195,7 @@ pub(crate) struct LauncherRuntime {
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
 impl LauncherRuntime {
     pub(crate) fn closed(management: Arc<ManagementState>, registry: ResultRegistry) -> Arc<Self> {
-        Self::construct(management, registry, None, Duration::from_secs(30))
+        Self::construct(management, registry, None, PublicActivationMode::Submit.request_timeout())
     }
     fn construct(
         management: Arc<ManagementState>,
@@ -491,7 +491,7 @@ impl LauncherRuntime {
             .map_err(|_| Error::Unavailable)?
             + 1;
         let request_id = format!("public-request-{number:016x}");
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + self.timeout.min(command.mode.request_timeout());
         let identity = Arc::new(());
         let mut active = None;
         #[cfg(test)]

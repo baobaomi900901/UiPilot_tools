@@ -146,6 +146,31 @@ fn drain(runtime: &LauncherRuntime, state: &ManagementState) {
 }
 
 #[test]
+fn installed_command_mode_caps_the_deadline_sent_to_the_transport() {
+    for (mode, submit, seconds) in [("live", false, 5), ("submit", true, 30)] {
+        let temp = Temp::new();
+        temp.edit(|manifest| manifest["command"]["activationMode"] = json!(mode));
+        let state = Arc::new(ManagementState::default());
+        temp.install(&state);
+        let registry = registry();
+        let (sender, receiver) = mpsc::channel();
+        let fake = Arc::new(Fake(move |input: RuntimeInput, _: Cancellation| {
+            sender.send(input.deadline).unwrap();
+            Ok(completion(&input, "done"))
+        }));
+        let runtime = LauncherRuntime::with_transport(
+            state, registry.clone(), fake, Duration::from_secs(60),
+        );
+        start(&runtime, &registry);
+        let before = Instant::now();
+        launch(&runtime, &temp.0, 1, "/settings-demo hello", submit).unwrap();
+        let deadline = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+        let budget = Duration::from_secs(seconds);
+        assert!(before + budget <= deadline && deadline <= Instant::now() + budget);
+    }
+}
+
+#[test]
 fn closed_factory_and_available_noncommands_do_not_load_inventory_or_consume_app_sequence() {
     let temp = Temp::new();
     let state = Arc::new(ManagementState::default());

@@ -135,6 +135,16 @@ pub(crate) enum PublicActivationMode {
     Submit,
 }
 
+impl PublicActivationMode {
+    pub(super) const fn request_timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(match self {
+            Self::Live => 5,
+            Self::Submit => 30,
+        })
+    }
+}
+
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum PublicOutputMode {
