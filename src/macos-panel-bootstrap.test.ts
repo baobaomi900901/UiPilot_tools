@@ -17,7 +17,7 @@ function documentPort(take: () => Promise<string>) {
   } as unknown as {
     __UIPILOT_PANEL_TAKE__(): Promise<void>
     uipilotPluginPanel: {
-      onUpdate(callback: (value: typeof update) => Promise<void> | void): void
+      onUpdate(callback: (value: typeof update) => Promise<void> | void): () => void
       onReady(callback: (value: unknown) => void): void
     }
   }
@@ -51,4 +51,22 @@ it('drops a pending native reply when the document leaves', async () => {
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(seen).not.toHaveBeenCalled()
   expect(post).toHaveBeenCalledTimes(2)
+})
+
+it.each(['pending', 'throws', 'rejects'])('keeps delivering after a %s ready callback', async mode => {
+  let sequence = 0
+  const { window } = documentPort(async () => JSON.stringify({ ...update, requestId: String(++sequence) }))
+  const ready = vi.fn(() => {
+    if (mode === 'throws') throw new Error('ready')
+    if (mode === 'rejects') return Promise.reject(new Error('ready'))
+    return new Promise<void>(() => {})
+  })
+  window.uipilotPluginPanel.onReady(ready)
+  const seen = vi.fn()
+  const unsubscribe = window.uipilotPluginPanel.onUpdate(seen)
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledTimes(1))
+  await window.__UIPILOT_PANEL_TAKE__()
+  expect(seen.mock.calls.map(([value]) => value.requestId)).toEqual(['1', '2'])
+  unsubscribe()
+  expect(() => window.uipilotPluginPanel.onReady(vi.fn())).toThrow()
 })
