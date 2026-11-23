@@ -2153,7 +2153,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     }
     model.searchPending = false
     if (response !== null) {
-      const mainResultCommand = capabilities.plugins ? safeMainResultCommand(response.mainResultCommand) : undefined
+      const mainResultCommand = (capabilities.plugins || capabilities.macPluginMainResults) ? safeMainResultCommand(response.mainResultCommand) : undefined
       const activeCommand = model.mainResultCommand
       if ((response.mainResultCommand !== undefined && !mainResultCommand) ||
           (mainResultCommand && activeCommand &&

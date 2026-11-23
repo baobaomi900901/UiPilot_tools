@@ -8,6 +8,7 @@ pub(crate) struct HostCapabilities {
     platform: &'static str,
     plugins: bool,
     plugin_management: bool,
+    mac_plugin_main_results: bool,
     files: bool,
     screenshot: bool,
     messages: bool,
@@ -80,8 +81,13 @@ pub(crate) fn require_find(window: &WebviewWindow) -> Result<(), &'static str> {
 pub(crate) fn get_host_capabilities(window: WebviewWindow) -> Result<HostCapabilities, &'static str> {
     require_main(&window)?;
     let windows = cfg!(windows);
+    #[cfg(target_os = "macos")]
+    let mac_plugin_main_results = crate::macos_apps::plugin_main_results_available(&window);
+    #[cfg(not(target_os = "macos"))]
+    let mac_plugin_main_results = false;
     Ok(HostCapabilities {
         version: 1, platform: if windows { "windows" } else { "macos" },
+        mac_plugin_main_results,
         plugin_management: cfg!(target_os = "macos"),
         plugins: windows, files: windows || mac_find_enabled(), screenshot: windows, messages: windows, credentials: windows,
         login_items: cfg!(all(target_os = "macos", feature = "macos-login-item-preview")),

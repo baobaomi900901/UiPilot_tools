@@ -65,6 +65,10 @@ impl MacApplications {
     }
 }
 
+pub(crate) fn plugin_main_results_available(window: &WebviewWindow) -> bool {
+    window.try_state::<Arc<MacApplications>>().is_some_and(|service| service.runtime.available())
+}
+
 pub(crate) fn setup(app: &mut tauri::App) {
     let registries = Arc::new(ResultRegistries::default());
     let management = app.state::<Arc<ManagementState>>().inner().clone();

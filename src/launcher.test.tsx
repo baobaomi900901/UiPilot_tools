@@ -11991,3 +11991,42 @@ it('keeps Mac paste-event image bytes and suspends normal launcher Enter until c
     expect(keyDown).toHaveBeenCalledWith('Enter', false)
   } finally { await mounted.unmount(); core.destroy() }
 })
+
+it('runs Mac main-result suggestions, submit, and registered copy with full plugin surfaces closed', async () => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const { client, emit } = fakeClient()
+  const pluginId = 'com.uipilot.demo-return'
+  const command = { pluginId, commandId: 'default', commandLabel: 'demo-return', argument: 'hello' }
+  vi.mocked(client.searchApps).mockImplementation(async request => {
+    if (request.query === '/dem') return { requestId: 'catalog', replaceLocalResults: true, items: [{
+      title: '/demo-return', resultId: 'command', hasDefaultAction: false,
+      activation: { kind: 'mainResultActivation', pluginId, commandId: 'default', commandLabel: 'demo-return', initialArgument: 'hello', favorite: false },
+      favorite: { target: { kind: 'publicPlugin', pluginId, commandId: 'default' }, favorite: false },
+    }] }
+    if (!request.submit) return { requestId: 'hint', items: [], commandHint: 'Enter' }
+    return { requestId: 'owned', mainResultCommand: command, items: [
+      { resultId: 'registered-copy', title: 'Copy hello', activation: executeActivation, hasDefaultAction: true },
+      { resultId: 'info', title: 'Detail only', activation: { kind: 'informational' }, hasDefaultAction: false },
+    ] }
+  })
+  const caps = { ...previewCapabilities, platform: 'macos' as const, plugins: false, macPluginMainResults: true, pluginManagement: true, builtinFeatures: false }
+  const core = createLauncherCore(client, undefined, caps)
+  await core.start()
+  const mounted = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('narrow-main')))
+    await act(async () => core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/dem', inputType: 'insertText' }))
+    await vi.waitFor(() => expect(mounted.host.querySelector('[role="option"]')?.textContent).toContain('/demo-return'))
+    const enter = async () => { await act(async () => { mounted.host.querySelector('[role="combobox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) }) }
+    await enter()
+    await vi.waitFor(() => expect(mounted.host.querySelector('.main-result-command-tag')?.textContent).toContain('/demo-return'))
+    await enter()
+    await vi.waitFor(() => expect(mounted.host.textContent).toContain('Detail only'))
+    expect(mounted.host.textContent).toContain('Copy hello')
+    await enter()
+    await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'owned', resultId: 'registered-copy' }))
+    expect(client.listenPluginPanelStatus).not.toHaveBeenCalled()
+    expect(client.listPublicPlugins).not.toHaveBeenCalled()
+  } finally { await mounted.unmount(); core.destroy() }
+})

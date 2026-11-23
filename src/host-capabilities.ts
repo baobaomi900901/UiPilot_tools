@@ -7,6 +7,7 @@ export type HostCapabilities = Readonly<{
   version: 1
   platform: 'windows' | 'macos'
   pluginManagement?: boolean
+  macPluginMainResults?: boolean
   quicklinks?: boolean
 } & Record<typeof flags[number], boolean>>
 
@@ -23,6 +24,8 @@ export function parseHostCapabilities(value: unknown): HostCapabilities | null {
   if (snapshot.version !== 1 || (snapshot.platform !== 'macos' && snapshot.platform !== 'windows') ||
       flags.some(key => !Object.prototype.hasOwnProperty.call(snapshot, key) || typeof snapshot[key] !== 'boolean')) return null
   if (snapshot.pluginManagement !== undefined && typeof snapshot.pluginManagement !== 'boolean') return null
+  if (snapshot.macPluginMainResults !== undefined && typeof snapshot.macPluginMainResults !== 'boolean') return null
+  if (snapshot.macPluginMainResults === true && (snapshot.platform !== 'macos' || snapshot.plugins !== false || snapshot.pluginManagement !== true)) return null
   if (snapshot.quicklinks !== undefined && typeof snapshot.quicklinks !== 'boolean') return null
   return Object.freeze({ ...snapshot }) as HostCapabilities
 }
@@ -40,6 +43,11 @@ export function settingsTabAvailable(host: HostCapabilities, tab: string): boole
 
 export function resultAvailable(host: HostCapabilities, activation: LauncherResultActivation, item: ResultItem): boolean {
   if (activation.kind === 'unavailablePlugin') return host.platform === 'macos' && host.pluginManagement === true && !host.plugins && !item.actions && !item.pluginIconUrl && !item.iconKind && item.hasDefaultAction === false
+  if (host.platform === 'macos' && host.macPluginMainResults && !item.actions && !item.pluginIconUrl && !item.iconKind) {
+    if (activation.kind === 'mainResultActivation' && item.hasDefaultAction === false &&
+        (!item.favorite || item.favorite.target.kind === 'publicPlugin')) return true
+    if (activation.kind === 'informational' && item.hasDefaultAction === false && !item.favorite) return true
+  }
   if (!host.plugins && (item.actions || item.pluginIconUrl || item.favorite?.target?.kind === 'publicPlugin')) return false
   if (host.platform === 'macos' && host.quicklinks === true) {
     if (activation.kind === 'openQuicklinks' && item.title === '/quicklinks' && item.iconKind === 'quicklinks' && item.hasDefaultAction === false &&
