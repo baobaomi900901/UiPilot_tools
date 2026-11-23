@@ -840,7 +840,7 @@ impl ManagementState {
     pub(crate) fn commit_install(&self, root: &Path, epoch: ManagementEpoch, token: &str, revision: &str, approved: Vec<PublicPermission>) -> Result<Snapshot> {
         enum Admission {
             Complete(Snapshot),
-            Verify(Arc<super::launcher_runtime_macos::LauncherRuntime>, super::runtime_modules::RuntimeModuleGraph, Arc<AtomicBool>),
+            Verify(Arc<super::launcher_runtime_macos::LauncherRuntime>, super::runtime_modules::RuntimeModuleGraph, (bool,bool), Arc<AtomicBool>),
         }
         let admission = self.with_epoch(root, epoch.clone(), |m| {
             m.expected(revision)?;
@@ -854,15 +854,15 @@ impl ManagementState {
                     let graph = pending.prepared.package().runtime_modules().map_err(|_| Error::InvalidPackage)?;
                     let active = Arc::new(AtomicBool::new(true));
                     pending.readiness = Some(PendingReadiness(active.clone()));
-                    return Ok(Admission::Verify(runtime, graph, active));
+                    return Ok(Admission::Verify(runtime, graph, pending.prepared.package().readiness_profile(), active));
                 }
             }
             m.commit(token, revision, approved.clone()).map(Admission::Complete)
         })?;
         match admission {
             Admission::Complete(snapshot) => Ok(snapshot),
-            Admission::Verify(runtime, graph, active) => {
-                let ready = runtime.check_staged(token, &graph, &active);
+            Admission::Verify(runtime, graph, profile, active) => {
+                let ready = runtime.check_staged(token, &graph, profile, &active);
                 self.with_epoch(root, epoch, |m| m.finish_commit(token, revision, approved, Some((&active,ready))))
             }
         }

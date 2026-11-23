@@ -74,6 +74,8 @@ struct Request {
 struct Readiness {
     version: u8,
     readiness: String,
+    panel_actions: bool,
+    window_actions: bool,
     graph: Graph,
     remaining_ms: u32,
 }
@@ -100,7 +102,7 @@ fn run(
         if request.version != 1 || request.readiness.len() != 64 || !request.readiness.bytes().all(|c| c.is_ascii_hexdigit())
             || !(1..=5000).contains(&request.remaining_ms) { return None; }
         let graph = runtime_modules::RuntimeModuleGraph::new(&request.graph.entry, request.graph.modules.iter().map(|(k,v)| (k.as_str(),v.as_bytes()))).ok()?;
-        uipilot_plugin_runtime_engine::ready(graph, start + Duration::from_millis(request.remaining_ms.into()), cancelled).ok()?;
+        uipilot_plugin_runtime_engine::ready(graph, request.panel_actions, request.window_actions, start + Duration::from_millis(request.remaining_ms.into()), cancelled).ok()?;
         return Some(json!({"ready":request.readiness}).to_string());
     }
     let request: Request = serde_json::from_slice(bytes).ok()?;
@@ -395,4 +397,19 @@ mod service_tests {
         value["path"] = json!("runtime.js");
         assert!(run_value(&value).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn readiness_checks_each_installed_output_declaration_without_calling_handlers() {
+    let token = "a".repeat(64);
+    let frame = |panel,window,source| json!({"version":1,"readiness":token,"panelActions":panel,"windowActions":window,
+        "remainingMs":500,"graph":{"entry":"runtime.js","modules":{"runtime.js":source}}});
+    let check = |v:Value| run(&serde_json::to_vec(&v).unwrap(),|| false, |_,_,_| panic!("readiness has no data port")).is_some();
+    let command = "export function onCommand(){throw Error()}";
+    assert!(check(frame(false,false,command)));
+    assert!(!check(frame(true,false,command)));
+    assert!(!check(frame(false,true,command)));
+    assert!(check(frame(true,false,"export function onCommand(){};export function onPanelAction(){}")));
+    assert!(check(frame(false,true,"export function onCommand(){};export function onWindowAction(){}")));
 }

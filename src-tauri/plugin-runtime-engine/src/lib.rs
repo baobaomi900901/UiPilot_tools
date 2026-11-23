@@ -113,7 +113,7 @@ pub enum EntryPoint { Command, PanelAction, WindowAction }
 
 /// Link and evaluate only the staged module graph in an isolated VM. No SDK,
 /// host data port or command invocation is installed for this operation.
-pub fn ready<G: PackageModules>(graph: G, deadline: Instant, cancelled: impl Fn() -> bool + 'static) -> Result<(), EngineError> {
+pub fn ready<G: PackageModules>(graph: G, panel_actions: bool, window_actions: bool, deadline: Instant, cancelled: impl Fn() -> bool + 'static) -> Result<(), EngineError> {
     if cancelled() || Instant::now() >= deadline { return Err(EngineError); }
     let runtime = Runtime::new().map_err(|_| EngineError)?;
     runtime.set_memory_limit(16 * 1024 * 1024);
@@ -127,6 +127,8 @@ pub fn ready<G: PackageModules>(graph: G, deadline: Instant, cancelled: impl Fn(
         let (module, evaluated) = Module::declare(ctx, entry, graph.source(entry).ok_or_else(bridge_error)?)?.eval()?;
         evaluated.finish::<()>()?;
         module.get::<_, Function>("onCommand")?;
+        if panel_actions { module.get::<_, Function>("onPanelAction")?; }
+        if window_actions { module.get::<_, Function>("onWindowAction")?; }
         Ok(())
     }).map_err(|_| EngineError)?;
     if Instant::now() < deadline { Ok(()) } else { Err(EngineError) }
