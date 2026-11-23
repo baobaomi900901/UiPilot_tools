@@ -8,6 +8,7 @@ pub(crate) struct HostCapabilities {
     platform: &'static str,
     plugins: bool,
     plugin_management: bool,
+    mac_selection_shortcut_settings: bool,
     mac_plugin_main_results: bool,
     files: bool,
     screenshot: bool,
@@ -87,6 +88,7 @@ pub(crate) fn get_host_capabilities(window: WebviewWindow) -> Result<HostCapabil
     let mac_plugin_main_results = false;
     Ok(HostCapabilities {
         version: 1, platform: if windows { "windows" } else { "macos" },
+        mac_selection_shortcut_settings: cfg!(target_os = "macos"),
         mac_plugin_main_results,
         plugin_management: cfg!(target_os = "macos"),
         plugins: windows, files: windows || mac_find_enabled(), screenshot: windows, messages: windows || cfg!(target_os = "macos"), credentials: windows || cfg!(target_os = "macos"),
