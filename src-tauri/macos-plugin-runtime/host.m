@@ -5,6 +5,6 @@
 bool uipilot_runtime_host_preflight(void) {
     @autoreleasepool {
         return uipilot_runtime_identity(NSBundle.mainBundle.bundleURL, @UIPILOT_RUNTIME_HOST,
-                                        @UIPILOT_RUNTIME_SERVICE, UIPILOT_RUNTIME_BUNDLE, NO);
+                                        @UIPILOT_RUNTIME_SERVICE, UIPILOT_RUNTIME_BUNDLE, NO, YES);
     }
 }
