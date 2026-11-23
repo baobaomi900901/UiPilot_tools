@@ -698,6 +698,11 @@ fn command_preferences_follow_ids_across_rename_reopen_upgrade_and_removal() {
     let first = temp.install(&mut m);
     let configured=m.command_shortcut(ID,"upper",Some("Meta+K".into()),&first.revision).unwrap();
     assert_eq!(configured.plugins[0].commands[0].hotkey.as_deref(),Some("Meta+K"));
+    let candidates = m.hotkey_candidates().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].0.command_id, "upper");
+    assert_eq!(candidates[0].0.binding_revision, configured.revision);
+    assert_eq!(candidates[0].0.hotkey, "Meta+K");
     assert!(matches!(m.command_shortcut(ID,"lower",Some("Super+K".into()),&configured.revision),Err(Error::Conflict)));
     assert!(matches!(m.command_shortcut(ID,"upper",None,&first.revision),Err(Error::Stale)));
     let saved = m.command_preference(ID, "upper", CommandPreference { hotkey: None, name_override: Some("mac-upper".into()), favorite: true }, &configured.revision).unwrap();
@@ -1153,4 +1158,29 @@ fn installed_icon_uses_the_immutable_verified_package_and_exact_generation() {
     assert_eq!(state.package_icon(&temp.0, path).as_deref(), Some(png.as_slice()));
     assert!(state.package_icon(&temp.0, &path.replace("/1/icon.png", "/999/icon.png")).is_none());
     assert!(state.package_icon(&temp.0, &path.replace("icon.png", "plugin.json")).is_none());
+}
+
+#[test]
+fn command_gesture_survives_optional_copy_revocation_but_copy_authority_does_not() {
+    let temp = Temp::new();
+    temp.add_permission();
+    let path = temp.0.join("package/plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut help = manifest.as_object_mut().unwrap().remove("command").unwrap();
+    help["id"] = json!("help"); help["defaultName"] = json!("help-demo");
+    let mut copy = help.clone(); copy["id"] = json!("copy"); copy["defaultName"] = json!("copy-demo");
+    manifest["commands"] = json!([help, copy]); manifest["minimumHostVersion"] = json!("0.5.0");
+    fs::write(path,serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let mut manager = Management::load(&temp.0).unwrap();
+    let installed = temp.install(&mut manager);
+    let configured = manager.command_shortcut(ID, "help", Some("Meta+J".into()), &installed.revision).unwrap();
+    let updated = manager.permission(ID, PublicPermission::ClipboardWrite, false, &configured.revision).unwrap();
+    let entries = manager.hotkey_candidates().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!((entries[0].0.command_id.as_str(), &entries[0].0.binding_revision), ("help", &updated.revision));
+    let Some(super::super::diagnostics::DiagnosticState::Installed { generation, .. }) = manager.host.diagnostic_state(ID) else { panic!("missing installed state") };
+    let generation = generation.parse().unwrap();
+    assert!(!manager.host.clipboard_write_current(ID, generation).unwrap());
+    manager.enabled(ID, false, &updated.revision).unwrap();
+    assert!(manager.hotkey_candidates().unwrap().is_empty());
 }

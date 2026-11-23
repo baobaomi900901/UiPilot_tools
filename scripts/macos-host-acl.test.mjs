@@ -21,7 +21,7 @@ test('Mac production enables only a local main capability and its core commands'
     'allow-cancel-macos-plugin-install', 'allow-set-macos-plugin-enabled', 'allow-set-macos-plugin-permission',
     'allow-purge-macos-plugin',
     'allow-change-macos-plugin-secret',
-    'allow-get-macos-plugin-secret-status', 'allow-get-message-summary', 'allow-open-message-center', 'allow-read-message-center', 'allow-clear-messages', 'allow-get-macos-plugin-diagnostics', 'allow-copy-macos-plugin-diagnostics',
+    'allow-get-macos-plugin-secret-status', 'allow-get-message-summary', 'allow-open-message-center', 'allow-read-message-center', 'allow-clear-messages', 'allow-resolve-public-plugin-command-entry', 'allow-get-macos-plugin-diagnostics', 'allow-copy-macos-plugin-diagnostics',
     'allow-list-macos-launcher-image-commands', 'allow-import-macos-launcher-image', 'allow-clear-macos-launcher-image',
     'allow-save-macos-plugin-command', 'allow-set-plugin-favorite', 'allow-set-builtin-feature-favorite',
     'allow-save-macos-plugin-settings', 'allow-remove-macos-plugin',

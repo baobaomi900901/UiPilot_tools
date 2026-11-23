@@ -11433,6 +11433,19 @@ describe('command hotkey entry', () => {
     } finally { core.destroy(); vi.useRealTimers() }
   })
 
+  it('routes a signed Mac main-result shortcut with its binding and rejects Window resolutions', async () => {
+    const fake = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos', plugins: false,
+      commandHotkeys: false, pluginManagement: true, macPluginMainResults: true, macPluginCommandShortcutSettings: true })
+    fake.emit({...shown('mac-command-binding'), commandEntry: entry})
+    await Promise.resolve(); await Promise.resolve()
+    expect(fake.client.searchApps).toHaveBeenCalledWith(expect.objectContaining({ submit: true, stableCommandTarget: entry }))
+    vi.mocked(fake.client.resolvePublicPluginCommandEntry).mockResolvedValueOnce({pluginId:entry.pluginId, commandId:entry.commandId,
+      commandLabel:'demo', inputPlaceholder:null, inputRequired:false, outputMode:'window', activationMode:'submit'})
+    fake.core.commandHotkeyEntry(entry)
+    await Promise.resolve(); await Promise.resolve()
+    expect(fake.client.commitPluginWindowTransfer).not.toHaveBeenCalled()
+    fake.core.destroy()
+  })
   it('commits a no-input command once with stable identity and no result action', async () => {
     const fake = await startedCore(); const { core } = fake
     fake.emit(shown('hotkey-invocation'))

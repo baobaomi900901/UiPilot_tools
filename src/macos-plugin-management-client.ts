@@ -10,7 +10,7 @@ export interface MacPluginRow {
   iconUrl?: string
   cleanupPending?: true
   pluginId: string; name: string; description: string | null; version: string; enabled: boolean
-  commands: readonly { hotkey?: string; id: string; name: string; defaultName: string; nameOverride: string | null; favorite: boolean }[]
+  commands: readonly { hotkeyActive?: boolean; hotkey?: string; id: string; name: string; defaultName: string; nameOverride: string | null; favorite: boolean }[]
   permissions: readonly { permission: MacPluginPermission; granted: boolean }[]
   networkCredentials?: readonly PluginNetworkCredential[]
   httpsHosts?: readonly string[]
@@ -57,7 +57,7 @@ function row(v: unknown, previewToken?: string): MacPluginRow | null {
   }
   const commands = new Set<string>()
   for (const c of v.commands) {
-    if (!record(c) || !exact(c, ['id', 'name', 'defaultName', 'nameOverride', 'favorite', ...(Object.prototype.hasOwnProperty.call(c,'hotkey') ? ['hotkey'] : [])]) || (Object.prototype.hasOwnProperty.call(c,'hotkey') && (typeof c.hotkey !== 'string' || c.hotkey.length>96 || !c.hotkey.length)) || !text(c.id) || !text(c.name) || !text(c.defaultName) || !(c.nameOverride === null || text(c.nameOverride)) || c.name !== (c.nameOverride ?? c.defaultName) || typeof c.favorite !== 'boolean' || commands.has(c.id)) return null
+    if (!record(c) || !exact(c, ['id', 'name', 'defaultName', 'nameOverride', 'favorite', ...(Object.prototype.hasOwnProperty.call(c,'hotkey') ? ['hotkey'] : []), ...('hotkeyActive' in c ? ['hotkeyActive'] : [])]) || ('hotkeyActive' in c && (typeof c.hotkeyActive !== 'boolean' || typeof c.hotkey !== 'string' || !v.enabled)) || (Object.prototype.hasOwnProperty.call(c,'hotkey') && (typeof c.hotkey !== 'string' || c.hotkey.length>96 || !c.hotkey.length)) || !text(c.id) || !text(c.name) || !text(c.defaultName) || !(c.nameOverride === null || text(c.nameOverride)) || c.name !== (c.nameOverride ?? c.defaultName) || typeof c.favorite !== 'boolean' || commands.has(c.id)) return null
     commands.add(c.id)
   }
   for (const p of v.permissions) if (!record(p) || !exact(p, ['permission', 'granted']) || !permission(p.permission) || typeof p.granted !== 'boolean' || (v.cleanupPending && p.granted)) return null

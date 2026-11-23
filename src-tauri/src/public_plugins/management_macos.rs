@@ -105,6 +105,8 @@ pub(crate) struct PermissionRow {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CommandRow {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hotkey_active: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) hotkey: Option<String>,
     pub(crate) id: String,
     pub(crate) name: String,
@@ -205,6 +207,7 @@ fn row(
         commands: manifest
             .normalized_commands()
             .map(|(id, cmd)| CommandRow {
+                hotkey_active: None,
                 hotkey: None,
                 id: id.into(),
                 name: cmd.default_name.clone(),
@@ -321,7 +324,9 @@ pub(crate) trait RuntimeInvalidation: Send + Sync {
 
 /// One authority belongs to the trusted main WebView. Its mutex serializes
 /// inventory mutations and request binding, never transport execution or a chooser.
+type RegisteredShortcut = Arc<dyn Fn(&str, &str, &str, &str) -> Option<bool> + Send + Sync>;
 pub(crate) struct Management {
+    registered_shortcut: Option<RegisteredShortcut>,
     observations: Arc<super::diagnostics::Observations>,
     network_candidate: bool,
     secret_write_pending: Arc<AtomicBool>,
@@ -361,6 +366,7 @@ impl Management {
         Ok(Self {
             epoch: Arc::new(()),
             secret_write_pending: Arc::default(),
+            registered_shortcut: None,
             observations: Default::default(),
             network_candidate: false,
             host: MacPluginLifecycle::load(&inventory, &storage, &settings)?,
@@ -417,8 +423,31 @@ impl Management {
             .collect();
         Ok(Snapshot {
             revision: revision.to_string(),
-            plugins: rows.into_iter().map(view).collect(),
+            plugins: rows.into_iter().map(view).map(|mut row| {
+                if let Some(registered) = &self.registered_shortcut {
+                    for command in &mut row.commands {
+                        command.hotkey_active = command.hotkey.as_ref().and_then(|key|
+                            registered(&row.plugin_id, &command.id, key, &revision.to_string()));
+                    }
+                }
+                row
+            }).collect(),
         })
+    }
+    pub(crate) fn hotkey_candidates(&mut self) -> Result<Vec<(crate::macos_host::command_hotkeys::Entry, RuntimeCommand)>> {
+        let snapshot = self.list()?;
+        let mut result = Vec::new();
+        for plugin in snapshot.plugins.into_iter().filter(|p| p.enabled && !p.cleanup_pending) {
+            for command in plugin.commands {
+                let Some(hotkey) = command.hotkey else { continue };
+                if let Some(target) = self.runtime_catalog.iter().find(|c| c.plugin_id == plugin.plugin_id && c.command_id == command.id) {
+                    result.push((crate::macos_host::command_hotkeys::Entry {
+                        plugin_id: plugin.plugin_id.clone(), command_id: command.id, hotkey, binding_revision: snapshot.revision.clone(),
+                    }, target.clone()));
+                }
+            }
+        }
+        Ok(result)
     }
     fn available_for_change(&self) -> Result<()> {
         if self.secret_write_pending.load(Ordering::Acquire) { Err(Error::Busy) } else { Ok(()) }
@@ -743,6 +772,8 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    pub(crate) registered_shortcut: std::sync::OnceLock<RegisteredShortcut>,
+    pub(crate) hotkeys_changed: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) timers:std::sync::OnceLock<Arc<super::timer_macos::Timers>>,
     pub(crate) notifications:std::sync::OnceLock<Arc<super::notifications_macos::Notifications>>,
     observations: Arc<super::diagnostics::Observations>,
@@ -955,6 +986,7 @@ impl ManagementState {
             *state = Some(manager);
         }
         let manager = state.as_mut().unwrap();
+        manager.registered_shortcut = self.registered_shortcut.get().cloned();
         manager.network_candidate = self.network_candidate.load(Ordering::Acquire);
         if !Arc::ptr_eq(&manager.epoch, &epoch.0) {
             manager.reset();
@@ -968,6 +1000,9 @@ impl ManagementState {
         // finishes. It never waits on this IO lock and never claims disk rollback.
         let previous_revision = manager.host.revision();
         let result = operation(manager);
+        if manager.host.revision() != previous_revision || matches!(&result, Err(Error::CommitUncertain)) {
+            if let Some(refresh) = self.hotkeys_changed.get() { refresh(); }
+        }
         if manager.host.revision() != previous_revision && manager.pending.as_ref().is_some_and(|p| p.readiness.is_some()) {
             manager.pending = None;
         }

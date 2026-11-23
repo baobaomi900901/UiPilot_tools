@@ -1,6 +1,9 @@
 #[path = "macos_placement.rs"]
 mod placement;
 
+#[path = "macos_command_hotkeys.rs"]
+pub(crate) mod command_hotkeys;
+
 #[path = "macos_hotkey.rs"]
 pub(crate) mod hotkey;
 
@@ -29,6 +32,7 @@ struct Presentation {
     visible: Option<u64>,
     focused: Option<u64>,
     recording: Option<u64>,
+    recording_epoch: u64,
     settings_pin: Option<u64>,
 }
 
@@ -63,6 +67,7 @@ impl Presentation {
 
     fn set_recording(&mut self, id: u64, armed: bool) -> bool {
         if !self.owns(id) { return false; }
+        self.recording_epoch = self.recording_epoch.wrapping_add(1);
         self.recording = armed.then_some(id);
         true
     }
@@ -219,9 +224,11 @@ fn present(app: &AppHandle, id: u64) {
     // Space. Configure participation before show/focus so activation stays there.
     let result = configure_launcher_spaces(&window).and_then(|_| window.set_always_on_top(true)).and_then(|_| window.unminimize()).and_then(|_| window.show()).and_then(|_| window.set_focus()).and_then(|_| {
         crate::macos_apps::begin_invocation(app, id);
-        window.emit("launcher://shown", serde_json::json!({
+        let mut event = serde_json::json!({
             "invocationId": id.to_string(), "target": "launcher", "notice": null
-        }))
+        });
+        if let Some(entry) = command_hotkeys::entry_for(app, id) { event["commandEntry"] = serde_json::json!(entry); }
+        window.emit("launcher://shown", event)
     });
     if let Err(error) = result {
         eprintln!("UiPilot: could not show launcher: {error}");
@@ -427,11 +434,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app, "show", "显示 UiPilot", true, None::<&str>)?;
     app.manage(hotkey::ShowMenu(open.clone()));
     if let Err(error) = app.handle().plugin(ShortcutBuilder::new().with_handler(|app, shortcut, event| {
-        hotkey::on_pressed(app, shortcut, event.state)
+        if !command_hotkeys::handle(app, shortcut, event.state) { hotkey::on_pressed(app, shortcut, event.state); }
     }).build()) {
         eprintln!("UiPilot: global shortcut service unavailable: {error}");
     }
     hotkey::initialize(app.handle());
+    command_hotkeys::setup(app.handle());
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let icon = app.default_window_icon().ok_or_else(|| std::io::Error::other("missing launcher icon"))?;
@@ -474,6 +482,7 @@ pub fn run() {
             .on_navigation(|webview, url| crate::host_capabilities::trusted_page(
                 webview.label(), url, webview.app_handle().config()))
             .build())
+        .manage(command_hotkeys::Registry::default())
         .manage(hotkey::LauncherHotkey::default())
         .manage(Mutex::new(Presentation::default()))
         .manage(crate::macos_launcher_image_session::Images::default())
@@ -509,6 +518,7 @@ pub fn run() {
             crate::macos_plugin_management::set_plugin_favorite,
             crate::macos_plugin_management::remove_macos_plugin,
             crate::host_capabilities::get_host_capabilities, load_settings, set_theme_preference,
+            command_hotkeys::resolve_public_plugin_command_entry,
             hide_launcher, set_settings_pinned, set_web_search_engine, hotkey::save_hotkey, hotkey::set_hotkey_recording, hotkey::get_launcher_hotkey_status, hotkey::get_translation_selection_settings, hotkey::set_translation_selection_hotkey,
             get_macos_login_item, set_macos_login_item, open_macos_login_item_settings,
             crate::macos_apps::search_apps, crate::macos_apps::execute_result,

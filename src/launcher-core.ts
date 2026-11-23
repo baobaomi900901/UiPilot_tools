@@ -2642,7 +2642,9 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   const consumedSelectionIds = new Set<string>()
   function commandHotkeyEntry(payload: unknown, selectionText?: string, selectionError?: string): void {
-    if (!capabilities.commandHotkeys || !capabilities.plugins) return
+    const macCommand = capabilities.platform === 'macos' && capabilities.macPluginMainResults === true && capabilities.macPluginCommandShortcutSettings === true
+    if (!(capabilities.commandHotkeys && capabilities.plugins) && !macCommand) return
+    if (macCommand && (selectionText !== undefined || selectionError !== undefined)) return
     const entry = parseCommandHotkeyEntry(payload)
     if (destroyed || !entry || consumeHotkeyRecording(entry) || !model.invocationId) return
     // A new entry owns the source immediately, including while its resolve is awaiting.
@@ -2659,7 +2661,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     const owns = () => owner.compositionGeneration === compositionGeneration && !destroyed && owner.token === commandEntryToken && owner.epoch === model.viewEpoch && owner.invocation === model.invocationId
     void client.resolvePublicPluginCommandEntry({ entry }).then((value) => {
       const resolved = parseCommandEntryResolution(value)
-      if (!owns() || !resolved || resolved.pluginId !== entry.pluginId || resolved.commandId !== entry.commandId) return
+      if (!owns() || !resolved || (macCommand && resolved.outputMode !== 'mainResult') || resolved.pluginId !== entry.pluginId || resolved.commandId !== entry.commandId) return
       if (model.view !== 'launcher' || model.launcherMode !== 'applications') {
         const session = model.panel?.sessionEpoch
         discardPanelUi(); discardQuicklinksUi()
@@ -2716,7 +2718,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     if (destroyed) return
     const event = parseLauncherShown(payload)
     if (!event || (event.target === 'messages' && !capabilities.messages) ||
-        (event.commandEntry && (!capabilities.commandHotkeys || !capabilities.plugins)) ||
+        (event.commandEntry && !(capabilities.commandHotkeys && capabilities.plugins) && !(capabilities.platform === 'macos' && capabilities.macPluginMainResults && capabilities.macPluginCommandShortcutSettings && !event.selectionTranslation)) ||
         (event.builtinEntry && (!capabilities.commandHotkeys || !capabilities.builtinFeatures))) return
     if (event.selectionTranslation && consumedSelectionIds.has(event.selectionTranslation.id)) return
     if (event.selectionTranslation) consumedSelectionIds.add(event.selectionTranslation.id)
