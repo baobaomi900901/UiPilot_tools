@@ -20,6 +20,7 @@ enum UpdateState {
 }
 
 pub(crate) struct HistoryPaste {
+    pub(crate) record_id: String,
     pub(crate) show: u64,
     pub(crate) text: String,
     pub(crate) lease: crate::panel_effects::EffectLease,

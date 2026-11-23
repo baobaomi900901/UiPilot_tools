@@ -38,6 +38,15 @@ pub(super) fn capture(document: &mut HistoryDocument, fingerprint: String,
     Ok(Mutation { outcome: CaptureOutcome::Stored { id, revision: document.revision.clone() }, obsolete_images })
 }
 
+pub(super) fn promote(document: &mut HistoryDocument, id: &str) -> Result<bool, ClipboardHistoryError> {
+    let Some(index) = document.entries.iter().position(|entry|entry.id == id) else { return Ok(false); };
+    if index == 0 {return Ok(false);}
+    document.entries[index].recency_rank = take_next_decimal(&mut document.next_recency_rank)?;
+    increment_revision(document)?;
+    sort_entries(document);
+    Ok(true)
+}
+
 pub(super) fn remove(document: &mut HistoryDocument, id: &str) -> Result<bool, ClipboardHistoryError> {
     let Some(index) = document.entries.iter().position(|entry| entry.id == id) else { return Ok(false); };
     document.entries.remove(index);

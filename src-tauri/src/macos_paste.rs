@@ -108,8 +108,13 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
                 }).flatten();
                 let Some(receipt) = receipt else {return;};
                 if crate::macos_host::hide_if_current(&app,paste.show).is_ok() {
-                    unsafe extern "C" fn finished(_: *mut c_void, _: bool) {}
-                    unsafe {uipilot_paste_finish_async(receipt.0,std::ptr::null_mut(),finished);}
+                    type Completion = (Arc<crate::clipboard_history::PanelHistory>, String);
+                    unsafe extern "C" fn finished(context: *mut c_void, sent: bool) {
+                        let (history, id) = *unsafe {Box::from_raw(context.cast::<Completion>())};
+                        if sent { tauri::async_runtime::spawn_blocking(move || history.paste_sent(&id)); }
+                    }
+                    let context = Box::into_raw(Box::new((paste.history,paste.record_id))).cast();
+                    unsafe {uipilot_paste_finish_async(receipt.0,context,finished);}
                 }
             });
         });

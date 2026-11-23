@@ -292,7 +292,7 @@ impl Endpoint {
                         return Err(error);
                     }
                 };
-                let paste = HistoryPaste {show,text,lease,history};
+                let paste = HistoryPaste {show,text,lease,history,record_id:input.id};
                 if !self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.stage_paste(&self.doc,key,paste) {return Err("ExpiredPanelSession");}
                 Ok(serde_json::json!({"outcome":"admitted"}))
             };

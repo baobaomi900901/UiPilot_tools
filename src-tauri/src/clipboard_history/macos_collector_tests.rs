@@ -302,3 +302,41 @@ fn shutdown_closes_authority_then_drains_blocked_native_read() {
     let reopened = MacHistory::open(&temp.0).unwrap(); let fresh = reopened.authorize(A).unwrap();
     assert!(reopened.snapshot(&fresh, None).unwrap().entries.is_empty());
 }
+
+#[test]
+fn a_marked_host_write_is_ignored_and_only_the_pasting_owner_promotes_the_original_record() {
+    use super::super::macos_observer::classify_offer;
+    let directory = Temp::new();
+    let history = Arc::new(MacHistory::open(&directory.0).unwrap());
+    let a = history.authorize(A).unwrap();
+    let b = history.authorize(B).unwrap();
+    let (offers, incoming) = mpsc::channel::<(Vec<String>,String)>();
+    let (source, count, _) = factory(move || {
+        let (types,text) = incoming.recv_timeout(WAIT).unwrap();
+        match classify_offer(1, || Ok(types)) { Ok(()) => Content::Text(text), Err(other) => other }
+    });
+    let (tx, rx) = mpsc::channel();
+    let observer = MacHistoryCollector::start_with(history.clone(), source, || Ok(T1.into()), move |event| {
+        let _ = tx.send(event);
+    }).unwrap();
+    let input = |text:&str, marked:bool| {
+        let mut types = vec!["public.utf8-plain-text".to_owned()];
+        if marked { types.push("org.uipilot.explicit-paste-receipt".to_owned()); }
+        offers.send((types,text.into())).unwrap();
+        count.fetch_add(1,Ordering::SeqCst);
+        rx.recv_timeout(WAIT).unwrap().unwrap().accepted
+    };
+    assert_eq!(input("first",false),2);
+    let first = history.snapshot(&a,None).unwrap().entries[0].id().to_owned();
+    assert_eq!(input("second",false),2);
+    let before = history.snapshot(&b,None).unwrap();
+    assert_eq!(input("first",true),0);
+    assert_eq!(history.snapshot(&a,None).unwrap().revision,before.revision);
+    history.complete_paste(&a,&first).unwrap();
+    assert_eq!(history.snapshot(&a,None).unwrap().entries[0].id(),first);
+    assert_eq!(history.snapshot(&b,None).unwrap().revision,before.revision);
+    assert_eq!(input("new surrounding input",false),2);
+    assert_eq!(history.snapshot(&a,None).unwrap().entries.len(),3);
+    assert_eq!(history.snapshot(&b,None).unwrap().entries.len(),3);
+    observer.stop();
+}
