@@ -21,6 +21,8 @@ mod alarm_asset;
 mod timers;
 #[path = "public_plugins/timer_macos.rs"]
 pub(crate) mod timer_macos;
+#[path = "public_plugins/timer_audio_macos.rs"]
+mod timer_audio_macos;
 #[path = "public_plugins/notifications_macos.rs"]
 pub(crate) mod notifications_macos;
 #[path = "public_plugins/icon.rs"]

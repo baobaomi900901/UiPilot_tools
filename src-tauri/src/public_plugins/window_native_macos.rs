@@ -489,6 +489,17 @@ mod tests {
         assert!(host.notifications.set(notices.clone()).is_ok());
         let clock=Arc::new(Time(AtomicU64::new(10_000)));
         let timers=Timers::new(clock.clone(),notices);
+        struct Speaker(std::sync::mpsc::Sender<bool>);
+        impl crate::public_plugins::timer_audio_macos::Output for Speaker {
+            fn start(&mut self,bytes:&[u8])->bool{
+                assert_eq!(bytes,include_bytes!("../../../examples/public-plugins/com.uipilot.pomodoro/package/assets/sounds/timer-alarm.wav"));
+                self.0.send(true).unwrap();
+                true
+            }
+            fn stop(&mut self){self.0.send(false).unwrap();}
+        }
+        let (send,receive)=std::sync::mpsc::channel();
+        timers.attach_output(Box::new(Speaker(send)));
         assert!(host.register_timers(timers.clone()));
         let runtime=LauncherRuntime::local_service(host.clone());
         let pkg=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("examples/public-plugins/com.uipilot.pomodoro/package");
@@ -524,10 +535,14 @@ mod tests {
         clock.0.fetch_add(3_600_000,Ordering::AcqRel);
         timers.wake_test(); timers.wake_test();
         assert_eq!(*events.lock().unwrap(),vec!["离线计时完成".to_owned()]);
+        assert!(receive.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
+        timers.focus(true);
+        assert!(!receive.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
         let (second,rid)=open(2);
         assert_eq!(timer(&second,&rid,json!({"operation":"getState"}))["data"]["phase"],"fired");
         assert!(second.doc.acknowledge(&rid));
         assert_eq!(timer(&second,&rid,json!({"operation":"reset"}))["data"]["phase"],"idle");
+        timers.shutdown();
     }
 
 }

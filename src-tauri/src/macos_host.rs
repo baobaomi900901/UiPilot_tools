@@ -530,8 +530,12 @@ pub fn run() {
                     api.prevent_close();
                     if let Some(id) = visible { let _ = hide_if_current(window.app_handle(), id); }
                 }
-                tauri::WindowEvent::Focused(true) => state.lock().expect("presentation state").observe_focus(),
+                tauri::WindowEvent::Focused(true) => {
+                    if let Some(t)=window.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().timers.get(){t.focus(true);}
+                    state.lock().expect("presentation state").observe_focus();
+                }
                 tauri::WindowEvent::Focused(false) => {
+                    if let Some(t)=window.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().timers.get(){t.focus(false);}
                     let id = state.lock().expect("presentation state").focused;
                     if let Some(id) = id {
                         recheck_focus(window.app_handle(), id, Duration::from_millis(70));
