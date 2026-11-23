@@ -49,7 +49,8 @@ function ConfigurationSwitch({ busy, disabled, onChange, ...props }: SwitchProps
   return <Switch {...props} disabled={disabled} aria-disabled={!!disabled || busy} aria-busy={busy}
     onChange={(checked, event) => { if (!disabled && !busy) onChange?.(checked, event) }} />
 }
-function permissionLabel(permission: 'clipboard.write' | 'network.https', hosts?: readonly string[]) {
+function permissionLabel(permission: 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation', hosts?: readonly string[]) {
+  if (permission === 'credentials.youdaoTranslation') return '允许宿主使用已启用的有道翻译凭据'
   return permission === 'network.https' ? `允许通过 HTTPS 访问 ${hosts?.join('、') ?? ''}` : '允许写入剪贴板'
 }
 export function MacPluginManagement({ client, ref, onStatusChange, initialTarget, onTargetHandled, mainResults = false }: { mainResults?: boolean; client?: MacPluginManagementClient; ref?: Ref<MacPluginManagementHandle>; onStatusChange?: (status: MacPluginManagementStatus) => void; initialTarget?: MacPluginCommandTarget; onTargetHandled?: () => void }) {

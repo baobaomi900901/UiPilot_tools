@@ -18,7 +18,7 @@ mod lifecycle_macos;
 #[path = "public_plugins/private_file_macos.rs"]
 mod private_file_macos;
 #[path = "public_plugins/runtime_data_macos.rs"]
-mod runtime_data_macos;
+pub(crate) mod runtime_data_macos;
 #[path = "public_plugins/settings_macos.rs"]
 mod settings_macos;
 #[path = "public_plugins/settings_values.rs"]
@@ -37,9 +37,12 @@ mod main_result_contract;
 #[path = "public_plugins/main_result_macos.rs"]
 mod main_result_macos;
 #[path = "public_plugins/network/mod.rs"]
-mod network;
+pub(crate) mod network;
 #[path = "public_plugins/request_contract.rs"]
 mod request_contract;
+pub(crate) use request_contract::PluginRequestContext;
+#[path = "public_plugins/host_services.rs"]
+pub(crate) mod host_services;
 #[path = "public_plugins/runtime_error.rs"]
 mod runtime_error;
 #[path = "public_plugins/runtime_result_macos.rs"]

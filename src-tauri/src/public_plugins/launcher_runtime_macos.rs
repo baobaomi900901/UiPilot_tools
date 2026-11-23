@@ -548,6 +548,10 @@ impl LauncherRuntime {
                     publication_owner: Arc::new(owner),
                     control: Arc::new(Control::default()),
                 });
+                let weak = Arc::downgrade(&run);
+                if !run.binding.attach_service_retirement(Arc::new(move || {
+                    if let Some(run) = weak.upgrade() { run.signal(); }
+                })) { return Err(LifecycleError::Runtime); }
                 lane.active = Some(run.clone());
                 active = Some(run.clone());
                 Ok(Box::new(move || {

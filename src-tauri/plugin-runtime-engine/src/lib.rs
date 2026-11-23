@@ -51,6 +51,7 @@ impl<G: PackageModules> Loader for SnapshotLoader<G> {
 
 pub enum DataOperation {
     NetworkRequest(Value),
+    YoudaoTranslate(Value),
     SettingGet(String),
     SecretConfigured(String),
     StorageGet(String),
@@ -61,7 +62,7 @@ pub enum DataOperation {
 #[derive(Debug)]
 pub struct EngineError;
 
-const API_FACTORY: &str = r#"(call, network) => {
+const API_FACTORY: &str = r#"(call, extensions) => {
     const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze;
     const invoke = async (op, key, value) => {
         const reply = parse(call(op, key, value));
@@ -69,7 +70,7 @@ const API_FACTORY: &str = r#"(call, network) => {
         return reply.value;
     };
     return freeze({
-        ...(network ? { network } : {}),
+        ...extensions,
         settings: freeze({
             get: key => invoke('settingGet', key, ''),
             isSecretConfigured: async key => {
@@ -135,8 +136,9 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 ctx.clone(),
                 move |op: String, key: String, value: String| {
                     let operation = match op.as_str() {
+                        "youdaoTranslate" if network_enabled => DataOperation::YoudaoTranslate(serde_json::from_str(&value).map_err(|_| bridge_error())?),
                         "networkRequest" if network_enabled => DataOperation::NetworkRequest(
-                            serde_json::from_str(&value).map_err(|_| Error::Exception)?,
+                            serde_json::from_str(&value).map_err(|_| bridge_error())?,
                         ),
                         "secretConfigured" => DataOperation::SecretConfigured(key),
                         "settingGet" => DataOperation::SettingGet(key),
@@ -144,16 +146,16 @@ pub fn evaluate_cancellable<G: PackageModules>(
                         "storageRemove" => DataOperation::StorageRemove(key),
                         "storageSet" => DataOperation::StorageSet(
                             key,
-                            serde_json::from_str(&value).map_err(|_| Error::Exception)?,
+                            serde_json::from_str(&value).map_err(|_| bridge_error())?,
                         ),
-                        _ => return Err(Error::Exception),
+                        _ => return Err(bridge_error()),
                     };
                     if Instant::now() >= deadline {
-                        return Err(Error::Exception);
+                        return Err(bridge_error());
                     }
                     call(operation)
                         .map(|reply| reply.to_string())
-                        .map_err(|_| Error::Exception)
+                        .map_err(|_| bridge_error())
                 },
             )?;
             let factory: Function = ctx.eval(API_FACTORY)?;
@@ -173,7 +175,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
             let module = Module::declare(
                 ctx.clone(),
                 entry,
-                graph.source(entry).ok_or(Error::Exception)?,
+                graph.source(entry).ok_or_else(bridge_error)?,
             )?;
             let (module, evaluated) = module.eval()?;
             evaluated.finish::<()>()?;
@@ -181,7 +183,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
             let promise: Promise = handler.call((input, api))?;
             let result: rquickjs::Value = promise.finish()?;
             ctx.json_stringify(result)?
-                .ok_or(Error::Exception)?
+                .ok_or_else(bridge_error)?
                 .to_string()
         })
         .map_err(|_| EngineError)?;
@@ -193,4 +195,8 @@ pub fn evaluate_cancellable<G: PackageModules>(
         return Err(EngineError);
     }
     Ok(response)
+}
+
+fn bridge_error() -> Error {
+    Error::new_from_js_message("plugin request", "host bridge", "operation unavailable")
 }

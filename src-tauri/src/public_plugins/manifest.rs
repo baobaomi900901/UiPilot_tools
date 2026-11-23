@@ -980,8 +980,15 @@ fn validate_manifest(
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
+    let scoped_https = mac_https_candidate && host.platform == PublicPlatform::Macos
+        && manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.legacy_command().is_some_and(|c| c.activation_mode == PublicActivationMode::Submit && c.output_mode == PublicOutputMode::MainResult)
+        && manifest.panel.is_none() && manifest.window.is_none() && !manifest.runtime.result_actions
+        && manifest.network.as_ref().is_some_and(|n| n.credentials.is_none());
+    let scoped_youdao = scoped_https && manifest.network.as_ref().is_some_and(|n| n.https_hosts.iter().any(|h| h == "openapi.youdao.com"))
+        && manifest.permissions.iter().filter(|p| p.is_host_service()).all(|p| *p == PublicPermission::CredentialsYoudaoTranslation);
     if manifest.permissions.iter().any(|p| p.is_host_service())
-        && (minimum_host < [0, 15, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+        && (minimum_host < [0, 15, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_youdao))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1128,15 +1135,10 @@ fn validate_manifest(
     if (has_clipboard_history_read || has_clipboard_history_paste || has_clipboard_history_copy) && minimum_host < [0, 3, 3] {
         return Err(PublicPackageError::IncompatibleApi);
     }
-    let scoped_https = mac_https_candidate && host.platform == PublicPlatform::Macos
-        && manifest.supported_platforms.contains(&PublicPlatform::Macos)
-        && manifest.legacy_command().is_some_and(|c| c.activation_mode == PublicActivationMode::Submit && c.output_mode == PublicOutputMode::MainResult)
-        && manifest.panel.is_none() && manifest.window.is_none() && !manifest.runtime.result_actions
-        && manifest.network.as_ref().is_some_and(|n| n.credentials.is_none());
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform) && !(scoped_https && *permission == PublicPermission::NetworkHttps))
+        .any(|permission| !permission.is_available(host.platform) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }

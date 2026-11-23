@@ -1084,7 +1084,7 @@ fn official_demo_http_uses_the_product_service_port_and_offline_host_broker() {
         let request_id = format!("public-request-{n:016x}");
         let context = super::super::request_contract::PluginRequestContext { plugin_id:package.manifest().plugin_id.clone(), plugin_generation:1, request_id:request_id.clone() };
         let deadline = Instant::now()+Duration::from_secs(10);
-        let binding = host.open_installed_request(context,&[],&Default::default(),if granted { NetworkAccess::Granted(hosts) } else { NetworkAccess::Denied },deadline,|| Ok(())).unwrap();
+        let binding = host.open_installed_request(context,&[],&Default::default(),if granted { NetworkAccess::Granted(hosts) } else { NetworkAccess::Denied },Default::default(),deadline,|| Ok(())).unwrap();
         let input = RuntimeInput { invocation:serde_json::from_value(json!({"apiVersion":1,"requestId":request_id,"input":query,"context":{"platform":"macos","theme":"dark","invokedAt":"2026-11-24T00:00:00Z"}})).unwrap(),
             modules:package.runtime_modules().unwrap(),package:package.clone(),binding,deadline };
         let response = xpc::test_engine_port(input,Cancellation(Arc::new(Control::default()))).unwrap();
@@ -1162,5 +1162,73 @@ fn signed_https_acceptance_archive_uses_normal_import_and_launcher_with_offline_
     let Route::Published(response)=launch(&runtime,&temp.0,1,"/qa-macos-https get",true).unwrap() else {panic!("no result")};
     assert_eq!(response.items[0].title,"GET 200");
     assert_eq!(sent(),[("httpbin.org".into(),"/get".into(),vec![])]);
+    drain(&runtime,&state);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+fn youdao_fixture(temp: &Temp) -> (Arc<ManagementState>, impl Fn()) {
+    fs::write(temp.0.join("package/plugin.json"), include_bytes!("../../../tests/fixtures/public-plugins/macos-youdao/plugin.json")).unwrap();
+    fs::write(temp.0.join("package/runtime.js"), include_bytes!("../../../tests/fixtures/public-plugins/macos-youdao/runtime.js")).unwrap();
+    let state=Arc::new(ManagementState::default());
+    state.enable_signed_network_candidate();
+    let (prepare,disable)=crate::credentials::macos::synthetic_youdao(&temp.0);
+    assert!(state.register_youdao(prepare));
+    (state,disable)
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn host_youdao_uses_only_the_configured_keychain_record_and_retires_derived_actions() {
+    let temp=Temp::new();
+    let (state, disable) = youdao_fixture(&temp);
+    let (broker, sent)=super::super::network::macos::offline_broker(vec![(200,br#"{"errorCode":"0","translation":["translated fixture"],"secret":"never expose"}"#.to_vec())]);
+    temp.install(&state);
+    state.with(&temp.0,|m|{m.use_test_network(broker); Ok(())}).unwrap();
+    let registry=registry();
+    let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
+    start(&runtime,&registry);
+    let Route::Published(response)=launch(&runtime,&temp.0,1,"/qa-macos-youdao hello",true).unwrap() else {panic!("no result")};
+    assert_eq!(response.items[0].title,"translated fixture");
+    let calls=sent(); assert_eq!(calls.len(),1);
+    assert_eq!((&*calls[0].0,&*calls[0].1),("openapi.youdao.com","/api"));
+    let form=url::form_urlencoded::parse(&calls[0].2).collect::<std::collections::BTreeMap<_,_>>();
+    assert_eq!(form["q"],"hello"); assert_eq!(form["appKey"],"synthetic-id");
+    assert_eq!(form["sign"].len(),64);
+    assert!(!String::from_utf8_lossy(&calls[0].2).contains("synthetic-secret"));
+    assert!(response.items[0].has_default_action);
+    assert!(registry.resolve(&response.request_id,&response.items[0].result_id).is_ok());
+    disable();
+    assert!(registry.resolve(&response.request_id,&response.items[0].result_id).is_err());
+    assert!(runtime.copy_result(&temp.0,&response.request_id,&response.items[0].result_id,|_,_| panic!("revoked action")).is_err());
+    let Route::Published(next)=launch(&runtime,&temp.0,2,"/qa-macos-youdao hello",true).unwrap() else {panic!("no result")};
+    assert_eq!(next.items[0].title,"CredentialDisabledError");
+    state.with(&temp.0,|m| {
+        let rev=m.list()?.revision;
+        m.permission("com.uipilot.qa-macos-youdao",super::super::manifest::PublicPermission::CredentialsYoudaoTranslation,false,&rev)?;
+        Ok(())
+    }).unwrap();
+    let Route::Published(denied)=launch(&runtime,&temp.0,3,"/qa-macos-youdao hello",true).unwrap() else {panic!("no result")};
+    assert_eq!(denied.items[0].title,"ServicePermissionDeniedError");
+    assert!(sent().is_empty());
+    drain(&runtime,&state);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn credential_disable_during_translation_discards_even_a_transport_that_replies_after_cancel() {
+    let temp=Temp::new();
+    let (state,disable)=youdao_fixture(&temp);
+    let (broker, slow)=super::super::network::macos::tests::late_broker();
+    temp.install(&state);
+    state.with(&temp.0,|m|{m.use_test_network(broker);Ok(())}).unwrap();
+    let registry=registry();
+    let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(10));
+    start(&runtime,&registry);
+    let rt=runtime.clone(); let path=temp.0.clone();
+    let job=thread::spawn(move || launch(&rt,&path,1,"/qa-macos-youdao hello",true));
+    tauri::async_runtime::block_on(async { tokio::time::timeout(Duration::from_secs(4),slow.started.notified()).await.unwrap(); });
+    disable();
+    slow.resume.notify_one();
+    assert!(matches!(job.join().unwrap(),Ok(Route::Stale)));
     drain(&runtime,&state);
 }

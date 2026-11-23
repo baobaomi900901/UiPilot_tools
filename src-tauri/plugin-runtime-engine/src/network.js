@@ -172,7 +172,7 @@
       return fail('NetworkFailureError');
     }
   };
-  return objectFreeze(nullRecord({
+  const network = objectFreeze(nullRecord({
     request: async function(input) {
       if (arguments.length !== 1) throw invalidNetworkRequest();
       let request;
@@ -183,4 +183,19 @@
       return deepFreeze(reply.value);
     },
   }));
+  const youdao = objectFreeze(nullRecord({
+    translate: async function(input) {
+      if (arguments.length !== 1) throw fail('InvalidServiceRequestError');
+      let request;
+      try {
+        const fields = ownData(input, new SetConstructor(['text', 'from', 'to']));
+        if (typeof fields.text !== 'string' || typeof fields.from !== 'string' || typeof fields.to !== 'string') throw invalidNetworkRequest();
+        request = stringify(fields);
+      } catch (_) { throw fail('InvalidServiceRequestError'); }
+      const reply = parse(call('youdaoTranslate', '', request));
+      if (!reply.ok) throw mapNetworkError({ code: reply.error });
+      return deepFreeze(reply.value);
+    },
+  }));
+  return deepFreeze(nullRecord({ network, services: nullRecord({ youdao }) }));
 }

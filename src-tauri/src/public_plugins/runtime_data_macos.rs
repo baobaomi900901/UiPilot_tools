@@ -22,12 +22,15 @@ pub(crate) enum DataRuntimeError {
     Storage,
     #[serde(untagged)]
     Network(PluginNetworkErrorCode),
+    #[serde(untagged)]
+    Service(&'static str),
 }
 type Result<T> = std::result::Result<T, DataRuntimeError>;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum DataOperation {
+    YoudaoTranslate { input: super::host_services::YoudaoInput },
     NetworkRequest { request: super::network::PluginNetworkRequest },
     StorageGet { key: String },
     StorageSet { key: String, value: Value },
@@ -48,6 +51,15 @@ pub(crate) type SecretPresence = Arc<dyn Fn(&str, &str) -> std::result::Result<b
 
 // Fields and constructor are private. A transport receives a captured binding,
 // never authority reconstructed from a child's JSON.
+pub(crate) type PrepareYoudao = Arc<dyn Fn(&super::host_services::YoudaoInput, &crate::credentials::macos::Retire) -> std::result::Result<super::network::PluginNetworkRequest, &'static str> + Send + Sync>;
+
+#[derive(Default, Clone)]
+pub(crate) struct YoudaoAccess {
+    pub(crate) granted: bool,
+    pub(crate) legacy: bool,
+    pub(crate) extended: bool,
+    pub(crate) multilingual: bool,
+}
 #[derive(Clone, Copy)]
 pub(crate) enum NetworkAccess<'a> {
     Undeclared,
@@ -63,6 +75,9 @@ pub(crate) struct RuntimeDataBinding {
     context: PluginRequestContext,
     identity: PluginDataCallIdentity,
     scope: PluginDataScope,
+    youdao: YoudaoAccess,
+    prepare_youdao: Option<PrepareYoudao>,
+    retirement: Arc<std::sync::OnceLock<crate::credentials::macos::Retire>>,
     network_declared: bool,
     network: Option<Arc<NetworkBinding>>,
     secret_presence: Option<SecretPresence>,
@@ -92,6 +107,28 @@ pub(crate) struct DataReply {
 impl RuntimeDataBinding {
     /// Main-thread-safe admission retirement only. Native transport cancellation
     /// and the host's actual close/drain happen separately on a worker.
+    pub(crate) fn attach_service_retirement(&self, callback: crate::credentials::macos::Retire) -> bool {
+        self.retirement.set(callback).is_ok()
+    }
+    fn translate(&self, input: super::host_services::YoudaoInput) -> std::result::Result<Value, &'static str> {
+        use super::host_services::{parse_response, network_code};
+        input.validate()?;
+        if !self.youdao.granted { return Err("servicePermissionDenied"); }
+        if !self.youdao.legacy || input.extended_input() && !self.youdao.extended || input.multilingual_input() && !self.youdao.multilingual {
+            return Err("invalidServiceRequest");
+        }
+        let network = self.network.as_ref().ok_or("permissionDenied")?;
+        network.require_host("openapi.youdao.com").map_err(network_code)?;
+        let request = self.prepare_youdao.as_ref().ok_or("credentialUnavailable")?(&input,self.retirement.get().ok_or("expiredRequest")?)?;
+        let response = if let Some(response) = input.unchanged_response() {
+            network.admit_local_service(request).map_err(network_code)?;
+            response
+        } else {
+            let raw = tauri::async_runtime::block_on(network.execute(request,true)).map_err(network_code)?;
+            parse_response(raw.status,&raw.body,&input)?
+        };
+        serde_json::to_value(response).map_err(|_| "networkResponseInvalid")
+    }
     pub(crate) fn network_enabled(&self) -> bool { self.network_declared }
     pub(crate) fn revoke_admission(&self) {
         if let Some(network) = &self.network { network.retire(); }
@@ -124,6 +161,8 @@ impl RuntimeDataBinding {
         let identity = call.identity();
         let id = identity.plugin_id();
         let result = match request.request {
+            DataOperation::YoudaoTranslate { input } if installed => self.translate(input).map_err(DataRuntimeError::Service),
+            DataOperation::YoudaoTranslate { .. } => Err(DataRuntimeError::InvalidOperation),
             DataOperation::NetworkRequest { request } => match self.network.as_ref().filter(|_| installed) {
                 Some(network) => tauri::async_runtime::block_on(network.request(request))
                     .map_err(DataRuntimeError::Network).and_then(|response| serde_json::to_value(response).map_err(|_| DataRuntimeError::Network(PluginNetworkErrorCode::NetworkResponseInvalid))),
@@ -178,6 +217,7 @@ pub(crate) struct RuntimeDataHost {
     settings: Arc<MacSettingsStore>,
     storage: Arc<PluginStorageStore>,
     network_broker: Option<Arc<PluginHttpsBroker>>,
+    pub(super) prepare_youdao: Option<PrepareYoudao>,
     pub(super) secret_presence: Option<SecretPresence>,
     active: Option<RuntimeDataBinding>,
     next_epoch: u64,
@@ -197,6 +237,7 @@ impl RuntimeDataHost {
             gate,
             active: None,
             network_broker: None,
+            prepare_youdao: None,
             secret_presence: None,
             next_epoch: 0,
             failed: false,
@@ -250,6 +291,7 @@ impl RuntimeDataHost {
             context,
             deadline,
             NetworkAccess::Undeclared,
+            YoudaoAccess::default(),
             cancel_previous,
             |host, scope, identity| {
                 let handle = host
@@ -272,6 +314,7 @@ impl RuntimeDataHost {
         definitions: &[PublicSettingV1],
         values: &BTreeMap<String, Value>,
         network_access: NetworkAccess<'_>,
+        youdao: YoudaoAccess,
         deadline: Instant,
         cancel_previous: impl FnOnce() -> Result<()>,
     ) -> Result<RuntimeDataBinding> {
@@ -289,7 +332,7 @@ impl RuntimeDataHost {
             definitions: Arc::from(definitions),
             values: Arc::new(values.clone()),
         };
-        self.open_with_settings(context, deadline, network_access, cancel_previous, |_, _, _| Ok(settings))
+        self.open_with_settings(context, deadline, network_access, youdao, cancel_previous, |_, _, _| Ok(settings))
     }
 
     fn open_with_settings(
@@ -297,6 +340,7 @@ impl RuntimeDataHost {
         context: PluginRequestContext,
         deadline: Instant,
         network_access: NetworkAccess<'_>,
+        youdao: YoudaoAccess,
         cancel_previous: impl FnOnce() -> Result<()>,
         prepare: impl FnOnce(&Self, &PluginDataScope, &PluginDataCallIdentity) -> Result<BoundSettings>,
     ) -> Result<RuntimeDataBinding> {
@@ -343,6 +387,9 @@ impl RuntimeDataHost {
                 context,
                 identity: identity.clone(),
                 scope,
+                youdao,
+                prepare_youdao:self.prepare_youdao.clone(),
+                retirement:Arc::default(),
                 network_declared: !matches!(network_access, NetworkAccess::Undeclared),
                 network,
                 secret_presence: self.secret_presence.clone(),

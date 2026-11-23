@@ -188,3 +188,73 @@ fn validated_candidate_cannot_overwrite_a_replacement_service_configuration() {
         "replacement-synthetic"
     );
 }
+
+pub(crate) fn synthetic_youdao(
+    root: &std::path::Path,
+) -> (
+    crate::public_plugins::runtime_data_macos::PrepareYoudao,
+    impl Fn(),
+) {
+    let store = Arc::new(Store::new(root.to_owned(), Fake::default()));
+    let service = Service::YoudaoTranslation;
+    let added = store
+        .add(MutationInput {
+            service,
+            expected_revision: "0".into(),
+        })
+        .unwrap();
+    let input = SaveInput {
+        service,
+        expected_revision: added.revision.clone(),
+        name: "Offline QA".into(),
+        values: BTreeMap::from([
+            ("appId".into(), "synthetic-id".into()),
+            ("appKey".into(), "synthetic-secret".into()),
+        ]),
+    };
+    let candidate = store.prepare(&input).unwrap();
+    let saved = store
+        .change_secret(&added.revision, service, Some(candidate))
+        .unwrap();
+    store
+        .enabled(EnabledInput {
+            service,
+            expected_revision: saved.revision,
+            enabled: true,
+        })
+        .unwrap();
+    let reader = store.clone();
+    (
+        Arc::new(move |input, retire| reader.prepare_youdao(input, retire)),
+        move || {
+            let revision = store.list().unwrap().revision;
+            store
+                .enabled(EnabledInput {
+                    service,
+                    expected_revision: revision,
+                    enabled: false,
+                })
+                .unwrap();
+        },
+    )
+}
+
+#[test]
+fn credential_retirement_reaches_active_users_before_a_secret_edit_is_written() {
+    let dir = Temp::new();
+    let (provider, disable) = synthetic_youdao(&dir.0);
+    let retired = Arc::new(AtomicBool::new(false));
+    let flag = retired.clone();
+    let callback: Retire = Arc::new(move || flag.store(true, Ordering::SeqCst));
+    let request =
+        serde_json::from_value(serde_json::json!({"text":"test","from":"en","to":"zh-CHS"}))
+            .unwrap();
+    provider(&request, &callback).unwrap();
+    assert!(!retired.load(Ordering::SeqCst));
+    disable();
+    assert!(retired.load(Ordering::SeqCst));
+    assert!(matches!(
+        provider(&request, &callback),
+        Err("credentialDisabled")
+    ));
+}

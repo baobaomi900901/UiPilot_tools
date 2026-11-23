@@ -62,7 +62,9 @@ struct State {
     file: Option<HostCredentialMetadata>,
     writing: bool,
 }
+pub(crate) type Retire = Arc<dyn Fn() + Send + Sync>;
 pub(crate) struct Store<B: Backend> {
+    uses: Mutex<BTreeMap<Service, Vec<std::sync::Weak<dyn Fn() + Send + Sync>>>>,
     path: PathBuf,
     vault: Vault<B>,
     state: Mutex<State>,
@@ -91,6 +93,7 @@ impl<B: Backend> Store<B> {
     pub(crate) fn new(path: PathBuf, backend: B) -> Self {
         Self {
             path,
+            uses: Mutex::default(),
             vault: Vault::new(backend),
             state: Mutex::new(State {
                 file: None,
@@ -129,6 +132,98 @@ impl<B: Backend> Store<B> {
         }
         *writing = next_writing;
         Ok(result)
+    }
+    fn retire(&self, service: Service) -> Result<(), Error> {
+        let users = self
+            .uses
+            .lock()
+            .map_err(|_| Error::storage())?
+            .remove(&service);
+        for user in users.into_iter().flatten().filter_map(|r| r.upgrade()) {
+            user();
+        }
+        Ok(())
+    }
+
+    /// Only the signed provider request leaves this boundary. A verified saved
+    /// record is read outside the inventory lock, then compared and subscribed
+    /// before the host can send or publish anything derived from the credential.
+    pub(crate) fn prepare_youdao(
+        &self,
+        input: &crate::public_plugins::host_services::YoudaoInput,
+        retire: &Retire,
+    ) -> Result<crate::public_plugins::network::PluginNetworkRequest, &'static str> {
+        let service = Service::YoudaoTranslation;
+        let version = |doc: &Document| -> Result<u64, Error> {
+            let unavailable = |code| Error {
+                code,
+                message: "Service credential is unavailable",
+            };
+            let row = doc
+                .rows
+                .get(&service)
+                .ok_or_else(|| unavailable("credentialNotConfigured"))?;
+            if row.pending {
+                return Err(unavailable("credentialUnavailable"));
+            }
+            let saved = row
+                .saved
+                .ok_or_else(|| unavailable("credentialNotConfigured"))?;
+            if !row.enabled {
+                return Err(unavailable("credentialDisabled"));
+            }
+            Ok(saved)
+        };
+        let (revision, saved) = self
+            .access(|doc, _| Ok(((doc.revision, version(doc)?), false)))
+            .map_err(|e| match e.code {
+                "credentialNotConfigured" | "credentialDisabled" => e.code,
+                _ => "credentialUnavailable",
+            })?;
+        let token = self
+            .vault
+            .authorize(owner(service))
+            .map_err(|_| "credentialUnavailable")?;
+        let bytes = self
+            .vault
+            .read(&token, "record")
+            .map_err(|_| "credentialUnavailable")?
+            .ok_or("credentialUnavailable")?;
+        let stored: SecretRecord =
+            serde_json::from_slice(bytes.as_bytes()).map_err(|_| "credentialUnavailable")?;
+        if stored.version != saved
+            || stored.record.service != service
+            || !stored.record.configured()
+            || !valid_values(service, &stored.record.values)
+        {
+            return Err("credentialUnavailable");
+        }
+        let mut entropy = [0u8; 16];
+        if unsafe { libc::getentropy(entropy.as_mut_ptr().cast(), entropy.len()) } != 0 {
+            return Err("credentialUnavailable");
+        }
+        let salt = entropy
+            .iter()
+            .map(|v| format!("{v:02x}"))
+            .collect::<String>();
+        let request = input.request(
+            &stored.record.values,
+            &salt,
+            &chrono::Utc::now().timestamp().to_string(),
+        )?;
+        self.access(|doc, _| {
+            if doc.revision != revision || version(doc)? != saved {
+                return Err(Error::stale());
+            }
+            let mut uses = self.uses.lock().map_err(|_| Error::storage())?;
+            let users = uses.entry(service).or_default();
+            let weak = Arc::downgrade(retire);
+            users.retain(|r| r.strong_count() > 0 && !r.ptr_eq(&weak));
+            users.push(weak);
+            Ok(((), false))
+        })
+        .map_err(|_| "expiredRequest")?;
+        Ok(request)
     }
     fn list(&self) -> Result<Inventory, Error> {
         self.access(|doc, _| Ok((doc.inventory(), false)))
@@ -174,6 +269,9 @@ impl<B: Backend> Store<B> {
             if input.enabled && (row.pending || row.saved.is_none()) {
                 return Err(Error::not_configured());
             }
+            if row.enabled != input.enabled {
+                self.retire(input.service)?;
+            }
             row.enabled = input.enabled;
             Ok(())
         })
@@ -198,6 +296,7 @@ impl<B: Backend> Store<B> {
                 return Err(Error::stale());
             }
             let row = doc.rows.get_mut(&service).ok_or_else(Error::missing)?;
+            self.retire(service)?;
             row.enabled = false;
             row.pending = true;
             doc.revision = doc.revision.checked_add(1).ok_or_else(Error::storage)?;
@@ -365,3 +464,6 @@ pub(crate) async fn save_credential(
 #[cfg(test)]
 #[path = "macos_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::synthetic_youdao;

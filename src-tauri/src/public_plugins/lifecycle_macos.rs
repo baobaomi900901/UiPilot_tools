@@ -207,6 +207,9 @@ impl MacPluginLifecycle {
             retirement: None,
         })
     }
+    pub(super) fn set_youdao(&mut self, prepare: super::runtime_data_macos::PrepareYoudao) {
+        if let Some(runtime) = &mut self.runtime { runtime.prepare_youdao = Some(prepare); }
+    }
     pub(super) fn set_secret_presence(&mut self, presence: super::runtime_data_macos::SecretPresence) {
         if let Some(runtime) = &mut self.runtime { runtime.secret_presence = Some(presence); }
     }
@@ -403,7 +406,7 @@ impl MacPluginLifecycle {
     ) -> Result<bool> {
         self.current()?;
         let package = self.packages.get(id).ok_or(LifecycleError::NotInstalled)?;
-        if !matches!(permission, PublicPermission::ClipboardWrite | PublicPermission::NetworkHttps)
+        if !matches!(permission, PublicPermission::ClipboardWrite | PublicPermission::NetworkHttps | PublicPermission::CredentialsYoudaoTranslation)
             || !declarations(package).contains(&permission)
         {
             return Err(LifecycleError::ConsentRequired);
@@ -574,6 +577,12 @@ impl MacPluginLifecycle {
                     Some(_) => NetworkAccess::Denied,
                     None => NetworkAccess::Undeclared,
                 },
+                super::runtime_data_macos::YoudaoAccess {
+                    granted: grants.contains(&PublicPermission::CredentialsYoudaoTranslation) && package.manifest().permissions.contains(&PublicPermission::CredentialsYoudaoTranslation),
+                    legacy: package.manifest().legacy_command().is_some_and(|c| c.output_mode == super::manifest::PublicOutputMode::MainResult) && !package.manifest().runtime.result_actions,
+                    extended: super::manifest::parse_canonical_version(&package.manifest().minimum_host_version).is_some_and(|v| v >= [0,18,0]),
+                    multilingual: super::manifest::parse_canonical_version(&package.manifest().minimum_host_version).is_some_and(|v| v >= [0,19,0]),
+                },
                 deadline,
                 || Ok(()),
             )
@@ -632,7 +641,7 @@ fn policy(package: &VerifiedPackage) -> Result<()> {
     // Other permissions require scope-aware separate consent/service contracts.
     if declarations(package)
         .iter()
-        .any(|p| !matches!(p, PublicPermission::ClipboardWrite | PublicPermission::NetworkHttps))
+        .any(|p| !matches!(p, PublicPermission::ClipboardWrite | PublicPermission::NetworkHttps | PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(LifecycleError::ConsentRequired);
     }

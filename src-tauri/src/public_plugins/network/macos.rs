@@ -63,17 +63,41 @@ impl NetworkBinding {
             self.broker.cancel_context(&self.context);
         }
     }
+    pub(crate) fn require_host(&self, hostname: &str) -> Result<(), Error> {
+        if !self.current() { return Err(Error::ExpiredRequest); }
+        if !self.hosts.contains(hostname) { return Err(Error::NetworkTargetDenied); }
+        Ok(())
+    }
     pub(crate) async fn request(
         self: &Arc<Self>,
         request: PluginNetworkRequest,
     ) -> Result<PluginNetworkResponse, Error> {
-        let prepared = {
+        self.execute(request, false).await
+    }
+    pub(crate) fn admit_local_service(&self, request: PluginNetworkRequest) -> Result<(), Error> {
+        let active = self.active.lock().map_err(|_| Error::ExpiredRequest)?;
+        if !*active || Instant::now() >= self.deadline {
+            return Err(Error::ExpiredRequest);
+        }
+        self.broker
+            .admit(&self.context, &self.hosts, request)
+            .map(drop)
+    }
+    pub(crate) async fn execute(
+        self: &Arc<Self>,
+        request: PluginNetworkRequest,
+        deny_redirects: bool,
+    ) -> Result<PluginNetworkResponse, Error> {
+        let mut prepared = {
             let active = self.active.lock().map_err(|_| Error::ExpiredRequest)?;
             if !*active || Instant::now() >= self.deadline {
                 return Err(Error::ExpiredRequest);
             }
             self.broker.admit(&self.context, &self.hosts, request)?
         };
+        if deny_redirects {
+            prepared.deny_redirects();
+        }
         let owner = self.clone();
         let redirect = Arc::new(
             move |identity: &super::registry::PluginNetworkCallIdentity, hostname: &str| {
@@ -140,7 +164,7 @@ pub(crate) fn offline_broker(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::{
         registry::PluginNetworkRequestRegistry,
         transport::{
@@ -151,9 +175,9 @@ mod tests {
     use super::*;
     use tokio::sync::Notify;
     #[derive(Default)]
-    struct Slow {
-        started: Notify,
-        resume: Notify,
+    pub(crate) struct Slow {
+        pub(crate) started: Notify,
+        pub(crate) resume: Notify,
     }
     impl HttpsTransport for Slow {
         fn execute<'a>(
@@ -172,8 +196,7 @@ mod tests {
             })
         }
     }
-    #[tokio::test]
-    async fn retiring_during_network_io_rejects_late_response_and_disallows_future_admission() {
+    pub(crate) fn late_broker() -> (Arc<PluginHttpsBroker>, Arc<Slow>) {
         let slow = Arc::new(Slow::default());
         let broker = Arc::new(PluginHttpsBroker::with_dependencies(
             PluginNetworkRequestRegistry::default(),
@@ -182,6 +205,11 @@ mod tests {
             }),
             slow.clone(),
         ));
+        (broker, slow)
+    }
+    #[tokio::test]
+    async fn retiring_during_network_io_rejects_late_response_and_disallows_future_admission() {
+        let (broker, slow) = late_broker();
         let binding = NetworkBinding::bind(
             broker,
             &PluginRequestContext {

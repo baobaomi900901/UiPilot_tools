@@ -62,7 +62,7 @@ impl PluginNetworkRequestMethod {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum PluginNetworkRequestBody {
     Json { value: Value },
@@ -70,7 +70,7 @@ pub(crate) enum PluginNetworkRequestBody {
     Form { value: BTreeMap<String, String> },
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PluginNetworkRequest {
     pub(crate) url: String,
@@ -93,7 +93,7 @@ fn deserialize_credential<'de, D: serde::Deserializer<'de>>(
     Ok(Some(id))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginNetworkResponse {
     pub(crate) status: u16,
@@ -1675,5 +1675,23 @@ mod tests {
             Some(PluginNetworkErrorCode::NetworkTargetDenied)
         );
         assert_eq!(transport.take_requests().len(), 1);
+    }
+}
+
+impl std::fmt::Debug for PluginNetworkRequestBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PluginNetworkRequestBody(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for PluginNetworkRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PluginNetworkRequest(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for PluginNetworkResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PluginNetworkResponse(<redacted>)")
     }
 }
