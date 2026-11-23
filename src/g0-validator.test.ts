@@ -85,7 +85,7 @@ test('copy requests the complete host log and reports clipboard success or failu
     const footer = root.querySelector('footer')!
     await vi.advanceTimersByTimeAsync(0)
     expect(copy.disabled).toBe(false)
-    const search = root.querySelector('input[type=search]')!
+    const search = root.querySelector<HTMLInputElement>('input[type=search]')!
     search.value = 'child_exit'
     search.dispatchEvent(new Event('input'))
 
