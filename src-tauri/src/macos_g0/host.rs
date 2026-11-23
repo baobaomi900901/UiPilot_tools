@@ -22,21 +22,10 @@ struct Sample {
     point: Point,
     click: bool,
 }
-const HOVER_DWELL: Duration = Duration::from_millis(100);
+const HOVER_SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
+// The former sampler needed one tick to observe a new point and two to settle.
+const HOVER_DISPATCH_INTERVAL: Duration = Duration::from_millis(150);
 
-fn take_settled_hover(
-    pending: &mut Option<(Sample, Instant)>,
-    point: Point,
-    now: Instant,
-) -> Option<Sample> {
-    if pending.as_ref().is_some_and(|(sample, since)| {
-        sample.point == point && now.saturating_duration_since(*since) >= HOVER_DWELL
-    }) {
-        pending.take().map(|(sample, _)| sample)
-    } else {
-        None
-    }
-}
 struct Active {
     token: String,
     frozen: Arc<Snapshot>,
@@ -56,7 +45,8 @@ struct Active {
     selection_is_ax: bool,
     last_point: Option<Point>,
     hover_samples: u64,
-    pending_hover: Option<(Sample, Instant)>,
+    last_hover_dispatch: Option<Instant>,
+    pending_hover: Option<Sample>,
     pending_down: Option<Rect>,
 }
 impl Active {
@@ -228,6 +218,72 @@ impl Active {
     }
     fn hover_sampling_allowed(&self) -> bool {
         self.pending_click.is_none() && !self.sequence.selected && !self.sequence.dragging
+    }
+
+    /// Run one sampler tick. AppKit supplies the cursor and mask observations;
+    /// tests replay the same admission and watch-channel dispatch with a synthetic clock.
+    fn hover_tick(
+        &mut self,
+        point: Point,
+        clock: impl Fn() -> Instant,
+        current: Option<&Snapshot>,
+        buttons_down: bool,
+        intercepts: impl FnOnce(&Self) -> bool,
+        matches_cursor: impl FnOnce(&Self, &Sample) -> bool,
+    ) -> Option<(&'static str, bool)> {
+        if !self.hover_sampling_allowed() || self.manual_only || self.sequence.closed
+            || self.ready.len() != self.frozen.displays.len() || buttons_down
+            || !point.x.is_finite() || !point.y.is_finite() {
+            return None;
+        }
+        let sender = self.sender.as_ref()?;
+        let moved = self.last_point != Some(point);
+        let due = self.last_hover_dispatch.is_none_or(|last|
+            clock().saturating_duration_since(last) >= HOVER_DISPATCH_INTERVAL);
+        if !moved && (!due || self.pending_hover.is_none()) {
+            return None;
+        }
+
+        let intercepted = intercepts(self);
+        if moved {
+            let window = intercepted.then(|| model::stable_window_at(&self.frozen, &self.captured, point)).flatten();
+            let same_window = window.is_some()
+                && self.last_point.and_then(|prior| model::front(&self.frozen, prior)) == window;
+            let sequence = self.sequence.move_hover(point, same_window)?;
+            self.last_point = Some(point);
+            self.hover_samples += 1;
+            self.fallback = window.filter(|w| w.pid != std::process::id()
+                && model::stable_visible_rect(&self.frozen, &self.captured, point, w.bounds)
+                && current.is_some_and(|snapshot| model::stable_visible_rect(&self.frozen, snapshot, point, w.bounds)))
+                .map(|w| w.bounds);
+            self.pending_hover = Some(Sample { sequence, point, click: false });
+        }
+        if !intercepted {
+            self.pending_hover = None;
+            // move_hover already retired the old sequence on a position change.
+            if !moved { self.sequence.invalidate(); }
+            self.fallback = None;
+            return Some(("鼠标位置未由遮罩拦截，可继续框选", false));
+        }
+        if sender.is_closed() {
+            let sample = self.pending_hover.take()?;
+            if !self.fallback.is_some_and(|rect| current.is_some_and(|snapshot|
+                model::stable_visible_rect(&self.frozen, snapshot, point, rect))) {
+                self.fallback = None;
+            }
+            self.sequence.settle_window(sample.sequence);
+            return Some(("AX 探测已结束，可继续选择窗口或拖动框选", true));
+        }
+        if due {
+            let sample = self.pending_hover.as_ref()?;
+            if !self.sequence.is_current_hover(sample.sequence) {
+                self.pending_hover = None;
+            } else if matches_cursor(self, sample) {
+                sender.send_replace(self.pending_hover.take());
+                self.last_hover_dispatch = Some(clock());
+            }
+        }
+        moved.then_some(("已接收悬停位置，正在检查 AX 候选", true))
     }
 
     fn invalidate_ax(&mut self) {
@@ -559,6 +615,7 @@ pub async fn g0_begin(window: WebviewWindow, comparison: Option<bool>) -> Result
                 selection_is_ax: false,
                 last_point: None,
                 hover_samples: 0,
+                last_hover_dispatch: None,
                 pending_hover: None,
                 pending_down: None,
             });
@@ -758,7 +815,7 @@ async fn guard_session(app: AppHandle, token: String) {
 /// Sampler has one main-thread operation at a time. Keep the latest hover
 /// position even when the target-directory RPC is still in progress.
 async fn sample_overlay_pointer(app: AppHandle, token: String) {
-    let mut timer = tokio::time::interval(Duration::from_millis(50));
+    let mut timer = tokio::time::interval(HOVER_SAMPLE_INTERVAL);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let token = Arc::new(token);
     while running(&app, &token) {
@@ -772,69 +829,15 @@ async fn sample_overlay_pointer(app: AppHandle, token: String) {
             if active.sequence.closed {
                 return false;
             }
-            let Some(sender) = active.sender.as_ref() else { return false; };
-            if !active.hover_sampling_allowed()
-                || active.ready.len() != active.frozen.displays.len()
-                || objc2_app_kit::NSEvent::pressedMouseButtons() != 0
-            {
-                return true;
-            }
+            if active.sender.is_none() { return false; }
+            let first = active.hover_samples == 0;
             let point = native::pointer_location();
-            if !point.x.is_finite() || !point.y.is_finite() {
-                return true;
-            }
-            if active.last_point == Some(point) {
-                let Some(sample) = take_settled_hover(&mut active.pending_hover, point, Instant::now()) else {
-                    return true;
-                };
-                if !active.hover_matches_cursor(&sample) {
-                    return true;
-                }
-                if !intercepts_point(&a, &active.frozen.displays, point, &active.token) {
-                    active.sequence.invalidate();
-                    active.fallback = None;
-                    s.view = active.outline_view("鼠标位置未由遮罩拦截，可继续框选");
-                } else if sender.is_closed() {
-                    if !active.fallback.is_some_and(|rect| current.as_ref().is_some_and(|now|
-                        model::stable_visible_rect(&active.frozen, now, sample.point, rect))) { active.fallback = None; }
-                    active.sequence.settle_window(sample.sequence);
-                    s.view = active.outline_view("AX 探测已结束，可继续选择窗口或拖动框选");
-                } else {
-                    sender.send_replace(Some(sample));
-                    return true;
-                }
-                drop(s);
-                render(&a);
-                return true;
-            }
-            let intercepted = intercepts_point(&a, &active.frozen.displays, point, &active.token);
-            let window = if intercepted && !active.manual_only {
-                model::stable_window_at(&active.frozen, &active.captured, point)
-            } else {
-                None
-            };
-            let same_window = window.is_some()
-                && active.last_point.and_then(|prior| model::front(&active.frozen, prior)) == window;
-            let Some(sequence) = active.sequence.move_hover(point, same_window) else { return true; };
-            active.pending_hover = None;
-            active.last_point = Some(point);
-            active.hover_samples += 1;
-            let first = active.hover_samples == 1;
-            active.fallback = window.filter(|window| window.pid != std::process::id()
-                && model::stable_visible_rect(&active.frozen, &active.captured, point, window.bounds)
-                && current.as_ref().is_some_and(|now| model::stable_visible_rect(&active.frozen, now, point, window.bounds)))
-                .map(|window| window.bounds);
-            let status = if intercepted {
-                if sender.is_closed() {
-                    active.sequence.settle_window(sequence);
-                    "AX 探测已结束，可继续选择窗口或拖动框选"
-                } else {
-                    active.pending_hover = Some((Sample { sequence, point, click: false }, Instant::now()));
-                    "已接收悬停位置，正在检查 AX 候选"
-                }
-            } else {
-                "鼠标位置未由遮罩拦截，可继续框选"
-            };
+            let status = active.hover_tick(point, Instant::now, current.as_ref(),
+                objc2_app_kit::NSEvent::pressedMouseButtons() != 0,
+                |active| intercepts_point(&a, &active.frozen.displays, point, &active.token),
+                |active, sample| active.hover_matches_cursor(sample));
+            let Some((status, intercepted)) = status else { return true; };
+            let sequence = active.sequence.current;
             s.view = active.outline_view(status);
             if first {
                 s.log(json!({"event":"first_hover_sample","source":"appkit","sequence":sequence,"point":point,"overlay_intercepts":intercepted}));
@@ -1500,7 +1503,7 @@ mod tests {
         let active = Active { token: "session".into(), frozen: frozen.clone(), captured: frozen,
             sequence: Sequence::default(), sender: Some(sender), ready: HashSet::from([1]), masks: HashMap::from([(1,7)]), manual_only: false,
             anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: None, selection: None,
-            selection_is_manual: false, selection_is_ax: false, last_point: None, hover_samples: 0, pending_hover: None, pending_down: None };
+            selection_is_manual: false, selection_is_ax: false, last_point: None, hover_samples: 0, last_hover_dispatch: None, pending_hover: None, pending_down: None };
         (active, snapshot, receiver)
     }
     #[test]
@@ -1595,40 +1598,111 @@ mod tests {
     }
 
     #[test]
-    fn hover_debounce_probes_only_the_latest_settled_point_once() {
-        let start = Instant::now();
-        let first = Point { x: 10., y: 10. };
-        let second = Point { x: 12., y: 15. };
-        let mut pending = Some((
-            Sample {
-                sequence: 1,
-                point: first,
-                click: false,
-            },
-            start,
-        ));
-        assert!(
-            take_settled_hover(&mut pending, first, start + Duration::from_millis(75)).is_none()
-        );
+    fn replay_hover_dispatch_through_sampler() {
+        fn replay(xs: &[u32]) -> Vec<(usize, u32)> {
+            let (mut active, snapshot, mut rx) = native_fixture();
+            let start = Instant::now();
+            let mut sent = Vec::new();
+            for (i, &x) in xs.iter().enumerate() {
+                let point = Point { x: f64::from(x), y: 10. };
+                let elapsed_ms = 50 * i;
+                active.hover_tick(point, || start + Duration::from_millis(elapsed_ms as u64), Some(&snapshot), false,
+                    |_| true, |active, sample| active.sample_matches(sample, point, false));
+                if rx.has_changed().unwrap() {
+                    let sample = rx.borrow_and_update().clone().unwrap();
+                    assert_eq!(sample.point, point);
+                    sent.push((elapsed_ms, x));
+                }
+            }
+            sent
+        }
+        let stationary = replay(&[10; 12]);
+        let moving = replay(&(10..20).collect::<Vec<_>>());
+        let stopped = replay(&[10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 19, 19]);
+        println!("synth dispatch (ms, x): stationary={stationary:?} moving={moving:?} stopped={stopped:?}");
+        let tail = replay(&[10, 11, 12, 12, 12, 12]);
+        println!("synth tail: {tail:?}");
+        assert_eq!(tail, [(0, 10), (150, 12)]);
+        assert_eq!(stationary, [(0, 10)]);
+        assert_eq!(moving, [(0, 10), (150, 13), (300, 16), (450, 19)]);
+        assert_eq!(stopped, moving);
+    }
 
-        let moved = start + Duration::from_millis(75);
-        pending = Some((
-            Sample {
-                sequence: 2,
-                point: second,
-                click: false,
-            },
-            moved,
-        ));
-        assert!(take_settled_hover(&mut pending, second, start + HOVER_DWELL).is_none());
-        assert!(take_settled_hover(&mut pending, first, moved + HOVER_DWELL).is_none());
-        assert_eq!(
-            take_settled_hover(&mut pending, second, moved + HOVER_DWELL)
-                .unwrap()
-                .sequence,
-            2
-        );
-        assert!(take_settled_hover(&mut pending, second, moved + HOVER_DWELL).is_none());
+    #[test]
+    fn moving_inside_parent_retires_old_probe_and_dispatches_latest_child_point() {
+        let (mut active, snapshot, mut rx) = native_fixture();
+        let start = Instant::now();
+        let tick = |active: &mut Active, x: f64, ms: u64| {
+            let point = Point { x, y: 10. };
+            active.hover_tick(point, || start + Duration::from_millis(ms), Some(&snapshot), false,
+                |_| true, |active, sample| active.sample_matches(sample, point, false));
+        };
+        tick(&mut active, 10., 0);
+        let first = rx.borrow_and_update().clone().unwrap();
+        let parent = Rect { x: 0., y: 0., width: 80., height: 40. };
+        assert!(active.publish_sample(&first, parent));
+        tick(&mut active, 20., 50);
+        assert_eq!(active.sequence.hover_outline(active.fallback), (Some(parent), "ax_candidate"));
+        assert!(active.sequence.ax.is_none());
+        assert!(!active.publish_sample(&first, parent));
+        assert!(!rx.has_changed().unwrap());
+
+        // Leave the worker on the first request across two dispatch opportunities.
+        tick(&mut active, 30., 150);
+        tick(&mut active, 40., 300);
+        let latest = rx.borrow_and_update().clone().unwrap();
+        assert_eq!(latest.point, Point { x: 40., y: 10. });
+        let child = Rect { x: 39., y: 8., width: 5., height: 5. };
+        assert!(active.publish_sample(&latest, child));
+        assert_eq!(active.sequence.hover_outline(active.fallback), (Some(child), "ax_candidate"));
+        assert!(active.native_down(latest.point, 7, Some(&snapshot)));
+        let click = active.native_up(latest.point, 7, Some(&snapshot)).unwrap();
+        assert!(click.click && click.sequence > latest.sequence);
+        assert_eq!(rx.borrow_and_update().as_ref().unwrap().sequence, click.sequence);
+        tick(&mut active, 50., 450);
+        assert!(!rx.has_changed().unwrap());
+        assert!(!active.publish_sample(&latest, child));
+    }
+
+    #[test]
+    fn slow_admission_cannot_bunch_hover_dispatches() {
+        let (mut active, snapshot, mut rx) = native_fixture();
+        let start = Instant::now();
+        let elapsed = std::cell::Cell::new(0);
+        let tick = |active: &mut Active, x: f64, mask_cost: u64| {
+            let point = Point { x, y: 10. };
+            active.hover_tick(point, || start + Duration::from_millis(elapsed.get()), Some(&snapshot), false,
+                |_| { elapsed.set(elapsed.get() + mask_cost); true },
+                |active, sample| active.sample_matches(sample, point, false));
+        };
+        tick(&mut active, 10., 200);
+        assert_eq!(rx.borrow_and_update().as_ref().unwrap().point.x, 10.);
+        elapsed.set(250);
+        tick(&mut active, 11., 0);
+        assert!(!rx.has_changed().unwrap());
+        elapsed.set(350);
+        tick(&mut active, 11., 0);
+        assert_eq!(rx.borrow_and_update().as_ref().unwrap().point.x, 11.);
+    }
+
+    #[test]
+    fn hover_dispatch_requires_current_cursor_and_intercepting_mask() {
+        let (mut active, snapshot, mut rx) = native_fixture();
+        let start = Instant::now();
+        let tick = |active: &mut Active, x: f64, ms: u64, mask: bool, cursor: f64| {
+            let point = Point { x, y: 10. };
+            active.hover_tick(point, || start + Duration::from_millis(ms), Some(&snapshot), false,
+                |_| mask, |active, sample| active.sample_matches(sample, Point { x: cursor, y: 10. }, false));
+        };
+        tick(&mut active, 10., 0, true, 11.);
+        assert!(!rx.has_changed().unwrap());
+        tick(&mut active, 10., 50, true, 10.);
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+        tick(&mut active, 11., 100, true, 11.);
+        tick(&mut active, 11., 200, false, 11.);
+        assert!(!rx.has_changed().unwrap());
+        assert!(active.pending_hover.is_none() && active.fallback.is_none());
     }
     #[test]
     fn only_exact_local_g0_pages_are_privileged() {
@@ -1657,7 +1731,7 @@ mod tests {
         let mut active = Active { token: "session".into(), frozen: frozen.clone(), captured: frozen,
             sequence: Sequence::default(), sender: Some(sender), ready: HashSet::from([1]), masks: HashMap::from([(1, 7)]), manual_only: false,
             anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: Some(bounds), selection: None, selection_is_manual: false, selection_is_ax: false, last_point: None,
-            hover_samples: 0, pending_hover: None, pending_down: Some(bounds) };
+            hover_samples: 0, last_hover_dispatch: None, pending_hover: None, pending_down: Some(bounds) };
         let old = active.sequence.start_hover().unwrap();
         assert!(active.sequence.publish(old, bounds));
         active.disable_auto();
@@ -1684,7 +1758,7 @@ mod tests {
         let mut active = Active { token: "session".into(), frozen: baseline.clone(), captured: baseline.clone(),
             sequence: Sequence::default(), sender: Some(sender), ready: HashSet::from([1]), masks: HashMap::from([(1,7)]), manual_only: false,
             anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: Some(a), selection: None, selection_is_manual: false, selection_is_ax: false,
-            last_point: Some(Point { x: 20., y: 20. }), hover_samples: 0, pending_hover: None, pending_down: Some(a) };
+            last_point: Some(Point { x: 20., y: 20. }), hover_samples: 0, last_hover_dispatch: None, pending_hover: None, pending_down: Some(a) };
         let hover = active.sequence.start_hover().unwrap(); assert!(active.sequence.publish(hover, a));
         let mut appeared = (*baseline).clone();
         appeared.windows.insert(0, window(3,33,Rect { x: 330., y: 120., width: 20., height: 20. }));
@@ -1709,7 +1783,7 @@ mod tests {
         let mut active = Active { token: "session".into(), frozen: frozen.clone(), captured: frozen,
             sequence: Sequence::default(), sender: Some(sender), ready: HashSet::from([1]), masks: HashMap::from([(1,7)]), manual_only: false,
             anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: None, selection: None, selection_is_manual: false, selection_is_ax: false, last_point: None,
-            hover_samples: 0, pending_hover: None, pending_down: None };
+            hover_samples: 0, last_hover_dispatch: None, pending_hover: None, pending_down: None };
         let point = Point { x: 10., y: 10. };
         let old = active.sequence.start_hover().unwrap();
         assert!(active.sequence.publish(old, bounds));
@@ -1738,7 +1812,7 @@ mod tests {
         let mut active = Active { token: "B".into(), frozen: frozen.clone(), captured: frozen,
             sequence: Sequence::default(), sender: Some(sender), ready: HashSet::new(), masks: HashMap::new(), manual_only: false,
             anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: Some(bounds), selection: None, selection_is_manual: false, selection_is_ax: false,
-            last_point: Some(Point { x: 20., y: 20. }), hover_samples: 0, pending_hover: None, pending_down: None };
+            last_point: Some(Point { x: 20., y: 20. }), hover_samples: 0, last_hover_dispatch: None, pending_hover: None, pending_down: None };
         let id = active.sequence.start_hover().unwrap();
         let stale_owner = Sample { sequence: id, point: Point { x: 20., y: 20. }, click: false };
         if let Some(a) = current_sample_mut(Some(&mut active), "A", &stale_owner) { a.fallback = None; }
@@ -1787,7 +1861,7 @@ mod tests {
         let active = |token: &str| Active { token: token.into(), frozen: frozen.clone(), captured: frozen.clone(),
             sequence: Sequence::default(), sender: None, ready: HashSet::new(), masks: HashMap::new(), manual_only: false,
             anchor: None, gesture_owner: None, pending_click: None, drag_moved: false, fallback: None, selection: None, selection_is_manual: false, selection_is_ax: false, last_point: None,
-            hover_samples: 0, pending_hover: None, pending_down: None };
+            hover_samples: 0, last_hover_dispatch: None, pending_hover: None, pending_down: None };
         let mut state = State { generation: 1, busy: true, busy_generation: 1, quitting: false, allow_exit: false,
             active: Some(active(a)), frames: HashMap::new(), logs: VecDeque::new(), handshake: None,
             embedding: json!({}), last_snapshot: None, view: json!({}) };
