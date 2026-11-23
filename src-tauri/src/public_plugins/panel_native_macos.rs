@@ -708,13 +708,16 @@ impl PrivatePanel {
                 });
                 if let Ok(panels)=endpoint.host.panels.lock(){panels.watch_speech(&endpoint.doc,callback);}
             }
-            if let Ok(history) = endpoint.host.history_scope(&endpoint.doc) {
+            let pending = endpoint.host.panels.lock().ok().and_then(|panels| panels.pending_history(&endpoint.doc));
+            let history = endpoint.host.history_scope(&endpoint.doc).ok();
+            if history.is_some() || pending.is_some() {
                 if let Some(signal) =
                     NonNull::new(unsafe { uipilot_panel_history_signal(self.port.as_ptr()) })
                 {
                     let signal = HistorySignal(signal);
                     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || signal.notify());
-                    history.watch(&wake);
+                    if let Some(scope) = history { scope.watch(&wake); }
+                    else if let Some(panel) = pending { panel.watch(&wake); }
                     self.history_wake = Some(wake);
                 }
             }

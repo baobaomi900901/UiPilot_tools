@@ -2,7 +2,8 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Condvar, Mutex, Weak, mpsc},
+    time::{Duration, Instant},
     thread,
 };
 use super::{macos_collector::MacHistoryCollector, macos_history::MacHistory};
@@ -16,9 +17,41 @@ struct State {
     generation: u64,
     history: Option<Arc<MacHistory>>,
     ready: bool,
+    attempts: u8,
+    failed_at: Option<Instant>,
+    panels: Vec<Weak<PendingPanel>>,
+
 }
 enum Change { Apply(u64), Stop }
 
+pub(crate) struct PendingPanel {
+    plugin: String,
+    copy: bool,
+    scope: Mutex<Option<Arc<super::PanelHistory>>>,
+    ready: Condvar,
+    watcher: Mutex<Option<Weak<dyn Fn() + Send + Sync>>>,
+}
+impl PendingPanel {
+    fn bind(&self, root: &Path, history: &Arc<MacHistory>) {
+        if let Some(scope) = super::PanelHistory::bind(history, root, &self.plugin, self.copy).map(Arc::new) {
+            *self.scope.lock().unwrap() = Some(scope.clone());
+            self.ready.notify_all();
+            if let Some(wake) = self.watcher.lock().unwrap().as_ref().and_then(Weak::upgrade) {
+                scope.watch(&wake);
+                wake();
+            }
+        }
+    }
+    pub(crate) fn scope(&self) -> Option<Arc<super::PanelHistory>> { self.scope.lock().ok()?.clone() }
+    pub(crate) fn wait(&self) {
+        let lock = self.scope.lock().unwrap();
+        let _wait = self.ready.wait_timeout_while(lock, Duration::from_millis(750), |s| s.is_none());
+    }
+    pub(crate) fn watch(&self, callback: &Arc<dyn Fn() + Send + Sync>) {
+        *self.watcher.lock().unwrap() = Some(Arc::downgrade(callback));
+        if let Some(scope) = self.scope() { scope.watch(callback); }
+    }
+}
 pub(crate) struct HistoryOwner {
     state: Arc<Mutex<State>>,
     wake: mpsc::Sender<Change>,
@@ -50,11 +83,15 @@ impl HistoryOwner {
                     if sequence != state.generation || state.wanted.is_empty() { continue; }
                     (state.root.clone().unwrap(), state.wanted.clone())
                 };
-                let Ok(history) = MacHistory::open(&root).map(Arc::new) else { continue; };
+                let failed = || {
+                    let mut state = shared.lock().unwrap();
+                    if sequence == state.generation { state.failed_at = Some(Instant::now()); }
+                };
+                let Ok(history) = MacHistory::open(&root).map(Arc::new) else { failed(); continue; };
                 let authorized = grants.iter().all(|(id, (_, copy))| {
                     history.authorize(id).is_ok_and(|read| !copy || history.authorize_copy(&read).is_ok())
                 });
-                if !authorized { continue; }
+                if !authorized { failed(); continue; }
                 {
                     let mut state = shared.lock().unwrap();
                     if sequence != state.generation { continue; }
@@ -65,10 +102,15 @@ impl HistoryOwner {
                 let mut state = shared.lock().unwrap();
                 match collector {
                     Ok(collector) => {
-                        if sequence == state.generation { state.ready = true; }
+                        if sequence == state.generation {
+                            state.ready = true;
+                            let panels = std::mem::take(&mut state.panels);
+                            drop(state);
+                            for panel in panels.into_iter().filter_map(|w| w.upgrade()) { panel.bind(&root, &history); }
+                        }
                         active = Some((history, collector));
                     }
-                    Err(()) if sequence == state.generation => { state.history.take(); }
+                    Err(()) if sequence == state.generation => { state.history.take(); state.failed_at = Some(Instant::now()); }
                     Err(()) => {}
                 }
             }
@@ -78,13 +120,34 @@ impl HistoryOwner {
 
     pub(crate) fn update(&self, root: &Path, wanted: Grants) {
         let mut state = self.state.lock().unwrap();
-        if state.wanted == wanted && (wanted.is_empty() || state.root.as_deref() == Some(root)) { return; }
+        if state.wanted == wanted && (wanted.is_empty() || state.root.as_deref() == Some(root)) {
+            if state.attempts >= 3 || !state.failed_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(250)) { return; }
+        } else {
+            state.attempts = 0;
+            state.panels.clear();
+        }
+        state.attempts += 1;
+        state.failed_at = None;
         if let Some(history) = state.history.take() { history.close_admission(); }
         state.ready = false;
         state.root = Some(root.to_owned());
         state.wanted = wanted;
         state.generation = state.generation.wrapping_add(1);
         let _ = self.wake.send(Change::Apply(state.generation));
+    }
+
+    pub(crate) fn panel(&self, root: &Path, plugin: &str) -> Option<Arc<PendingPanel>> {
+        let mut state = self.state.lock().ok()?;
+        if state.root.as_deref() != Some(root) { return None; }
+        let (_, copy) = *state.wanted.get(plugin)?;
+        let panel = Arc::new(PendingPanel {plugin:plugin.into(), copy, scope:Mutex::default(), ready:Condvar::new(), watcher:Mutex::default()});
+        if state.ready {
+            panel.bind(root, state.history.as_ref()?);
+        } else {
+            state.panels.retain(|p| p.strong_count() > 0);
+            state.panels.push(Arc::downgrade(&panel));
+        }
+        Some(panel)
     }
 
     pub(crate) fn current(&self, root: &Path) -> Option<Arc<MacHistory>> {
@@ -104,7 +167,7 @@ mod tests {
     use super::*;
     use super::super::{
         macos_observer::{ChangeCount, Content, Source},
-        macos_panel::PanelHistory, macos_store::tests::Temp,
+        macos_store::tests::Temp,
     };
     use std::{sync::atomic::{AtomicIsize, Ordering}, time::{Duration, Instant}};
 
@@ -119,8 +182,16 @@ mod tests {
         let counter = Arc::new(AtomicIsize::new(0));
         let count = counter.clone();
         let (start, started) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tries = attempts.clone();
         let (delivery, delivered) = mpsc::channel();
         let owner = HistoryOwner::with_start(Box::new(move |history| {
+            if tries.fetch_add(1, Ordering::AcqRel) == 0 {
+                let _ = start.send(());
+                return Err(());
+            }
+            released.recv_timeout(Duration::from_secs(5)).unwrap();
             let device = Device(count.clone());
             let delivery = delivery.clone();
             let collector = MacHistoryCollector::start_with(history, move || Ok(device),
@@ -134,13 +205,28 @@ mod tests {
         assert!(started.try_recv().is_err());
         owner.update(root, Grants::from([(id.into(), (1, true))]));
         started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let pending = owner.panel(root, id).unwrap();
+        assert!(pending.scope().is_none());
+        // Simulate expiry of the bounded retry delay without sleeping.
         let deadline = Instant::now() + Duration::from_secs(5);
-        let history = loop {
-            if let Some(history) = owner.current(root) { break history; }
+        loop {
+            let mut state = owner.state.lock().unwrap();
+            if let Some(at) = state.failed_at.as_mut() {
+                *at -= Duration::from_secs(1);
+                break;
+            }
             assert!(Instant::now() < deadline);
+            drop(state);
             thread::yield_now();
-        };
-        let panel = PanelHistory::bind(&history, root, id, true).unwrap();
+        }
+        owner.update(root, Grants::from([(id.into(), (1,true))]));
+        owner.update(root, Grants::from([(id.into(), (1,true))]));
+        release.send(()).unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        pending.wait();
+        let panel = pending.scope().unwrap();
+        let history = owner.current(root).unwrap();
+        assert_eq!(attempts.load(Ordering::Acquire), 2);
         counter.store(1, Ordering::Release);
         assert_eq!(delivered.recv_timeout(Duration::from_secs(5)).unwrap().unwrap().accepted, 1);
         assert_eq!(panel.list("").unwrap().entries.len(), 1);

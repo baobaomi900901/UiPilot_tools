@@ -1134,8 +1134,12 @@ impl ManagementState {
     ) -> Result<super::share_macos::Document> {
         if !context.valid_shape() || session_epoch == 0 { return Err(Error::Stale); }
         self.with_epoch(root, epoch.clone(), |m| {
+            if let Some(owner) = self.history_owner.get() { owner.update(root, m.host.history_grants()); }
             let owned_history = self.history_owner.get().and_then(|owner| owner.current(root));
-            let content = m.host.panel_content(root, history.or(owned_history.as_ref()), &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
+            let mut content = m.host.panel_content(root, history.or(owned_history.as_ref()), &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
+            if content.history.is_none() {
+                content.pending_history = self.history_owner.get().and_then(|owner| owner.panel(root, &context.plugin_id));
+            }
             let mut panels = self.panels.lock().map_err(|_| Error::Storage)?;
             let doc = panels.attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)?;
             if let Some(opening) = opening {
@@ -1156,6 +1160,8 @@ impl ManagementState {
         self.panels.lock().map_err(|_| crate::clipboard_history::ClipboardHistoryBridgeError::Unavailable)?.history(caller)
     }
     pub(super) fn panel_history(&self, caller: &super::share_macos::Document, query: &str) -> std::result::Result<crate::clipboard_history::ClipboardHistorySnapshot, crate::clipboard_history::ClipboardHistoryBridgeError> {
+        let pending = self.panels.lock().ok().and_then(|panels| panels.pending_history(caller));
+        if let Some(pending) = pending { pending.wait(); }
         let scope = self.history_scope(caller)?;
         let snapshot = scope.list(query)?;
         if !Arc::ptr_eq(&scope, &self.history_scope(caller)?) {
