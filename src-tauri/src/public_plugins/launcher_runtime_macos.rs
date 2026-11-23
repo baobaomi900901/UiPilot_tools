@@ -515,7 +515,7 @@ impl LauncherRuntime {
                         subtitle: command.summary,
                         detail: None,
                         icon: None,
-                        plugin_icon_url: None,
+                        plugin_icon_url: command.icon_url,
                         icon_kind: None,
                         favorite,
                         has_default_action: false,
@@ -607,7 +607,7 @@ impl LauncherRuntime {
                 {
                     return Err(LifecycleError::Stale);
                 }
-                let owner = self
+                let mut owner = self
                     .publisher
                     .begin(
                         installed.binding().clone(),
@@ -618,6 +618,7 @@ impl LauncherRuntime {
                             .then_some(installed.command_id()),
                     )
                     .ok_or(LifecycleError::Stale)?;
+                owner.icon_url = command.icon_url.clone();
                 let run = Arc::new(ActiveRun {
                     identity: identity.clone(),
                     management_epoch: epoch.clone(),
@@ -736,7 +737,7 @@ impl LauncherRuntime {
             let context=command_context.ok_or(Error::InvalidResult)?;
             let route=super::PublicPluginRoute{result_publication:None,plugin_id:context.plugin_id,command_id:context.command_id,
                 command_label:context.command_label,input:context.argument,generation:installed.binding().context().plugin_generation,
-                revision:command.revision,theme,icon_url:None};
+                revision:command.revision,theme,icon_url:command.icon_url};
             let result=self.publish_actions(&run,&installed,route,&terminal.raw);
             if result.is_err(){run.signal();close_later(self.management.clone(),identity);}
             return result;

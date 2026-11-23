@@ -51,8 +51,11 @@ export function settingsTabAvailable(host: HostCapabilities, tab: string): boole
   }
 }
 
-export function resultAvailable(host: HostCapabilities, activation: LauncherResultActivation, item: ResultItem): boolean {
+export function resultAvailable(host: HostCapabilities, activation: LauncherResultActivation, item: ResultItem, mainResultPluginId?: string): boolean {
   if (activation.kind === 'unavailablePlugin') return host.platform === 'macos' && host.pluginManagement === true && !host.plugins && !item.actions && (!item.pluginIconUrl || installedMacPluginIcon(item.pluginIconUrl, activation.pluginId)) && !item.iconKind && item.hasDefaultAction === false
+  if (host.platform === 'macos' && host.macPluginMainResults && item.pluginIconUrl && mainResultPluginId &&
+      installedMacPluginIcon(item.pluginIconUrl, mainResultPluginId) && !item.favorite && !item.iconKind &&
+      (activation.kind === 'executeResult' || (activation.kind === 'informational' && !item.actions && item.hasDefaultAction === false))) return true
   if (host.platform === 'macos' && host.macPluginMainResults && item.actions && activation.kind === 'executeResult' && !item.favorite && !item.iconKind && !item.pluginIconUrl) return true
   if (host.platform === 'macos' && host.macPluginMainResults && !item.actions && !item.iconKind) {
     if (activation.kind === 'mainResultActivation' && (!item.pluginIconUrl || installedMacPluginIcon(item.pluginIconUrl, activation.pluginId)) && item.hasDefaultAction === false &&

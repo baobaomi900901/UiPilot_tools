@@ -2195,7 +2195,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         const actionMetadata = parseResultActionMetadata(item)
         if (actionMetadata === null) return []
         const activation = safeLauncherActivation(item.activation)
-        if (activation === undefined || !resultAvailable(capabilities, activation, item) || typeof item.resultId !== 'string' ||
+        if (activation === undefined || !resultAvailable(capabilities, activation, item, mainResultCommand?.pluginId) || typeof item.resultId !== 'string' ||
             (actionMetadata !== undefined && (activation.kind !== 'executeResult' || (!capabilities.plugins && !mainResultCommand))) ||
             (activation.kind === 'executeResult' && item.resultId.length === 0) ||
             ((activation.kind === 'informational' || activation.kind === 'unavailablePlugin') && item.hasDefaultAction !== false)) return []

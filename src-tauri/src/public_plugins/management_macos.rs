@@ -264,6 +264,7 @@ pub(crate) struct Selection {
 }
 #[derive(Clone)]
 pub(crate) struct RuntimeCommand {
+    pub(crate) icon_url: Option<String>,
     pub(crate) plugin_id: String,
     pub(crate) command_id: String,
     pub(crate) name: String,
@@ -403,6 +404,7 @@ impl Management {
                     .normalized_commands()
                     .filter(|(_, c)| c.output_mode == PublicOutputMode::MainResult)
                     .map(|(id, c)| RuntimeCommand {
+                        icon_url: row.icon_url.clone(),
                         plugin_id: row.manifest.plugin_id.clone(),
                         command_id: id.into(),
                         name: row
