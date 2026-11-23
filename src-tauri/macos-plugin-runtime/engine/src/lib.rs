@@ -9,6 +9,14 @@ use std::ffi::c_void;
 use std::time::{Duration, Instant};
 use uipilot_plugin_runtime_engine::{DataOperation, EngineError, PackageModules};
 
+#[path = "../../../src/public_plugins/data_wire_limits.rs"]
+mod limits;
+use limits::{CONTROL_FRAME, STORAGE_BYTES, VALUE_FRAME};
+#[no_mangle]
+pub extern "C" fn uipilot_service_data_limit() -> usize {
+    VALUE_FRAME
+}
+
 #[path = "../../../src/public_plugins/identity.rs"]
 mod identity;
 #[path = "../../../src/public_plugins/package_error.rs"]
@@ -92,11 +100,29 @@ fn run(
         &invocation,
         deadline,
         move |op| {
+            let key = match &op {
+                DataOperation::SettingGet(key)
+                | DataOperation::SecretConfigured(key)
+                | DataOperation::StorageGet(key)
+                | DataOperation::StorageRemove(key)
+                | DataOperation::StorageSet(key, _) => key,
+            };
+            if key.is_empty() || key.len() > 64 {
+                return Ok(json!({"ok":false,"error":"invalidOperation"}));
+            }
+            if let DataOperation::StorageSet(_, value) = &op {
+                if serde_json::to_vec(value).map_err(|_| EngineError)?.len() > STORAGE_BYTES {
+                    return Ok(json!({"ok":false,"error":"storage"}));
+                }
+            }
             let id = next.get();
             next.set(id.checked_add(1).ok_or(EngineError)?);
             call(&request.owner, id, op)
         },
         cancelled,
+        // Bounded product heap fits the quota-sized string, JSON serialization
+        // and parsed response concurrently. Diagnostic helper keeps its 8 MiB.
+        64 * 1024 * 1024,
     )
     .ok()?;
     (Instant::now() < deadline).then_some(result)
@@ -118,6 +144,11 @@ fn exchange(
     operation: DataOperation,
     send: impl FnOnce(&[u8], &mut [u8]) -> usize,
 ) -> Result<Value, EngineError> {
+    let read_value = matches!(
+        &operation,
+        DataOperation::StorageGet(_) | DataOperation::SettingGet(_)
+    );
+    let write_value = matches!(&operation, DataOperation::StorageSet(_, _));
     let request = match operation {
         DataOperation::SettingGet(key) => json!({"operation":"settingGet","key":key}),
         DataOperation::SecretConfigured(key) => json!({"operation":"secretConfigured","key":key}),
@@ -129,13 +160,26 @@ fn exchange(
     };
     let bytes = serde_json::to_vec(&json!({"context":owner,"callId":call_id,"request":request}))
         .map_err(|_| EngineError)?;
-    if bytes.len() > 4096 {
+    if bytes.len()
+        > if write_value {
+            VALUE_FRAME
+        } else {
+            CONTROL_FRAME
+        }
+    {
         return Err(EngineError);
     }
-    let mut reply = [0_u8; 4096];
+    let mut reply = vec![
+        0_u8;
+        if read_value {
+            VALUE_FRAME
+        } else {
+            CONTROL_FRAME
+        }
+    ];
     let length = send(&bytes, &mut reply);
     let raw = reply.get(..length).ok_or(EngineError)?;
-    bounded_json::validate_bounded_mac_json(raw, 4096).ok_or(EngineError)?;
+    bounded_json::validate_bounded_mac_json(raw, reply.len()).ok_or(EngineError)?;
     let parsed: WireReply = serde_json::from_slice(raw).map_err(|_| EngineError)?;
     if parsed.context != *owner || parsed.call_id != call_id {
         return Err(EngineError);

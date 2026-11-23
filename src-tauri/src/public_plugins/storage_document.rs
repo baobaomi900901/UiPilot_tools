@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt};
 
-pub(super) const STORAGE_QUOTA_BYTES: usize = 5 * 1024 * 1024;
+#[path = "data_wire_limits.rs"]
+pub(super) mod limits;
+pub(super) const STORAGE_QUOTA_BYTES: usize = limits::STORAGE_BYTES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PluginStorageError {

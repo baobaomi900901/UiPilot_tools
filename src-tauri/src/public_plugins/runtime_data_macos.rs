@@ -95,10 +95,17 @@ impl RuntimeDataBinding {
     }
 
     pub(crate) fn call(&self, request: DataCall) -> Result<DataReply> {
-        let call = self
-            .session
-            .begin_call(&self.endpoint, &request.context, request.call_id)
-            .map_err(|_| DataRuntimeError::InvalidContext)?;
+        self.call_with(request, false)
+    }
+    pub(crate) fn installed_call(&self, request: DataCall) -> Result<DataReply> {
+        self.call_with(request, true)
+    }
+    fn call_with(&self, request: DataCall, installed: bool) -> Result<DataReply> {
+        let call = if installed {
+            self.session.begin_installed_call(&self.endpoint, &request.context, request.call_id)
+        } else {
+            self.session.begin_call(&self.endpoint, &request.context, request.call_id)
+        }.map_err(|_| DataRuntimeError::InvalidContext)?;
         let identity = call.identity();
         let id = identity.plugin_id();
         let result = match request.request {

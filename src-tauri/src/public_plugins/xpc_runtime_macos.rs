@@ -1,6 +1,14 @@
 //! Explicit signed acceptance transport; never selected by the default build.
+use super::super::{
+    runtime_data_macos::DataOperation,
+    storage_document::limits::{CONTROL_FRAME, VALUE_FRAME},
+};
 use super::*;
 use serde_json::json;
+#[no_mangle]
+extern "C" fn uipilot_port_data_limit() -> usize {
+    VALUE_FRAME
+}
 use std::ffi::c_void;
 
 pub(super) struct SignedAcceptance;
@@ -23,11 +31,23 @@ impl Port {
         if !self.current() {
             return None;
         }
-        super::super::storage_document::validate_bounded_mac_json(bytes, 4096)?;
+        super::super::storage_document::validate_bounded_mac_json(bytes, VALUE_FRAME)?;
         let call: super::super::runtime_data_macos::DataCall =
             serde_json::from_slice(bytes).ok()?;
+        if bytes.len() > CONTROL_FRAME && !matches!(&call.request, DataOperation::StorageSet { .. })
+        {
+            return None;
+        }
+        let reply_limit = if matches!(
+            &call.request,
+            DataOperation::StorageGet { .. } | DataOperation::SettingGet { .. }
+        ) {
+            VALUE_FRAME
+        } else {
+            CONTROL_FRAME
+        };
         let id = call.call_id;
-        let reply = self.binding.call(call).ok()?;
+        let reply = self.binding.installed_call(call).ok()?;
         let body = match reply.result {
             Ok(value) => json!({"ok":true,"value":value}),
             Err(error) => json!({"ok":false,"error":error}),
@@ -35,7 +55,7 @@ impl Port {
         let bytes =
             serde_json::to_vec(&json!({"context":self.binding.context(),"callId":id,"body":body}))
                 .ok()?;
-        if bytes.len() > 4096 || !self.current() {
+        if bytes.len() > reply_limit || !self.current() {
             return None;
         }
         let sent = send(&bytes);
@@ -65,7 +85,7 @@ unsafe extern "C" fn uipilot_port_call(
     send: extern "C" fn(*const c_void, *const u8, usize) -> bool,
     sender: *const c_void,
 ) -> bool {
-    if port.is_null() || input.is_null() || count == 0 || count > 4096 || sender.is_null() {
+    if port.is_null() || input.is_null() || count == 0 || count > VALUE_FRAME || sender.is_null() {
         return false;
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

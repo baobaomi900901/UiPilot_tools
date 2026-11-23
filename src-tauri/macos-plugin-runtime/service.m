@@ -23,8 +23,9 @@ static bool isRetired(const void *owner) {
 static dispatch_queue_t sessions;
 static BOOL executing;
 static NSMutableSet *peers;
+extern size_t uipilot_service_data_limit(void);
 static size_t dataCall(const void *rawOwner, const uint8_t *bytes, size_t count, uint8_t *out, size_t capacity) {
-    if (!rawOwner || !bytes || !count || count > 4096 || !out || capacity != 4096 || isRetired(rawOwner)) return 0;
+    if (!rawOwner || !bytes || !count || count > uipilot_service_data_limit() || !out || !capacity || capacity > uipilot_service_data_limit() || isRetired(rawOwner)) return 0;
     RequestOwner *owner = (__bridge RequestOwner *)rawOwner;
     xpc_connection_t peer = owner->connection;
     if (!peer) return 0;

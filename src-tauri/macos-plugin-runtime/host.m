@@ -19,6 +19,7 @@ typedef bool (*Cancelled)(const void *owner);
 
 // Rust owns the non-forgeable installed request binding. Native work retains
 // this object across queue hops, including a potentially blocking Keychain call.
+extern size_t uipilot_port_data_limit(void);
 extern void uipilot_port_retain(const void *port);
 extern void uipilot_port_release(const void *port);
 extern bool uipilot_port_call(const void *port, const uint8_t *bytes, size_t count,
@@ -33,7 +34,7 @@ extern bool uipilot_port_call(const void *port, const uint8_t *bytes, size_t cou
 
 typedef bool (^SendBody)(const uint8_t *, size_t);
 static bool sendBody(const void *raw, const uint8_t *bytes, size_t count) {
-    if (!raw || !bytes || !count || count > 4096) return false;
+    if (!raw || !bytes || !count || count > uipilot_port_data_limit()) return false;
     SendBody send = (__bridge SendBody)raw;
     return send(bytes, count);
 }
@@ -68,7 +69,7 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
             const void *data = NULL;
             if (peer && !dataPending && xpc_get_type(event) == XPC_TYPE_DICTIONARY &&
                 xpc_dictionary_get_count(event) == 1) data = xpc_dictionary_get_data(event, "dataCall", &length);
-            xpc_object_t response = data && length && length <= 4096 ? xpc_dictionary_create_reply(event) : NULL;
+            xpc_object_t response = data && length && length <= uipilot_port_data_limit() ? xpc_dictionary_create_reply(event) : NULL;
             if (!response) {
                 terminal = YES;
                 dispatch_semaphore_signal(done);

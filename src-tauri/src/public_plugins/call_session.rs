@@ -5,7 +5,7 @@ use super::request_contract::PluginRequestContext;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-const MAX_CALLS: u64 = 32;
+const DIAGNOSTIC_MAX_CALLS: u64 = 32;
 fn same_endpoint<T>(expected: &Arc<T>, actual: &Arc<T>) -> bool {
     Arc::ptr_eq(expected, actual)
 }
@@ -138,6 +138,15 @@ impl CallSession {
         context: &PluginRequestContext,
         call_id: u64,
     ) -> Result<CallPermit> {
+        self.begin_bounded_call(endpoint, context, call_id, DIAGNOSTIC_MAX_CALLS)
+    }
+
+    pub(crate) fn begin_installed_call(&self, endpoint: &CallEndpoint, context: &PluginRequestContext, call_id: u64) -> Result<CallPermit> {
+        // Installed SDK calls are bounded by one synchronous call at a time, the
+        // request deadline and storage quota. The next monotonic ID must still fit.
+        self.begin_bounded_call(endpoint, context, call_id, u64::MAX - 1)
+    }
+    fn begin_bounded_call(&self, endpoint: &CallEndpoint, context: &PluginRequestContext, call_id: u64, max: u64) -> Result<CallPermit> {
         let lane = self.lane.lock().map_err(|_| E::Unavailable)?;
         current(&lane, endpoint)?;
         if context != &endpoint.epoch.context {
@@ -147,7 +156,7 @@ impl CallSession {
         if !state.live {
             return Err(E::Expired);
         }
-        if call_id != state.next_call || call_id > MAX_CALLS {
+        if call_id != state.next_call || call_id > max {
             return Err(E::Invalid);
         }
         let gate = self

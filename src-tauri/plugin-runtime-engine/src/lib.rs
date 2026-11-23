@@ -92,7 +92,7 @@ pub fn evaluate<G: PackageModules>(
     deadline: Instant,
     call: impl Fn(DataOperation) -> Result<Value, EngineError> + 'static,
 ) -> Result<String, EngineError> {
-    evaluate_cancellable(graph, invocation, deadline, call, || false)
+    evaluate_cancellable(graph, invocation, deadline, call, || false, 8 * 1024 * 1024)
 }
 
 pub fn evaluate_cancellable<G: PackageModules>(
@@ -101,6 +101,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
     deadline: Instant,
     call: impl Fn(DataOperation) -> Result<Value, EngineError> + 'static,
     cancelled: impl Fn() -> bool + 'static,
+    heap_bytes: usize,
 ) -> Result<String, EngineError> {
     if cancelled() || Instant::now() >= deadline {
         return Err(EngineError);
@@ -110,7 +111,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
         .and_then(Value::as_str)
         .ok_or(EngineError)?;
     let runtime = Runtime::new().map_err(|_| EngineError)?;
-    runtime.set_memory_limit(8 * 1024 * 1024);
+    runtime.set_memory_limit(heap_bytes);
     runtime.set_max_stack_size(1024 * 1024);
     runtime.set_interrupt_handler(Some(Box::new(move || cancelled() || Instant::now() >= deadline)));
     runtime.set_loader(SnapshotLoader(graph.clone()), SnapshotLoader(graph.clone()));

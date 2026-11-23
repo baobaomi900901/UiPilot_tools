@@ -1030,3 +1030,35 @@ fn service_abi_and_real_installed_port_share_only_owned_settings_and_storage() {
     }
     drain(&runtime, &state);
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn service_port_accepts_large_values_to_quota_and_more_than_diagnostic_call_count() {
+    let temp = Temp::new();
+    fs::write(temp.0.join("package/runtime.js"), r#"
+        export async function onCommand(i, api) {
+            for (let n = 0; n < 40; n++) await api.settings.get('greeting');
+            const text = 'a'.repeat(8192);
+            await api.storage.set('v', text);
+            if (await api.storage.get('v') !== text) throw Error('small roundtrip');
+            const limit = 5*1024*1024 - 8; // JSON values map {"v":""} has 8 bytes of overhead.
+            const full = 'b'.repeat(limit);
+            await api.storage.set('v', full);
+            let rejected = 0;
+            for (const excess of [1, 8192]) {
+                try { await api.storage.set('v', full + 'c'.repeat(excess)); }
+                catch { rejected++; }
+            }
+            const retained = await api.storage.get('v');
+            await api.storage.remove('v');
+            return {requestId:i.requestId, results:[{id:'quota', title:[retained.length,retained===full,rejected].join('|')}]};
+        }"#).unwrap();
+    let state = Arc::new(ManagementState::default());
+    temp.install(&state);
+    let registry = registry();
+    let runtime = LauncherRuntime::with_transport(state.clone(), registry.clone(), Arc::new(Fake(xpc::test_engine_port)), Duration::from_secs(30));
+    start(&runtime, &registry);
+    let Route::Published(result) = launch(&runtime, &temp.0, 1, "/settings-demo", true).unwrap() else { panic!("missing result") };
+    assert_eq!(result.items[0].title, format!("{}|true|2", 5 * 1024 * 1024 - 8));
+    drain(&runtime, &state);
+}
