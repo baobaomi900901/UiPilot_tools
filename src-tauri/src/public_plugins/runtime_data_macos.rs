@@ -48,6 +48,13 @@ pub(crate) type SecretPresence = Arc<dyn Fn(&str, &str) -> std::result::Result<b
 
 // Fields and constructor are private. A transport receives a captured binding,
 // never authority reconstructed from a child's JSON.
+#[derive(Clone, Copy)]
+pub(crate) enum NetworkAccess<'a> {
+    Undeclared,
+    Denied,
+    Granted(&'a [String]),
+}
+
 #[derive(Clone)]
 pub(crate) struct RuntimeDataBinding {
     gate: Arc<PluginDataCallGate>,
@@ -56,6 +63,7 @@ pub(crate) struct RuntimeDataBinding {
     context: PluginRequestContext,
     identity: PluginDataCallIdentity,
     scope: PluginDataScope,
+    network_declared: bool,
     network: Option<Arc<NetworkBinding>>,
     secret_presence: Option<SecretPresence>,
     settings: BoundSettings,
@@ -84,7 +92,7 @@ pub(crate) struct DataReply {
 impl RuntimeDataBinding {
     /// Main-thread-safe admission retirement only. Native transport cancellation
     /// and the host's actual close/drain happen separately on a worker.
-    pub(crate) fn network_enabled(&self) -> bool { self.network.is_some() }
+    pub(crate) fn network_enabled(&self) -> bool { self.network_declared }
     pub(crate) fn revoke_admission(&self) {
         if let Some(network) = &self.network { network.retire(); }
         let _ = self.gate.close(&self.identity);
@@ -241,7 +249,7 @@ impl RuntimeDataHost {
         self.open_with_settings(
             context,
             deadline,
-            None,
+            NetworkAccess::Undeclared,
             cancel_previous,
             |host, scope, identity| {
                 let handle = host
@@ -263,7 +271,7 @@ impl RuntimeDataHost {
         context: PluginRequestContext,
         definitions: &[PublicSettingV1],
         values: &BTreeMap<String, Value>,
-        https_hosts: Option<&[String]>,
+        network_access: NetworkAccess<'_>,
         deadline: Instant,
         cancel_previous: impl FnOnce() -> Result<()>,
     ) -> Result<RuntimeDataBinding> {
@@ -281,14 +289,14 @@ impl RuntimeDataHost {
             definitions: Arc::from(definitions),
             values: Arc::new(values.clone()),
         };
-        self.open_with_settings(context, deadline, https_hosts, cancel_previous, |_, _, _| Ok(settings))
+        self.open_with_settings(context, deadline, network_access, cancel_previous, |_, _, _| Ok(settings))
     }
 
     fn open_with_settings(
         &mut self,
         context: PluginRequestContext,
         deadline: Instant,
-        https_hosts: Option<&[String]>,
+        network_access: NetworkAccess<'_>,
         cancel_previous: impl FnOnce() -> Result<()>,
         prepare: impl FnOnce(&Self, &PluginDataScope, &PluginDataCallIdentity) -> Result<BoundSettings>,
     ) -> Result<RuntimeDataBinding> {
@@ -304,7 +312,7 @@ impl RuntimeDataHost {
             .checked_add(1)
             .ok_or(DataRuntimeError::InvalidContext)?;
         let epoch = self.next_epoch;
-        let network = if let Some(hosts) = https_hosts {
+        let network = if let NetworkAccess::Granted(hosts) = network_access {
             if self.network_broker.is_none() {
                 self.network_broker = Some(NetworkBinding::native_broker().map_err(DataRuntimeError::Network)?);
             }
@@ -335,6 +343,7 @@ impl RuntimeDataHost {
                 context,
                 identity: identity.clone(),
                 scope,
+                network_declared: !matches!(network_access, NetworkAccess::Undeclared),
                 network,
                 secret_presence: self.secret_presence.clone(),
                 settings,

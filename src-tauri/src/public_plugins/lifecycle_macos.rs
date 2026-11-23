@@ -5,7 +5,7 @@ use super::{
     package_macos::{restore_snapshot, VerifiedPackage},
     private_file_macos::{FileError, FileKind, PrivateFile, PrivateRoot},
     request_contract::PluginRequestContext,
-    runtime_data_macos::{DataReply, DataRuntimeError, RuntimeDataBinding, RuntimeDataHost},
+    runtime_data_macos::{DataReply, DataRuntimeError, NetworkAccess, RuntimeDataBinding, RuntimeDataHost},
     settings_values::{reconcile_settings, validate_updates},
     storage_document::{validate_mac_json, STORAGE_QUOTA_BYTES},
 };
@@ -313,11 +313,18 @@ impl MacPluginLifecycle {
             .get(&package.manifest().plugin_id)
             .map(declarations)
             .unwrap_or_default();
+        let mut required: BTreeSet<_> = declared.difference(&previous).copied().collect();
+        if let Some(new) = &package.manifest().network {
+            if self.packages.get(&package.manifest().plugin_id).and_then(|p| p.manifest().network.as_ref())
+                .is_some_and(|old| new.https_hosts.iter().any(|h| !old.https_hosts.contains(h))) {
+                required.insert(PublicPermission::NetworkHttps);
+            }
+        }
         Ok(PreparedInstall {
             owner: self.owner.clone(),
             revision: self.document.revision,
             expires: Instant::now() + Duration::from_secs(300),
-            required: declared.difference(&previous).copied().collect(),
+            required,
             package,
         })
     }
@@ -396,7 +403,7 @@ impl MacPluginLifecycle {
     ) -> Result<bool> {
         self.current()?;
         let package = self.packages.get(id).ok_or(LifecycleError::NotInstalled)?;
-        if permission != PublicPermission::ClipboardWrite
+        if !matches!(permission, PublicPermission::ClipboardWrite | PublicPermission::NetworkHttps)
             || !declarations(package).contains(&permission)
         {
             return Err(LifecycleError::ConsentRequired);
@@ -562,7 +569,11 @@ impl MacPluginLifecycle {
                 context,
                 &package.manifest().settings,
                 &settings,
-                package.manifest().network.as_ref().filter(|_| grants.contains(&PublicPermission::NetworkHttps) && package.manifest().permissions.contains(&PublicPermission::NetworkHttps)).map(|n| n.https_hosts.as_slice()),
+                match &package.manifest().network {
+                    Some(n) if grants.contains(&PublicPermission::NetworkHttps) => NetworkAccess::Granted(&n.https_hosts),
+                    Some(_) => NetworkAccess::Denied,
+                    None => NetworkAccess::Undeclared,
+                },
                 deadline,
                 || Ok(()),
             )
@@ -621,7 +632,7 @@ fn policy(package: &VerifiedPackage) -> Result<()> {
     // Other permissions require scope-aware separate consent/service contracts.
     if declarations(package)
         .iter()
-        .any(|p| *p != PublicPermission::ClipboardWrite)
+        .any(|p| !matches!(p, PublicPermission::ClipboardWrite | PublicPermission::NetworkHttps))
     {
         return Err(LifecycleError::ConsentRequired);
     }
@@ -696,3 +707,10 @@ fn file_error(error: FileError) -> LifecycleError {
 #[cfg(test)]
 #[path = "lifecycle_macos_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+impl MacPluginLifecycle {
+    pub(super) fn use_test_network(&mut self, broker: Arc<super::network::broker::PluginHttpsBroker>) {
+        self.runtime.as_mut().unwrap().use_test_network(broker);
+    }
+}

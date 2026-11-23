@@ -95,3 +95,13 @@ it('only accepts a cleanup receipt with disabled configuration and no remaining 
     { ...pending, permissions: [{ permission: 'clipboard.write', granted: true }] },
   ]) expect(parseMacPluginSnapshot({ ...snapshot, plugins: [p] })).toBeNull()
 })
+
+it('requires an exact nonempty network host scope for candidate package consent', () => {
+  const p = { ...plugin, permissions: [{ permission: 'network.https', granted: false }], httpsHosts: ['api.example.com'] }
+  const preview = { token: 'review', expectedRevision: '1', plugin: p, requiredPermissions: ['network.https'] }
+  expect(parseMacPluginPreview(preview)?.plugin.httpsHosts).toEqual(['api.example.com'])
+  for (const httpsHosts of [undefined, [], ['api.example.com', 'api.example.com'], ['https://api.example.com'], ['*.example.com']]) {
+    expect(parseMacPluginPreview({ ...preview, plugin: { ...p, httpsHosts } })).toBeNull()
+  }
+  expect(parseMacPluginPreview({ ...preview, requiredPermissions: ['network.https', 'network.https'] })).toBeNull()
+})

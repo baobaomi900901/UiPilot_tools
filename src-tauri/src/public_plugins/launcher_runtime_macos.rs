@@ -204,6 +204,7 @@ impl LauncherRuntime {
         #[cfg(feature = "macos-plugin-runtime-acceptance")]
         if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-runtime-acceptance"))
             && std::env::args_os().count() == 2 && crate::plugin_runtime_preflight() {
+            management.enable_signed_network_candidate();
             return Self::construct(management, registry, Some(Arc::new(xpc::SignedAcceptance)),
                                    PublicActivationMode::Submit.request_timeout());
         }

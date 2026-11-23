@@ -439,7 +439,7 @@ fn installed_snapshot_is_owned_declared_only_and_does_not_create_settings_file()
             context(),
             &defs,
             &values,
-            None,
+            NetworkAccess::Undeclared,
             Instant::now() + Duration::from_secs(5),
             || Ok(()),
         )
@@ -524,7 +524,7 @@ fn installed_snapshot_removal_never_revives_persisted_optional_value() {
                 ("title".into(), json!("installed")),
                 ("optional".into(), json!("first snapshot")),
             ]),
-            None,
+            NetworkAccess::Undeclared,
             Instant::now() + Duration::from_secs(5),
             || Ok(()),
         )
@@ -544,7 +544,7 @@ fn installed_snapshot_removal_never_revives_persisted_optional_value() {
             context(),
             &definitions(),
             &BTreeMap::from([("title".into(), json!("replacement"))]),
-            None,
+            NetworkAccess::Undeclared,
             Instant::now() + Duration::from_secs(5),
             || Ok(()),
         )
@@ -615,7 +615,7 @@ fn noncanonical_snapshot_is_rejected_before_cancel_and_preserves_active_binding(
                 context(),
                 &defs,
                 &values,
-            None,
+            NetworkAccess::Undeclared,
                 Instant::now() + Duration::from_secs(5),
                 || panic!("invalid snapshot must not cancel"),
             ),

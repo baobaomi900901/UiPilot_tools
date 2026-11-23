@@ -10,6 +10,10 @@ Automated tests may exercise the portable evaluator, kernel exit observation aga
 
 ### 单命令 HTTPS 离线验收
 
-在 Mac 上运行 `cargo test --manifest-path src-tauri/Cargo.toml --features macos-plugin-runtime-acceptance --lib official_demo_http`。该测试读取仓库中的原始 Windows demo-http 包和模块，使用服务 ABI、实际请求绑定、宿主 HTTPS broker，以及注入的 DNS 和传输替身。覆盖 GET、POST、未授权域名、受保护请求头和无授权时的 API 形态。服务进程没有网络 entitlement。另一个测试 `retiring_during_network_io` 覆盖撤销后迟到的响应。
+在 Mac 上运行 `cargo test --manifest-path src-tauri/Cargo.toml --features macos-plugin-runtime-acceptance --lib official_demo_http`。该测试读取仓库中的原始 Windows demo-http 包和模块，使用服务 ABI、实际请求绑定、宿主 HTTPS broker，以及注入的 DNS 和传输替身。覆盖 GET、POST、未授权域名、受保护请求头和声明后撤权时的 PermissionDeniedError。服务进程没有网络 entitlement。另一个测试 `retiring_during_network_io` 覆盖撤销后迟到的响应。
 
 Windows-only 包仍由 Mac 导入流程拒绝。这个离线入口尚不证明签名 XPC、真实网络或同包双端执行。
+
+签名候选可执行 `node scripts/prepare-macos-https-acceptance.mjs` 生成独立验收包。它保留冻结 Windows demo-http 的 Runtime，使用独立插件 ID、命令和双平台声明。正式示例的兼容性统计保持原口径。只有通过双端签名预检并以 `--plugin-runtime-acceptance` 启动的候选接受新网络包，支持单条 submit/mainResult 和清单列出的精确 HTTPS 主机。界面确认后才可使用；升级新增主机时再次确认。普通模式仍可列出与撤销既有候选授权。
+
+将脚本输出的归档路径放入 `UIPILOT_TEST_HTTPS_ARCHIVE`，运行 `cargo test --manifest-path src-tauri/Cargo.toml --features macos-plugin-runtime-acceptance --lib signed_https_acceptance_archive -- --ignored` 可离线验证归档导入、域名授权、launcher 提交及服务 ABI 返回，测试替代签名就绪状态、XPC 连接与 HTTPS 传输。签名机器上可先在设置导入并核对 httpbin.org，再运行 `/qa-macos-https denied` 检查拒绝其他域名；显式运行 `/qa-macos-https get` 才会向 httpbin.org 发出 GET。

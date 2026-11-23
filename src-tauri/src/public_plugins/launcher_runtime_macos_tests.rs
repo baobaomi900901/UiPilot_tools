@@ -1066,7 +1066,7 @@ fn service_port_accepts_large_values_to_quota_and_more_than_diagnostic_call_coun
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[test]
 fn official_demo_http_uses_the_product_service_port_and_offline_host_broker() {
-    use super::super::{manifest::{PublicPluginHost,PublicPlatform}, package_macos::read_directory, runtime_data_macos::RuntimeDataHost, network::macos::offline_broker};
+    use super::super::{manifest::{PublicPluginHost,PublicPlatform}, package_macos::read_directory, runtime_data_macos::{RuntimeDataHost,NetworkAccess}, network::macos::offline_broker};
     let dir = Temp::new();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("examples/public-plugins/com.uipilot.demo-http/package").canonicalize().unwrap();
     let windows = PublicPluginHost { platform:PublicPlatform::Windows,version:[0,22,0],api_version:1 };
@@ -1080,11 +1080,11 @@ fn official_demo_http_uses_the_product_service_port_and_offline_host_broker() {
     let mut host = RuntimeDataHost::load(&dir.0.join("storage"),&dir.0.join("settings")).unwrap();
     let (broker,requests) = offline_broker(vec![(207,b"offline response".to_vec()),(200,b"offline get".to_vec())]);
     host.use_test_network(broker);
-    for (n, (query,title,granted)) in [("post synthetic","POST 207",true),("get synthetic","GET 200",true),("denied","NetworkTargetDeniedError",true),("protected","InvalidNetworkRequestError",true),("get","Network API unavailable",false)].into_iter().enumerate() {
+    for (n, (query,title,granted)) in [("post synthetic","POST 207",true),("get synthetic","GET 200",true),("denied","NetworkTargetDeniedError",true),("protected","InvalidNetworkRequestError",true),("get","PermissionDeniedError",false)].into_iter().enumerate() {
         let request_id = format!("public-request-{n:016x}");
         let context = super::super::request_contract::PluginRequestContext { plugin_id:package.manifest().plugin_id.clone(), plugin_generation:1, request_id:request_id.clone() };
         let deadline = Instant::now()+Duration::from_secs(10);
-        let binding = host.open_installed_request(context,&[],&Default::default(),granted.then_some(hosts.as_slice()),deadline,|| Ok(())).unwrap();
+        let binding = host.open_installed_request(context,&[],&Default::default(),if granted { NetworkAccess::Granted(hosts) } else { NetworkAccess::Denied },deadline,|| Ok(())).unwrap();
         let input = RuntimeInput { invocation:serde_json::from_value(json!({"apiVersion":1,"requestId":request_id,"input":query,"context":{"platform":"macos","theme":"dark","invokedAt":"2026-11-24T00:00:00Z"}})).unwrap(),
             modules:package.runtime_modules().unwrap(),package:package.clone(),binding,deadline };
         let response = xpc::test_engine_port(input,Cancellation(Arc::new(Control::default()))).unwrap();
@@ -1097,4 +1097,70 @@ fn official_demo_http_uses_the_product_service_port_and_offline_host_broker() {
     assert_eq!(sent[1],("httpbin.org".into(),"/get?text=synthetic".into(),vec![]));
     assert_eq!(sent[0],("httpbin.org".into(),"/anything".into(),br#"{"text":"synthetic"}"#.to_vec()));
     host.close(|| Ok(())).unwrap();
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn signed_candidate_consent_and_revocation_reach_the_normal_launcher_without_network_io() {
+    use super::super::manifest::PublicPermission;
+    let temp = Temp::new();
+    temp.edit(|m| {
+        m["permissions"]=json!(["network.https"]);
+        m["network"]=json!({"httpsHosts":["httpbin.org"]});
+        m["command"]["activationMode"]=json!("submit");
+        m["minimumHostVersion"]=json!("0.3.2");
+    });
+    fs::write(temp.0.join("package/runtime.js"),include_bytes!("../../../examples/public-plugins/com.uipilot.demo-http/package/dist/runtime.js")).unwrap();
+    let state=Arc::new(ManagementState::default());
+    state.with(&temp.0, |m| {
+        let rev=m.list()?.revision;
+        let selection=m.reserve(SourceKind::Directory,&rev)?;
+        assert!(m.selected(selection,Some(&temp.0.join("package"))).is_err());
+        Ok(())
+    }).unwrap();
+    state.enable_signed_network_candidate(); // Substitute only the external signing preflight in this test.
+    temp.install(&state);
+    let registry=registry();
+    let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
+    start(&runtime,&registry);
+    let Route::Published(first)=launch(&runtime,&temp.0,1,"/settings-demo denied",true).unwrap() else {panic!("no result")};
+    assert_eq!(first.items[0].title,"NetworkTargetDeniedError");
+    state.with(&temp.0,|m| {
+        let snapshot=m.list()?;
+        assert_eq!(snapshot.plugins[0].https_hosts,["httpbin.org"]);
+        m.permission(ID,PublicPermission::NetworkHttps,false,&snapshot.revision)?;
+        Ok(())
+    }).unwrap();
+    let Route::Published(second)=launch(&runtime,&temp.0,2,"/settings-demo denied",true).unwrap() else {panic!("no result")};
+    assert_eq!(second.items[0].title,"PermissionDeniedError");
+    drain(&runtime,&state);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+#[ignore = "requires the Windows-derived candidate archive from prepare-macos-https-acceptance.mjs"]
+fn signed_https_acceptance_archive_uses_normal_import_and_launcher_with_offline_https() {
+    let archive=PathBuf::from(std::env::var_os("UIPILOT_TEST_HTTPS_ARCHIVE").expect("supply the generated archive")).canonicalize().unwrap();
+    let temp=Temp::new();
+    let state=Arc::new(ManagementState::default());
+    state.enable_signed_network_candidate();
+    let (broker, sent)=super::super::network::macos::offline_broker(vec![(200,b"offline signed candidate fixture".to_vec())]);
+    state.with(&temp.0, |m| {
+        let rev=m.list()?.revision;
+        let selection=m.reserve(SourceKind::Archive,&rev)?;
+        let preview=m.selected(selection,Some(&archive))?.unwrap();
+        assert_eq!(preview.plugin.plugin_id,"com.uipilot.qa-macos-https");
+        assert_eq!(preview.plugin.https_hosts,["httpbin.org"]);
+        assert_eq!(preview.required_permissions,[super::super::manifest::PublicPermission::NetworkHttps]);
+        m.commit(&preview.token,&preview.expected_revision,preview.required_permissions)?;
+        m.use_test_network(broker);
+        Ok(())
+    }).unwrap();
+    let registry=registry();
+    let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
+    start(&runtime,&registry);
+    let Route::Published(response)=launch(&runtime,&temp.0,1,"/qa-macos-https get",true).unwrap() else {panic!("no result")};
+    assert_eq!(response.items[0].title,"GET 200");
+    assert_eq!(sent(),[("httpbin.org".into(),"/get".into(),vec![])]);
+    drain(&runtime,&state);
 }

@@ -1,18 +1,21 @@
 import { parsePublicSettingView, parseU64Decimal } from './protocol'
 import type { PublicSettingDefinition } from './protocol'
 
+export type MacPluginPermission = 'clipboard.write' | 'network.https'
+function permission(v: unknown): v is MacPluginPermission { return v === 'clipboard.write' || v === 'network.https' }
 export type OrdinarySetting = Exclude<PublicSettingDefinition, { type: 'secret' }>
 export type SettingValues = Readonly<Record<string, string | number | boolean>>
 export interface MacPluginRow {
   cleanupPending?: true
   pluginId: string; name: string; description: string | null; version: string; enabled: boolean
   commands: readonly { id: string; name: string; defaultName: string; nameOverride: string | null; favorite: boolean }[]
-  permissions: readonly { permission: 'clipboard.write'; granted: boolean }[]
+  permissions: readonly { permission: MacPluginPermission; granted: boolean }[]
+  httpsHosts?: readonly string[]
   secretFields?: readonly { key: string; label: string }[]
   settings: readonly OrdinarySetting[]; values: SettingValues
 }
 export interface MacPluginSnapshot { revision: string; plugins: readonly MacPluginRow[] }
-export interface MacPluginPreview { token: string; expectedRevision: string; plugin: MacPluginRow; requiredPermissions: readonly 'clipboard.write'[] }
+export interface MacPluginPreview { token: string; expectedRevision: string; plugin: MacPluginRow; requiredPermissions: readonly MacPluginPermission[] }
 export type MacBuiltinFeature = 'webSearch' | 'quicklinks'
 export interface MacBuiltinRow { feature: MacBuiltinFeature; name: string; command: string; enabled: boolean }
 export interface MacPluginManagementClient {
@@ -23,10 +26,10 @@ export interface MacPluginManagementClient {
   secretStatus?(input: { pluginId: string; key: string; expectedRevision: string }): Promise<boolean>
   list(): Promise<MacPluginSnapshot>
   prepare(input: { kind: 'archive' | 'directory'; expectedRevision: string }): Promise<MacPluginPreview | null>
-  commit(input: { token: string; expectedRevision: string; approvedPermissions: readonly 'clipboard.write'[] }): Promise<MacPluginSnapshot>
+  commit(input: { token: string; expectedRevision: string; approvedPermissions: readonly MacPluginPermission[] }): Promise<MacPluginSnapshot>
   cancel(input: { token: string }): Promise<void>
   enabled(input: { pluginId: string; enabled: boolean; expectedRevision: string }): Promise<MacPluginSnapshot>
-  permission(input: { pluginId: string; permission: 'clipboard.write'; granted: boolean; expectedRevision: string }): Promise<MacPluginSnapshot>
+  permission(input: { pluginId: string; permission: MacPluginPermission; granted: boolean; expectedRevision: string }): Promise<MacPluginSnapshot>
   settings(input: { pluginId: string; updates: SettingValues; expectedRevision: string }): Promise<MacPluginSnapshot>
   command(input: { pluginId: string; commandId: string; nameOverride: string | null; favorite: boolean; expectedRevision: string }): Promise<MacPluginSnapshot>
   purge?(input: { pluginId: string; expectedRevision: string }): Promise<MacPluginSnapshot>
@@ -36,9 +39,9 @@ function record(v: unknown): v is Record<string, unknown> { return typeof v === 
 function exact(v: Record<string, unknown>, keys: readonly string[]) { return Object.keys(v).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(v, k)) }
 function text(v: unknown): v is string { return typeof v === 'string' && v.length > 0 && v.length <= 4096 }
 function row(v: unknown): MacPluginRow | null {
-  if (!record(v) || !exact(v, ['pluginId', 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values', ...(Object.prototype.hasOwnProperty.call(v, 'secretFields') ? ['secretFields'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'cleanupPending') ? ['cleanupPending'] : [])]) ||
+  if (!record(v) || !exact(v, ['pluginId', 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values', ...(Object.prototype.hasOwnProperty.call(v, 'httpsHosts') ? ['httpsHosts'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'secretFields') ? ['secretFields'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'cleanupPending') ? ['cleanupPending'] : [])]) ||
       !text(v.pluginId) || !text(v.name) || !text(v.version) || !(v.description === null || typeof v.description === 'string') || typeof v.enabled !== 'boolean' ||
-      !Array.isArray(v.commands) || v.commands.length < 1 || v.commands.length > 16 || !Array.isArray(v.permissions) || v.permissions.length > 1 ||
+      !Array.isArray(v.commands) || v.commands.length < 1 || v.commands.length > 16 || !Array.isArray(v.permissions) || v.permissions.length > 2 ||
       !Array.isArray(v.settings) || v.settings.length > 128 || !record(v.values)) return null
   if (Object.prototype.hasOwnProperty.call(v, 'cleanupPending') && (v.cleanupPending !== true || v.enabled)) return null
   const commands = new Set<string>()
@@ -46,7 +49,13 @@ function row(v: unknown): MacPluginRow | null {
     if (!record(c) || !exact(c, ['id', 'name', 'defaultName', 'nameOverride', 'favorite']) || !text(c.id) || !text(c.name) || !text(c.defaultName) || !(c.nameOverride === null || text(c.nameOverride)) || c.name !== (c.nameOverride ?? c.defaultName) || typeof c.favorite !== 'boolean' || commands.has(c.id)) return null
     commands.add(c.id)
   }
-  for (const p of v.permissions) if (!record(p) || !exact(p, ['permission', 'granted']) || p.permission !== 'clipboard.write' || typeof p.granted !== 'boolean' || (v.cleanupPending && p.granted)) return null
+  for (const p of v.permissions) if (!record(p) || !exact(p, ['permission', 'granted']) || !permission(p.permission) || typeof p.granted !== 'boolean' || (v.cleanupPending && p.granted)) return null
+  if (new Set(v.permissions.map(p => p.permission)).size !== v.permissions.length) return null
+  const hasNetwork = v.permissions.some(p => p.permission === 'network.https')
+  if (hasNetwork !== Object.prototype.hasOwnProperty.call(v, 'httpsHosts')) return null
+  if (hasNetwork && (!Array.isArray(v.httpsHosts) || !v.httpsHosts.length || v.httpsHosts.length > 8 ||
+    new Set(v.httpsHosts).size !== v.httpsHosts.length || v.httpsHosts.some(host => typeof host !== 'string' ||
+      host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)))) return null
   const keys = new Set<string>()
   for (const d of v.settings) {
     if (!record(d) || typeof d.key !== 'string' || keys.has(d.key) || d.type === 'secret' || !parsePublicSettingView({ definition: d, ...(Object.prototype.hasOwnProperty.call(v.values, d.key) ? { value: v.values[d.key] } : {}) })) return null
@@ -70,10 +79,10 @@ export function parseMacPluginSnapshot(v: unknown): MacPluginSnapshot | null {
 }
 export function parseMacPluginPreview(v: unknown): MacPluginPreview | null {
   if (!record(v) || !exact(v, ['token', 'expectedRevision', 'plugin', 'requiredPermissions']) || !text(v.token) || parseU64Decimal(v.expectedRevision) === null ||
-      !Array.isArray(v.requiredPermissions) || v.requiredPermissions.length > 1 || v.requiredPermissions.some(p => p !== 'clipboard.write')) return null
+      !Array.isArray(v.requiredPermissions) || v.requiredPermissions.length > 2 || new Set(v.requiredPermissions).size !== v.requiredPermissions.length || v.requiredPermissions.some(p => !permission(p))) return null
   const plugin = row(v.plugin)
   if (!plugin || v.requiredPermissions.some(p => !plugin.permissions.some(allowed => allowed.permission === p))) return null
-  return { token: v.token, expectedRevision: v.expectedRevision as string, plugin, requiredPermissions: v.requiredPermissions as 'clipboard.write'[] }
+  return { token: v.token, expectedRevision: v.expectedRevision as string, plugin, requiredPermissions: v.requiredPermissions as MacPluginPermission[] }
 }
 export function parseMacBuiltinRows(value: unknown): readonly MacBuiltinRow[] | null {
   if (!Array.isArray(value) || value.length !== 2) return null

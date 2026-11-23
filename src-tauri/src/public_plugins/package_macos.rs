@@ -4,7 +4,7 @@
 use super::{
     icon,
     manifest::{
-        parse_manifest, PublicManifestV1, PublicOutputMode, PublicPackageError, PublicPluginHost,
+        parse_manifest_profile, PublicManifestV1, PublicOutputMode, PublicPackageError, PublicPluginHost,
     },
     package_rules::*,
     storage_document::validate_mac_json,
@@ -105,7 +105,7 @@ impl Tree {
         }
         Ok(())
     }
-    fn finish(self, host: &PublicPluginHost) -> Result<VerifiedPackage> {
+    fn finish(self, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
         if self
             .resources
             .keys()
@@ -118,7 +118,7 @@ impl Tree {
             .get("plugin.json")
             .ok_or(PublicPackageError::InvalidPackage)?;
         validate_mac_json(manifest_bytes).ok_or(PublicPackageError::InvalidPackage)?;
-        let manifest = parse_manifest(manifest_bytes, host)?;
+        let manifest = parse_manifest_profile(manifest_bytes, host, mac_https_candidate)?;
         if manifest.runtime.result_actions
             || manifest.window.is_some()
             || manifest.panel.is_some()
@@ -223,7 +223,7 @@ pub(super) fn restore_snapshot(bytes: &[u8], host: &PublicPluginHost) -> Result<
             Some(checked(STANDARD.decode(resource.base64))?),
         )?;
     }
-    let verified = tree.finish(host)?;
+    let verified = tree.finish(host, true)?;
     if verified.digest() != snapshot.digest {
         return Err(PublicPackageError::InvalidPackage);
     }
@@ -352,6 +352,9 @@ fn scan(directory: Arc<File>, prefix: &str, tree: &mut Tree, held: &mut Vec<Held
     Ok(())
 }
 pub(super) fn read_directory(path: &Path, host: &PublicPluginHost) -> Result<VerifiedPackage> {
+    read_directory_profile(path, host, false)
+}
+pub(super) fn read_directory_profile(path: &Path, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
     let root = Arc::new(File::from(checked(
         crate::atomic_file::open_data_directory(path, false),
     )?));
@@ -379,9 +382,12 @@ pub(super) fn read_directory(path: &Path, host: &PublicPluginHost) -> Result<Ver
     if stamp(&named)? != before {
         return Err(PublicPackageError::InvalidPackage);
     }
-    tree.finish(host)
+    tree.finish(host, mac_https_candidate)
 }
 pub(super) fn read_archive(path: &Path, host: &PublicPluginHost) -> Result<VerifiedPackage> {
+    read_archive_profile(path, host, false)
+}
+pub(super) fn read_archive_profile(path: &Path, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
     if path.extension().and_then(|s| s.to_str()) != Some("uipilot-plugin") {
         return Err(PublicPackageError::InvalidPackage);
     }
@@ -463,7 +469,7 @@ pub(super) fn read_archive(path: &Path, host: &PublicPluginHost) -> Result<Verif
         }
         tree.insert(&raw, Some(bytes))?;
     }
-    tree.finish(host)
+    tree.finish(host, mac_https_candidate)
 }
 #[cfg(test)]
 thread_local! {static BEFORE_VALIDATE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=std::cell::RefCell::new(None);}

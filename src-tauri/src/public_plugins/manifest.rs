@@ -731,6 +731,12 @@ pub(super) fn parse_manifest(
     bytes: &[u8],
     host: &PublicPluginHost,
 ) -> Result<PublicManifestV1, PublicPackageError> {
+    parse_manifest_profile(bytes, host, false)
+}
+
+/// Internal macOS signed acceptance profile. The ordinary public validator
+/// always supplies false and retains the release's declared platform matrix.
+pub(crate) fn parse_manifest_profile(bytes: &[u8], host: &PublicPluginHost, mac_https_candidate: bool) -> Result<PublicManifestV1, PublicPackageError> {
     let wire: Value =
         serde_json::from_slice(bytes).map_err(|_| PublicPackageError::InvalidPackage)?;
     if wire.get("commands").is_some()
@@ -740,7 +746,7 @@ pub(super) fn parse_manifest(
     }
     let mut manifest: PublicManifestV1 =
         serde_json::from_slice(bytes).map_err(|_| PublicPackageError::InvalidPackage)?;
-    validate_manifest(&manifest, host)?;
+    validate_manifest(&manifest, host, mac_https_candidate)?;
     if let Some(network) = &mut manifest.network {
         network.https_hosts.sort_unstable();
         if let Some(credentials) = &mut network.credentials {
@@ -774,6 +780,7 @@ fn valid_command(command: &PublicCommandV1) -> bool {
 fn validate_manifest(
     manifest: &PublicManifestV1,
     host: &PublicPluginHost,
+    mac_https_candidate: bool,
 ) -> Result<(), PublicPackageError> {
     if manifest.schema_version != 1
         || !valid_plugin_id(&manifest.plugin_id)
@@ -1121,10 +1128,15 @@ fn validate_manifest(
     if (has_clipboard_history_read || has_clipboard_history_paste || has_clipboard_history_copy) && minimum_host < [0, 3, 3] {
         return Err(PublicPackageError::IncompatibleApi);
     }
+    let scoped_https = mac_https_candidate && host.platform == PublicPlatform::Macos
+        && manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.legacy_command().is_some_and(|c| c.activation_mode == PublicActivationMode::Submit && c.output_mode == PublicOutputMode::MainResult)
+        && manifest.panel.is_none() && manifest.window.is_none() && !manifest.runtime.result_actions
+        && manifest.network.as_ref().is_some_and(|n| n.credentials.is_none());
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform))
+        .any(|permission| !permission.is_available(host.platform) && !(scoped_https && *permission == PublicPermission::NetworkHttps))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }

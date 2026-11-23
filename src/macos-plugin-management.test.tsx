@@ -503,3 +503,15 @@ it('shows a pending cleanup after refresh and offers only an explicit full clean
   expect(client.purge).toHaveBeenCalledWith({ pluginId: row.pluginId, expectedRevision: '13' })
   expect(client.remove).not.toHaveBeenCalled()
 })
+
+it('displays every requested HTTPS host before the user grants network access', async () => {
+  const client = fixture()
+  const plugin: MacPluginRow = { ...row, httpsHosts: ['api.example.com', 'new.example.com'], permissions: [{ permission: 'network.https', granted: false }] }
+  const prepare: MacPluginManagementClient['prepare'] = async () => ({ token: 'scope', expectedRevision: '12', plugin, requiredPermissions: ['network.https'] })
+  await act(async () => root.render(<MacPluginManagement client={{ ...client, prepare }} />))
+  await click('导入插件包')
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('允许通过 HTTPS 访问 api.example.com、new.example.com')
+  expect(client.commit).not.toHaveBeenCalled()
+  await click('确认替换')
+  expect(client.commit).toHaveBeenCalledWith({ token: 'scope', expectedRevision: '12', approvedPermissions: ['network.https'] })
+})

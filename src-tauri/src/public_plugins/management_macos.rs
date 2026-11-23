@@ -10,7 +10,7 @@ use super::{
         PublicActivationMode, PublicManifestV1, PublicOutputMode, PublicPermission, PublicPlatform,
         PublicPluginHost, PublicSettingV1,
     },
-    package_macos::{read_archive, read_directory},
+    package_macos::{read_archive_profile, read_directory_profile},
     private_file_macos::{ensure_management_root, ensure_private_child},
     settings_values::reconcile_settings,
 };
@@ -113,6 +113,8 @@ pub(crate) struct PluginRow {
     pub(crate) version: String,
     pub(crate) enabled: bool,
     pub(crate) permissions: Vec<PermissionRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) https_hosts: Vec<String>,
     pub(crate) settings: Vec<PublicSettingV1>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) secret_fields: Vec<SecretField>,
@@ -162,6 +164,7 @@ fn row(
         description: manifest.description.clone(),
         version: manifest.version.clone(),
         enabled,
+        https_hosts: manifest.network.as_ref().map(|n| n.https_hosts.clone()).unwrap_or_default(),
         permissions: manifest
             .permissions
             .iter()
@@ -268,6 +271,7 @@ pub(crate) trait RuntimeInvalidation: Send + Sync {
 /// One authority belongs to the trusted main WebView. Its mutex serializes
 /// inventory mutations and request binding, never transport execution or a chooser.
 pub(crate) struct Management {
+    network_candidate: bool,
     secret_write_pending: Arc<AtomicBool>,
     epoch: Arc<()>,
     host: MacPluginLifecycle,
@@ -287,6 +291,7 @@ impl Management {
         Ok(Self {
             epoch: Arc::new(()),
             secret_write_pending: Arc::default(),
+            network_candidate: false,
             host: MacPluginLifecycle::load(&inventory, &storage, &settings)?,
             appdata: appdata.to_owned(),
             quicklinks: Arc::new(crate::quicklinks::QuicklinksStore::new(appdata.to_owned())),
@@ -392,8 +397,8 @@ impl Management {
         };
         let host = PublicPluginHost::current(PublicPlatform::Macos);
         let package = match selection.kind {
-            SourceKind::Archive => read_archive(path, &host),
-            SourceKind::Directory => read_directory(path, &host),
+            SourceKind::Archive => read_archive_profile(path, &host, self.network_candidate),
+            SourceKind::Directory => read_directory_profile(path, &host, self.network_candidate),
         }
         .map_err(|error| match error {
             super::manifest::PublicPackageError::InvalidPackage => Error::InvalidPackage,
@@ -587,6 +592,7 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    network_candidate: AtomicBool,
     shares: Arc<Mutex<super::share_macos::Shares>>,
     inner: Mutex<Option<Management>>,
     secret_presence: Option<super::runtime_data_macos::SecretPresence>,
@@ -600,6 +606,7 @@ pub(crate) struct ManagementState {
     pub(crate) before_reset_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl ManagementState {
+    pub(crate) fn enable_signed_network_candidate(&self) { self.network_candidate.store(true, Ordering::Release); }
     pub(crate) fn with_secret_presence(presence: super::runtime_data_macos::SecretPresence) -> Self {
         Self { secret_presence: Some(presence), ..Self::default() }
     }
@@ -727,6 +734,7 @@ impl ManagementState {
             *state = Some(manager);
         }
         let manager = state.as_mut().unwrap();
+        manager.network_candidate = self.network_candidate.load(Ordering::Acquire);
         if !Arc::ptr_eq(&manager.epoch, &epoch.0) {
             manager.reset();
             manager.epoch = epoch.0.clone();
@@ -1004,4 +1012,11 @@ fn command_entries(snapshot: &Snapshot, query: &str, runtime_catalog: &[RuntimeC
     rows.sort_by(|a, b| b.favorite.as_ref().is_some_and(|f| f.favorite).cmp(&a.favorite.as_ref().is_some_and(|f| f.favorite)).then_with(|| a.title.cmp(&b.title)));
     rows.truncate(100);
     rows
+}
+
+#[cfg(test)]
+impl Management {
+    pub(crate) fn use_test_network(&mut self, broker: Arc<super::network::broker::PluginHttpsBroker>) {
+        self.host.use_test_network(broker);
+    }
 }

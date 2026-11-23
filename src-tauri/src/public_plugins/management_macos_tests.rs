@@ -919,3 +919,33 @@ fn image_discovery_reads_only_eligible_installed_command_metadata() {
     row.enabled = false;
     assert!(image_commands(std::slice::from_ref(&row)).is_empty());
 }
+
+#[test]
+fn signed_network_candidate_requires_new_host_consent_and_unsigned_reopen_preserves_management() {
+    let temp=Temp::new();
+    let path=temp.0.join("package/plugin.json");
+    let set_hosts=|hosts:Value| {
+        let mut m:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["permissions"]=json!(["network.https"]);
+        m["network"]=json!({"httpsHosts":hosts});
+        m["command"]["activationMode"]=json!("submit");
+        m["minimumHostVersion"]=json!("0.3.2");
+        fs::write(&path,serde_json::to_vec(&m).unwrap()).unwrap();
+    };
+    set_hosts(json!(["api.example.com"]));
+    let mut manager=Management::load(&temp.0).unwrap();
+    manager.network_candidate=true;
+    let first=temp.preview(&mut manager);
+    assert_eq!(first.required_permissions,[PublicPermission::NetworkHttps]);
+    manager.commit(&first.token,&first.expected_revision,first.required_permissions).unwrap();
+    set_hosts(json!(["api.example.com","new.example.com"]));
+    let changed=temp.preview(&mut manager);
+    assert_eq!(changed.plugin.https_hosts,["api.example.com","new.example.com"]);
+    assert_eq!(changed.required_permissions,[PublicPermission::NetworkHttps]);
+    assert!(manager.commit(&changed.token,&changed.expected_revision,vec![]).is_err());
+    drop(manager);
+    let mut manager=Management::load(&temp.0).unwrap();
+    let snapshot=manager.list().unwrap();
+    assert_eq!(snapshot.plugins[0].https_hosts,["api.example.com"]);
+    manager.permission(ID,PublicPermission::NetworkHttps,false,&snapshot.revision).unwrap();
+}
