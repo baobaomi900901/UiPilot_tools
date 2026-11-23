@@ -12,6 +12,7 @@ pub(crate) type Grants = BTreeMap<String, (u64, bool)>;
 type Start = Box<dyn Fn(Arc<MacHistory>) -> Result<MacHistoryCollector, ()> + Send>;
 #[derive(Default)]
 struct State {
+    closed: bool,
     wanted: Grants,
     root: Option<PathBuf>,
     generation: u64,
@@ -36,7 +37,8 @@ impl PendingPanel {
         if let Some(scope) = super::PanelHistory::bind(history, root, &self.plugin, self.copy).map(Arc::new) {
             *self.scope.lock().unwrap() = Some(scope.clone());
             self.ready.notify_all();
-            if let Some(wake) = self.watcher.lock().unwrap().as_ref().and_then(Weak::upgrade) {
+            let watcher = self.watcher.lock().unwrap().as_ref().and_then(Weak::upgrade);
+            if let Some(wake) = watcher {
                 scope.watch(&wake);
                 wake();
             }
@@ -121,6 +123,7 @@ impl HistoryOwner {
 
     pub(crate) fn update(&self, root: &Path, wanted: Grants) {
         let mut state = self.state.lock().unwrap();
+        if state.closed {return;}
         if state.wanted == wanted && (wanted.is_empty() || state.root.as_deref() == Some(root)) {
             if state.attempts >= 3 || !state.failed_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(250)) { return; }
         } else {
@@ -160,11 +163,21 @@ impl HistoryOwner {
         if state.ready && state.root.as_deref() == Some(root) { state.history.clone() } else { None }
     }
 }
-impl Drop for HistoryOwner {
-    fn drop(&mut self) {
-        if let Some(history) = self.state.lock().unwrap().history.take() { history.close_admission(); }
+impl HistoryOwner {
+    pub(crate) fn stop(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.closed { return; }
+        state.closed = true;
+        state.generation = state.generation.wrapping_add(1);
+        state.ready = false;
+        state.wanted.clear();
+        state.panels.clear();
+        if let Some(history) = state.history.take() { history.close_admission(); }
         let _ = self.wake.send(Change::Stop);
     }
+}
+impl Drop for HistoryOwner {
+    fn drop(&mut self) { self.stop(); }
 }
 
 #[cfg(test)]
@@ -241,5 +254,9 @@ mod tests {
         assert!(owner.current(root).is_none());
         assert!(panel.list("").is_err());
         assert!(history.prepare_read().is_err());
+        owner.stop();
+        owner.update(root, Grants::from([(id.into(), (2,true))]));
+        assert!(owner.panel(root,id).is_none());
+        assert_eq!(attempts.load(Ordering::Acquire),2);
     }
 }
