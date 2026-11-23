@@ -19,7 +19,7 @@ impl CopyToken {
     }
 }
 
-struct Epoch { active: AtomicBool, gate: Mutex<()>, read: Arc<ReadGate> }
+struct Epoch { active: AtomicBool, gate: Mutex<()>, read: Arc<ReadGate>, panel: Mutex<Option<Weak<dyn Fn() + Send + Sync>>> }
 struct ReadState { active: bool, in_flight: usize }
 struct ReadGate { state: Mutex<ReadState>, drained: Condvar }
 impl ReadGate {
@@ -49,6 +49,16 @@ pub(super) struct CaptureReadPermit(Vec<ReadPermit>);
 /// Tokens contain no store or native descriptor and cannot keep flock alive.
 #[derive(Clone)]
 pub(super) struct AccessToken { owner: Weak<Inner>, id: String, epoch: Arc<Epoch> }
+impl AccessToken {
+    pub(super) fn watch_panel(&self, handler: &Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.epoch.panel) = Some(Arc::downgrade(handler));
+    }
+    fn changed(&self) {
+        let handler = lock(&self.epoch.panel).as_ref().and_then(Weak::upgrade);
+        if self.current() { if let Some(handler) = handler { handler(); } }
+    }
+    pub(super) fn current(&self) -> bool { self.epoch.active.load(Ordering::Acquire) && self.owner.strong_count() > 0 }
+}
 /// Single-use by ownership. Obtain before reading, never in the post-read callback.
 pub(super) struct CaptureBatch { owner: Weak<Inner>, targets: Vec<AccessToken> }
 #[derive(Default, Debug, Eq, PartialEq)]
@@ -61,13 +71,20 @@ struct State {
     stores: BTreeMap<String, Arc<Mutex<MacTextStore>>>,
 }
 struct Inner { location: PathBuf, root_identity: RootIdentity, lifecycle: Mutex<()>, state: Mutex<State> }
-pub(super) struct MacHistory { inner: Arc<Inner> }
+pub(crate) struct MacHistory { inner: Arc<Inner> }
 
 impl MacHistory {
     pub(super) fn open(location: &Path) -> Result<Self> {
         let root_identity = MacTextStore::prepare_root(location)?;
         Ok(Self { inner: Arc::new(Inner { location: location.to_owned(), root_identity, lifecycle: Mutex::new(()),
             state: Mutex::new(State { stopped: false, revision: AuthorizationRevision::new(), active: BTreeMap::new(), copies: BTreeMap::new(), stores: BTreeMap::new() }) }) })
+    }
+    pub(super) fn existing_panel_access(&self, root: &Path, id: &str) -> Option<AccessToken> {
+        if root != self.inner.location { return None; }
+        let state = lock(&self.inner.state);
+        let epoch = state.active.get(id)?;
+        if state.stopped || !epoch.active.load(Ordering::Acquire) { return None; }
+        Some(AccessToken { owner: Arc::downgrade(&self.inner), id: id.to_owned(), epoch: epoch.clone() })
     }
     pub(super) fn authorize(&self, id: &str) -> Result<AccessToken> {
         if !valid_id(id) { return Err(HistoryError::PermissionDenied); }
@@ -84,7 +101,7 @@ impl MacHistory {
             let store = MacTextStore::open_bound(&self.inner.location, id, self.inner.root_identity)?;
             lock(&self.inner.state).stores.insert(id.into(), Arc::new(Mutex::new(store)));
         }
-        let epoch = Arc::new(Epoch { active: AtomicBool::new(true), gate: Mutex::new(()), read: Arc::new(ReadGate::new()) });
+        let epoch = Arc::new(Epoch { active: AtomicBool::new(true), gate: Mutex::new(()), read: Arc::new(ReadGate::new()), panel: Default::default() });
         {
             let mut state = lock(&self.inner.state);
             state.active.insert(id.into(), Arc::clone(&epoch));
@@ -200,10 +217,14 @@ impl MacHistory {
         self.with_token(token, |store| store.snapshot(query))
     }
     pub(super) fn remove(&self, token: &AccessToken, id: &str) -> Result<bool> {
-        self.with_token(token, |store| store.remove(id))
+        let removed = self.with_token(token, |store| store.remove(id))?;
+        if removed { token.changed(); }
+        Ok(removed)
     }
     pub(super) fn clear(&self, token: &AccessToken) -> Result<()> {
-        self.with_token(token, MacTextStore::clear)
+        self.with_token(token, MacTextStore::clear)?;
+        token.changed();
+        Ok(())
     }
     pub(super) fn ingest(&self, event: CapturedEvent<CaptureBatch>) -> Result<IngestReport> {
         event.with_current(|outcome, batch, captured_at| self.ingest_contents(outcome, batch, captured_at))
@@ -226,7 +247,10 @@ impl MacHistory {
         let mut report = IngestReport::default();
         for token in batch.targets {
             match self.with_token(&token, |store| store.capture(text.clone(), captured_at.into())) {
-                Ok(_) => report.accepted += 1,
+                Ok(result) => {
+                    report.accepted += 1;
+                    if !matches!(result, super::CaptureOutcome::Unchanged { .. }) { token.changed(); }
+                },
                 Err(HistoryError::PermissionDenied | HistoryError::Stopped) => report.denied += 1,
                 Err(HistoryError::Storage | HistoryError::InvalidQuery) => report.failed += 1,
             }

@@ -34,18 +34,50 @@
     } finally { running = false }
   }
   const historyError = name => Object.assign(new Error(name), { name })
+  let cachedHistory, subscriber, refreshPending = false, refreshAgain = false
+  const readHistory = async query => {
+    if (!active) throw historyError('ExpiredPanelSession')
+    const reply = parse(await post('history.list\n' + (query ?? '')))
+    if (!active) throw historyError('ExpiredPanelSession')
+    if (reply.error) throw historyError(reply.error)
+    const snapshot = immutable(reply.snapshot)
+    if (query !== undefined) return snapshot
+    if (!cachedHistory || BigInt(snapshot.revision) > BigInt(cachedHistory.revision)) cachedHistory = snapshot
+    return cachedHistory
+  }
+  const refreshHistory = async () => {
+    if (!active || !subscriber) return
+    if (refreshPending) { refreshAgain = true; return }
+    refreshPending = true
+    try {
+      do {
+        refreshAgain = false
+        const owner = subscriber
+        try {
+          const latest = await readHistory(undefined)
+          if (active && subscriber === owner && latest.revision !== owner.revision) {
+            owner.revision = latest.revision
+            try { Promise.resolve(owner.handler(latest)).catch(() => {}) } catch {}
+          }
+        } catch { /* The native owner may have retired. */ }
+      } while (active && subscriber && refreshAgain)
+    } finally { refreshPending = false }
+  }
   const history = freeze({
     async list(input = {}) {
       if (!active) throw historyError('ExpiredPanelSession')
-      if (!input || typeof input !== 'object' || Array.isArray(input) || ownKeys(input).some(key => key !== 'query')) {
-        throw historyError('InvalidClipboardHistoryRequest')
-      }
-      const query = input.query === undefined ? '' : input.query
-      if (typeof query !== 'string' || query.length > 1024 || [...query].length > 512) throw historyError('InvalidQuery')
-      const reply = parse(await post('history.list\n' + query))
-      if (!active) throw historyError('ExpiredPanelSession')
-      if (reply.error) throw historyError(reply.error)
-      return immutable(reply.snapshot)
+      if (!input || typeof input !== 'object' || Array.isArray(input) || ownKeys(input).some(key => key !== 'query')
+          || (input.query !== undefined && typeof input.query !== 'string')) throw new TypeError('invalid clipboard history query')
+      const query = input.query
+      if (query !== undefined && (query.length > 1024 || [...query].length > 512)) throw historyError('InvalidQuery')
+      return readHistory(query)
+    },
+    onChanged(handler) {
+      if (!active || subscriber || typeof handler !== 'function') throw new TypeError('one clipboard history receiver required')
+      const owner = {handler, revision: undefined}
+      subscriber = owner
+      Promise.resolve().then(() => { if (subscriber === owner) void refreshHistory() })
+      return () => { if (subscriber === owner) subscriber = undefined }
     },
   })
   const api = {
@@ -65,5 +97,6 @@
   }
   Object.defineProperty(window, 'uipilotPluginPanel', { value: freeze(api) })
   Object.defineProperty(window, '__UIPILOT_PANEL_TAKE__', { value: take })
-  window.addEventListener('pagehide', () => { active = false; updateHandler = readyHandler = undefined }, { once: true })
+  Object.defineProperty(window, '__UIPILOT_PANEL_HISTORY_CHANGED__', { value: refreshHistory })
+  window.addEventListener('pagehide', () => { active = false; subscriber = cachedHistory = undefined; updateHandler = readyHandler = undefined }, { once: true })
 })

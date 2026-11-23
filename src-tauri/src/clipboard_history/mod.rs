@@ -12,7 +12,7 @@ mod macos_store;
 #[cfg(target_os = "macos")]
 mod macos_panel;
 #[cfg(target_os = "macos")]
-pub(crate) use macos_panel::PanelHistory;
+pub(crate) use {macos_panel::PanelHistory, macos_history::MacHistory};
 #[cfg(all(target_os = "macos", test))]
 pub(crate) use macos_panel::with_sample_panel_history;
 #[cfg(target_os = "macos")]

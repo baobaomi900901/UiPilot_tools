@@ -15,4 +15,7 @@ void *uipilot_panel_view(void *port);
 // Attach exactly once. The caller retains context through close. Main thread only.
 bool uipilot_panel_open(void *port, void *context, UiPanelDispatch dispatch, UiPanelContextRef hold, UiPanelContextRef release, const uint8_t *entry, size_t bytes);
 void uipilot_panel_wake(void *port);
+void *uipilot_panel_history_signal(void *port);
+void uipilot_panel_history_changed(void *signal);
+void uipilot_panel_release_signal(void *signal);
 void uipilot_panel_close(void *port);

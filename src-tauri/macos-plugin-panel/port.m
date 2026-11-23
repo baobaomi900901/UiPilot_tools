@@ -202,6 +202,32 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     if (!port.navigation) { [port close]; return false; }
     return true;
 }
+// This holder can cross worker threads; only the main queue dereferences its UI owner.
+@interface UIPanelSignal : NSObject
+@property(nonatomic, weak) UIPanelPort *port;
+@end
+@implementation UIPanelSignal
+@end
+void *uipilot_panel_history_signal(void *opaque) {
+    if (!opaque || !NSThread.isMainThread) return NULL;
+    UIPanelSignal *signal = [UIPanelSignal new];
+    signal.port = (__bridge UIPanelPort *)opaque;
+    return (__bridge_retained void *)signal;
+}
+void uipilot_panel_release_signal(void *opaque) {
+    if (opaque) CFRelease(opaque);
+}
+void uipilot_panel_history_changed(void *opaque) {
+    if (!opaque) return;
+    UIPanelSignal *signal = (__bridge UIPanelSignal *)opaque;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIPanelPort *port = signal.port;
+        if (!port || port.closed || !port.committed || ![port.view.URL isEqual:port.entry]) return;
+        UIPanelReply *scope = [port call:UI_PANEL_HISTORY_CURRENT data:nil];
+        if (![scope.data isEqualToData:[@"null" dataUsingEncoding:NSUTF8StringEncoding]]) return;
+        [port.view callAsyncJavaScript:@"return await window.__UIPILOT_PANEL_HISTORY_CHANGED__()" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+    });
+}
 void uipilot_panel_wake(void *opaque) {
     if (!NSThread.isMainThread || !opaque) return;
     UIPanelPort *port = (__bridge UIPanelPort *)opaque;

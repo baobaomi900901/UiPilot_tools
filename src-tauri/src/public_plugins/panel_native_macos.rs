@@ -22,6 +22,9 @@ extern "C" {
         count: usize,
     ) -> bool;
     fn uipilot_panel_wake(port: *mut c_void);
+    fn uipilot_panel_history_signal(port: *mut c_void) -> *mut c_void;
+    fn uipilot_panel_release_signal(signal: *mut c_void);
+    fn uipilot_panel_history_changed(signal: *mut c_void);
     fn uipilot_panel_close(port: *mut c_void);
 }
 
@@ -135,9 +138,26 @@ unsafe extern "C" fn release_endpoint(context: *mut c_void) {
         Arc::decrement_strong_count(context.cast::<Endpoint>());
     }
 }
+// The retained native holder contains only a weak view reference and marshals
+// every access to AppKit onto the main queue.
+struct HistorySignal(NonNull<c_void>);
+unsafe impl Send for HistorySignal {}
+unsafe impl Sync for HistorySignal {}
+impl HistorySignal {
+    fn notify(&self) {
+        unsafe { uipilot_panel_history_changed(self.0.as_ptr()) };
+    }
+}
+impl Drop for HistorySignal {
+    fn drop(&mut self) {
+        unsafe { uipilot_panel_release_signal(self.0.as_ptr()) };
+    }
+}
+
 pub(super) struct PrivatePanel {
     port: NonNull<c_void>,
     endpoint: Option<Arc<Endpoint>>,
+    history_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     instance: Rc<()>,
 }
 impl PrivatePanel {
@@ -146,6 +166,7 @@ impl PrivatePanel {
         Some(Self {
             port,
             endpoint: None,
+            history_wake: None,
             instance: Rc::new(()),
         })
     }
@@ -168,7 +189,7 @@ impl PrivatePanel {
             .and_then(|panels| panels.guarded_entry(&doc, &proof.guard).map(str::to_owned));
         let Some(entry) = entry else { return false };
         let endpoint = self.endpoint.insert(Arc::new(Endpoint { host, doc }));
-        unsafe {
+        let opened = unsafe {
             uipilot_panel_open(
                 self.port.as_ptr(),
                 Arc::as_ptr(endpoint).cast_mut().cast(),
@@ -178,7 +199,20 @@ impl PrivatePanel {
                 entry.as_ptr(),
                 entry.len(),
             )
+        };
+        if opened {
+            if let Ok(history) = endpoint.host.history_scope(&endpoint.doc) {
+                if let Some(signal) =
+                    NonNull::new(unsafe { uipilot_panel_history_signal(self.port.as_ptr()) })
+                {
+                    let signal = HistorySignal(signal);
+                    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || signal.notify());
+                    history.watch(&wake);
+                    self.history_wake = Some(wake);
+                }
+            }
         }
+        opened
     }
     pub(super) fn wake(&self) {
         unsafe {
@@ -292,7 +326,7 @@ mod tests {
             .unwrap();
         let host = Arc::new(ManagementState::default());
         let authority = Arc::new(WebViewGuardAuthority::default());
-        with_sample_panel_history(plugin, |root| {
+        with_sample_panel_history(plugin, |root, service| {
             let attach = |epoch, granted| {
                 let mut content = PanelContent::read(
                     &package,
@@ -302,7 +336,8 @@ mod tests {
                 .unwrap();
                 assert_eq!(content.plugin_id, plugin);
                 if granted {
-                    content.history = Some(Arc::new(PanelHistory::new(root, plugin)));
+                    content.history =
+                        Some(Arc::new(PanelHistory::bind(service, root, plugin).unwrap()));
                 }
                 let guard = authority
                     .issue(WebViewGuardOwner::Content {

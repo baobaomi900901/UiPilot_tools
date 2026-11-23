@@ -851,10 +851,11 @@ impl ManagementState {
         context: &super::request_contract::PluginRequestContext, revision: u64, session_epoch: u64,
         authority: Arc<super::webview_audio_guard::WebViewGuardAuthority>,
         guard: super::webview_audio_guard::WebViewGuardHandle,
+        history: Option<&Arc<crate::clipboard_history::MacHistory>>,
     ) -> Result<super::share_macos::Document> {
         if !context.valid_shape() || session_epoch == 0 { return Err(Error::Stale); }
         self.with_epoch(root, epoch.clone(), |m| {
-            let content = m.host.panel_content(root, &context.plugin_id, context.plugin_generation, revision)?;
+            let content = m.host.panel_content(root, history, &context.plugin_id, context.plugin_generation, revision)?;
             self.panels.lock().map_err(|_| Error::Storage)?
                 .attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)
         })

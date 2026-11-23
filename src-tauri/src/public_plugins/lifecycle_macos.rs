@@ -274,7 +274,7 @@ impl MacPluginLifecycle {
             }
         }
     }
-    pub(super) fn panel_content(&mut self, appdata: &Path, id: &str, generation: u64, revision: u64) -> Result<super::package_macos::PanelContent> {
+    pub(super) fn panel_content(&mut self, appdata: &Path, history: Option<&Arc<crate::clipboard_history::MacHistory>>, id: &str, generation: u64, revision: u64) -> Result<super::package_macos::PanelContent> {
         self.current()?;
         let row = self.document.plugins.get(id).ok_or(LifecycleError::NotInstalled)?;
         if row.generation != generation || self.revision() != revision { return Err(LifecycleError::Stale); }
@@ -288,7 +288,7 @@ impl MacPluginLifecycle {
         }
         let mut content = super::package_macos::PanelContent::from_installed(pkg).map_err(|_| LifecycleError::InvalidPackage)?;
         if row.grants.contains(&PublicPermission::ClipboardHistoryRead) && pkg.manifest().permissions.contains(&PublicPermission::ClipboardHistoryRead) {
-            content.history = Some(Arc::new(crate::clipboard_history::PanelHistory::new(appdata, id)));
+            content.history = history.and_then(|service| crate::clipboard_history::PanelHistory::bind(service, appdata, id)).map(Arc::new);
         }
         Ok(content)
     }
