@@ -325,6 +325,17 @@ impl MacPluginLifecycle {
         }
         Ok(content)
     }
+    pub(super) fn selection_panel_revision(&mut self)->Result<u64>{
+        self.current()?;
+        let id="com.uipilot.translate";
+        let row=self.document.plugins.get(id).ok_or(LifecycleError::NotInstalled)?;
+        let manifest=self.packages.get(id).ok_or(LifecycleError::Stale)?.manifest();
+        if !row.enabled || row.cleanup_pending || !manifest.translation_panel_compatible()
+            || ![PublicPermission::SelectionRead,PublicPermission::UiPanel].iter().all(|p|row.grants.contains(p)&&manifest.permissions.contains(p)){
+            return Err(LifecycleError::ConsentRequired);
+        }
+        Ok(self.revision())
+    }
     pub(super) fn result_owner(&mut self,route:&super::PublicPluginRoute,rights:super::result_action::ResultActionRequirements)->Result<()> {
         self.current()?;
         let row=self.document.plugins.get(&route.plugin_id).ok_or(LifecycleError::Stale)?;

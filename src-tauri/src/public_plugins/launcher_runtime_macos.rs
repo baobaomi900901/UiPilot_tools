@@ -198,12 +198,15 @@ pub(crate) struct LauncherRuntime {
     transport: Option<Arc<dyn RuntimeTransport>>,
     registered: AtomicBool,
     lane: Mutex<Lane>,
+    selection:Mutex<Arc<()>>,
     timeout: Duration,
     #[cfg(test)]
     before_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 #[path = "panel_runtime_macos.rs"]
 pub(super) mod panel;
+#[path="selection_macos.rs"]
+pub(super) mod selection;
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
 impl LauncherRuntime {
     pub(crate) fn closed(management: Arc<ManagementState>, registry: ResultRegistry) -> Arc<Self> {
@@ -232,6 +235,7 @@ impl LauncherRuntime {
             transport,
             registered: AtomicBool::new(false),
             lane: Mutex::new(Lane::default()),
+            selection:Default::default(),
             timeout,
             #[cfg(test)]
             before_open: Mutex::new(None),
@@ -286,6 +290,7 @@ impl LauncherRuntime {
             if lane.last_invocation.is_some_and(|last| id <= last) {
                 return;
             }
+            self.expire_selection();
             lane.last_invocation = Some(id);
             lane.invocation = Some(id);
             lane.sequence = 0;
@@ -340,6 +345,7 @@ impl LauncherRuntime {
             }
             lane.sequence = sequence;
             lane.admission = Arc::new(());
+            self.expire_selection();
             lane.admission_epoch = Some(epoch.clone());
             (lane.admission.clone(), lane.active.take())
         };
@@ -790,6 +796,7 @@ impl LauncherRuntime {
 }
 impl RuntimeInvalidation for LauncherRuntime {
     fn invalidate_runtime(&self, retired: &ManagementEpoch) {
+        self.expire_selection();
         let old = {
             let mut lane = self.lane.lock().unwrap();
             if lane

@@ -101,7 +101,8 @@ impl Drop for TargetInitialization {
         }
     }
 }
-enum CommandDocument<'a> {
+pub(super) enum CommandDocument<'a> {
+    Selection(&'a Arc<()>,u64),
     Share(&'a super::super::share_macos::Opening),
     Window { plugin: &'a str, command: &'a str, revision: u64 },
 }
@@ -153,7 +154,7 @@ impl LauncherRuntime {
             None
         }
     }
-    fn run_content_command(&self, root:&Path, epoch:&ManagementEpoch, target:CommandDocument<'_>, input:&str, theme:InvocationTheme)
+    pub(super) fn run_content_command(&self, root:&Path, epoch:&ManagementEpoch, target:CommandDocument<'_>, input:&str, theme:InvocationTheme)
         -> Option<(super::super::PluginRequestContext,u64,String,Value)> {
 
             let transport = self.transport.as_ref().filter(|_| self.available())?;
@@ -192,6 +193,7 @@ impl LauncherRuntime {
                     }))
                 };
             let (installed,revision,deadline) = match target {
+                CommandDocument::Selection(owner_id,revision)=>self.management.open_selected_translation(root,epoch,revision,&id,owner.clone(),||self.selection_current(owner_id),binding),
                 CommandDocument::Share(opening) => self.management.open_share_target(root,epoch,opening,&id,owner.clone(),binding),
                 CommandDocument::Window {plugin, command, revision} => self.management.open_window_command(root,epoch,plugin,command,revision,&id,owner.clone(),binding),
             }.ok()?;
@@ -218,7 +220,7 @@ impl LauncherRuntime {
                         .manifest()
                         .legacy_command()
                         .is_none()
-                        .then(|| match target { CommandDocument::Share(o) => o.command_id.clone(), CommandDocument::Window {command,..} => command.to_owned() }),
+                        .then(|| match target { CommandDocument::Selection(..)=>"default".into(), CommandDocument::Share(o) => o.command_id.clone(), CommandDocument::Window {command,..} => command.to_owned() }),
                     context: PluginInvocationEnvironment {
                         platform: PluginInvocationPlatform::Macos,
                         theme,

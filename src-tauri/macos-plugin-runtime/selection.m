@@ -1,0 +1,66 @@
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+
+// A target retains the precise application instance, focused window and element.
+// AXIsProcessTrusted never prompts. No synthetic copy or pasteboard read occurs.
+@interface UiSelectionTarget : NSObject
+@property(strong) NSRunningApplication *application;
+@property(strong) id axApplication;
+@property(strong) id windowElement;
+@property(strong) id focusedElement;
+@end
+@implementation UiSelectionTarget
+@end
+
+static id attribute(id element,CFStringRef key) {
+    CFTypeRef value=NULL;
+    if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element,key,&value)!=kAXErrorSuccess) return nil;
+    return CFBridgingRelease(value);
+}
+static BOOL isElement(id value) {
+    return value && CFGetTypeID((__bridge CFTypeRef)value)==AXUIElementGetTypeID();
+}
+static BOOL current(UiSelectionTarget *target) {
+    NSRunningApplication *app=NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (!app || target.application.terminated || ![app isEqual:target.application]) return NO;
+    id window=attribute(target.axApplication,kAXFocusedWindowAttribute);
+    id focus=attribute(target.axApplication,kAXFocusedUIElementAttribute);
+    if (!isElement(window)||!isElement(focus)||![window isEqual:target.windowElement]||![focus isEqual:target.focusedElement]) return NO;
+    return [attribute(focus,kAXWindowAttribute) isEqual:window];
+}
+void *uipilot_selection_bind(void) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return NULL;
+        NSRunningApplication *app=NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (!app || app.terminated || app.processIdentifier<=0 || app.processIdentifier==NSProcessInfo.processInfo.processIdentifier) return NULL;
+        id ax=CFBridgingRelease(AXUIElementCreateApplication(app.processIdentifier));
+        if (!ax || AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)ax,0.15f)!=kAXErrorSuccess) return NULL;
+        UiSelectionTarget *target=[UiSelectionTarget new];
+        target.application=app;target.axApplication=ax;
+        target.windowElement=attribute(ax,kAXFocusedWindowAttribute);
+        target.focusedElement=attribute(ax,kAXFocusedUIElementAttribute);
+        if (!isElement(target.windowElement)||!isElement(target.focusedElement)||!current(target)) return NULL;
+        return (__bridge_retained void *)target;
+    }
+}
+void uipilot_selection_release(void *target) { if (target) CFRelease(target); }
+bool uipilot_selection_current(void *target) {
+    @autoreleasepool { return target && current((__bridge UiSelectionTarget *)target); }
+}
+int uipilot_selection_read(void *opaque,uint8_t *bytes,size_t capacity) {
+    if (!opaque || !bytes || capacity!=8192) return -1;
+    @autoreleasepool {
+        UiSelectionTarget *target=(__bridge UiSelectionTarget *)opaque;
+        if (!current(target)) return -2;
+        id subrole=attribute(target.focusedElement,kAXSubroleAttribute);
+        if ([subrole isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole]) return -1;
+        id selection=attribute(target.focusedElement,kAXSelectedTextAttribute);
+        if (![selection isKindOfClass:NSString.class]) return -1;
+        NSString *text=selection;
+        if (text.length>8192 || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>8192) return -3;
+        NSData *encoded=[text dataUsingEncoding:NSUTF8StringEncoding];
+        if (!encoded || !current(target)) return -2;
+        [encoded getBytes:bytes length:encoded.length];
+        return (int)encoded.length;
+    }
+}

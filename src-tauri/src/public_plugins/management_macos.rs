@@ -1163,6 +1163,28 @@ impl ManagementState {
             Ok(command_entries(&snapshot, query, if main_results { &manager.runtime_catalog } else { &[] }))
         })
     }
+    pub(super) fn with_selected_panel<T>(&self,root:&Path,epoch:&ManagementEpoch,context:&super::request_contract::PluginRequestContext,revision:u64,
+        commit:impl FnOnce(&mut super::panel_document_macos::PanelDocuments,super::package_macos::PanelContent)->Option<T>)->Result<T>{
+        self.with_epoch(root,epoch.clone(),|m|{
+            if m.host.selection_panel_revision()?!=revision || context.plugin_id!="com.uipilot.translate"{return Err(Error::Stale);}
+            let content=m.host.panel_content(root,None,&context.plugin_id,context.plugin_generation,revision)?;
+            commit(&mut *self.panels.lock().map_err(|_|Error::Storage)?,content).ok_or(Error::Stale)
+        })
+    }
+    pub(super) fn selection_revision(&self,root:&Path,epoch:&ManagementEpoch)->Result<u64>{
+        self.with_epoch(root,epoch.clone(),|m|Ok(m.host.selection_panel_revision()?))
+    }
+    pub(super) fn open_selected_translation(&self,root:&Path,epoch:&ManagementEpoch,revision:u64,request:&str,owner:Arc<()>,
+        current:impl FnOnce()->bool,attach:impl FnOnce(&InstalledRequest)->std::result::Result<Retirement,LifecycleError>)->Result<(InstalledRequest,u64,Instant)>{
+        self.with_epoch(root,epoch.clone(),|manager|{
+            manager.available_for_change()?;
+            if manager.host.selection_panel_revision()?!=revision || !current(){return Err(Error::Stale);}
+            let deadline=Instant::now()+Duration::from_secs(30);
+            let installed=manager.host.open_request("com.uipilot.translate","default",request,deadline,attach)?;
+            manager.runtime_owner=Some(owner);
+            Ok((installed,revision,deadline))
+        })
+    }
     pub(super) fn open_share_target(&self, root:&Path, epoch:&ManagementEpoch, opening:&super::share_macos::Opening,
         request:&str, owner:Arc<()>, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement,LifecycleError>) -> Result<(InstalledRequest,u64,Instant)> {
         self.with_epoch(root,epoch.clone(),|manager| {

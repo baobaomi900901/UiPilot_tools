@@ -604,6 +604,25 @@ impl PrivatePanel {
             instance: Rc::new(()),
         })
     }
+    /// Called only by the explicit host selection gesture with an attested view.
+    /// Capture runs on a worker; opening still requires the same native proof.
+    pub(super) fn selection_job(&self,proof:&NativeMediaProof,runtime:Arc<super::launcher_runtime_macos::LauncherRuntime>,root:std::path::PathBuf,
+        theme:super::request_contract::PluginInvocationTheme)->Option<impl FnOnce()->Result<super::launcher_runtime_macos::selection::Initialization,&'static str>+Send+'static>{
+        if self.endpoint.is_some() || !proof.instance.ptr_eq(&Rc::downgrade(&self.instance)) ||
+            unsafe{uipilot_panel_view(self.port.as_ptr())}!=proof.view.as_ptr(){return None;}
+        let capture=runtime.begin_selection(&root,super::launcher_runtime_macos::selection::AxTarget::bind).ok()?;
+        Some(move ||runtime.finish_selection(capture,theme))
+    }
+    pub(super) fn open_selected(&mut self,host:Arc<ManagementState>,runtime:&super::launcher_runtime_macos::LauncherRuntime,init:super::launcher_runtime_macos::selection::Initialization,
+        session:u64,authority:Arc<super::webview_audio_guard::WebViewGuardAuthority>,proof:&NativeMediaProof,
+        share_target:Option<(std::path::PathBuf,OpenTarget)>)->bool{
+        if self.endpoint.is_some() || !proof.instance.ptr_eq(&Rc::downgrade(&self.instance)) ||
+            unsafe{uipilot_panel_view(self.port.as_ptr())}!=proof.view.as_ptr(){return false;}
+        let Some(doc)=runtime.attach_selected_translation(init,session,authority,proof.guard.clone()) else{return false;};
+        if self.open(host.clone(),doc.clone(),proof,share_target){return true;}
+        if let Ok(mut panels)=host.panels.lock(){panels.close_document(&doc);}
+        false
+    }
     pub(super) fn open(
         &mut self,
         host: Arc<ManagementState>,
