@@ -123,7 +123,7 @@ mod panel_native_macos;
 #[path = "public_plugins/window_document_macos.rs"]
 mod window_document_macos;
 #[path = "public_plugins/panel_document_macos.rs"]
-mod panel_document_macos;
+pub(crate) mod panel_document_macos;
 
 #[path = "public_plugins/share_macos.rs"]
 pub(crate) mod share_macos;

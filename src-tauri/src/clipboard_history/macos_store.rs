@@ -204,6 +204,13 @@ impl MacTextStore {
         self.persist(candidate)?;
         Ok(mutation.outcome)
     }
+    pub(super) fn promote(&mut self, id: &str) -> Result<bool> {
+        self.check_current()?;
+        let mut candidate = self.document.clone();
+        if !document::promote(&mut candidate,id).map_err(|_|StoreError::Corrupt)? {return Ok(false);}
+        self.persist(candidate)?;
+        Ok(true)
+    }
     pub(super) fn remove(&mut self, id: &str) -> Result<bool> {
         self.check_current()?;
         let mut candidate = self.document.clone();

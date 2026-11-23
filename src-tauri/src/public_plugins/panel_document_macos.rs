@@ -19,6 +19,17 @@ enum UpdateState {
     Acknowledged(String),
 }
 
+pub(crate) struct HistoryPaste {
+    pub(crate) record_id: String,
+    pub(crate) show: u64,
+    pub(crate) text: String,
+    pub(crate) lease: crate::panel_effects::EffectLease,
+    pub(crate) history: Arc<crate::clipboard_history::PanelHistory>,
+}
+pub(crate) trait HistoryPastePort: Send + Sync {
+    fn target(&self) -> Option<u64>;
+    fn deliver(&self, paste: HistoryPaste);
+}
 struct Attached {
     content: PanelContent,
     speech: crate::panel_effects::SpeechOwner,
@@ -36,6 +47,9 @@ struct Attached {
     client_sequence: u64,
     route_sequence: u64,
     delivering_key: Option<(String,u64)>,
+    paste_key: Option<u64>,
+    pending_paste: Option<(u64, std::time::Instant, HistoryPaste)>,
+    paste_lease: crate::panel_effects::EffectLease,
     theme: PluginInvocationTheme,
     action: Option<std::sync::Weak<super::launcher_runtime_macos::panel::Permit>>,
     keys: std::collections::VecDeque<(u64, super::panel_keys::HostKeyEnqueueInput)>,
@@ -84,7 +98,7 @@ impl PanelDocuments {
             key_ready: false,
             status_sequence: 0,
             client_sequence: 0,
-            route_sequence: 0, delivering_key:None,
+            route_sequence: 0, delivering_key:None, paste_key:None, pending_paste:None, paste_lease:crate::panel_effects::EffectLease::new(),
             theme:PluginInvocationTheme::Dark, action:None,
             keys: Default::default(),
             update: UpdateState::Waiting,
@@ -111,6 +125,7 @@ impl PanelDocuments {
         if let Some(doc) = self.active.take() {
             if let Some(action) = doc.action.and_then(|a| a.upgrade()) { action.cancel(); }
             if let Some(storage) = doc.content.storage { storage.retire(); }
+            doc.paste_lease.revoke();
             doc.speech.session.revoke();
             doc.authority.revoke(&doc.guard);
             if let Some(images) = doc.images {
@@ -259,15 +274,46 @@ impl PanelDocuments {
         let UpdateState::Acknowledged(request) = &doc.update else { return None };
         if doc.delivering_key.is_some() {return None;}
         let (seq,input) = doc.keys.pop_front()?;
+        doc.paste_key = (input.declaration == super::manifest::PanelHostKeyDeclaration::Enter).then_some(seq);
         doc.delivering_key=Some((request.clone(),seq));
         Some(serde_json::json!({"requestId":request,"event":{"key":input.key,"ctrlKey":input.ctrl_key,"metaKey":input.meta_key,"shiftKey":input.shift_key,
             "altKey":input.alt_key,"sessionEpoch":doc.epoch.to_string(),"routeSequence":seq.to_string()}}))
+    }
+    pub(super) fn claim_paste(&mut self, caller: &Document, sequence: u64) -> Result<(Arc<crate::clipboard_history::PanelHistory>, crate::panel_effects::EffectLease), &'static str> {
+        let history = self.history(caller).map_err(|e|e.code())?;
+        let doc = self.active.as_mut().ok_or("ExpiredPanelSession")?;
+        if !doc.content.history_paste {return Err("PermissionDenied");}
+        if doc.paste_key != Some(sequence) {return Err("ExpiredPanelSession");}
+        doc.paste_key = None;
+        Ok((history, doc.paste_lease.clone()))
+    }
+    pub(super) fn cancel_paste(&mut self, caller:&Document, sequence:u64, lease:&crate::panel_effects::EffectLease) {
+        if !self.current(caller) || !lease.valid() { return; }
+        if let Some(doc) = self.active.as_mut() {
+            if doc.delivering_key.as_ref().is_some_and(|(_, seq)| *seq == sequence) && doc.pending_paste.is_none() {
+                doc.paste_key = Some(sequence);
+            }
+        }
+    }
+    pub(super) fn stage_paste(&mut self, caller: &Document, sequence:u64, paste:HistoryPaste) -> bool {
+        if !self.current(caller) || !paste.lease.valid() || !paste.history.current() { return false; }
+        let Some(doc) = self.active.as_mut() else {return false;};
+        if !doc.delivering_key.as_ref().is_some_and(|(_,seq)|*seq == sequence) {return false;}
+        doc.pending_paste = Some((sequence, std::time::Instant::now(), paste));
+        true
+    }
+    pub(super) fn observe_paste(&mut self, caller: &Document, sequence:u64) -> Option<HistoryPaste> {
+        if !self.current(caller) { return None; }
+        let doc = self.active.as_mut()?;
+        if doc.pending_paste.as_ref()?.0 != sequence {return None;}
+        let (_, at, paste) = doc.pending_paste.take()?;
+        (at.elapsed() <= std::time::Duration::from_secs(2) && paste.lease.valid() && paste.history.current()).then_some(paste)
     }
     pub(super) fn finish_key(&mut self, caller:&Document, request:&str, sequence:&str) -> bool {
         if !self.current(caller) {return false;}
         let Some(doc)=self.active.as_mut() else {return false};
         if !doc.delivering_key.as_ref().is_some_and(|(id,seq)|id==request && seq.to_string()==sequence) {return false;}
-        doc.delivering_key=None; true
+        doc.paste_key=None; doc.delivering_key=None; true
     }
     pub(super) fn ready(&mut self, caller: &Document) -> bool {
         if !self.current(caller) {
@@ -305,6 +351,10 @@ impl PanelDocuments {
         if let Some(action) = doc.action.as_ref().and_then(|a| a.upgrade()) { action.cancel(); }
         doc.theme = theme;
         doc.keys.clear();
+        doc.paste_key = None;
+        doc.pending_paste = None;
+        doc.paste_lease.revoke();
+        doc.paste_lease = crate::panel_effects::EffectLease::new();
         doc.update = UpdateState::Queued(PluginPanelUpdate {
             request_id: context.request_id.clone(),
             input,

@@ -327,6 +327,7 @@ impl MacPluginLifecycle {
         content.speech_granted = content.speech_declared && row.grants.contains(&PublicPermission::SpeechSpeak);
         content.clipboard_granted = content.clipboard_declared && row.grants.contains(&PublicPermission::ClipboardWrite);
         if row.grants.contains(&PublicPermission::ClipboardHistoryRead) && pkg.manifest().permissions.contains(&PublicPermission::ClipboardHistoryRead) {
+            content.history_paste = row.grants.contains(&PublicPermission::ClipboardHistoryPaste) && pkg.manifest().permissions.contains(&PublicPermission::ClipboardHistoryPaste);
             let copy = row.grants.contains(&PublicPermission::ClipboardHistoryCopy) && pkg.manifest().permissions.contains(&PublicPermission::ClipboardHistoryCopy);
             content.history = history.and_then(|service| crate::clipboard_history::PanelHistory::bind(service, appdata, id, copy)).map(Arc::new);
         }
@@ -348,8 +349,10 @@ impl MacPluginLifecycle {
         self.runtime.is_some() && self.document.plugins.iter().any(|(id,row)| {
             let Some(package)=self.packages.get(id) else { return false };
             let manifest=package.manifest();
-            row.enabled && !row.cleanup_pending && manifest.runtime.result_actions &&
-                [PublicPermission::ClipboardWrite,PublicPermission::ClipboardPaste].iter().all(|p|row.grants.contains(p)&&manifest.permissions.contains(p))
+            let granted = |p: &PublicPermission| row.grants.contains(p) && manifest.permissions.contains(p);
+            row.enabled && !row.cleanup_pending && ((manifest.runtime.result_actions &&
+                [PublicPermission::ClipboardWrite,PublicPermission::ClipboardPaste].iter().all(granted)) ||
+                [PublicPermission::UiPanel,PublicPermission::ClipboardHistoryRead,PublicPermission::ClipboardHistoryPaste].iter().all(granted))
         })
     }
     pub(super) fn result_owner(&mut self,route:&super::PublicPluginRoute,rights:super::result_action::ResultActionRequirements)->Result<()> {

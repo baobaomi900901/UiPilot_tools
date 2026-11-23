@@ -220,6 +220,17 @@ impl MacHistory {
         drop(store);
         result
     }
+    pub(super) fn complete_paste(&self, token: &AccessToken, id: &str) -> Result<()> {
+        if self.with_token(token, |store| store.promote(id))? { token.changed(); }
+        Ok(())
+    }
+    pub(super) fn paste_record(&self, token: &AccessToken, id: &str) -> std::result::Result<String, super::ClipboardHistoryPasteError> {
+        use super::ClipboardHistoryPasteError as E;
+        self.with_token(token, |store| store.text_record(id)).map_err(|error| match error {
+            HistoryError::Stopped | HistoryError::PermissionDenied => E::PermissionDenied,
+            _ => E::RecordUnavailable,
+        })?.ok_or(E::RecordNotFound)
+    }
     pub(super) fn snapshot(&self, token: &AccessToken, query: Option<&str>) -> Result<ClipboardHistorySnapshot> {
         self.with_token(token, |store| store.snapshot(query))
     }

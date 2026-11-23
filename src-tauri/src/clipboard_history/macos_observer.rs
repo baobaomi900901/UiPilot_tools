@@ -377,7 +377,7 @@ impl Source for NativeSource {
 
 // Type metadata is bounded before conversion by NativeSource and checked again
 // here so fake sources exercise the same conservative format policy.
-fn classify_offer(
+pub(super) fn classify_offer(
     item_count: usize,
     types: impl FnOnce() -> Result<Vec<String>, Content>,
 ) -> Result<(), Content> {

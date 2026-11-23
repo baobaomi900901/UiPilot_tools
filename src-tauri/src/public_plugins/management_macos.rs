@@ -772,6 +772,7 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    pub(crate) history_paste:std::sync::OnceLock<Arc<dyn super::panel_document_macos::HistoryPastePort>>,
     pub(crate) history_owner: std::sync::OnceLock<crate::clipboard_history::macos_owner::HistoryOwner>,
     pub(crate) registered_shortcut: std::sync::OnceLock<RegisteredShortcut>,
     pub(crate) hotkeys_changed: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
