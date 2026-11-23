@@ -249,12 +249,8 @@ pub(crate) async fn commit_macos_plugin_install(
     input: CommitInput,
 ) -> Result<Snapshot, &'static str> {
     require_main(&window)?;
-    work(&window, move |m| {
-        m.commit(
-            &input.token,
-            &input.expected_revision,
-            input.approved_permissions,
-        )
+    state_work(&window, move |state, root, epoch| {
+        state.commit_install(root, epoch, &input.token, &input.expected_revision, input.approved_permissions)
     })
     .await
 }

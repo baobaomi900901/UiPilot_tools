@@ -124,7 +124,25 @@ fn request_frame<I: serde::Serialize>(input: &RuntimeInput<I>, remaining_ms: u32
     Ok(frame)
 }
 
+extern "C" fn readiness_cancelled(owner: *const c_void) -> bool {
+    !unsafe { &*owner.cast::<AtomicBool>() }.load(Ordering::Acquire)
+}
+#[cfg(test)]
+pub(super) fn readiness_local(frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> {
+    extern "C" fn denied(_: *const c_void, _: *const u8, _: usize, _: *mut u8, _: usize) -> usize { 0 }
+    let mut out = vec![0;65536];
+    let n = unsafe { uipilot_macos_plugin_service::uipilot_service_evaluate(frame.as_ptr(),frame.len(),out.as_mut_ptr(),out.len(),readiness_cancelled,denied,(active as *const AtomicBool).cast()) };
+    if n == 0 || n > out.len() { return None; }
+    out.truncate(n); Some(out)
+}
 impl RuntimeTransport for SignedAcceptance {
+    fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> {
+        let mut out = vec![0;65536];
+        let n = unsafe { uipilot_runtime_submit(frame.as_ptr(),frame.len(),5000,readiness_cancelled,(active as *const AtomicBool).cast(),
+            std::ptr::null(),out.as_mut_ptr(),out.len()) };
+        if n == 0 || n > out.len() { return None; }
+        out.truncate(n); Some(out)
+    }
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error> {
         self.submit(input, cancel)
     }

@@ -1064,3 +1064,59 @@ fn diagnostic_noop_and_stale_revision_are_distinct_from_committed_writes() {
     drop(m);
     assert!(Management::load(&temp.0).unwrap().diagnostic(ID).unwrap().last_operation.is_none());
 }
+
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[test]
+fn refresh_service_checks_the_immutable_graph_without_invoking_its_handler() {
+    let temp = Temp::new();
+    let state = Arc::new(ManagementState::default());
+    let _transport = super::super::launcher_runtime_macos::LauncherRuntime::local_service(state.clone());
+    let initial = state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+    let source = temp.0.join("package");
+    let entry = source.join("runtime.js");
+    let preview = |revision: &str| state.with(&temp.0, |m| {
+        let s=m.reserve_target(SourceKind::Directory, revision, Some(ID.into()))?;
+        Ok(m.selected(s, Some(&source))?.unwrap())
+    }).unwrap();
+    fs::write(&entry,"export async function onCommand() { throw Error('never invoked'); }").unwrap();
+    let p=preview(&initial.revision);
+    fs::write(&entry,"export const onCommand = 123;").unwrap();
+    let updated=state.commit_install(&temp.0,state.epoch().unwrap(),&p.token,&p.expected_revision,p.required_permissions).unwrap();
+    assert_ne!(initial.revision,updated.revision);
+    let p=preview(&updated.revision);
+    assert!(matches!(state.commit_install(&temp.0,state.epoch().unwrap(),&p.token,&p.expected_revision,p.required_permissions),Err(Error::RuntimeNotReady)));
+    assert_eq!(state.with(&temp.0, |m| m.list()).unwrap().revision,updated.revision);
+}
+
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[test]
+fn cancel_staged_refresh_while_evaluating_invalidates_its_lease() {
+    let temp = Temp::new();
+    let state = Arc::new(ManagementState::default());
+    let _transport = super::super::launcher_runtime_macos::LauncherRuntime::local_service(state.clone());
+    let revision = state.with(&temp.0, |m| Ok(temp.install(m).revision)).unwrap();
+    let source = temp.0.join("package");
+    fs::write(source.join("runtime.js"),"while (true) {} export function onCommand() {}").unwrap();
+    let p = state.with(&temp.0, |m| {
+        let s = m.reserve_target(SourceKind::Directory, &revision, Some(ID.into()))?;
+        Ok(m.selected(s, Some(&source))?.unwrap())
+    }).unwrap();
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| state.commit_install(&temp.0, state.epoch().unwrap(), &p.token, &revision, vec![]));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let stopped = state.with(&temp.0, |m| {
+                if m.pending.as_ref().is_some_and(|p| p.readiness.is_some()) {
+                    m.cancel(&p.token)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            }).unwrap();
+            if stopped { break; }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(matches!(pending.join().unwrap(), Err(Error::Stale)));
+    });
+    assert_eq!(state.with(&temp.0, |m| m.list()).unwrap().revision, revision);
+}

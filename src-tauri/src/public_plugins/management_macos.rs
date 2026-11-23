@@ -224,8 +224,13 @@ fn view(view: InstalledView) -> PluginRow {
     }
     row
 }
+struct PendingReadiness(Arc<AtomicBool>);
+impl Drop for PendingReadiness {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+}
 struct Pending {
     refresh: bool,
+    readiness: Option<PendingReadiness>,
     token: String,
     expires: Instant,
     prepared: PreparedInstall,
@@ -536,6 +541,7 @@ impl Management {
         };
         self.pending = Some(Pending {
             refresh: selection.refresh_target.is_some(),
+            readiness: None,
             token,
             expires: Instant::now() + Duration::from_secs(300),
             prepared,
@@ -555,9 +561,16 @@ impl Management {
         expected: &str,
         approved: Vec<PublicPermission>,
     ) -> Result<Snapshot> {
-        if !self.pending.as_ref().is_some_and(|p| p.token == token) {
-            return Err(Error::Stale);
-        }
+        self.finish_commit(token, expected, approved, None)
+    }
+    fn finish_commit(&mut self, token: &str, expected: &str, approved: Vec<PublicPermission>,
+        readiness: Option<(&Arc<AtomicBool>, bool)>) -> Result<Snapshot> {
+        let pending = self.pending.as_ref().filter(|p| p.token == token).ok_or(Error::Stale)?;
+        if !match (&pending.readiness, readiness) {
+            (Some(lease),Some((active,_))) => Arc::ptr_eq(&lease.0,active) && active.load(Ordering::Acquire),
+            (None,None) => true,
+            _ => false,
+        } { return Err(Error::Busy); }
         // Consume even a failed matching attempt. An unknown token cannot consume
         // a different pending installation.
         let pending = self.pending.take().unwrap();
@@ -574,18 +587,17 @@ impl Management {
         if unique.len() != approved.len() {
             return Err(Error::ConsentRequired);
         }
-        if pending.refresh {
+        if unique != *pending.prepared.required_permissions() { return Err(Error::ConsentRequired); }
+        if pending.refresh && !readiness.is_some_and(|(_,ready)| ready) {
             use super::diagnostics::{Operation, Phase, CommitOutcome};
-            // Ordinary and signed acceptance builds both need a readiness test for the
-            // exact staged graph before replacing durable state. Neither currently has one.
             let mut attempt = self.observations.start(&manifest.plugin_id, Operation::DevelopmentRefresh);
             super::diagnostics::phase(&mut attempt, Phase::Readiness, CommitOutcome::NotAttempted);
             if let Some(attempt) = attempt { attempt.finish(&Err::<(), _>(super::PublicPluginManagementError::RuntimeNotReady)); }
             return Err(Error::RuntimeNotReady);
         }
-        let operation = if old.is_some() { super::diagnostics::Operation::Replace } else { super::diagnostics::Operation::Prepare };
+        let operation = if pending.refresh { super::diagnostics::Operation::DevelopmentRefresh } else if old.is_some() { super::diagnostics::Operation::Replace } else { super::diagnostics::Operation::Prepare };
         let mut attempt = self.observations.start(&manifest.plugin_id, operation);
-        let result = self.host.commit_install(pending.prepared, &unique);
+        let result = self.host.commit_prepared(pending.prepared, &unique, pending.refresh);
         record_persistence(attempt.take(), &result);
         result?;
         self.list()
@@ -825,6 +837,36 @@ impl ManagementState {
         Ok(store)
     }
 
+    pub(crate) fn commit_install(&self, root: &Path, epoch: ManagementEpoch, token: &str, revision: &str, approved: Vec<PublicPermission>) -> Result<Snapshot> {
+        enum Admission {
+            Complete(Snapshot),
+            Verify(Arc<super::launcher_runtime_macos::LauncherRuntime>, super::runtime_modules::RuntimeModuleGraph, Arc<AtomicBool>),
+        }
+        let admission = self.with_epoch(root, epoch.clone(), |m| {
+            m.expected(revision)?;
+            let pending = m.pending.as_mut().filter(|p| p.token == token && Instant::now() < p.expires).ok_or(Error::Stale)?;
+            let runtime = self.panel_runtime.get().and_then(Weak::upgrade).filter(|r| r.available());
+            if pending.refresh {
+                if let Some(runtime) = runtime {
+                    if pending.readiness.is_some() { return Err(Error::Busy); }
+                    let grants: BTreeSet<_> = approved.iter().copied().collect();
+                    if grants.len() != approved.len() || &grants != pending.prepared.required_permissions() { return Err(Error::ConsentRequired); }
+                    let graph = pending.prepared.package().runtime_modules().map_err(|_| Error::InvalidPackage)?;
+                    let active = Arc::new(AtomicBool::new(true));
+                    pending.readiness = Some(PendingReadiness(active.clone()));
+                    return Ok(Admission::Verify(runtime, graph, active));
+                }
+            }
+            m.commit(token, revision, approved.clone()).map(Admission::Complete)
+        })?;
+        match admission {
+            Admission::Complete(snapshot) => Ok(snapshot),
+            Admission::Verify(runtime, graph, active) => {
+                let ready = runtime.check_staged(token, &graph, &active);
+                self.with_epoch(root, epoch, |m| m.finish_commit(token, revision, approved, Some((&active,ready))))
+            }
+        }
+    }
     pub(crate) fn epoch(&self) -> Result<ManagementEpoch> {
         Ok(ManagementEpoch(
             self.epoch.lock().map_err(|_| Error::Storage)?.clone(),
@@ -878,7 +920,11 @@ impl ManagementState {
         }
         // A close can retire ownership while an already-admitted disk operation
         // finishes. It never waits on this IO lock and never claims disk rollback.
+        let previous_revision = manager.host.revision();
         let result = operation(manager);
+        if manager.host.revision() != previous_revision && manager.pending.as_ref().is_some_and(|p| p.readiness.is_some()) {
+            manager.pending = None;
+        }
         self.panels.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
         self.windows.lock().map_err(|_|Error::Storage)?.inventory_changed(manager.host.revision());
         self.shares.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());

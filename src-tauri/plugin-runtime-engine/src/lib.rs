@@ -111,6 +111,27 @@ pub fn evaluate<G: PackageModules>(
 #[derive(Clone, Copy)]
 pub enum EntryPoint { Command, PanelAction, WindowAction }
 
+/// Link and evaluate only the staged module graph in an isolated VM. No SDK,
+/// host data port or command invocation is installed for this operation.
+pub fn ready<G: PackageModules>(graph: G, deadline: Instant, cancelled: impl Fn() -> bool + 'static) -> Result<(), EngineError> {
+    if cancelled() || Instant::now() >= deadline { return Err(EngineError); }
+    let runtime = Runtime::new().map_err(|_| EngineError)?;
+    runtime.set_memory_limit(16 * 1024 * 1024);
+    runtime.set_max_stack_size(1024 * 1024);
+    runtime.set_interrupt_handler(Some(Box::new(move || cancelled() || Instant::now() >= deadline)));
+    runtime.set_loader(SnapshotLoader(graph.clone()), SnapshotLoader(graph.clone()));
+    let engine = Context::full(&runtime).map_err(|_| EngineError)?;
+    engine.with(|ctx| -> rquickjs::Result<()> {
+        ctx.eval::<(),_>(include_str!("text_encoder.js"))?;
+        let entry = graph.entry();
+        let (module, evaluated) = Module::declare(ctx, entry, graph.source(entry).ok_or_else(bridge_error)?)?.eval()?;
+        evaluated.finish::<()>()?;
+        module.get::<_, Function>("onCommand")?;
+        Ok(())
+    }).map_err(|_| EngineError)?;
+    if Instant::now() < deadline { Ok(()) } else { Err(EngineError) }
+}
+
 pub fn evaluate_cancellable<G: PackageModules>(
     graph: G,
     invocation: &Value,

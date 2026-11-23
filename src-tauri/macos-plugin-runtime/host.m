@@ -48,7 +48,7 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
     @autoreleasepool {
         double end = NSProcessInfo.processInfo.systemUptime + budgetMs / 1000.0;
         if (!bytes || !count || count > 24*1024*1024 || !out || capacity != 65536 ||
-            !cancelled || !rustPort || !budgetMs || budgetMs > 30000 || cancelled(owner) ||
+            !cancelled || !budgetMs || budgetMs > 30000 || cancelled(owner) ||
             !uipilot_runtime_host_preflight() || NSProcessInfo.processInfo.systemUptime >= end)
             return 0;
         dispatch_queue_t queue = dispatch_queue_create("com.uipilot.launcher.plugin-runtime.request", DISPATCH_QUEUE_SERIAL);
@@ -59,7 +59,7 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
         __block BOOL terminal = NO;
         __block BOOL dataPending = NO;
         DataPortLease *lease = [DataPortLease new];
-        uipilot_port_retain(rustPort);
+        if (rustPort) uipilot_port_retain(rustPort);
         lease->port = rustPort;
         __weak xpc_connection_t weakPeer = connection;
         xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
@@ -67,7 +67,7 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
             xpc_connection_t peer = weakPeer;
             size_t length = 0;
             const void *data = NULL;
-            if (peer && !dataPending && xpc_get_type(event) == XPC_TYPE_DICTIONARY &&
+            if (lease->port && peer && !dataPending && xpc_get_type(event) == XPC_TYPE_DICTIONARY &&
                 xpc_dictionary_get_count(event) == 1) data = xpc_dictionary_get_data(event, "dataCall", &length);
             xpc_object_t response = data && length && length <= uipilot_port_data_limit() ? xpc_dictionary_create_reply(event) : NULL;
             if (!response) {

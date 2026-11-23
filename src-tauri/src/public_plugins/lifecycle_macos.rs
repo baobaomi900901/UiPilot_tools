@@ -447,6 +447,9 @@ impl MacPluginLifecycle {
         prepared: PreparedInstall,
         approved: &BTreeSet<PublicPermission>,
     ) -> Result<bool> {
+        self.commit_prepared(prepared, approved, false)
+    }
+    pub(super) fn commit_prepared(&mut self, prepared: PreparedInstall, approved: &BTreeSet<PublicPermission>, reload: bool) -> Result<bool> {
         self.current()?;
         if !Arc::ptr_eq(&self.owner, &prepared.owner)
             || prepared.revision != self.document.revision
@@ -498,7 +501,7 @@ impl MacPluginLifecycle {
                     .collect(),
             },
         );
-        self.commit(candidate, &id)
+        if reload { self.commit_changed(candidate, &id) } else { self.commit(candidate, &id) }
     }
     pub(crate) fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<bool> {
         self.current()?;

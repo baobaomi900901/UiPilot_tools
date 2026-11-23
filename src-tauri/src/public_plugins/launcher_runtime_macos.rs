@@ -87,6 +87,7 @@ struct RuntimeInput<I = PluginInvocation> {
     deadline: Instant,
 }
 trait RuntimeTransport: Send + Sync {
+    fn readiness(&self, _: &[u8], _: &AtomicBool) -> Option<Vec<u8>> { None }
     fn panel(&self, _: RuntimeInput<super::request_contract::PluginPanelActionInvocation>, _: Cancellation) -> Result<TerminalResult, Error> { Err(Error::Unavailable) }
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error>;
 }
@@ -251,12 +252,19 @@ impl LauncherRuntime {
     pub(super) fn local_service(management:Arc<ManagementState>) -> Arc<Self> {
         struct Local;
         impl RuntimeTransport for Local {
+            fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> { xpc::readiness_local(frame, active) }
             fn run(&self,i:RuntimeInput,c:Cancellation)->Result<TerminalResult,Error>{xpc::test_engine_port(i,c)}
             fn panel(&self,i:RuntimeInput<super::request_contract::PluginPanelActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
                 xpc::test_engine_port_measured(i,c).map(|(response,_)|response)
             }
         }
         Self::with_transport(management,crate::result_registry::ResultRegistries::default().main().clone(),Arc::new(Local),Duration::from_secs(30))
+    }
+    pub(super) fn check_staged(&self, token: &str, graph: &super::runtime_modules::RuntimeModuleGraph, active: &AtomicBool) -> bool {
+        let Some(transport) = self.transport.as_ref().filter(|_| self.available() && active.load(Ordering::Acquire)) else { return false };
+        let Ok(frame) = serde_json::to_vec(&serde_json::json!({"version":1,"readiness":token,"graph":graph,"remainingMs":5000})) else { return false };
+        frame.len() <= super::runtime_modules::MAX_MODULE_INIT_BYTES && transport.readiness(&frame, active)
+            .is_some_and(|bytes| bytes == serde_json::json!({"ready":token}).to_string().as_bytes()) && active.load(Ordering::Acquire)
     }
     pub(crate) fn available(&self) -> bool {
         self.transport.is_some() && self.registered.load(Ordering::Acquire)

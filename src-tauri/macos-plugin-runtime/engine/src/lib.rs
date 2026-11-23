@@ -70,6 +70,14 @@ struct Request {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Readiness {
+    version: u8,
+    readiness: String,
+    graph: Graph,
+    remaining_ms: u32,
+}
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum Invocation {
     Command(request_contract::PluginInvocation),
@@ -88,6 +96,13 @@ fn run(
 ) -> Option<String> {
     let start = Instant::now();
     bounded_json::validate_bounded_mac_json(bytes, runtime_modules::MAX_MODULE_INIT_BYTES)?;
+    if let Ok(request) = serde_json::from_slice::<Readiness>(bytes) {
+        if request.version != 1 || request.readiness.len() != 64 || !request.readiness.bytes().all(|c| c.is_ascii_hexdigit())
+            || !(1..=5000).contains(&request.remaining_ms) { return None; }
+        let graph = runtime_modules::RuntimeModuleGraph::new(&request.graph.entry, request.graph.modules.iter().map(|(k,v)| (k.as_str(),v.as_bytes()))).ok()?;
+        uipilot_plugin_runtime_engine::ready(graph, start + Duration::from_millis(request.remaining_ms.into()), cancelled).ok()?;
+        return Some(json!({"ready":request.readiness}).to_string());
+    }
     let request: Request = serde_json::from_slice(bytes).ok()?;
     let (version, id, environment, entry_point) = match &request.invocation {
         Invocation::Command(i) if !request.window_action => (i.api_version, &i.request_id, &i.context, EntryPoint::Command),
