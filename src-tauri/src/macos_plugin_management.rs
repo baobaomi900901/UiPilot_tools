@@ -112,6 +112,13 @@ pub(crate) struct SecretStatusInput {
     key: String,
     expected_revision: String,
 }
+#[tauri::command]
+pub(crate) async fn purge_macos_plugin(window: WebviewWindow, input: RemoveInput) -> Result<Snapshot, &'static str> {
+    require_main(&window)?;
+    state_work(&window, move |state, root, epoch| {
+        state.purge(root, epoch, &input.plugin_id, &input.expected_revision)
+    }).await
+}
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum SecretChange {

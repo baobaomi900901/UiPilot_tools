@@ -292,6 +292,27 @@ impl PrivateFile {
         self.bind_current(Some(identity(&file)?))?;
         Ok(Some(bytes))
     }
+    /// Trusted uninstall after runtime retirement. Remove only the named
+    /// document in the verified owner directory, never traverse a subtree.
+    pub(super) fn remove_document(root: &PrivateRoot, owner: &str, kind: FileKind) -> Result<()> {
+        let Some(file) = Self::open_kind(root, owner, false, kind)? else { return Ok(()); };
+        match fs::openat(&file.directory, kind.current(), FILE, Mode::empty()) {
+            Ok(held) => {
+                private(&held, false)?;
+                file.validate(root)?;
+                same(&file.directory, kind.current(), &held)?;
+                checked(fs::unlinkat(&file.directory, kind.current(), AtFlags::empty()))?;
+            }
+            Err(Errno::NOENT) => {}
+            Err(_) => return Err(FileError::Storage),
+        }
+        checked(fs::fsync(&file.directory))?;
+        file.validate(root)?;
+        match fs::statat(&file.directory, kind.current(), AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => Ok(()),
+            _ => Err(FileError::Storage),
+        }
+    }
     pub(super) fn commit(
         &mut self,
         root: &PrivateRoot,

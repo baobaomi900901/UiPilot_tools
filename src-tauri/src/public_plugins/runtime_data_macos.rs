@@ -174,6 +174,11 @@ impl RuntimeDataHost {
         })
     }
 
+    pub(super) fn purge_retired_owner(&self, id: &str) -> Result<()> {
+        if self.active.is_some() || self.failed { return Err(DataRuntimeError::InvalidContext); }
+        self.storage.purge_retired_owner(id).map_err(|_| DataRuntimeError::Storage)?;
+        self.settings.purge_retired_owner(id).map_err(|_| DataRuntimeError::Storage)
+    }
     /// Cancel the old transport before waiting for reply/backend permits. The
     /// callback must return only once cancellation is effective, and must not
     /// wait for this host's drains. Failure permanently prevents reopening.

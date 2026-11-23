@@ -37,6 +37,7 @@ pub(crate) enum Error {
     SecretStatusUnavailable,
     SecretWriteUnavailable,
     SecretWriteUncertain,
+    CleanupPending,
     InvalidCommand,
     Conflict,
     Capacity,
@@ -46,6 +47,7 @@ pub(crate) enum Error {
 impl Error {
     pub(crate) fn code(self) -> &'static str {
         match self {
+            Self::CleanupPending => "pluginCleanupPending",
             Self::SecretWriteUnavailable => "pluginSecretWriteUnavailable",
             Self::SecretWriteUncertain => "pluginSecretWriteUncertain",
             Self::SecretStatusUnavailable => "pluginSecretStatusUnavailable",
@@ -67,6 +69,7 @@ impl From<LifecycleError> for Error {
     fn from(error: LifecycleError) -> Self {
         match error {
             LifecycleError::Stale | LifecycleError::NotInstalled => Self::Stale,
+            LifecycleError::CleanupPending => Self::CleanupPending,
             LifecycleError::InvalidPackage => Self::InvalidPackage,
             LifecycleError::ConsentRequired => Self::ConsentRequired,
             LifecycleError::InvalidCommand => Self::InvalidCommand,
@@ -102,6 +105,8 @@ pub(crate) struct SecretField {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginRow {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) cleanup_pending: bool,
     pub(crate) plugin_id: String,
     pub(crate) name: String,
     pub(crate) description: Option<String>,
@@ -151,6 +156,7 @@ fn row(
     values: BTreeMap<String, Value>,
 ) -> PluginRow {
     PluginRow {
+        cleanup_pending: false,
         plugin_id: manifest.plugin_id.clone(),
         name: manifest.name.clone(),
         description: manifest.description.clone(),
@@ -186,6 +192,7 @@ fn row(
 }
 fn view(view: InstalledView) -> PluginRow {
     let mut row = row(&view.manifest, view.enabled, &view.grants, view.settings);
+    row.cleanup_pending = view.cleanup_pending;
     row.secret_fields = view.manifest.settings.iter().filter_map(|setting| match setting {
         PublicSettingV1::Secret { key, label } => Some(SecretField { key: key.clone(), label: label.clone() }),
         _ => None,
@@ -308,6 +315,7 @@ impl Management {
     fn secret_field(&mut self, id: &str, key: &str, revision: &str) -> Result<()> {
         let snapshot = self.expected(revision)?;
         let plugin = snapshot.plugins.iter().find(|p| p.plugin_id == id).ok_or(Error::Stale)?;
+        if plugin.cleanup_pending { return Err(Error::CleanupPending); }
         if !plugin.secret_fields.iter().any(|f| f.key == key) { return Err(Error::InvalidSetting); }
         Ok(())
     }
@@ -623,6 +631,25 @@ impl ManagementState {
         let snapshot = self.with_epoch(appdata, epoch, |m| m.list()).map_err(|_| Error::SecretWriteUncertain)?;
         outcome?;
         Ok(snapshot)
+    }
+    pub(crate) fn purge(&self, appdata: &Path, epoch: ManagementEpoch, id: &str, revision_text: &str) -> Result<Snapshot> {
+        let expected = revision(revision_text)?;
+        let (_reservation, receipt, keys) = self.with_epoch(appdata, epoch.clone(), |m| {
+            m.available_for_change()?;
+            m.secret_write_pending.store(true, Ordering::Release);
+            let guard = PendingSecretWrite(m.secret_write_pending.clone());
+            let (receipt, keys) = m.host.begin_purge(id, expected)?;
+            Ok((guard, receipt, keys))
+        })?;
+        for key in keys {
+            if !self.current_epoch(&epoch.0) { return Err(Error::CleanupPending); }
+            let delete = self.secret_write.as_ref().ok_or(Error::CleanupPending)?;
+            delete(id, &key, None).map_err(|_| Error::CleanupPending)?;
+        }
+        self.with_epoch(appdata, epoch, |m| {
+            m.host.finish_purge(id, receipt)?;
+            m.list()
+        })
     }
     pub(crate) fn quicklinks(&self, appdata: &Path) -> Result<Arc<crate::quicklinks::QuicklinksStore>> {
         let mut slot = self.quicklinks.lock().map_err(|_| Error::Storage)?;

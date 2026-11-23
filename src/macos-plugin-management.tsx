@@ -1,4 +1,4 @@
-import { Button, Input, Modal, Select, Switch, type SwitchProps } from 'antd'
+import { Button, Checkbox, Input, Modal, Select, Switch, type SwitchProps } from 'antd'
 import { ArrowLeft, FolderOpen, RefreshCw, Star, Upload } from 'lucide-react'
 import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import type { MacBuiltinFeature, MacBuiltinRow, MacPluginManagementClient, MacPluginPreview, MacPluginSnapshot, OrdinarySetting, SettingValues } from './macos-plugin-management-client'
@@ -17,6 +17,7 @@ const errors: Record<string, string> = {
   pluginManagementCapacity: '插件或安装清单超过当前容量限制。',
   pluginManagementConflict: '启动命令与内置命令或已安装插件冲突。',
   pluginManagementInvalidCommand: '启动名称无效，请使用小写字母、数字或短横线，以字母开头，最多 32 个字符。',
+  pluginCleanupPending: '插件数据尚未清理完成，请刷新后继续清理。',
   pluginSecretWriteUnavailable: '无法修改钥匙串中的密钥，请刷新后核对。',
   pluginSecretWriteUncertain: '密钥修改结果尚未确认，请刷新并检查密钥状态。',
   pluginSecretStatusUnavailable: '无法确认钥匙串中的密钥状态。',
@@ -65,7 +66,8 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const [prepared, setPrepared] = useState<MacPluginPreview | null>(null)
   const preparedRef = useRef<MacPluginPreview | null>(null)
   const [leave, setLeave] = useState<(() => void) | null>(null)
-  const [removeOpen, setRemoveOpen] = useState(false)
+  const [removeOpen, setRemoveOpen] = useState<{ pluginId: string; revision: string; all: boolean } | null>(null)
+  const removeAll = !!removeOpen?.all
   const [secretEdit, setSecretEdit] = useState<{ pluginId: string; revision: string; key: string; label: string; mode: 'set' | 'clear'; value: string } | null>(null)
   const live = useRef(false)
   const generation = useRef(0)
@@ -75,6 +77,12 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const owns = (epoch: number) => live.current && generation.current === epoch
   const plugin = snapshot?.plugins.find(p => p.pluginId === selected)
   const command = plugin?.commands.find(c => c.id === selectedCommand) ?? plugin?.commands[0]
+  const liveRemoval = useRef<typeof removeOpen>(null)
+  useLayoutEffect(() => {
+    liveRemoval.current = removeOpen && removeOpen.pluginId === plugin?.pluginId && removeOpen.revision === snapshot?.revision &&
+      (!initialTarget || handledTarget.current === initialTarget) ? removeOpen : null
+    return () => { liveRemoval.current = null }
+  }, [removeOpen, plugin, snapshot, initialTarget])
   const liveSecretEdit = useRef<typeof secretEdit>(null)
   useLayoutEffect(() => {
     liveSecretEdit.current = secretEdit && secretEdit.pluginId === plugin?.pluginId &&
@@ -103,7 +111,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     finally { finish(epoch) }
   }
   useEffect(() => {
-    generation.current++; live.current = true; pending.current = false; setBuiltins([]); setSnapshot(null); setSelected(null); clearDrafts(); setPrepared(null); setLeave(null); setRemoveOpen(false); setSecretEdit(null); setNeedsReview(false); void reload()
+    generation.current++; live.current = true; pending.current = false; setBuiltins([]); setSnapshot(null); setSelected(null); clearDrafts(); setPrepared(null); setLeave(null); setRemoveOpen(null); setSecretEdit(null); setNeedsReview(false); void reload()
     return () => { generation.current++; live.current = false; const p = preparedRef.current; preparedRef.current = null; if (p) void client?.cancel({ token: p.token }).catch(() => {}) }
     // The client is a stable host-owned instance with a cross-mount operation queue.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -198,6 +206,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   useEffect(() => {
     if (!live.current || pending.current || needsReview || !snapshot || !initialTarget || handledTarget.current === initialTarget) return
     handledTarget.current = initialTarget
+    setRemoveOpen(null)
     setSecretEdit(null)
     const targetPlugin = snapshot.plugins.find(p => p.pluginId === initialTarget.pluginId)
     if (targetPlugin?.commands.some(c => c.id === initialTarget.commandId)) {
@@ -266,14 +275,15 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         {builtins.length && list.length ? <h3>已安装插件</h3> : null}
         {list.map(p => <div className="mac-plugin-list-item" key={p.pluginId}>
           <button className="mac-plugin-row" data-plugin-id={p.pluginId} disabled={busy} onClick={() => { setSelected(p.pluginId); setSelectedCommand(null); clearDrafts(); setNotice('') }}>
-          <span><strong>{p.name}</strong><small>{p.commands.map(c => `/${c.name}`).join(' · ')}</small></span><span>{p.version}<small>{p.enabled ? '启用配置已保存' : '已停用'}</small></span>
+          <span><strong>{p.name}</strong><small>{p.commands.map(c => `/${c.name}`).join(' · ')}</small></span><span>{p.version}<small>{p.cleanupPending ? '待清理' : p.enabled ? '启用配置已保存' : '已停用'}</small></span>
           </button>
-          <ConfigurationSwitch aria-label={`启用插件：${p.name}`} checked={p.enabled} busy={busy} disabled={configurationBlocked} onChange={enabled => setPluginEnabled(p.pluginId, enabled)} />
+          <ConfigurationSwitch aria-label={`启用插件：${p.name}`} checked={p.enabled} busy={busy} disabled={configurationBlocked || p.cleanupPending} onChange={enabled => setPluginEnabled(p.pluginId, enabled)} />
         </div>)}
         {!list.length && !visibleBuiltins.length && snapshot ? <p className="mac-plugin-empty">{snapshot.plugins.length ? '没有匹配的插件。' : '尚未安装插件，请导入插件包或开发目录。'}</p> : null}
       </div>
     </> : plugin && snapshot && client ? <div className="mac-plugin-detail">
       <h2 ref={heading} tabIndex={-1}>{plugin.name}</h2><p>{plugin.description || '暂无插件说明'}</p><p className="mac-plugin-metadata">{plugin.pluginId} · {plugin.version}</p>
+      {plugin.cleanupPending ? <p>插件已停用。继续清理后，安装、设置、私有存储和钥匙串密钥将一并移除。</p> : <>
       {command ? <form className="mac-plugin-settings" aria-label="启动命令配置" noValidate onSubmit={e => {
         e.preventDefault()
         if (!disabled && !invalidCommand && commandDraft !== null && !drafts.size) void mutate(() => client.command({ pluginId: plugin.pluginId, commandId: command.id, nameOverride: commandName === command.defaultName ? null : commandName, favorite: command.favorite, expectedRevision: snapshot.revision }), '启动名称已保存。', true)
@@ -313,7 +323,10 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         })}
         <div className="mac-plugin-form-actions"><Button htmlType="submit" type="primary" disabled={disabled || !drafts.size || invalid || commandDraft !== null}>保存设置</Button><Button disabled={busy || !drafts.size} onClick={() => { clearDrafts(); setNotice('已取消修改') }}>取消修改</Button></div>
       </form> : null}
-      <Button danger disabled={disabled} onClick={() => requestLeave(() => { clearDrafts(); setRemoveOpen(true) })}>移除插件</Button>
+      </>}
+      <Button danger disabled={disabled || (plugin.cleanupPending && !client.purge)} onClick={() => requestLeave(() => {
+        clearDrafts(); setRemoveOpen({ pluginId: plugin.pluginId, revision: snapshot.revision, all: !!plugin.cleanupPending })
+      })}>{plugin.cleanupPending ? '继续清理' : '移除插件'}</Button>
     </div> : <p>插件已不在当前安装清单中，请返回列表。</p>}
     <Modal title="放弃未保存修改？" open={!!leave} onCancel={() => setLeave(null)} footer={<><Button onClick={() => setLeave(null)}>取消</Button><Button danger onClick={() => { const action = leave; setLeave(null); clearDrafts(); action?.() }}>放弃修改</Button></>}><p>尚未保存的修改将被放弃。</p></Modal>
     <Modal title={installed ? '替换已安装插件' : '安装插件'} open={!!prepared} onCancel={() => void cancel()} closable={!busy} mask={{ closable: !busy }} keyboard={!busy} footer={<><Button disabled={busy} onClick={() => void cancel()}>取消</Button><Button type="primary" disabled={busy} onClick={() => void commit()}>{installed ? '确认替换' : '确认安装'}</Button></>}>
@@ -342,6 +355,19 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         <small>最多 64 KiB，留空不会清除已保存的密钥。</small></div>
         : secretEdit ? <p>从钥匙串中清除「{secretEdit.label}」？</p> : null}
     </Modal>
-    <Modal title="移除插件" open={removeOpen} onCancel={() => setRemoveOpen(false)} footer={<><Button onClick={() => setRemoveOpen(false)}>取消</Button><Button danger disabled={disabled} onClick={() => { setRemoveOpen(false); if (plugin && snapshot && client) void mutate(() => client.remove({ pluginId: plugin.pluginId, expectedRevision: snapshot.revision }), '安装和普通设置已移除，插件存储数据已保留。') }}>移除安装和设置</Button></>}><p>移除 {plugin?.name} 的安装和普通设置，保留插件存储数据和钥匙串密钥。再次安装时需要重新确认权限。</p></Modal>
+    <Modal title={plugin?.cleanupPending ? '继续清理插件数据' : '移除插件'} open={!!removeOpen} onCancel={() => setRemoveOpen(null)}
+      footer={<><Button onClick={() => setRemoveOpen(null)}>取消</Button><Button danger disabled={disabled || (removeAll && !client?.purge)} onClick={() => {
+        if (!removeOpen || liveRemoval.current !== removeOpen || !client) return
+        const remove = removeAll ? client.purge : client.remove
+        if (!remove) return
+        liveRemoval.current = null
+        setRemoveOpen(null)
+        void mutate(() => remove({ pluginId: removeOpen.pluginId, expectedRevision: removeOpen.revision }),
+          removeAll ? '插件安装、设置、私有存储和密钥已移除。' : '安装和普通设置已移除，插件存储数据已保留。')
+      }}>{removeAll ? '确认全部卸载' : '移除安装和设置'}</Button></>}>
+      {client?.purge && !plugin?.cleanupPending ? <Checkbox checked={removeAll} onChange={event => { if (removeOpen && liveRemoval.current === removeOpen) setRemoveOpen({ ...removeOpen, all: event.target.checked }) }}>同时清除私有存储和钥匙串密钥</Checkbox> : null}
+      <p>{removeAll ? `将移除 ${plugin?.name} 的安装、设置、私有存储和已记录的钥匙串密钥。此操作无法撤销。` :
+        `移除 ${plugin?.name} 的安装和普通设置，保留插件存储数据和钥匙串密钥。再次安装时需要重新确认权限。`}</p>
+    </Modal>
   </section>
 }

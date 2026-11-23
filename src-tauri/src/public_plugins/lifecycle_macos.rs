@@ -22,6 +22,7 @@ const OWNER: &str = "com.uipilot.inventory";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LifecycleError {
     InvalidPackage,
+    CleanupPending,
     InvalidState,
     Stale,
     ConsentRequired,
@@ -52,6 +53,8 @@ impl CommandPreference {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InstalledDocument {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cleanup_pending: bool,
     package: Value,
     enabled: bool,
     grants: BTreeSet<PublicPermission>,
@@ -155,6 +158,7 @@ impl InstalledRequest {
 }
 
 pub(crate) struct InstalledView {
+    pub(crate) cleanup_pending: bool,
     pub(crate) manifest: super::manifest::PublicManifestV1,
     pub(crate) enabled: bool,
     pub(crate) grants: BTreeSet<PublicPermission>,
@@ -245,6 +249,7 @@ impl MacPluginLifecycle {
             .plugins
             .iter()
             .map(|(id, entry)| InstalledView {
+                cleanup_pending: entry.cleanup_pending,
                 manifest: self.packages[id].manifest().clone(),
                 enabled: entry.enabled,
                 grants: entry.grants.clone(),
@@ -253,6 +258,34 @@ impl MacPluginLifecycle {
             })
             .collect();
         Ok((self.document.revision, rows))
+    }
+    pub(super) fn begin_purge(&mut self, id: &str, expected: u64) -> Result<(u64, BTreeSet<String>)> {
+        self.current()?;
+        if self.document.revision != expected { return Err(LifecycleError::Stale); }
+        let mut candidate = self.document.clone();
+        let entry = candidate.plugins.get_mut(id).ok_or(LifecycleError::NotInstalled)?;
+        if !entry.cleanup_pending {
+            entry.cleanup_pending = true;
+            entry.enabled = false;
+            entry.grants.clear();
+            self.commit_changed(candidate, id)?;
+        }
+        let mut keys = self.document.secret_keys.get(id).cloned().unwrap_or_default();
+        keys.extend(self.packages[id].manifest().settings.iter().filter(|s| s.is_secret()).map(|s| s.key().to_owned()));
+        Ok((self.document.plugins[id].generation, keys))
+    }
+    pub(super) fn finish_purge(&mut self, id: &str, receipt: u64) -> Result<()> {
+        self.current()?;
+        if !self.document.plugins.get(id).is_some_and(|entry| entry.cleanup_pending && entry.generation == receipt) {
+            return Err(LifecycleError::Stale);
+        }
+        self.close()?;
+        self.runtime.as_ref().ok_or(LifecycleError::Runtime)?.purge_retired_owner(id)
+            .map_err(|_| LifecycleError::CleanupPending)?;
+        let mut candidate = self.document.clone();
+        candidate.plugins.remove(id);
+        candidate.secret_keys.remove(id);
+        self.commit_changed(candidate, id).map(|_| ())
     }
     pub(crate) fn remove_expected(&mut self, id: &str, revision: u64) -> Result<bool> {
         self.current()?;
@@ -270,6 +303,9 @@ impl MacPluginLifecycle {
     pub(crate) fn prepare_install(&mut self, package: VerifiedPackage) -> Result<PreparedInstall> {
         self.current()?;
         policy(&package)?;
+        if self.document.plugins.get(&package.manifest().plugin_id).is_some_and(|entry| entry.cleanup_pending) {
+            return Err(LifecycleError::CleanupPending);
+        }
         let declared = declarations(&package);
         let previous = self
             .packages
@@ -321,6 +357,7 @@ impl MacPluginLifecycle {
         candidate.plugins.insert(
             id.clone(),
             InstalledDocument {
+                cleanup_pending: false,
                 package: serde_json::from_slice(prepared.package.encode_snapshot())
                     .map_err(|_| LifecycleError::InvalidPackage)?,
                 enabled: old.map_or(true, |p| p.enabled),
@@ -426,12 +463,16 @@ impl MacPluginLifecycle {
     }
     pub(super) fn begin_secret_change(&mut self, id: &str, key: &str) -> Result<()> {
         self.current()?;
-        if !self.document.plugins.contains_key(id) { return Err(LifecycleError::NotInstalled); }
+        let entry = self.document.plugins.get(id).ok_or(LifecycleError::NotInstalled)?;
+        if entry.cleanup_pending { return Err(LifecycleError::CleanupPending); }
         let mut candidate = self.document.clone();
         candidate.secret_keys.entry(id.to_owned()).or_default().insert(key.to_owned());
         self.commit_changed(candidate, id).map(|_| ())
     }
     fn commit(&mut self, candidate: Inventory, id: &str) -> Result<bool> {
+        if self.document.plugins.get(id).is_some_and(|entry| entry.cleanup_pending) {
+            return Err(LifecycleError::CleanupPending);
+        }
         if candidate == self.document {
             return Ok(false);
         }
@@ -597,6 +638,9 @@ fn validate(document: &Inventory) -> Result<BTreeMap<String, VerifiedPackage>> {
     }
     let mut names = BTreeSet::new();
     let mut generations = BTreeSet::new();
+    if document.plugins.values().any(|entry| entry.cleanup_pending && (entry.enabled || !entry.grants.is_empty())) {
+        return Err(LifecycleError::InvalidState);
+    }
     let mut packages = BTreeMap::new();
     for (id, entry) in &document.plugins {
         let bytes = serde_json::to_vec(&entry.package).map_err(|_| LifecycleError::InvalidState)?;

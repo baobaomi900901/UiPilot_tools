@@ -25,6 +25,13 @@ pub(crate) struct PluginStorageStore {
     owners: Mutex<BTreeMap<String, Owner>>,
 }
 impl PluginStorageStore {
+    pub(super) fn purge_retired_owner(&self, id: &str) -> std::result::Result<(), ()> {
+        let mut owners = self.owners.lock().map_err(|_| ())?;
+        PrivateFile::remove_document(&self.root, id, super::private_file_macos::FileKind::Storage).map_err(|_| ())?;
+        owners.remove(id);
+        Ok(())
+    }
+
     pub(crate) fn load(
         root: &Path,
         gate: Arc<PluginDataCallGate>,

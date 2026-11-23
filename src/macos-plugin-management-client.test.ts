@@ -86,3 +86,12 @@ it('accepts secret labels alone and requires a boolean presence reply', async ()
   expect(invoke).toHaveBeenCalledWith('get_macos_plugin_secret_status', { input })
   await expect(client.secretStatus!(input)).rejects.toBe('pluginSecretStatusUnavailable')
 })
+
+it('only accepts a cleanup receipt with disabled configuration and no remaining grants', () => {
+  const pending = { ...plugin, cleanupPending: true }
+  expect(parseMacPluginSnapshot({ ...snapshot, plugins: [pending] })).not.toBeNull()
+  for (const p of [
+    { ...pending, cleanupPending: 'true' }, { ...pending, enabled: true },
+    { ...pending, permissions: [{ permission: 'clipboard.write', granted: true }] },
+  ]) expect(parseMacPluginSnapshot({ ...snapshot, plugins: [p] })).toBeNull()
+})

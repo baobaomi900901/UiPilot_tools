@@ -388,6 +388,84 @@ fn explicit_secret_write_clear_and_retain_uninstall_never_persist_value_in_inven
 }
 
 #[test]
+fn purge_receipt_survives_restart_and_cleans_historical_keys_and_exact_owner_files() {
+    let temp = Temp::new();
+    temp.set_test_secret(true, "1.0.0");
+    let secret_value = crate::macos_keychain::SecretBytes::new(b"synthetic".to_vec());
+    let stored = Arc::new(Mutex::new(BTreeSet::<String>::new()));
+    let fail_delete = Arc::new(AtomicBool::new(true));
+    let make_state = || {
+        let stored = stored.clone();
+        let fail = fail_delete.clone();
+        ManagementState { secret_write: Some(Arc::new(move |id, key, value| {
+            assert_eq!(id, ID);
+            if value.is_some() { stored.lock().unwrap().insert(key.to_owned()); }
+            else {
+                if fail.swap(false, Ordering::SeqCst) { return Err(Error::SecretWriteUncertain); }
+                stored.lock().unwrap().remove(key);
+            }
+            Ok(())
+        })), ..ManagementState::default() }
+    };
+    let state = make_state();
+    let rev = state.with(&temp.0, |m| Ok(temp.install(m).revision)).unwrap();
+    state.change_secret(&temp.0, state.epoch().unwrap(), ID, "token", &rev, Some(&secret_value)).unwrap();
+    temp.set_test_secret(false, "1.0.1");
+    let rev = state.with(&temp.0, |m| Ok(temp.install(m).revision)).unwrap();
+    let base = temp.0.join("plugin-management-v1");
+    let private_document = |owner: &str, kind: &str| {
+        let directory = base.join(kind).join(owner);
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = directory.join(format!("{kind}.json"));
+        fs::write(&path, b"private fixture").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    };
+    let storage = private_document(ID, "storage");
+    let settings = private_document(ID, "settings");
+    let other = private_document("com.test.other", "storage");
+    assert!(matches!(state.purge(&temp.0, state.epoch().unwrap(), ID, &rev), Err(Error::CleanupPending)));
+    drop(state);
+    let state = make_state();
+    let loaded = state.with(&temp.0, |m| m.list()).unwrap();
+    let pending = &loaded.plugins[0];
+    assert!(pending.cleanup_pending && !pending.enabled);
+    assert!(matches!(state.with(&temp.0, |m| m.enabled(ID, true, &loaded.revision)), Err(Error::CleanupPending)));
+    assert!(matches!(state.with(&temp.0, |m| m.remove(ID, &loaded.revision)), Err(Error::CleanupPending)));
+    assert!(state.with(&temp.0, |m| {
+        let selection = m.reserve(SourceKind::Directory, &loaded.revision)?;
+        m.selected(selection, Some(&temp.0.join("package")))
+    }).is_err());
+    let cleaned = state.purge(&temp.0, state.epoch().unwrap(), ID, &loaded.revision).unwrap();
+    assert!(cleaned.plugins.is_empty());
+    assert!(!storage.exists() && !settings.exists() && other.exists());
+    assert!(stored.lock().unwrap().is_empty());
+    let ledger = fs::read_to_string(base.join("inventory/com.uipilot.inventory/plugins.json")).unwrap();
+    assert!(!ledger.contains(ID));
+}
+#[test]
+fn purge_refuses_a_substituted_private_document_and_retries_only_after_explicit_action() {
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    let rev = state.with(&temp.0, |m| Ok(temp.install(m).revision)).unwrap();
+    let directory = temp.0.join("plugin-management-v1/storage").join(ID);
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = temp.0.join("outside-fixture");
+    fs::write(&marker, b"keep").unwrap();
+    let link = directory.join("storage.json");
+    symlink(&marker, &link).unwrap();
+    assert!(matches!(state.purge(&temp.0, state.epoch().unwrap(), ID, &rev), Err(Error::CleanupPending)));
+    assert!(link.is_symlink());
+    assert_eq!(fs::read(&marker).unwrap(), b"keep");
+    fs::remove_file(link).unwrap();
+    let fresh = state.with(&temp.0, |m| m.list()).unwrap();
+    assert!(fresh.plugins[0].cleanup_pending);
+    assert!(state.purge(&temp.0, state.epoch().unwrap(), ID, &fresh.revision).unwrap().plugins.is_empty());
+}
+
+#[test]
 fn secret_mutation_reservation_survives_reset_and_reports_uncertain_native_outcome() {
     use std::{sync::mpsc, thread};
     let temp = Temp::new();
