@@ -88,6 +88,7 @@ struct RuntimeInput<I = PluginInvocation> {
 }
 trait RuntimeTransport: Send + Sync {
     fn readiness(&self, _: &[u8], _: &AtomicBool) -> Option<Vec<u8>> { None }
+    fn window(&self, _: RuntimeInput<super::request_contract::PluginPanelActionInvocation>, _: Cancellation) -> Result<TerminalResult, Error> { Err(Error::Unavailable) }
     fn panel(&self, _: RuntimeInput<super::request_contract::PluginPanelActionInvocation>, _: Cancellation) -> Result<TerminalResult, Error> { Err(Error::Unavailable) }
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error>;
 }
@@ -254,6 +255,9 @@ impl LauncherRuntime {
         impl RuntimeTransport for Local {
             fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> { xpc::readiness_local(frame, active) }
             fn run(&self,i:RuntimeInput,c:Cancellation)->Result<TerminalResult,Error>{xpc::test_engine_port(i,c)}
+            fn window(&self,i:RuntimeInput<super::request_contract::PluginPanelActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
+                xpc::test_engine_marked(i,c,true).map(|(response,_)|response)
+            }
             fn panel(&self,i:RuntimeInput<super::request_contract::PluginPanelActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
                 xpc::test_engine_port_measured(i,c).map(|(response,_)|response)
             }

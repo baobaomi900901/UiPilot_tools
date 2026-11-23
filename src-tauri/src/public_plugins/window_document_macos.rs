@@ -47,6 +47,7 @@ pub(super) struct WindowDocument {
     authority: Arc<WebViewGuardAuthority>,
     storage: Arc<WindowStorage>,
     phase: Mutex<Phase>,
+    action: Mutex<std::sync::Weak<super::launcher_runtime_macos::panel::Permit>>,
 }
 impl WindowDocument {
     pub(super) fn current(&self) -> bool {
@@ -92,8 +93,16 @@ impl WindowDocument {
         *phase = Phase::Active;
         true
     }
+    pub(super) fn begin_action(&self, request: &str, permit: &Arc<super::launcher_runtime_macos::panel::Permit>) -> Result<(), &'static str> {
+        let mut action = self.action.lock().map_err(|_| "ExpiredWindowSessionError")?;
+        if !self.content.actions || !self.current() || self.context.request_id != request { return Err("ExpiredWindowSessionError"); }
+        if !self.active() || action.upgrade().is_some() { return Err("WindowRequestBusyError"); }
+        *action = Arc::downgrade(permit);
+        Ok(())
+    }
     pub(super) fn close(&self) {
         *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = Phase::Closed;
+        if let Some(permit) = self.action.lock().ok().and_then(|a| a.upgrade()) { permit.cancel(); }
         self.authority.revoke(&self.guard);
         self.storage.retire();
     }
@@ -217,6 +226,7 @@ impl WindowDocuments {
             authority,
             guard,
             phase: Mutex::new(Phase::Prepared(update)),
+            action: Default::default(),
         });
         if let Some(old) = self.0.insert(id, doc.clone()) {
             old.close();

@@ -1155,7 +1155,7 @@ impl ManagementState {
             Ok((installed,revision,deadline))
         })
     }
-    pub(super) fn open_panel_runtime(&self, plugin:&str, generation:u64, revision:u64, owner:Arc<()>, request:&str,
+    pub(super) fn open_content_runtime(&self, window:bool, plugin:&str, generation:u64, revision:u64, owner:Arc<()>, request:&str,
         deadline:Instant, current:impl FnOnce() -> bool, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement, LifecycleError>) -> Result<InstalledRequest> {
         let epoch = self.epoch()?;
         let mut state = self.inner.lock().map_err(|_| Error::Storage)?;
@@ -1165,8 +1165,12 @@ impl ManagementState {
         if !current() { return Err(Error::Stale); }
         let installed = manager.host.open_request(plugin,"default",request,deadline, |installed| {
             let manifest = installed.package().manifest();
-            if installed.binding().context().plugin_generation != generation || !manifest.panel.as_ref().is_some_and(|p| p.runtime_actions)
-                || !installed.granted(PublicPermission::UiPanel) { return Err(LifecycleError::Stale); }
+            let permitted = if window {
+                manifest.window.as_ref().is_some_and(|w| w.runtime_actions) && installed.granted(PublicPermission::UiWindow)
+            } else {
+                manifest.panel.as_ref().is_some_and(|p| p.runtime_actions) && installed.granted(PublicPermission::UiPanel)
+            };
+            if installed.binding().context().plugin_generation != generation || !permitted { return Err(LifecycleError::Stale); }
             attach(installed)
         })?;
         manager.runtime_owner = Some(owner);

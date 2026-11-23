@@ -101,6 +101,11 @@ impl Drop for TargetInitialization {
         }
     }
 }
+#[derive(Clone, Copy)]
+enum ActionDocument<'a> {
+    Panel(&'a Document),
+    Window(&'a super::super::window_document_macos::WindowDocument),
+}
 impl LauncherRuntime {
     /// Run the selected Panel command through the regular immutable package transport.
     /// Only the native owner can consume this initialization when attaching the target.
@@ -247,6 +252,20 @@ impl LauncherRuntime {
         doc: &Document,
         input: Action,
     ) -> Result<Value, &'static str> {
+        self.content_action(ActionDocument::Panel(doc), input)
+    }
+    pub(in crate::public_plugins) fn window_action(&self, doc: &super::super::window_document_macos::WindowDocument, input: Action) -> Result<Value, &'static str> {
+        if input.image_id.is_some() { return Err("InvalidWindowRequestError"); }
+        self.content_action(ActionDocument::Window(doc), input).map_err(|e| match e {
+            "InvalidPanelRequestError" => "InvalidWindowRequestError",
+            "PanelRequestCancelledError" => "WindowRequestCancelledError",
+            "PanelRequestTimeoutError" => "WindowRequestTimeoutError",
+            "InvalidPanelResponseError" => "InvalidWindowResponseError",
+            "ExpiredPanelSession" => "ExpiredWindowSessionError",
+            other => other,
+        })
+    }
+    fn content_action(&self, doc: ActionDocument<'_>, input: Action) -> Result<Value, &'static str> {
         let transport = self
             .transport
             .as_ref()
@@ -265,7 +284,8 @@ impl LauncherRuntime {
             control: Arc::default(),
             binding: Default::default(),
         });
-        let ((plugin, generation, revision, theme), images) = {
+        let ((plugin, generation, revision, theme), images) = match doc {
+          ActionDocument::Panel(doc) => {
             let mut panels = self
                 .management
                 .panels
@@ -275,6 +295,11 @@ impl LauncherRuntime {
                 panels.begin_action(doc, &input.request_id, &permit)?,
                 panels.images(doc),
             )
+          }
+          ActionDocument::Window(doc) => {
+              doc.begin_action(&input.request_id, &permit)?;
+              ((doc.context.plugin_id.clone(),doc.context.plugin_generation,doc.revision,doc.theme),None)
+          }
         };
         if input
             .image_id
@@ -292,7 +317,8 @@ impl LauncherRuntime {
         let owner = Arc::new(());
         let receipt = self
             .management
-            .open_panel_runtime(
+            .open_content_runtime(
+                matches!(doc,ActionDocument::Window(_)),
                 &plugin,
                 generation,
                 revision,
@@ -364,16 +390,18 @@ impl LauncherRuntime {
             let modules = package
                 .runtime_modules()
                 .map_err(|_| "InvalidPanelResponseError")?;
-            let result = transport.panel(
-                RuntimeInput {
+            let call = RuntimeInput {
                     invocation,
                     package,
                     modules,
                     binding: binding.clone(),
                     deadline,
-                },
-                Cancellation(permit.control.clone()),
-            );
+                };
+            let cancel = Cancellation(permit.control.clone());
+            let result = match doc {
+                ActionDocument::Panel(_) => transport.panel(call,cancel),
+                ActionDocument::Window(_) => transport.window(call,cancel),
+            };
             if permit.control.cancelled.load(Ordering::Acquire) {
                 return Err("PanelRequestCancelledError");
             }
@@ -399,11 +427,10 @@ impl LauncherRuntime {
         // Drain the service before releasing the physical slot. A late result cannot
         // be published into another update or after the document is gone.
         let valid = !permit.control.cancelled.load(Ordering::Acquire)
-            && self
-                .management
-                .panels
-                .lock()
-                .is_ok_and(|p| p.settled(doc, &input.request_id));
+            && match doc {
+                ActionDocument::Panel(doc) => self.management.panels.lock().is_ok_and(|p| p.settled(doc, &input.request_id)),
+                ActionDocument::Window(doc) => doc.active() && doc.context.request_id == input.request_id,
+            };
         self.management
             .close_runtime(&owner)
             .map_err(|_| "ExpiredPanelSession")?;

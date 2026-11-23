@@ -111,11 +111,11 @@ unsafe extern "C" {
     ) -> usize;
 }
 
-fn request_frame<I: serde::Serialize>(input: &RuntimeInput<I>, remaining_ms: u32) -> Result<Vec<u8>, Error> {
+fn request_frame<I: serde::Serialize>(input: &RuntimeInput<I>, remaining_ms: u32, window_action: bool) -> Result<Vec<u8>, Error> {
     let owner = input.binding.context();
     let frame = serde_json::to_vec(&json!({
         "version":1, "owner":owner, "invocation":input.invocation, "graph":input.modules,
-        "remainingMs":remaining_ms, "networkEnabled":input.binding.network_enabled(),
+        "remainingMs":remaining_ms, "windowAction":window_action, "networkEnabled":input.binding.network_enabled(),
     }))
     .map_err(|_| Error::Unavailable)?;
     if frame.len() > super::super::runtime_modules::MAX_MODULE_INIT_BYTES {
@@ -144,14 +144,17 @@ impl RuntimeTransport for SignedAcceptance {
         out.truncate(n); Some(out)
     }
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error> {
-        self.submit(input, cancel)
+        self.submit(input, cancel, false)
+    }
+    fn window(&self, input: RuntimeInput<super::super::request_contract::PluginPanelActionInvocation>, cancel: Cancellation) -> Result<TerminalResult, Error> {
+        self.submit(input, cancel, true)
     }
     fn panel(&self, input: RuntimeInput<super::super::request_contract::PluginPanelActionInvocation>, cancel: Cancellation) -> Result<TerminalResult, Error> {
-        self.submit(input, cancel)
+        self.submit(input, cancel, false)
     }
 }
 impl SignedAcceptance {
-    fn submit<I: serde::Serialize>(&self, input: RuntimeInput<I>, cancel: Cancellation) -> Result<TerminalResult, Error> {
+    fn submit<I: serde::Serialize>(&self, input: RuntimeInput<I>, cancel: Cancellation, window_action: bool) -> Result<TerminalResult, Error> {
         let remaining = || {
             input
                 .deadline
@@ -162,7 +165,7 @@ impl SignedAcceptance {
         if cancel.is_cancelled() || remaining() == 0 {
             return Err(Error::Unavailable);
         }
-        let frame = request_frame(&input, remaining())?;
+        let frame = request_frame(&input, remaining(), window_action)?;
         let port = Arc::new(Port {
             binding: input.binding.clone(),
             cancel: cancel.clone(),
@@ -200,6 +203,12 @@ pub(super) fn test_engine_port(
 pub(super) fn test_engine_port_measured<I: serde::Serialize>(
     input: RuntimeInput<I>,
     cancel: Cancellation,
+) -> Result<(TerminalResult, usize), Error> {
+    test_engine_marked(input, cancel, false)
+}
+#[cfg(test)]
+pub(super) fn test_engine_marked<I: serde::Serialize>(
+    input: RuntimeInput<I>, cancel: Cancellation, window_action: bool,
 ) -> Result<(TerminalResult, usize), Error> {
     // Only the unit-test binary links the service. Normal application builds contain
     // the client alone; the signed acceptance path always uses XPC.
@@ -239,7 +248,7 @@ pub(super) fn test_engine_port_measured<I: serde::Serialize>(
         .saturating_duration_since(Instant::now())
         .as_millis()
         .min(30_000) as u32;
-    let frame = request_frame(&input, remaining)?;
+    let frame = request_frame(&input, remaining, window_action)?;
     let local = Local {
         replies: Default::default(),
         port: Port {

@@ -90,7 +90,7 @@ impl PrivateEndpoint for WindowEndpoint {
             }
             3 => serde_json::to_value(self.doc.take()?).ok()?,
             4 if self.doc.acknowledge(std::str::from_utf8(input).ok()?) => json!(true),
-            27 => json!({"files":self.doc.content.files_declared,"actions":false}),
+            27 => json!({"files":self.doc.content.files_declared,"actions":self.doc.content.actions && self.host.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.available())}),
             28 => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -115,6 +115,15 @@ impl PrivateEndpoint for WindowEndpoint {
                 match result {
                     Ok(value) => json!({"data":value}),
                     Err(error) => json!({"error":error}),
+                }
+            }
+            30 => {
+                let runtime = self.host.panel_runtime.get().and_then(std::sync::Weak::upgrade)?;
+                let action = serde_json::from_slice::<serde_json::Value>(input).ok()
+                    .filter(|v|v.as_object().is_some_and(|o| o.len()==3 && o.contains_key("requestId") && o.contains_key("action") && o.contains_key("payload")))
+                    .and_then(|v|serde_json::from_value(v).ok()).ok_or("InvalidWindowRequestError");
+                match action.and_then(|action|runtime.window_action(&self.doc, action)) {
+                    Ok(data) => json!({"data":data}), Err(error) => json!({"error":error}),
                 }
             }
             31 => json!(true),
@@ -263,6 +272,8 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        let _runtime = crate::public_plugins::launcher_runtime_macos::LauncherRuntime::local_service(host.clone());
         fs::remove_dir_all(&package).unwrap();
         let context = PluginRequestContext {
             plugin_id: "com.uipilot.json-workbench".into(),
@@ -331,6 +342,14 @@ mod tests {
         assert!(first.route(4, b"stale").is_none());
         assert_eq!(call(&first, 4, context.request_id.as_bytes()), true);
         assert_eq!(call(&first, 28, &set)["data"], Value::Null);
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        {
+            assert_eq!(call(&first,27,b"")["actions"], true);
+            let run = |action,payload| call(&first,30,&serde_json::to_vec(&json!({"requestId":context.request_id,"action":action,"payload":payload})).unwrap());
+            assert_eq!(run("format",json!({"text":"[1]"}))["data"]["formatted"],"[\n  1\n]");
+            assert_eq!(run("save",json!({"text":"原文🙂","expectedRevision":0}))["data"]["revision"],1);
+            assert_eq!(run("save",json!({"text":"迟到","expectedRevision":0}))["data"]["code"],"revision-conflict");
+        }
         let selected = call(&first, 29, context.request_id.as_bytes());
         assert_eq!(
             selected["data"],
