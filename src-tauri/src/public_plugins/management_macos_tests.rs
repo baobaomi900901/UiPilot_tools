@@ -1140,11 +1140,17 @@ fn installed_icon_uses_the_immutable_verified_package_and_exact_generation() {
     let png = include_bytes!("../../../examples/public-plugins/com.uipilot.demo-return/package/icon.png");
     let source = temp.0.join("package/icon.png");
     fs::write(&source, png).unwrap();
+    let preview = state.with(&temp.0, |manager| Ok(temp.preview(manager))).unwrap();
+    let url = preview.plugin.icon_url.as_deref().unwrap();
+    let preview_path = url.strip_prefix("uipilot-public-plugin://localhost").unwrap();
+    assert_eq!(state.package_icon(&temp.0, preview_path).as_deref(), Some(png.as_slice()));
+    state.with(&temp.0, |manager| manager.cancel(&preview.token)).unwrap();
+    assert!(state.package_icon(&temp.0, preview_path).is_none());
     let snapshot = state.with(&temp.0, |manager| Ok(temp.install(manager))).unwrap();
     let url = snapshot.plugins[0].icon_url.as_ref().unwrap();
     let path = url.strip_prefix("uipilot-public-plugin://localhost").unwrap();
     fs::remove_file(source).unwrap();
-    assert_eq!(state.installed_icon(&temp.0, path).as_deref(), Some(png.as_slice()));
-    assert!(state.installed_icon(&temp.0, &path.replace("/1/icon.png", "/999/icon.png")).is_none());
-    assert!(state.installed_icon(&temp.0, &path.replace("icon.png", "plugin.json")).is_none());
+    assert_eq!(state.package_icon(&temp.0, path).as_deref(), Some(png.as_slice()));
+    assert!(state.package_icon(&temp.0, &path.replace("/1/icon.png", "/999/icon.png")).is_none());
+    assert!(state.package_icon(&temp.0, &path.replace("icon.png", "plugin.json")).is_none());
 }

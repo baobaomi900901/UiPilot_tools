@@ -43,13 +43,18 @@ export interface MacPluginManagementClient {
 function record(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null && !Array.isArray(v) }
 function exact(v: Record<string, unknown>, keys: readonly string[]) { return Object.keys(v).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(v, k)) }
 function text(v: unknown): v is string { return typeof v === 'string' && v.length > 0 && v.length <= 4096 }
-function row(v: unknown): MacPluginRow | null {
+function row(v: unknown, previewToken?: string): MacPluginRow | null {
   if (!record(v) || !exact(v, ['pluginId', ...('iconUrl' in v ? ['iconUrl'] : []), 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values', ...(Object.prototype.hasOwnProperty.call(v, 'networkCredentials') ? ['networkCredentials'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'httpsHosts') ? ['httpsHosts'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'secretFields') ? ['secretFields'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'cleanupPending') ? ['cleanupPending'] : [])]) ||
       !text(v.pluginId) || !text(v.name) || !text(v.version) || !(v.description === null || typeof v.description === 'string') || typeof v.enabled !== 'boolean' ||
       !Array.isArray(v.commands) || v.commands.length < 1 || v.commands.length > 16 || !Array.isArray(v.permissions) || v.permissions.length > 3 ||
       !Array.isArray(v.settings) || v.settings.length > 128 || !record(v.values)) return null
   if (Object.prototype.hasOwnProperty.call(v, 'cleanupPending') && (v.cleanupPending !== true || v.enabled)) return null
-  if ('iconUrl' in v && !installedMacPluginIcon(v.iconUrl, v.pluginId)) return null
+  if ('iconUrl' in v) {
+    if (previewToken === undefined) {
+      if (!installedMacPluginIcon(v.iconUrl, v.pluginId)) return null
+    } else if (!/^[a-f0-9]{64}$/.test(previewToken) ||
+        v.iconUrl !== `uipilot-public-plugin://localhost/__uipilot_icon/prepared/public-prepare-${previewToken.slice(0, 16)}-${previewToken.slice(16, 32)}/icon.png`) return null
+  }
   const commands = new Set<string>()
   for (const c of v.commands) {
     if (!record(c) || !exact(c, ['id', 'name', 'defaultName', 'nameOverride', 'favorite', ...(Object.prototype.hasOwnProperty.call(c,'hotkey') ? ['hotkey'] : [])]) || (Object.prototype.hasOwnProperty.call(c,'hotkey') && (typeof c.hotkey !== 'string' || c.hotkey.length>96 || !c.hotkey.length)) || !text(c.id) || !text(c.name) || !text(c.defaultName) || !(c.nameOverride === null || text(c.nameOverride)) || c.name !== (c.nameOverride ?? c.defaultName) || typeof c.favorite !== 'boolean' || commands.has(c.id)) return null
@@ -89,7 +94,7 @@ export function parseMacPluginSnapshot(v: unknown): MacPluginSnapshot | null {
 export function parseMacPluginPreview(v: unknown): MacPluginPreview | null {
   if (!record(v) || !exact(v, ['token', 'expectedRevision', 'plugin', 'requiredPermissions']) || !text(v.token) || parseU64Decimal(v.expectedRevision) === null ||
       !Array.isArray(v.requiredPermissions) || v.requiredPermissions.length > 3 || new Set(v.requiredPermissions).size !== v.requiredPermissions.length || v.requiredPermissions.some(p => !permission(p))) return null
-  const plugin = row(v.plugin)
+  const plugin = row(v.plugin, v.token)
   if (!plugin || v.requiredPermissions.some(p => !plugin.permissions.some(allowed => allowed.permission === p))) return null
   return { token: v.token, expectedRevision: v.expectedRevision as string, plugin, requiredPermissions: v.requiredPermissions as MacPluginPermission[] }
 }

@@ -237,6 +237,10 @@ struct PendingReadiness(Arc<AtomicBool>);
 impl Drop for PendingReadiness {
     fn drop(&mut self) { self.0.store(false, Ordering::Release); }
 }
+// The resource URL carries only half of the random consent token.
+fn preview_icon_token(token: &str) -> String {
+    format!("public-prepare-{}-{}", &token[..16], &token[16..32])
+}
 struct Pending {
     refresh: bool,
     readiness: Option<PendingReadiness>,
@@ -542,6 +546,8 @@ impl Management {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
+        plugin.icon_url = prepared.package().resource(super::icon::ICON_PATH)
+            .map(|_| super::icon::prepared_url(&preview_icon_token(&token)));
         let preview = Preview {
             token: token.clone(),
             expected_revision: current.revision,
@@ -903,10 +909,19 @@ impl ManagementState {
             .ok()
             .is_some_and(|e| Arc::ptr_eq(&e, epoch))
     }
-    pub(crate) fn installed_icon(&self, appdata: &Path, path: &str) -> Option<Vec<u8>> {
-        let super::icon::IconRequest::Installed { plugin_id, generation } =
-            super::icon::parse_request_path(path)? else { return None };
-        self.with(appdata, |manager| Ok(manager.host.installed_icon(&plugin_id, generation)?)).ok().flatten()
+    pub(crate) fn package_icon(&self, appdata: &Path, path: &str) -> Option<Vec<u8>> {
+        let request = super::icon::parse_request_path(path)?;
+        self.with(appdata, |manager| match request {
+            super::icon::IconRequest::Installed { plugin_id, generation } =>
+                Ok(manager.host.installed_icon(&plugin_id, generation)?),
+            super::icon::IconRequest::Prepared { token } => {
+                manager.list()?;
+                Ok(manager.pending.as_ref()
+                    .filter(|pending| Instant::now() < pending.expires && preview_icon_token(&pending.token) == token)
+                    .and_then(|pending| pending.prepared.package().resource(super::icon::ICON_PATH))
+                    .map(<[u8]>::to_vec))
+            }
+        }).ok().flatten()
     }
     pub(crate) fn with<T>(
         &self,

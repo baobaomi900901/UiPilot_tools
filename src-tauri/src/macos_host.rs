@@ -462,7 +462,7 @@ pub fn run() {
                 && request.uri().authority().is_some_and(|a| a.as_str() == "localhost")
                 && request.uri().query().is_none()).then(|| {
                     app.try_state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()?
-                        .installed_icon(&app.path().app_data_dir().ok()?, request.uri().path())
+                        .package_icon(&app.path().app_data_dir().ok()?, request.uri().path())
                 }).flatten();
             tauri::http::Response::builder().status(if bytes.is_some() { 200 } else { 404 })
                 .header("Content-Type", "image/png").header("Cache-Control", "no-store")
