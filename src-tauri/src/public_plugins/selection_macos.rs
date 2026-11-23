@@ -33,6 +33,7 @@ impl Target for AxTarget {
         let len =
             unsafe { uipilot_selection_read(self.0.as_ptr(), bytes.as_mut_ptr(), bytes.len()) };
         match len {
+            -5 => Err("selection_timeout"),
             -4 => Err("selection_invalid"),
             -3 => Err("selection_too_long"),
             -2 => Err("selection_target_changed"),

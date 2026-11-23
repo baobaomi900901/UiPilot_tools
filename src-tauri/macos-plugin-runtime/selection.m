@@ -12,54 +12,64 @@
 @implementation UiSelectionTarget
 @end
 
-static id attribute(id element,CFStringRef key) {
+// AX timeouts belong to the receiving AX object. Share one monotonic deadline
+// across all cross-process reads in each focus/capture check.
+static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
+static id attribute(id element,CFStringRef key,double deadline) {
+    double remaining=deadline-now();
+    if (remaining<=0 || AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)element,(float)remaining)!=kAXErrorSuccess) return nil;
     CFTypeRef value=NULL;
     if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element,key,&value)!=kAXErrorSuccess) return nil;
-    return CFBridgingRelease(value);
+    id result=CFBridgingRelease(value);
+    return now()<=deadline ? result : nil;
 }
 static BOOL isElement(id value) {
     return value && CFGetTypeID((__bridge CFTypeRef)value)==AXUIElementGetTypeID();
 }
-static BOOL current(UiSelectionTarget *target) {
+static BOOL current(UiSelectionTarget *target,double deadline) {
     NSRunningApplication *app=NSWorkspace.sharedWorkspace.frontmostApplication;
-    if (!app || target.application.terminated || ![app isEqual:target.application]) return NO;
-    id window=attribute(target.axApplication,kAXFocusedWindowAttribute);
-    id focus=attribute(target.axApplication,kAXFocusedUIElementAttribute);
+    if (now()>deadline || !app || target.application.terminated || ![app isEqual:target.application]) return NO;
+    id window=attribute(target.axApplication,kAXFocusedWindowAttribute,deadline);
+    id focus=attribute(target.axApplication,kAXFocusedUIElementAttribute,deadline);
     if (!isElement(window)||!isElement(focus)||![window isEqual:target.windowElement]||![focus isEqual:target.focusedElement]) return NO;
-    return [attribute(focus,kAXWindowAttribute) isEqual:window];
+    return [attribute(focus,kAXWindowAttribute,deadline) isEqual:window];
 }
 void *uipilot_selection_bind(void) {
     @autoreleasepool {
+        const double deadline=now()+0.15;
         if (!AXIsProcessTrusted()) return NULL;
         NSRunningApplication *app=NSWorkspace.sharedWorkspace.frontmostApplication;
         if (!app || app.terminated || app.processIdentifier<=0 || app.processIdentifier==NSProcessInfo.processInfo.processIdentifier) return NULL;
         id ax=CFBridgingRelease(AXUIElementCreateApplication(app.processIdentifier));
-        if (!ax || AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)ax,0.15f)!=kAXErrorSuccess) return NULL;
+        if (!ax) return NULL;
         UiSelectionTarget *target=[UiSelectionTarget new];
         target.application=app;target.axApplication=ax;
-        target.windowElement=attribute(ax,kAXFocusedWindowAttribute);
-        target.focusedElement=attribute(ax,kAXFocusedUIElementAttribute);
-        if (!isElement(target.windowElement)||!isElement(target.focusedElement)||!current(target)) return NULL;
+        target.windowElement=attribute(ax,kAXFocusedWindowAttribute,deadline);
+        target.focusedElement=attribute(ax,kAXFocusedUIElementAttribute,deadline);
+        if (!isElement(target.windowElement)||!isElement(target.focusedElement)||!current(target,deadline)) return NULL;
         return (__bridge_retained void *)target;
     }
 }
 void uipilot_selection_release(void *target) { if (target) CFRelease(target); }
 bool uipilot_selection_current(void *target) {
-    @autoreleasepool { return target && current((__bridge UiSelectionTarget *)target); }
+    @autoreleasepool { return target && current((__bridge UiSelectionTarget *)target,now()+0.15); }
 }
 int uipilot_selection_read(void *opaque,uint8_t *bytes,size_t capacity) {
     if (!opaque || !bytes || capacity!=8192) return -1;
     @autoreleasepool {
+        const double deadline=now()+0.15;
         UiSelectionTarget *target=(__bridge UiSelectionTarget *)opaque;
-        if (!current(target)) return -2;
-        id subrole=attribute(target.focusedElement,kAXSubroleAttribute);
+        if (!current(target,deadline)) return now()>deadline ? -5 : -2;
+        id subrole=attribute(target.focusedElement,kAXSubroleAttribute,deadline);
+        if (now()>deadline) return -5;
         if ([subrole isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole]) return -1;
-        id selection=attribute(target.focusedElement,kAXSelectedTextAttribute);
+        id selection=attribute(target.focusedElement,kAXSelectedTextAttribute,deadline);
+        if (now()>deadline) return -5;
         if (![selection isKindOfClass:NSString.class]) return -1;
         NSString *text=selection;
         if (text.length>8192 || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>8192) return -3;
         NSData *encoded=[text dataUsingEncoding:NSUTF8StringEncoding];
-        if (!current(target)) return -2;
+        if (!current(target,deadline)) return now()>deadline ? -5 : -2;
         if (!encoded) return -4;
         [encoded getBytes:bytes length:encoded.length];
         return (int)encoded.length;
