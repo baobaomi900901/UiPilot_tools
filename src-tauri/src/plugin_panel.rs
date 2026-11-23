@@ -426,17 +426,7 @@ pub(crate) struct PluginPanelController {
     changed: Condvar,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PluginPanelUpdate {
-    pub(crate) request_id: String,
-    pub(crate) input: String,
-    pub(crate) platform: &'static str,
-    pub(crate) theme: PluginInvocationTheme,
-    pub(crate) invoked_at: String,
-    pub(crate) session_epoch: String,
-    pub(crate) data: Value,
-}
+pub(crate) use crate::public_plugins::PluginPanelUpdate;
 
 pub(crate) const PUBLIC_PANEL_BOOTSTRAP_TEMPLATE: &str = r#"
 (() => {

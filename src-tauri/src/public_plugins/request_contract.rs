@@ -56,6 +56,18 @@ pub(crate) enum PluginInvocationTheme {
     Light,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PluginPanelUpdate {
+    pub(crate) request_id: String,
+    pub(crate) input: String,
+    pub(crate) platform: &'static str,
+    pub(crate) theme: PluginInvocationTheme,
+    pub(crate) invoked_at: String,
+    pub(crate) session_epoch: String,
+    pub(crate) data: serde_json::Value,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

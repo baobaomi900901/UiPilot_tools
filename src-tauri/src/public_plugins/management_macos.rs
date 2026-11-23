@@ -818,6 +818,19 @@ impl ManagementState {
     }
     /// Caller identities are supplied by a native Panel controller. No WebView IPC
     /// accepts an identity, generation, or inventory revision supplied by a package.
+    pub(super) fn attach_guarded_panel(&self, root: &Path, epoch: &ManagementEpoch,
+        context: &super::request_contract::PluginRequestContext, revision: u64, session_epoch: u64,
+        authority: Arc<super::webview_audio_guard::WebViewGuardAuthority>,
+        guard: super::webview_audio_guard::WebViewGuardHandle,
+    ) -> Result<super::share_macos::Document> {
+        if !context.valid_shape() || session_epoch == 0 { return Err(Error::Stale); }
+        self.with_epoch(root, epoch.clone(), |m| {
+            let content = m.host.panel_content(&context.plugin_id, context.plugin_generation, revision)?;
+            self.panels.lock().map_err(|_| Error::Storage)?
+                .attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)
+        })
+    }
+
     pub(crate) fn begin_document_share(
         &self, root: &Path, epoch: &ManagementEpoch, source: &super::share_macos::Document,
         payload: super::share_macos::Payload,
