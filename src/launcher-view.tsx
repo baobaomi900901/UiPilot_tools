@@ -692,6 +692,18 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   }, [clearQuicklinksStatus, quicklinks])
 
   useLayoutEffect(() => {
+    const input = panelInputRef.current
+    if (core.capabilities.platform !== 'macos' || !panel || panel.closePending || !input) return
+    const hide = (event: Event) => {
+      if (!input.isConnected || input.disabled || input.dataset.panelEpoch !== panel.sessionEpoch) return
+      event.preventDefault()
+      core.requestHide()
+    }
+    input.addEventListener('uipilot-panel-hide', hide)
+    return () => input.removeEventListener('uipilot-panel-hide', hide)
+  }, [core, panel?.sessionEpoch, panel?.suffixControl, panel?.closePending])
+
+  useLayoutEffect(() => {
     if (!panel?.focusRequestId || panel.closePending) return
     const input = panelInputRef.current
     let focused = false
@@ -1760,6 +1772,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
             value={panel.suffix}
             id={`launcher-panel-suffix-${panel.suffixControl}`}
             name={`launcher-panel-suffix-${panel.suffixControl}`}
+            data-panel-epoch={panel.sessionEpoch}
             aria-label={`${panel.commandLabel} argument`}
             placeholder={panel.inputPlaceholder}
             autoComplete="off"

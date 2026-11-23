@@ -2,6 +2,12 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "port.h"
 
+// Installed only by the trusted Tauri setup for its main webview.
+static __weak WKWebView *launcherView;
+void uipilot_panel_bind_main_webview(void *view) {
+    if (NSThread.isMainThread) launcherView=(__bridge WKWebView *)view;
+}
+
 static NSString *const scheme = @"uipilot-panel";
 
 static NSString *const policy = @"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
@@ -55,6 +61,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
 @property(nonatomic) BOOL committed;
 @property(nonatomic) BOOL firstAction;
 @property(nonatomic) BOOL sharingSnapshot;
+@property(nonatomic) BOOL hideAdmitted;
 @property(nonatomic) BOOL actionPending;
 @property(nonatomic) BOOL sharePending;
 @property(nonatomic, strong) NSAlert *shareChooser;
@@ -204,6 +211,33 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
                 if(json)answer(json,nil);else answer(nil,@"WindowRequestUnavailableError");
             });
         });
+        return;
+    }
+    if ([body isEqual:@"host.focus"] || [body isEqual:@"host.hide.admit"] || [body isEqual:@"host.hide.commit"]) {
+        BOOL focus=[body isEqual:@"host.focus"], commit=[body isEqual:@"host.hide.commit"];
+        if (commit && !self.hideAdmitted) { answer(@"false",nil); return; }
+        self.hideAdmitted=NO;
+        WKWebView *main=launcherView;
+        NSWindow *window=self.view.window;
+        UIPanelReply *scope=[self call:UI_PANEL_HOST_EPOCH data:nil];
+        NSString *epoch=scope.data ? [[NSString alloc] initWithData:scope.data encoding:NSUTF8StringEncoding] : nil;
+        if (!main || main==self.view || !window.isKeyWindow || window.attachedSheet ||
+            main.window!=window || !epoch) {answer(nil,@"ExpiredWindowSessionError");return;}
+        NSString *check=@"const input=document.querySelector('input[id^=launcher-panel-suffix-]');"
+            "if (!input || input.disabled || input.dataset.panelEpoch!==epoch || !input.isConnected) return false;";
+        // The fixed host code receives only the native session epoch. Neither the
+        // target selector nor any code is supplied by plugin content.
+        [main callAsyncJavaScript:[check stringByAppendingString:@"return true;"] arguments:@{@"epoch":epoch} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id valid,NSError *err) {
+            if (err || ![valid isEqual:@YES] || main.window!=window || self.view.window!=window || !window.isKeyWindow || window.attachedSheet ||
+                ![self call:UI_PANEL_HOST_EPOCH data:nil]) {answer(nil,@"ExpiredWindowSessionError");return;}
+            if (!commit && !focus) {self.hideAdmitted=YES;answer(@"true",nil);return;}
+            if (focus && ![window makeFirstResponder:main]) {answer(nil,@"focusFailed");return;}
+            NSString *effect=focus ? @"input.focus();return document.activeElement===input;"
+                : @"return !input.dispatchEvent(new Event('uipilot-panel-hide',{cancelable:true}));";
+            [main callAsyncJavaScript:[check stringByAppendingString:effect] arguments:@{@"epoch":epoch} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id done,NSError *error){
+                if (!error && [done isEqual:@YES]) answer(@"true",nil); else answer(nil,@"ExpiredWindowSessionError");
+            }];
+        }];
         return;
     }
     if ([body hasPrefix:@"share.choose\n"]) {

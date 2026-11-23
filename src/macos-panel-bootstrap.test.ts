@@ -23,6 +23,8 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
     __UIPILOT_PANEL_HISTORY_CHANGED__(): Promise<void>
     uipilotPluginPanel: {
       share?: {onSource(handler:()=>unknown):()=>void; onReceive(handler:(event:{transferId:string,payload:{text:string}}) => unknown):() => void}
+      focusHostInput():Promise<void>
+      requestHide():Promise<void>
       request(input:unknown): Promise<unknown>
       setStatus(input:{message:string,tone?:string}):Promise<void>
       clipboardHistory: {list(input?: {query?: string}): Promise<{ revision: string, entries: unknown[] }>, onChanged(handler: (snapshot: {revision:string}) => void): () => void}
@@ -31,7 +33,7 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
       onReady(callback: (value: unknown) => void): void
     }
   }
-  runInNewContext(`(${script})('fixed-synthetic-key',${keys},${receives},${offers},null,${actions})`, { window, TextEncoder, document: {addEventListener:vi.fn()} })
+  runInNewContext(`(${script})('fixed-synthetic-key',${keys},${receives},${offers},null,${actions})`, { window, TextEncoder, setTimeout, document: {addEventListener:vi.fn()} })
   return { window, events, post }
 }
 
@@ -41,7 +43,7 @@ it('delivers one frozen update to its own document and acknowledges only after i
   const { window, post } = documentPort(async () => JSON.stringify(update))
   const ready = vi.fn()
   const received = vi.fn(async payload => { expect(Object.isFrozen(payload.data)).toBe(true); await work })
-  expect(Object.keys(window.uipilotPluginPanel).sort()).toEqual(['clipboardHistory','onActions','onHostKey','onReady','onUpdate','setStatus','storage'])
+  expect(Object.keys(window.uipilotPluginPanel).sort()).toEqual(['clipboardHistory','focusHostInput','onActions','onHostKey','onReady','onUpdate','requestHide','setStatus','storage'])
   window.uipilotPluginPanel.onReady(ready)
   window.uipilotPluginPanel.onUpdate(received)
   await vi.waitFor(() => expect(received).toHaveBeenCalledOnce())
@@ -282,4 +284,20 @@ it('returns Busy until update ACK and routed key callbacks finish, then expires 
   await expect(api.request(input)).resolves.toBe(true)
   events.get('pagehide')!()
   await expect(api.request(input)).rejects.toMatchObject({name:'ExpiredPanelSession'})
+})
+
+it('acknowledges host hide before committing and drops a pending commit on page exit', async () => {
+  const first=documentPort(async()=>'null')
+  await first.window.uipilotPluginPanel.focusHostInput()
+  expect(first.post).toHaveBeenCalledWith('fixed-synthetic-key\nhost.focus')
+  await first.window.uipilotPluginPanel.requestHide()
+  expect(first.post).toHaveBeenCalledWith('fixed-synthetic-key\nhost.hide.admit')
+  expect(first.post).not.toHaveBeenCalledWith('fixed-synthetic-key\nhost.hide.commit')
+  await vi.waitFor(()=>expect(first.post).toHaveBeenCalledWith('fixed-synthetic-key\nhost.hide.commit'))
+  const second=documentPort(async()=>'null')
+  await second.window.uipilotPluginPanel.requestHide()
+  second.events.get('pagehide')!()
+  await new Promise(resolve=>setTimeout(resolve,0))
+  expect(second.post).not.toHaveBeenCalledWith('fixed-synthetic-key\nhost.hide.commit')
+  await expect(second.window.uipilotPluginPanel.focusHostInput()).rejects.toMatchObject({name:'ExpiredWindowSessionError'})
 })

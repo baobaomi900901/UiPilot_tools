@@ -399,6 +399,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
     {
         let app_handle = app.handle().clone();
+        extern "C" { fn uipilot_panel_bind_main_webview(view:*mut std::ffi::c_void); }
+        if let Some(main) = app.get_webview_window("main") {
+            main.with_webview(|webview| unsafe { uipilot_panel_bind_main_webview(webview.inner()); })?;
+        }
         let publish = std::sync::Arc::new(move |event| tauri::Emitter::emit_to(&app_handle,"main","uipilot-plugin-panel-status",event).is_ok());
         if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().register_panel_status(publish) {
             return Err("Panel status receiver already registered".into());

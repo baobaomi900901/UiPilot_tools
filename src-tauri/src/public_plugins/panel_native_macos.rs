@@ -293,6 +293,10 @@ impl Endpoint {
             };
             return Some((1, serde_json::to_vec(&reply).ok()?));
         }
+        if op == 41 {
+            let epoch = self.host.panels.lock().ok()?.host_control_epoch(&self.doc)?;
+            return Some((1, epoch.to_string().into_bytes()));
+        }
         if op == 40 { return self.host.panels.lock().ok()?.attached_entry(&self.doc).map(|_| (1,b"true".to_vec())); }
         if matches!(op, 37 | 38) {
             let id = std::str::from_utf8(bytes).ok()?;

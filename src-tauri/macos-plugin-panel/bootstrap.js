@@ -235,6 +235,13 @@
     return key
   }
   const api = {
+    async focusHostInput() {
+      if (!active || parse(await post('host.focus')) !== true || !active) throw historyError('ExpiredWindowSessionError')
+    },
+    async requestHide() {
+      if (!active || parse(await post('host.hide.admit')) !== true || !active) throw historyError('ExpiredWindowSessionError')
+      setTimeout(() => { if (active) void post('host.hide.commit').catch(() => {}) }, 0)
+    },
     storage: freeze({
       get: async key => storageCall({operation:'get',key:storageKey(key)}),
       set: async (key,value) => {

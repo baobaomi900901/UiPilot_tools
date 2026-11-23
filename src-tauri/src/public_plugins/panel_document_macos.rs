@@ -194,6 +194,11 @@ impl PanelDocuments {
         if !self.current(doc) { return None; }
         Some(&self.active.as_ref()?.content.entry)
     }
+    pub(super) fn host_control_epoch(&self, caller: &Document) -> Option<u64> {
+        if !self.current(caller) { return None; }
+        let active = self.active.as_ref()?;
+        active.ready.then_some(active.epoch)
+    }
     pub(super) fn status(&mut self, caller: &Document, sequence: &str, status: crate::panel_status::PanelStatus) -> Option<crate::panel_status::PanelStatusEvent> {
         if !self.current(caller) || !status.valid() { return None; }
         let doc = self.active.as_mut()?;
