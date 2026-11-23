@@ -6,9 +6,12 @@
 #include <unistd.h>
 
 extern size_t uipilot_service_evaluate(const uint8_t *, size_t, uint8_t *, size_t,
-                                       bool (*cancelled)(const void *), const void *);
+                                       bool (*cancelled)(const void *),
+                                       size_t (*data)(const void *, const uint8_t *, size_t, uint8_t *, size_t),
+                                       const void *);
 @interface RequestOwner : NSObject {
 @public _Atomic(bool) retired;
+@public __weak xpc_connection_t connection;
 }
 @end
 @implementation RequestOwner
@@ -20,6 +23,33 @@ static bool isRetired(const void *owner) {
 static dispatch_queue_t sessions;
 static BOOL executing;
 static NSMutableSet *peers;
+static size_t dataCall(const void *rawOwner, const uint8_t *bytes, size_t count, uint8_t *out, size_t capacity) {
+    if (!rawOwner || !bytes || !count || count > 4096 || !out || capacity != 4096 || isRetired(rawOwner)) return 0;
+    RequestOwner *owner = (__bridge RequestOwner *)rawOwner;
+    xpc_connection_t peer = owner->connection;
+    if (!peer) return 0;
+    xpc_object_t frame = xpc_dictionary_create_empty();
+    xpc_dictionary_set_data(frame, "dataCall", bytes, count);
+    __block NSData *body = nil;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    xpc_connection_send_message_with_reply(peer, frame, sessions, ^(xpc_object_t reply) {
+        if (xpc_get_type(reply) == XPC_TYPE_DICTIONARY && xpc_dictionary_get_count(reply) == 1) {
+            size_t length = 0;
+            const void *value = xpc_dictionary_get_data(reply, "dataReply", &length);
+            if (value && length && length <= capacity) body = [NSData dataWithBytes:value length:length];
+        }
+        dispatch_semaphore_signal(done);
+    });
+    const double end = NSProcessInfo.processInfo.systemUptime + 30.0;
+    while (!isRetired(rawOwner) && NSProcessInfo.processInfo.systemUptime < end) {
+        if (!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_MSEC))) {
+            if (isRetired(rawOwner) || !body) return 0;
+            memcpy(out, body.bytes, body.length);
+            return body.length;
+        }
+    }
+    return 0;
+}
 static const size_t maxRequest = 24 * 1024 * 1024;
 static const size_t maxResult = 65536;
 
@@ -30,6 +60,7 @@ static void configurePeer(xpc_connection_t peer) {
     [peers addObject:peer];
     xpc_connection_set_target_queue(peer, sessions);
     RequestOwner *owner = [RequestOwner new];
+    owner->connection = peer;
     __block BOOL active = YES;
     __block BOOL consumed = NO;
     __block BOOL awaitingFinish = NO;
@@ -75,7 +106,7 @@ static void configurePeer(xpc_connection_t peer) {
             @autoreleasepool {
                 NSMutableData *result = [NSMutableData dataWithLength:maxResult];
                 size_t used = uipilot_service_evaluate(request.bytes, request.length,
-                                                       result.mutableBytes, result.length, isRetired, (__bridge void *)owner);
+                                                       result.mutableBytes, result.length, isRetired, dataCall, (__bridge void *)owner);
                 dispatch_async(sessions, ^{
                     // One execution per service process, including failures. Do not
                     // admit a second plugin into a process that ran the first.

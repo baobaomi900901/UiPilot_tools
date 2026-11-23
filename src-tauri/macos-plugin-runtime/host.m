@@ -17,16 +17,37 @@ bool uipilot_runtime_host_preflight(void) {
 
 typedef bool (*Cancelled)(const void *owner);
 
+// Rust owns the non-forgeable installed request binding. Native work retains
+// this object across queue hops, including a potentially blocking Keychain call.
+extern void uipilot_port_retain(const void *port);
+extern void uipilot_port_release(const void *port);
+extern bool uipilot_port_call(const void *port, const uint8_t *bytes, size_t count,
+                              bool (*send)(const void *, const uint8_t *, size_t), const void *sender);
+@interface DataPortLease : NSObject {
+@public const void *port;
+}
+@end
+@implementation DataPortLease
+- (void)dealloc { if (port) uipilot_port_release(port); }
+@end
+
+typedef bool (^SendBody)(const uint8_t *, size_t);
+static bool sendBody(const void *raw, const uint8_t *bytes, size_t count) {
+    if (!raw || !bytes || !count || count > 4096) return false;
+    SendBody send = (__bridge SendBody)raw;
+    return send(bytes, count);
+}
+
 // This worker owns one connection and a single outstanding reply. XPC blocks
 // retain only Objective-C state. Only the synchronously waiting worker reads
 // Rust-owned cancellation state or copies bytes to Rust-owned output.
 size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budgetMs,
-                              Cancelled cancelled, const void *owner,
+                              Cancelled cancelled, const void *owner, const void *rustPort,
                               uint8_t *out, size_t capacity) {
     @autoreleasepool {
         double end = NSProcessInfo.processInfo.systemUptime + budgetMs / 1000.0;
         if (!bytes || !count || count > 24*1024*1024 || !out || capacity != 65536 ||
-            !cancelled || !budgetMs || budgetMs > 30000 || cancelled(owner) ||
+            !cancelled || !rustPort || !budgetMs || budgetMs > 30000 || cancelled(owner) ||
             !uipilot_runtime_host_preflight() || NSProcessInfo.processInfo.systemUptime >= end)
             return 0;
         dispatch_queue_t queue = dispatch_queue_create("com.uipilot.launcher.plugin-runtime.request", DISPATCH_QUEUE_SERIAL);
@@ -35,11 +56,50 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         __block NSData *completed = nil;
         __block BOOL terminal = NO;
+        __block BOOL dataPending = NO;
+        DataPortLease *lease = [DataPortLease new];
+        uipilot_port_retain(rustPort);
+        lease->port = rustPort;
+        __weak xpc_connection_t weakPeer = connection;
         xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
-            (void)event;
             if (terminal) return;
-            terminal = YES;
-            dispatch_semaphore_signal(done);
+            xpc_connection_t peer = weakPeer;
+            size_t length = 0;
+            const void *data = NULL;
+            if (peer && !dataPending && xpc_get_type(event) == XPC_TYPE_DICTIONARY &&
+                xpc_dictionary_get_count(event) == 1) data = xpc_dictionary_get_data(event, "dataCall", &length);
+            xpc_object_t response = data && length && length <= 4096 ? xpc_dictionary_create_reply(event) : NULL;
+            if (!response) {
+                terminal = YES;
+                dispatch_semaphore_signal(done);
+                return;
+            }
+            dataPending = YES;
+            NSData *request = [NSData dataWithBytes:data length:length];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                @autoreleasepool {
+                    SendBody send = ^bool(const uint8_t *body, size_t size) {
+                        __block bool sent = false;
+                        dispatch_sync(queue, ^{
+                            if (!terminal && dataPending && NSProcessInfo.processInfo.systemUptime < end) {
+                                xpc_dictionary_set_data(response, "dataReply", body, size);
+                                xpc_connection_send_message(peer, response);
+                                dataPending = NO;
+                                sent = true;
+                            }
+                        });
+                        return sent;
+                    };
+                    if (!uipilot_port_call(lease->port, request.bytes, request.length, sendBody, (__bridge void *)send)) {
+                        dispatch_async(queue, ^{
+                            if (!terminal) {
+                                terminal = YES;
+                                dispatch_semaphore_signal(done);
+                            }
+                        });
+                    }
+                }
+            });
         });
         if (xpc_connection_set_peer_team_identity_requirement(connection, UIPILOT_RUNTIME_SERVICE) != 0) {
             xpc_connection_cancel(connection);
@@ -58,7 +118,7 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
         xpc_connection_send_message_with_reply(connection, frame, queue, ^(xpc_object_t reply) {
             if (terminal) return;
             terminal = YES;
-            if (xpc_get_type(reply) == XPC_TYPE_DICTIONARY && xpc_dictionary_get_count(reply) == 2 &&
+            if (!dataPending && xpc_get_type(reply) == XPC_TYPE_DICTIONARY && xpc_dictionary_get_count(reply) == 2 &&
                 xpc_dictionary_get_uint64(reply, "version") == 1) {
                 size_t length = 0;
                 const void *result = xpc_dictionary_get_data(reply, "result", &length);

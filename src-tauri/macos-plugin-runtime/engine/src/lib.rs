@@ -2,8 +2,10 @@
 //! snapshot; it never opens a package path or looks up a system credential.
 #![allow(dead_code)]
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::time::{Duration, Instant};
 use uipilot_plugin_runtime_engine::{DataOperation, EngineError, PackageModules};
 
@@ -54,7 +56,12 @@ struct Request {
 fn run(
     bytes: &[u8],
     cancelled: impl Fn() -> bool + 'static,
-    call: impl Fn(DataOperation) -> Result<Value, EngineError> + 'static,
+    call: impl Fn(
+            &request_contract::PluginRequestContext,
+            u64,
+            DataOperation,
+        ) -> Result<Value, EngineError>
+        + 'static,
 ) -> Option<String> {
     let start = Instant::now();
     bounded_json::validate_bounded_mac_json(bytes, runtime_modules::MAX_MODULE_INIT_BYTES)?;
@@ -79,27 +86,74 @@ fn run(
     .ok()?;
     let invocation = serde_json::to_value(request.invocation).ok()?;
     let deadline = start + Duration::from_millis(u64::from(request.remaining_ms));
+    let next = Cell::new(1_u64);
     let result = uipilot_plugin_runtime_engine::evaluate_cancellable(
         graph,
         &invocation,
         deadline,
-        call,
+        move |op| {
+            let id = next.get();
+            next.set(id.checked_add(1).ok_or(EngineError)?);
+            call(&request.owner, id, op)
+        },
         cancelled,
     )
     .ok()?;
     (Instant::now() < deadline).then_some(result)
 }
 
+type DataPort = extern "C" fn(*const c_void, *const u8, usize, *mut u8, usize) -> usize;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireReply {
+    context: request_contract::PluginRequestContext,
+    call_id: u64,
+    body: Value,
+}
+
+fn exchange(
+    owner: &request_contract::PluginRequestContext,
+    call_id: u64,
+    operation: DataOperation,
+    send: impl FnOnce(&[u8], &mut [u8]) -> usize,
+) -> Result<Value, EngineError> {
+    let request = match operation {
+        DataOperation::SettingGet(key) => json!({"operation":"settingGet","key":key}),
+        DataOperation::SecretConfigured(key) => json!({"operation":"secretConfigured","key":key}),
+        DataOperation::StorageGet(key) => json!({"operation":"storageGet","key":key}),
+        DataOperation::StorageSet(key, value) => {
+            json!({"operation":"storageSet","key":key,"value":value})
+        }
+        DataOperation::StorageRemove(key) => json!({"operation":"storageRemove","key":key}),
+    };
+    let bytes = serde_json::to_vec(&json!({"context":owner,"callId":call_id,"request":request}))
+        .map_err(|_| EngineError)?;
+    if bytes.len() > 4096 {
+        return Err(EngineError);
+    }
+    let mut reply = [0_u8; 4096];
+    let length = send(&bytes, &mut reply);
+    let raw = reply.get(..length).ok_or(EngineError)?;
+    bounded_json::validate_bounded_mac_json(raw, 4096).ok_or(EngineError)?;
+    let parsed: WireReply = serde_json::from_slice(raw).map_err(|_| EngineError)?;
+    if parsed.context != *owner || parsed.call_id != call_id {
+        return Err(EngineError);
+    }
+    Ok(parsed.body)
+}
+
 /// C boundary for a single authenticated request. The caller supplies distinct
 /// readable input and writable output ranges for the duration of this call.
-/// No pointer is retained. Data APIs stay unavailable until a host port is bound.
+/// No pointer is retained after evaluation returns. Data calls use only the supplied request port.
 #[no_mangle]
 pub unsafe extern "C" fn uipilot_service_evaluate(
     input: *const u8,
     length: usize,
     output: *mut u8,
     capacity: usize,
-    is_cancelled: extern "C" fn(*const std::ffi::c_void) -> bool,
+    is_cancelled: extern "C" fn(*const c_void) -> bool,
+    data_port: DataPort,
     owner: *const std::ffi::c_void,
 ) -> usize {
     if input.is_null()
@@ -113,7 +167,21 @@ pub unsafe extern "C" fn uipilot_service_evaluate(
     }
     std::panic::catch_unwind(|| {
         let bytes = unsafe { std::slice::from_raw_parts(input, length) };
-        let Some(result) = run(bytes, move || is_cancelled(owner), |_| Err(EngineError)) else {
+        let Some(result) = run(
+            bytes,
+            move || is_cancelled(owner),
+            move |context, id, op| {
+                exchange(context, id, op, |request, reply| {
+                    data_port(
+                        owner,
+                        request.as_ptr(),
+                        request.len(),
+                        reply.as_mut_ptr(),
+                        reply.len(),
+                    )
+                })
+            },
+        ) else {
             return 0;
         };
         if result.is_empty() || result.len() > capacity {
@@ -148,7 +216,7 @@ mod service_tests {
         assert!(run(
             &serde_json::to_vec(&value).unwrap(),
             move || begin.elapsed() >= Duration::from_millis(20),
-            |_| Err(EngineError)
+            |_, _, _| Err(EngineError)
         )
         .is_none());
         assert!(begin.elapsed() < Duration::from_secs(2));
@@ -161,7 +229,7 @@ mod service_tests {
             run(
                 &serde_json::to_vec(v).unwrap(),
                 || false,
-                |_| Err(EngineError),
+                |_, _, _| Err(EngineError),
             )
         };
         assert!(run_value(&value).unwrap().contains("hello"));

@@ -10,6 +10,73 @@ extern "C" fn cancelled(owner: *const c_void) -> bool {
     unsafe { &*owner.cast::<Cancellation>() }.is_cancelled()
 }
 
+struct Port {
+    binding: RuntimeDataBinding,
+    cancel: Cancellation,
+    deadline: Instant,
+}
+impl Port {
+    fn current(&self) -> bool {
+        !self.cancel.is_cancelled() && Instant::now() < self.deadline
+    }
+    fn call(&self, bytes: &[u8], send: impl FnOnce(&[u8]) -> bool) -> Option<()> {
+        if !self.current() {
+            return None;
+        }
+        super::super::storage_document::validate_bounded_mac_json(bytes, 4096)?;
+        let call: super::super::runtime_data_macos::DataCall =
+            serde_json::from_slice(bytes).ok()?;
+        let id = call.call_id;
+        let reply = self.binding.call(call).ok()?;
+        let body = match reply.result {
+            Ok(value) => json!({"ok":true,"value":value}),
+            Err(error) => json!({"ok":false,"error":error}),
+        };
+        let bytes =
+            serde_json::to_vec(&json!({"context":self.binding.context(),"callId":id,"body":body}))
+                .ok()?;
+        if bytes.len() > 4096 || !self.current() {
+            return None;
+        }
+        let sent = send(&bytes);
+        drop(reply.permit); // Native has synchronously admitted the bounded reply to the original connection.
+        sent.then_some(())
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn uipilot_port_retain(port: *const c_void) {
+    unsafe {
+        Arc::increment_strong_count(port.cast::<Port>());
+    }
+}
+#[no_mangle]
+unsafe extern "C" fn uipilot_port_release(port: *const c_void) {
+    unsafe {
+        Arc::decrement_strong_count(port.cast::<Port>());
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn uipilot_port_call(
+    port: *const c_void,
+    input: *const u8,
+    count: usize,
+    send: extern "C" fn(*const c_void, *const u8, usize) -> bool,
+    sender: *const c_void,
+) -> bool {
+    if port.is_null() || input.is_null() || count == 0 || count > 4096 || sender.is_null() {
+        return false;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let port = unsafe { &*port.cast::<Port>() };
+        let bytes = unsafe { std::slice::from_raw_parts(input, count) };
+        port.call(bytes, |reply| send(sender, reply.as_ptr(), reply.len()))
+            .is_some()
+    }))
+    .unwrap_or(false)
+}
+
 unsafe extern "C" {
     fn uipilot_runtime_submit(
         bytes: *const u8,
@@ -17,9 +84,23 @@ unsafe extern "C" {
         budget_ms: u32,
         cancelled: extern "C" fn(*const c_void) -> bool,
         owner: *const c_void,
+        port: *const c_void,
         output: *mut u8,
         capacity: usize,
     ) -> usize;
+}
+
+fn request_frame(input: &RuntimeInput, remaining_ms: u32) -> Result<Vec<u8>, Error> {
+    let owner = input.binding.context();
+    let frame = serde_json::to_vec(&json!({
+        "version":1, "owner":owner, "invocation":input.invocation, "graph":input.modules,
+        "remainingMs":remaining_ms,
+    }))
+    .map_err(|_| Error::Unavailable)?;
+    if frame.len() > super::super::runtime_modules::MAX_MODULE_INIT_BYTES {
+        return Err(Error::Unavailable);
+    }
+    Ok(frame)
 }
 
 impl RuntimeTransport for SignedAcceptance {
@@ -34,15 +115,12 @@ impl RuntimeTransport for SignedAcceptance {
         if cancel.is_cancelled() || remaining() == 0 {
             return Err(Error::Unavailable);
         }
-        let owner = input.binding.context();
-        let frame = serde_json::to_vec(&json!({
-            "version":1, "owner":owner, "invocation":input.invocation, "graph":input.modules,
-            "remainingMs":remaining(),
-        }))
-        .map_err(|_| Error::Unavailable)?;
-        if frame.len() > super::super::runtime_modules::MAX_MODULE_INIT_BYTES {
-            return Err(Error::Unavailable);
-        }
+        let frame = request_frame(&input, remaining())?;
+        let port = Arc::new(Port {
+            binding: input.binding.clone(),
+            cancel: cancel.clone(),
+            deadline: input.deadline,
+        });
         let mut output = vec![0; 65536];
         let count = unsafe {
             uipilot_runtime_submit(
@@ -51,6 +129,7 @@ impl RuntimeTransport for SignedAcceptance {
                 remaining(),
                 cancelled,
                 (&cancel as *const Cancellation).cast(),
+                Arc::as_ptr(&port).cast(),
                 output.as_mut_ptr(),
                 output.len(),
             )
@@ -61,4 +140,73 @@ impl RuntimeTransport for SignedAcceptance {
         output.truncate(count);
         Ok(TerminalResult { raw: output })
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_engine_port(
+    input: RuntimeInput,
+    cancel: Cancellation,
+) -> Result<TerminalResult, Error> {
+    // Only the unit-test binary links the service. Normal application builds contain
+    // the client alone; the signed acceptance path always uses XPC.
+    struct Local {
+        port: Port,
+        cancel: Cancellation,
+    }
+    extern "C" fn stopped(raw: *const c_void) -> bool {
+        unsafe { &*raw.cast::<Local>() }.cancel.is_cancelled()
+    }
+    extern "C" fn exchange(
+        raw: *const c_void,
+        input: *const u8,
+        len: usize,
+        out: *mut u8,
+        cap: usize,
+    ) -> usize {
+        let local = unsafe { &*raw.cast::<Local>() };
+        let request = unsafe { std::slice::from_raw_parts(input, len) };
+        let mut count = 0;
+        local
+            .port
+            .call(request, |body| {
+                if body.len() > cap {
+                    return false;
+                }
+                unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), out, body.len()) };
+                count = body.len();
+                true
+            })
+            .map_or(0, |_| count)
+    }
+    let remaining = input
+        .deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis()
+        .min(30_000) as u32;
+    let frame = request_frame(&input, remaining)?;
+    let local = Local {
+        port: Port {
+            binding: input.binding,
+            deadline: input.deadline,
+            cancel: cancel.clone(),
+        },
+        cancel,
+    };
+    let mut output = vec![0; 65536];
+    let count = unsafe {
+        uipilot_macos_plugin_service::uipilot_service_evaluate(
+            frame.as_ptr(),
+            frame.len(),
+            output.as_mut_ptr(),
+            output.len(),
+            stopped,
+            exchange,
+            (&local as *const Local).cast(),
+        )
+    };
+    if count == 0 {
+        return Err(Error::Unavailable);
+    }
+    output.truncate(count);
+    Ok(TerminalResult { raw: output })
 }

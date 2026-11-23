@@ -1000,3 +1000,33 @@ fn invalid_module_source_never_enters_transport_and_retires_binding() {
     assert!(matches!(launch(&runtime, &temp.0, 1, "/settings-demo", true), Err(Error::Unavailable)));
     drain(&runtime, &state);
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn service_abi_and_real_installed_port_share_only_owned_settings_and_storage() {
+    let temp = Temp::new();
+    temp.edit(|m| m["settings"].as_array_mut().unwrap().push(json!({"type":"secret","key":"token","label":"Token"})));
+    fs::write(temp.0.join("package/runtime.js"), r#"
+        export async function onCommand(i, api) {
+            const greeting = await api.settings.get('greeting');
+            const has = await api.settings.isSecretConfigured('token');
+            let before = await api.storage.get('count') ?? 0;
+            await api.storage.set('count', before + 1);
+            await api.storage.set('scratch', 'ok');
+            await api.storage.remove('scratch');
+            const empty = await api.storage.get('scratch');
+            return {requestId:i.requestId, results:[{id:'out', title:[greeting,has,before,empty===null].join('|')}]};
+        }"#).unwrap();
+    let state = Arc::new(ManagementState::with_secret_presence(Arc::new(|id, key| {
+        assert_eq!((id, key), (ID, "token")); Ok(true)
+    })));
+    temp.install(&state);
+    let registry = registry();
+    let runtime = LauncherRuntime::with_transport(state.clone(), registry.clone(), Arc::new(Fake(xpc::test_engine_port)), Duration::from_secs(5));
+    start(&runtime, &registry);
+    for (sequence, suffix) in [(1, "|true|0|true"), (2, "|true|1|true")] {
+        let Route::Published(response) = launch(&runtime, &temp.0, sequence, "/settings-demo", true).unwrap() else { panic!("missing result") };
+        assert!(response.items[0].title.ends_with(suffix));
+    }
+    drain(&runtime, &state);
+}

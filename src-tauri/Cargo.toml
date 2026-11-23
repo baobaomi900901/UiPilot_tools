@@ -157,6 +157,9 @@ windows = { version = "0.61.3", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+uipilot-macos-plugin-service = { path = "macos-plugin-runtime/engine" }
+
 [dev-dependencies]
 tauri = { version = "2.11.3", features = ["test"] }
 rcgen = { version = "=0.14.8", default-features = false, features = ["crypto", "ring"] }
