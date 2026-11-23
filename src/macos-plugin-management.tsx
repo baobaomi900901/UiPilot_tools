@@ -9,6 +9,9 @@ export interface MacPluginManagementStatus { message: string; tone: 'default' | 
 export interface MacPluginCommandTarget { pluginId: string; commandId: string }
 export interface MacPluginManagementHandle { requestLeave: (action: () => void) => void; back: () => boolean; focusFilter: () => void }
 const errors: Record<string, string> = {
+  refreshTargetMismatch: '请选择当前已安装插件的开发目录。',
+  refreshVersionMismatch: '重新载入要求所选目录与已安装版本相同。升级请使用“从开发目录更新”。',
+  runtimeNotReady: '当前宿主无法确认此开发目录的 Runtime 已就绪，已保留原安装和配置。',
   builtinManagementUnavailable: '无法读取或保存内置功能，请刷新核对。',
   pluginManagementStale: '插件配置已变化，请刷新后核对并重试。',
   pluginManagementCommitUncertain: '保存结果尚未确认，请刷新核对；不会自动重复提交。',
@@ -78,6 +81,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const [busy, setBusy] = useState(false); const pending = useRef(false)
   const [notice, setNotice] = useState(''); const [error, setError] = useState('')
   const [needsReview, setNeedsReview] = useState(false)
+  const [refreshPreview, setRefreshPreview] = useState(false)
   const [prepared, setPrepared] = useState<MacPluginPreview | null>(null)
   const preparedRef = useRef<MacPluginPreview | null>(null)
   const [leave, setLeave] = useState<(() => void) | null>(null)
@@ -159,22 +163,22 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     } }
     finally { finish(epoch) }
   }
-  const choose = async (kind: 'archive' | 'directory', expectedPluginId?: string) => {
+  const choose = async (kind: 'archive' | 'directory', expectedPluginId?: string, refresh = false) => {
     if (!snapshot || !client || needsReview || !begin()) return
     const epoch = generation.current
     try {
-      const p = await client.prepare({ kind, expectedRevision: snapshot.revision })
+      const p = await client.prepare({ kind, expectedRevision: snapshot.revision, ...(refresh ? { refreshTarget: expectedPluginId } : {}) })
       if (!owns(epoch)) { if (p) await client.cancel({ token: p.token }); return }
       if (p && expectedPluginId && p.plugin.pluginId !== expectedPluginId) {
         await client.cancel({ token: p.token })
         if (owns(epoch)) setError('所选目录的插件 ID 与当前插件不一致，请重新选择开发目录。')
         return
       }
-      preparedRef.current = p; setPrepared(p)
+      setRefreshPreview(refresh); preparedRef.current = p; setPrepared(p)
     } catch (e) {
       if (owns(epoch)) {
         setError(message(e))
-        if (!['incompatiblePlatform','incompatibleApi','unsupportedPermission','pluginManagementInvalidPackage'].includes(errorCode(e))) setNeedsReview(true)
+        if (!['refreshTargetMismatch','refreshVersionMismatch','incompatiblePlatform','incompatibleApi','unsupportedPermission','pluginManagementInvalidPackage'].includes(errorCode(e))) setNeedsReview(true)
       }
     }
     finally { finish(epoch) }
@@ -203,7 +207,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     try {
       const value = await client.commit({ token: p.token, expectedRevision: p.expectedRevision, approvedPermissions: p.requiredPermissions })
       if (owns(epoch)) { publish(value); setSelected(p.plugin.pluginId); setNotice(mainResults ? '插件已安装，配置已保存。' : '插件已安装，配置已保存；当前暂不能运行。') }
-    } catch (e) { if (owns(epoch)) { setError(message(e)); setNeedsReview(true) } }
+    } catch (e) { if (owns(epoch)) { setError(message(e)); setNeedsReview(errorCode(e) !== 'runtimeNotReady') } }
     finally { finish(epoch) }
   }
   let updates: SettingValues = {}; let invalid = false
@@ -303,6 +307,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       </div>
     </> : plugin && snapshot && client ? <div className="mac-plugin-detail">
       <h2 ref={heading} tabIndex={-1}>{plugin.name}</h2><p>{plugin.description || '暂无插件说明'}</p><p className="mac-plugin-metadata">{plugin.pluginId} · {plugin.version}</p>
+      {!plugin.cleanupPending && <Button disabled={disabled} onClick={() => requestLeave(() => void choose('directory', plugin.pluginId, true))}>重新载入</Button>}
       {client.diagnose && client.copyDiagnostic ? <section aria-label="插件诊断">
         <Button disabled={busy} onClick={async () => {
           if (!begin()) return
@@ -371,8 +376,8 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       })}>{plugin.cleanupPending ? '继续清理' : '移除插件'}</Button>
     </div> : <p>插件已不在当前安装清单中，请返回列表。</p>}
     <Modal title="放弃未保存修改？" open={!!leave} onCancel={() => setLeave(null)} footer={<><Button onClick={() => setLeave(null)}>取消</Button><Button danger onClick={() => { const action = leave; setLeave(null); clearDrafts(); action?.() }}>放弃修改</Button></>}><p>尚未保存的修改将被放弃。</p></Modal>
-    <Modal title={installed ? '替换已安装插件' : '安装插件'} open={!!prepared} onCancel={() => void cancel()} closable={!busy} mask={{ closable: !busy }} keyboard={!busy} footer={<><Button disabled={busy} onClick={() => void cancel()}>取消</Button><Button type="primary" disabled={busy} onClick={() => void commit()}>{installed ? '确认替换' : '确认安装'}</Button></>}>
-      {prepared ? <><p>{prepared.plugin.name}</p>{installed ? <p>当前版本：{installed.version}</p> : null}<p>目标版本：{prepared.plugin.version}</p>{!mainResults && <p>当前 Mac 暂不能运行此插件。</p>}{prepared.requiredPermissions.length ? <p>{prepared.requiredPermissions.map(p => permissionLabel(p, prepared.plugin)).join('；')}{mainResults ? '。' : '（运行可用后生效）。'}</p> : <p>本次安装没有新增权限。</p>}</> : null}
+    <Modal title={refreshPreview ? '重新载入开发目录' : installed ? '替换已安装插件' : '安装插件'} open={!!prepared} onCancel={() => void cancel()} closable={!busy} mask={{ closable: !busy }} keyboard={!busy} footer={<><Button disabled={busy} onClick={() => void cancel()}>取消</Button><Button type="primary" disabled={busy} onClick={() => void commit()}>{refreshPreview ? '检查就绪状态' : installed ? '确认替换' : '确认安装'}</Button></>}>
+      {prepared ? <>{refreshPreview && <p>已核对插件标识和版本。提交前需要确认此目录的 Runtime 就绪。</p>}<p>{prepared.plugin.name}</p>{installed ? <p>当前版本：{installed.version}</p> : null}<p>目标版本：{prepared.plugin.version}</p>{!mainResults && <p>当前 Mac 暂不能运行此插件。</p>}{prepared.requiredPermissions.length ? <p>{prepared.requiredPermissions.map(p => permissionLabel(p, prepared.plugin)).join('；')}{mainResults ? '。' : '（运行可用后生效）。'}</p> : <p>本次安装没有新增权限。</p>}</> : null}
     </Modal>
     <Modal title={secretEdit?.mode === 'clear' ? '清除密钥' : '设置密钥'} open={!!secretEdit} destroyOnHidden
       onCancel={() => setSecretEdit(null)} footer={<><Button onClick={() => setSecretEdit(null)}>取消</Button>

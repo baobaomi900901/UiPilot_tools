@@ -72,6 +72,7 @@ async fn state_work<T: Send + 'static>(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PrepareInput {
+    refresh_target: Option<String>,
     kind: SourceKind,
     expected_revision: String,
 }
@@ -217,7 +218,7 @@ pub(crate) async fn prepare_macos_plugin_install(
 ) -> Result<Option<Preview>, &'static str> {
     require_main(&window)?;
     let selection = work(&window, move |m| {
-        m.reserve(input.kind, &input.expected_revision)
+        m.reserve_target(input.kind, &input.expected_revision, input.refresh_target)
     })
     .await?;
     let picked = choose(&window, input.kind, selection.clone()).await;

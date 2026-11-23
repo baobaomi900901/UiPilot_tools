@@ -1024,3 +1024,23 @@ fn archive_and_directory_choosers_distinguish_platform_api_permissions_and_corru
     fs::write(generated.join("plugin.json"),qa).unwrap();
     assert_eq!(temp.preview(&mut manager).plugin.plugin_id,ID);
 }
+
+#[test]
+fn same_version_refresh_requires_staged_readiness_and_retains_original_install() {
+    let temp = Temp::new();
+    let mut m = Management::load(&temp.0).unwrap();
+    let revision = temp.install(&mut m).revision;
+    let original = m.host.diagnostic_state(ID);
+    let source = temp.0.join("package");
+    let target = |m: &mut Management| m.reserve_target(SourceKind::Directory, &revision, Some(ID.into())).unwrap();
+    let s = target(&mut m);
+    let p = m.selected(s, Some(&source)).unwrap().unwrap();
+    assert!(matches!(m.commit(&p.token, &revision, p.required_permissions), Err(Error::RuntimeNotReady)));
+    assert_eq!(m.host.diagnostic_state(ID), original);
+    let report = m.diagnostic(ID).unwrap().preview().unwrap();
+    assert!(report.contains("runtimeNotReady") && report.contains("notAttempted"));
+    temp.set_test_secret(false, "1.2.3");
+    let s = target(&mut m);
+    assert!(matches!(m.selected(s, Some(&source)), Err(Error::RefreshVersionMismatch)));
+    assert_eq!(m.list().unwrap().revision, revision);
+}

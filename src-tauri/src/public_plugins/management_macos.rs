@@ -41,6 +41,9 @@ pub(crate) enum Error {
     SecretWriteUnavailable,
     SecretWriteUncertain,
     CleanupPending,
+    RefreshTargetMismatch,
+    RefreshVersionMismatch,
+    RuntimeNotReady,
     InvalidCommand,
     Conflict,
     Capacity,
@@ -50,6 +53,9 @@ pub(crate) enum Error {
 impl Error {
     pub(crate) fn code(self) -> &'static str {
         match self {
+            Self::RefreshTargetMismatch => "refreshTargetMismatch",
+            Self::RefreshVersionMismatch => "refreshVersionMismatch",
+            Self::RuntimeNotReady => "runtimeNotReady",
             Self::CleanupPending => "pluginCleanupPending",
             Self::SecretWriteUnavailable => "pluginSecretWriteUnavailable",
             Self::SecretWriteUncertain => "pluginSecretWriteUncertain",
@@ -219,6 +225,7 @@ fn view(view: InstalledView) -> PluginRow {
     row
 }
 struct Pending {
+    refresh: bool,
     token: String,
     expires: Instant,
     prepared: PreparedInstall,
@@ -228,6 +235,7 @@ struct SelectionOwner {
 }
 #[derive(Clone)]
 pub(crate) struct Selection {
+    refresh_target: Option<String>,
     owner: Arc<SelectionOwner>,
     epoch: Arc<()>,
     revision: u64,
@@ -413,12 +421,21 @@ impl Management {
         Ok(snapshot)
     }
     pub(crate) fn reserve(&mut self, kind: SourceKind, expected: &str) -> Result<Selection> {
+        self.reserve_target(kind, expected, None)
+    }
+    pub(crate) fn reserve_target(&mut self, kind: SourceKind, expected: &str, refresh_target: Option<String>) -> Result<Selection> {
         let current = self.expected(expected)?;
+        if let Some(id) = &refresh_target {
+            if !matches!(kind, SourceKind::Directory) || !current.plugins.iter().any(|p| &p.plugin_id == id && !p.cleanup_pending) {
+                return Err(Error::RefreshTargetMismatch)
+            }
+        }
         if self.selection.is_some() {
             return Err(Error::Busy);
         }
         self.pending = None;
         let selection = Selection {
+            refresh_target,
             owner: Arc::new(SelectionOwner {
                 active: AtomicBool::new(true),
             }),
@@ -464,6 +481,20 @@ impl Management {
             .plugins
             .iter()
             .find(|p| p.plugin_id == manifest.plugin_id);
+        if let Some(target) = &selection.refresh_target {
+            use super::diagnostics::{Operation, Phase, CommitOutcome};
+            let failure = if &manifest.plugin_id != target {
+                Some((Error::RefreshTargetMismatch, super::PublicPluginManagementError::RefreshTargetMismatch))
+            } else if old.is_none_or(|row| row.version != manifest.version) {
+                Some((Error::RefreshVersionMismatch, super::PublicPluginManagementError::RefreshVersionMismatch))
+            } else { None };
+            if let Some((error, code)) = failure {
+                let mut attempt = self.observations.start(target, Operation::DevelopmentRefresh);
+                super::diagnostics::phase(&mut attempt, Phase::Validation, CommitOutcome::NotAttempted);
+                if let Some(attempt) = attempt { attempt.finish(&Err::<(), _>(code)); }
+                return Err(error);
+            }
+        }
         let grants = old
             .map(|p| {
                 p.permissions
@@ -503,6 +534,7 @@ impl Management {
             required_permissions: prepared.required_permissions().iter().copied().collect(),
         };
         self.pending = Some(Pending {
+            refresh: selection.refresh_target.is_some(),
             token,
             expires: Instant::now() + Duration::from_secs(300),
             prepared,
@@ -541,7 +573,17 @@ impl Management {
         if unique.len() != approved.len() {
             return Err(Error::ConsentRequired);
         }
-        let mut attempt = self.observations.start(&manifest.plugin_id, super::diagnostics::Operation::Replace);
+        if pending.refresh {
+            use super::diagnostics::{Operation, Phase, CommitOutcome};
+            // Ordinary and signed acceptance builds both need a readiness test for the
+            // exact staged graph before replacing durable state. Neither currently has one.
+            let mut attempt = self.observations.start(&manifest.plugin_id, Operation::DevelopmentRefresh);
+            super::diagnostics::phase(&mut attempt, Phase::Readiness, CommitOutcome::NotAttempted);
+            if let Some(attempt) = attempt { attempt.finish(&Err::<(), _>(super::PublicPluginManagementError::RuntimeNotReady)); }
+            return Err(Error::RuntimeNotReady);
+        }
+        let operation = if old.is_some() { super::diagnostics::Operation::Replace } else { super::diagnostics::Operation::Prepare };
+        let mut attempt = self.observations.start(&manifest.plugin_id, operation);
         let result = self.host.commit_install(pending.prepared, &unique);
         record_persistence(attempt.take(), &result);
         result?;

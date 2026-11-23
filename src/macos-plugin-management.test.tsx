@@ -544,3 +544,15 @@ it('copies the exact diagnostic preview after the inventory revision changes', a
   expect(client.diagnose).toHaveBeenCalledTimes(1)
   expect(preview.value).not.toContain('private-value')
 })
+
+it('binds same-version reloading to the selected plugin and keeps the detail usable after readiness refusal', async () => {
+  const client = fixture()
+  client.prepare.mockResolvedValue({token:'token-1', expectedRevision:'12', plugin:row, requiredPermissions:[]})
+  client.commit.mockRejectedValue('runtimeNotReady')
+  const {onStatusChange} = await render(client)
+  await select(); await click('重新载入')
+  expect(client.prepare).toHaveBeenCalledWith({kind:'directory', expectedRevision:'12', refreshTarget:row.pluginId})
+  await click('检查就绪状态')
+  expect(onStatusChange.mock.lastCall?.[0].message).toContain('已保留原安装')
+  expect(button('重新载入').disabled).toBe(false)
+})

@@ -28,7 +28,7 @@ export interface MacPluginManagementClient {
   changeSecret?(input: { pluginId: string; key: string; expectedRevision: string; change: { operation: 'set'; value: string } | { operation: 'clear' } }): Promise<MacPluginSnapshot>
   secretStatus?(input: { pluginId: string; key: string; expectedRevision: string }): Promise<boolean>
   list(): Promise<MacPluginSnapshot>
-  prepare(input: { kind: 'archive' | 'directory'; expectedRevision: string }): Promise<MacPluginPreview | null>
+  prepare(input: { kind: 'archive' | 'directory'; expectedRevision: string; refreshTarget?: string }): Promise<MacPluginPreview | null>
   commit(input: { token: string; expectedRevision: string; approvedPermissions: readonly MacPluginPermission[] }): Promise<MacPluginSnapshot>
   cancel(input: { token: string }): Promise<void>
   enabled(input: { pluginId: string; enabled: boolean; expectedRevision: string }): Promise<MacPluginSnapshot>
