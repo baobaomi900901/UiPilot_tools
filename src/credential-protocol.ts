@@ -3,6 +3,7 @@ export interface CredentialEntry {
   service: CredentialService
   name: string
   enabled: boolean
+  needsReview?: true
   configured: boolean
 }
 export interface CredentialInventory { revision: string; items: CredentialEntry[] }

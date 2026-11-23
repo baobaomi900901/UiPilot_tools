@@ -20,6 +20,7 @@ pub(super) enum FileKind {
     Storage,
     Settings,
     Lifecycle,
+    HostCredentials,
 }
 impl FileKind {
     fn current(self) -> &'static str {
@@ -27,6 +28,7 @@ impl FileKind {
             Self::Storage => "storage.json",
             Self::Settings => "settings.json",
             Self::Lifecycle => "plugins.json",
+            Self::HostCredentials => "services.json",
         }
     }
     fn stage(self) -> &'static str {
@@ -34,6 +36,7 @@ impl FileKind {
             Self::Storage => "storage.pending",
             Self::Settings => "settings.pending",
             Self::Lifecycle => "plugins.pending",
+            Self::HostCredentials => "services.pending",
         }
     }
 }
@@ -404,7 +407,7 @@ pub(super) fn ensure_private_child(parent: &Path, name: &'static str) -> Result<
 pub(super) fn ensure_management_root(appdata: &Path) -> Result<PathBuf> {
     ensure_child(appdata, "plugin-management-v1", true)
 }
-fn ensure_child(parent: &Path, name: &'static str, readable_parent: bool) -> Result<PathBuf> {
+pub(super) fn ensure_child(parent: &Path, name: &'static str, readable_parent: bool) -> Result<PathBuf> {
     if name.is_empty()
         || !name
             .bytes()

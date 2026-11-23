@@ -18,6 +18,8 @@ mod clipboard_history;
 #[cfg(target_os = "macos")]
 mod macos_keychain;
 #[cfg(target_os = "macos")]
+mod credentials;
+#[cfg(target_os = "macos")]
 mod quick_evaluation;
 #[cfg(target_os = "macos")]
 mod macos_quick_evaluation;

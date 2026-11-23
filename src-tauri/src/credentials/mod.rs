@@ -1,11 +1,16 @@
 mod providers;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+#[cfg(windows)]
 mod store;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[cfg(windows)]
 pub(crate) use store::CredentialStore;
+#[cfg(windows)]
 use tauri::{State, WebviewWindow};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd)]
@@ -46,6 +51,9 @@ struct Entry {
     name: String,
     enabled: bool,
     configured: bool,
+    #[cfg(target_os = "macos")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    needs_review: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -95,6 +103,8 @@ impl Record {
             name: self.name.clone(),
             enabled: self.enabled,
             configured: self.configured(),
+            #[cfg(target_os = "macos")]
+            needs_review: false,
         }
     }
 }
@@ -183,6 +193,7 @@ fn parse_input<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Resu
     // Never forward serde errors: unknown keys or invalid enum values may contain secrets.
     serde_json::from_value(value).map_err(|_| Error::invalid_input())
 }
+#[cfg(windows)]
 #[tauri::command]
 pub(crate) fn list_credentials(
     window: WebviewWindow,
@@ -191,6 +202,7 @@ pub(crate) fn list_credentials(
     require_main_label(window.label())?;
     store.list()
 }
+#[cfg(windows)]
 #[tauri::command]
 pub(crate) fn add_credential(
     window: WebviewWindow,
@@ -200,6 +212,7 @@ pub(crate) fn add_credential(
     require_main_label(window.label())?;
     store.add(parse_input(input)?)
 }
+#[cfg(windows)]
 #[tauri::command]
 pub(crate) async fn save_credential(
     window: WebviewWindow,
@@ -211,6 +224,7 @@ pub(crate) async fn save_credential(
         .save_with(parse_input(input)?, providers::verify)
         .await
 }
+#[cfg(windows)]
 #[tauri::command]
 pub(crate) fn set_credential_enabled(
     window: WebviewWindow,
@@ -220,6 +234,7 @@ pub(crate) fn set_credential_enabled(
     require_main_label(window.label())?;
     store.set_enabled(parse_input(input)?)
 }
+#[cfg(windows)]
 #[tauri::command]
 pub(crate) fn delete_credential(
     window: WebviewWindow,
@@ -228,4 +243,20 @@ pub(crate) fn delete_credential(
 ) -> Result<Inventory, Error> {
     require_main_label(window.label())?;
     store.delete(parse_input(input)?)
+}
+
+const MAX_VALUE: usize = 8192;
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control)
+}
+fn valid_values(service: Service, values: &BTreeMap<String, String>) -> bool {
+    values.len() <= service.fields().len()
+        && values.iter().all(|(key, value)| {
+            service.fields().contains(&key.as_str())
+                && value.len() <= MAX_VALUE
+                && (value.is_empty()
+                    || (!value.trim().is_empty()
+                        && value.trim() == value
+                        && !value.chars().any(char::is_control)))
+        })
 }

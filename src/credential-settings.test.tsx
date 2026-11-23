@@ -25,7 +25,7 @@ async function setup(initial = inventory(), unavailable = false, guardedTab = fa
   await act(async () => root.render(<ConfigProvider theme={{ token: { motion: false } }}><div onFocusCapture={(event) => {
     if ((event.target as HTMLElement).getAttribute('role') === 'tab') ref.current?.requestLeave(leave)
   }}>{guardedTab ? <button type="button" role="tab">权限</button> : null}<CredentialSettings ref={ref} client={unavailable ? undefined : client} onStatusChange={status} /></div></ConfigProvider>))
-  cleanups.push(() => root.unmount()); return { client, host, ref, status, leave }
+  cleanups.push(() => root.unmount()); return { client, host, ref, status, leave, root }
 }
 function button(label: string) { return [...document.querySelectorAll<HTMLButtonElement>('button')].find((node) => node.getAttribute('aria-label') === label || node.textContent?.replace(/\s/g, '') === label)! }
 async function click(node: HTMLElement) { await act(async () => node.click()) }
@@ -61,6 +61,23 @@ describe('CredentialSettings', () => {
     expect(document.querySelector<HTMLInputElement>('input[aria-label="App Key"]')!.value).toBe('')
     await input('名称', '工作翻译'); await click(button('验证并保存'))
     expect(client.save.mock.calls[client.save.mock.calls.length - 1]?.[0]).toEqual({ service: 'youdaoTranslation', name: '工作翻译', values: {}, expectedRevision: '2' })
+  })
+  it('discards pending verification replies and secret drafts when the credential client changes', async () => {
+    const { client, root, host } = await setup()
+    await click(button('有道翻译'))
+    await input('App ID', 'synthetic-app'); await input('App Key', 'synthetic-old')
+    const pending = deferred<CredentialInventory>(); client.save.mockReturnValueOnce(pending.promise)
+    await click(button('验证并保存'))
+    const replacement = { ...client, list: vi.fn(async () => inventory([
+      { service: 'deepseek', name: '新配置', configured: false, enabled: false, needsReview: true },
+    ], '8')) }
+    await act(async () => root.render(<CredentialSettings client={replacement} />))
+    await click(button('新配置'))
+    expect(host.textContent).toContain('结果待确认')
+    await act(async () => pending.resolve(inventory([{ ...entry, configured: true }], '20')))
+    expect(host.textContent).toContain('结果待确认')
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="API Key"]')?.value).toBe('')
+    expect(host.textContent).not.toContain('验证成功')
   })
   it('retains failed draft and never exposes raw error messages', async () => {
     const { client, host } = await setup(); await click(button('有道翻译'))

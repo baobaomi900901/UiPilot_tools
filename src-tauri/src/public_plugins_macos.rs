@@ -82,3 +82,26 @@ mod runtime_modules;
 
 #[path = "public_plugins/host_command_names.rs"]
 mod host_command_names;
+
+/// Owner-private, descriptor-relative storage containing only host service metadata.
+pub(crate) struct HostCredentialMetadata(private_file_macos::PrivateRoot, private_file_macos::PrivateFile);
+impl HostCredentialMetadata {
+    pub(crate) fn open(parent: &std::path::Path) -> Result<Self, ()> {
+        use private_file_macos::*;
+        let path = ensure_child(parent, "host-credentials-v1", true).map_err(|_| ())?;
+        let root = PrivateRoot::open(&path).map_err(|_| ())?;
+        let file = PrivateFile::open_kind(&root, "inventory", true, FileKind::HostCredentials)
+            .map_err(|_| ())?.ok_or(())?;
+        Ok(Self(root, file))
+    }
+    pub(crate) fn read(&self) -> Result<Option<Vec<u8>>, ()> {
+        let bytes = self.1.read(&self.0).map_err(|_| ())?;
+        if let Some(bytes) = &bytes {
+            storage_document::validate_bounded_mac_json(bytes, 16384).ok_or(())?;
+        }
+        Ok(bytes)
+    }
+    pub(crate) fn commit(&mut self, previous: Option<&[u8]>, bytes: &[u8]) -> Result<(), ()> {
+        self.1.commit(&self.0, previous, bytes).map_err(|_| ())
+    }
+}

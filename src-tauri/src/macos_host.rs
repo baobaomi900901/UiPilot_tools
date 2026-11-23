@@ -383,6 +383,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let settings = SettingsStore::load(&app.path().app_data_dir()?)?;
     app.manage(settings);
+    app.manage(std::sync::Arc::new(crate::credentials::macos::Store::new(app.path().app_data_dir()?, crate::macos_keychain::NativeKeychain::default() as crate::macos_keychain::NativeKeychain)));
     crate::macos_apps::setup(app);
     #[cfg(feature = "macos-find-preview")]
     if crate::host_capabilities::mac_find_enabled() { crate::macos_find_host::setup(app)?; }
@@ -442,6 +443,11 @@ pub fn run() {
             crate::macos_plugin_management::change_macos_plugin_secret,
             crate::macos_plugin_management::get_macos_plugin_secret_status,
             crate::macos_launcher_image_session::list_macos_launcher_image_commands,
+            crate::credentials::macos::list_credentials,
+            crate::credentials::macos::add_credential,
+            crate::credentials::macos::delete_credential,
+            crate::credentials::macos::set_credential_enabled,
+            crate::credentials::macos::save_credential,
             crate::macos_launcher_image_session::import_macos_launcher_image,
             crate::macos_launcher_image_session::clear_macos_launcher_image,
             crate::macos_plugin_management::save_macos_plugin_command,
