@@ -90,6 +90,8 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const [leave, setLeave] = useState<(() => void) | null>(null)
   const [removeOpen, setRemoveOpen] = useState<{ pluginId: string; revision: string; all: boolean } | null>(null)
   const removeAll = !!removeOpen?.all
+  const [consent,setConsent]=useState<{pluginId:string;revision:string;permission:MacPluginPermission;scope:string}|null>(null)
+  const currentConsent=useRef<typeof consent>(null)
   const [secretEdit, setSecretEdit] = useState<{ pluginId: string; revision: string; key: string; label: string; mode: 'set' | 'clear'; value: string } | null>(null)
   const live = useRef(false)
   const generation = useRef(0)
@@ -99,6 +101,12 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const owns = (epoch: number) => live.current && generation.current === epoch
   const plugin = snapshot?.plugins.find(p => p.pluginId === selected)
   const command = plugin?.commands.find(c => c.id === selectedCommand) ?? plugin?.commands[0]
+  useLayoutEffect(()=>{
+    currentConsent.current=consent && consent.pluginId===plugin?.pluginId && consent.revision===snapshot?.revision &&
+      (!initialTarget || handledTarget.current===initialTarget) ? consent : null
+    if(consent && !currentConsent.current) setConsent(null)
+    return ()=>{currentConsent.current=null}
+  },[consent,plugin,snapshot,initialTarget])
   const liveRemoval = useRef<typeof removeOpen>(null)
   useLayoutEffect(() => {
     liveRemoval.current = removeOpen && removeOpen.pluginId === plugin?.pluginId && removeOpen.revision === snapshot?.revision &&
@@ -140,6 +148,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   }, [client])
   const requestLeave = (action: () => void) => {
     if (pending.current) { setNotice('正在处理，请稍候。'); return }
+    if (consent) { setNotice('请先确认或取消授权。'); return }
     if (secretEdit) { setNotice('请先完成或取消密钥修改。'); return }
     if (preparedRef.current) { setNotice('请先完成或取消安装确认。'); return }
     if (dirty) setLeave(() => action)
@@ -360,7 +369,11 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         <div className="mac-plugin-form-actions"><Button type="primary" htmlType="submit" disabled={disabled || drafts.size > 0 || commandDraft === null || invalidCommand}>保存启动名称</Button><Button disabled={disabled || drafts.size > 0 || (commandDraft ?? command.name) === command.defaultName} onClick={() => setCommandDraft(command.defaultName)}>恢复默认名称</Button><Button disabled={busy || commandDraft === null} onClick={() => setCommandDraft(null)}>取消名称修改</Button></div>
       </form> : null}
       <label className="mac-plugin-switch"><span>保存启用配置</span><ConfigurationSwitch aria-label="保存启用配置" checked={plugin.enabled} busy={busy} disabled={configurationBlocked || dirty} onChange={enabled => setPluginEnabled(plugin.pluginId, enabled)} /></label>
-      {plugin.permissions.length ? <section aria-label="插件权限"><h3>权限配置</h3>{plugin.permissions.map(p => <label key={p.permission} className="mac-plugin-switch"><span>{permissionLabel(p.permission, plugin)}{mainResults ? '' : '（运行可用后生效）'}</span><ConfigurationSwitch aria-label={permissionLabel(p.permission, plugin)} checked={p.granted} busy={busy} disabled={configurationBlocked || dirty} onChange={granted => void mutate(() => client.permission({ pluginId: plugin.pluginId, permission: p.permission, granted, expectedRevision: snapshot.revision }), '权限配置已保存。')} /></label>)}</section> : null}
+      {plugin.permissions.length ? <section aria-label="插件权限"><h3>权限配置</h3>{plugin.permissions.map(p => <label key={p.permission} className="mac-plugin-switch"><span>{permissionLabel(p.permission, plugin)}{mainResults ? '' : '（运行可用后生效）'}</span><ConfigurationSwitch aria-label={permissionLabel(p.permission, plugin)} checked={p.granted} busy={busy} disabled={configurationBlocked || dirty} onChange={granted => {
+        if (granted && (p.permission==='network.https' || p.permission==='credentials.youdaoTranslation')) {
+          setConsent({pluginId:plugin.pluginId,revision:snapshot.revision,permission:p.permission,scope:permissionLabel(p.permission,plugin)})
+        } else void mutate(() => client.permission({ pluginId: plugin.pluginId, permission: p.permission, granted, expectedRevision: snapshot.revision }), '权限配置已保存。')
+      }} /></label>)}</section> : null}
       {plugin.secretFields?.length && client.secretStatus ? <section aria-label="密钥配置"><h3>密钥配置</h3>
         {plugin.secretFields.map(field => <div key={field.key} className="mac-plugin-switch"><span>{field.label}</span>
           <div className="mac-plugin-form-actions">
@@ -396,6 +409,15 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     <Modal title="放弃未保存修改？" open={!!leave} onCancel={() => setLeave(null)} footer={<><Button onClick={() => setLeave(null)}>取消</Button><Button danger onClick={() => { const action = leave; setLeave(null); clearDrafts(); action?.() }}>放弃修改</Button></>}><p>尚未保存的修改将被放弃。</p></Modal>
     <Modal title={refreshPreview ? '重新载入开发目录' : installed ? '替换已安装插件' : '安装插件'} open={!!prepared} onCancel={() => void cancel()} closable={!busy} mask={{ closable: !busy }} keyboard={!busy} footer={<><Button disabled={busy} onClick={() => void cancel()}>取消</Button><Button type="primary" disabled={busy} onClick={() => void commit()}>{refreshPreview ? '检查就绪状态' : installed ? '确认替换' : '确认安装'}</Button></>}>
       {prepared ? <>{refreshPreview && <p>已核对插件标识和版本。提交前需要确认此目录的 Runtime 就绪。</p>}<p>{prepared.plugin.name}</p>{installed ? <p>当前版本：{installed.version}</p> : null}<p>目标版本：{prepared.plugin.version}</p>{!mainResults && <p>当前 Mac 暂不能运行此插件。</p>}{prepared.requiredPermissions.length ? <p>{prepared.requiredPermissions.map(p => permissionLabel(p, prepared.plugin)).join('；')}{mainResults ? '。' : '（运行可用后生效）。'}</p> : <p>本次安装没有新增权限。</p>}</> : null}
+    </Modal>
+    <Modal title="确认开启权限" open={!!consent} destroyOnHidden onCancel={()=>setConsent(null)} cancelText="取消" okText="确认开启" onOk={()=>{
+      if(!client || !consent || currentConsent.current!==consent) return
+      currentConsent.current=null
+      setConsent(null)
+      void mutate(()=>client.permission({pluginId:consent.pluginId,permission:consent.permission,granted:true,expectedRevision:consent.revision}),'权限配置已保存。')
+    }}>
+      <p>{plugin?.name}（{consent?.pluginId}）</p><p>{consent?.scope}</p>
+      {consent?.permission==='credentials.youdaoTranslation' && <p>使用官方服务可能消耗 API 额度。授权后仍需在密钥配置中启用该服务。</p>}
     </Modal>
     <Modal title={secretEdit?.mode === 'clear' ? '清除密钥' : '设置密钥'} open={!!secretEdit} destroyOnHidden
       onCancel={() => setSecretEdit(null)} footer={<><Button onClick={() => setSecretEdit(null)}>取消</Button>

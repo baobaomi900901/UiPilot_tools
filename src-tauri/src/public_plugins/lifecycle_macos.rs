@@ -479,6 +479,8 @@ impl MacPluginLifecycle {
             .map(declarations)
             .unwrap_or_default();
         let mut required: BTreeSet<_> = declared.difference(&previous).copied().collect();
+        // Host credential services require a separate user grant after installation.
+        required.remove(&PublicPermission::CredentialsYoudaoTranslation);
         if let Some(new) = &package.manifest().network {
             if self.packages.get(&package.manifest().plugin_id).and_then(|p| p.manifest().network.as_ref())
                 .is_some_and(|old| new.https_hosts.iter().any(|h| !old.https_hosts.contains(h))

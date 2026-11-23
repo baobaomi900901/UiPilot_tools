@@ -7,6 +7,7 @@ export type HostCapabilities = Readonly<{
   version: 1
   platform: 'windows' | 'macos'
   pluginManagement?: boolean
+  macPluginPermissions?: boolean
   macPluginCommandShortcutSettings?: boolean
   macSelectionShortcutSettings?: boolean
   macPluginMainResults?: boolean
@@ -28,6 +29,8 @@ export function parseHostCapabilities(value: unknown): HostCapabilities | null {
   if (snapshot.pluginManagement !== undefined && typeof snapshot.pluginManagement !== 'boolean') return null
   if (snapshot.macPluginMainResults !== undefined && typeof snapshot.macPluginMainResults !== 'boolean') return null
   if (snapshot.macPluginMainResults === true && (snapshot.platform !== 'macos' || snapshot.plugins !== false || snapshot.pluginManagement !== true)) return null
+  if (snapshot.macPluginPermissions !== undefined && (typeof snapshot.macPluginPermissions !== 'boolean' ||
+      (snapshot.macPluginPermissions && (snapshot.platform!=='macos' || snapshot.pluginManagement!==true)))) return null
   if (snapshot.macPluginCommandShortcutSettings !== undefined && (typeof snapshot.macPluginCommandShortcutSettings !== 'boolean' ||
       (snapshot.macPluginCommandShortcutSettings && (snapshot.platform !== 'macos' || snapshot.pluginManagement !== true)))) return null
   if (snapshot.macSelectionShortcutSettings !== undefined && (typeof snapshot.macSelectionShortcutSettings !== 'boolean' ||
@@ -39,7 +42,7 @@ export function parseHostCapabilities(value: unknown): HostCapabilities | null {
 export function settingsTabAvailable(host: HostCapabilities, tab: string): boolean {
   switch (tab) {
     case 'general': return true
-    case 'permissions': return host.plugins
+    case 'permissions': return host.plugins || host.macPluginPermissions === true
     case 'plugins': return host.plugins || host.pluginManagement === true
     case 'credentials': return host.credentials
     case 'messages': return host.messages

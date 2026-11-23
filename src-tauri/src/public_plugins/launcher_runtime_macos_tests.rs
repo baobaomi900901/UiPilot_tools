@@ -1184,7 +1184,13 @@ fn host_youdao_uses_only_the_configured_keychain_record_and_retires_derived_acti
     let (state, disable) = youdao_fixture(&temp);
     let (broker, sent)=super::super::network::macos::offline_broker(vec![(200,br#"{"errorCode":"0","translation":["translated fixture"],"secret":"never expose"}"#.to_vec())]);
     temp.install(&state);
-    state.with(&temp.0,|m|{m.use_test_network(broker); Ok(())}).unwrap();
+    state.with(&temp.0,|m|{
+        let installed=m.list()?;
+        let permission=super::super::manifest::PublicPermission::CredentialsYoudaoTranslation;
+        assert!(installed.plugins[0].permissions.iter().any(|p|p.permission==permission && !p.granted));
+        m.permission("com.uipilot.qa-macos-youdao",permission,true,&installed.revision)?;
+        m.use_test_network(broker); Ok(())
+    }).unwrap();
     let registry=registry();
     let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
     start(&runtime,&registry);
@@ -1221,7 +1227,11 @@ fn credential_disable_during_translation_discards_even_a_transport_that_replies_
     let (state,disable)=youdao_fixture(&temp);
     let (broker, slow)=super::super::network::macos::tests::late_broker();
     temp.install(&state);
-    state.with(&temp.0,|m|{m.use_test_network(broker);Ok(())}).unwrap();
+    state.with(&temp.0,|m|{
+        let rev=m.list()?.revision;
+        m.permission("com.uipilot.qa-macos-youdao",super::super::manifest::PublicPermission::CredentialsYoudaoTranslation,true,&rev)?;
+        m.use_test_network(broker);Ok(())
+    }).unwrap();
     let registry=registry();
     let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(10));
     start(&runtime,&registry);

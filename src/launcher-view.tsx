@@ -2556,7 +2556,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               key: 'permissions', label: '权限', children: (
                 <OverlayScrollbarsComponent className="settings-tab-panel" options={settingsScrollbarOptions}>
                   <div className="settings-scroll-content">
-                    <PluginPermissionsPanel client={core.client} active={snapshot.view === 'settings' && activeSettingsTab === 'permissions' && !publicPluginDetail && !builtinFeatureDetail} />
+                    <PluginPermissionsPanel mac={core.capabilities.platform === 'macos'} client={core.client} active={snapshot.view === 'settings' && activeSettingsTab === 'permissions' && !publicPluginDetail && !builtinFeatureDetail} />
                   </div>
                 </OverlayScrollbarsComponent>
               ),

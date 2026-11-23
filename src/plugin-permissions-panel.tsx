@@ -4,7 +4,7 @@ import { RefreshCw, Search, ShieldCheck } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PluginIcon } from './plugin-icon'
 import { compareDecimalRevision, parseU64Decimal } from './protocol'
-import type { LauncherClient, PublicPermission, PublicPluginInventory, PublicPluginInventoryItem } from './protocol'
+import type { LauncherClient, PublicPermission, PublicPluginInventoryItem } from './protocol'
 import './plugin-permissions-panel.css'
 import { HOST_CREDENTIALS, HOST_CREDENTIAL_CONSENT, SELECTION_CONSENT, SPEECH_CONSENT, isHostCredentialPermission, useHostCredentialStatus } from './host-credential-permissions'
 
@@ -52,7 +52,13 @@ const PERMISSIONS: Record<PublicPermission, { group: typeof GROUPS[number]; labe
   'background.schedule': { group: '后台运行', label: '后台调度', description: '在后台安排任务' },
 }
 
-function NetworkScope({ plugin }: { plugin: PublicPluginInventoryItem }) {
+type PermissionPlugin = Pick<PublicPluginInventoryItem,'pluginId'|'name'|'enabled'|'iconUrl'|'network'|'permissions'> & {
+  commands:readonly {commandId:string;effectiveName:string;defaultName:string}[]
+  settings:readonly {definition:{type:string;key:string;label:string}}[]
+}
+type PermissionInventory = {revision:string;items:readonly PermissionPlugin[]}
+
+function NetworkScope({ plugin }: { plugin: PermissionPlugin }) {
   return <div className="permission-network-scope">
     <span>HTTPS Host</span>
     <ul>{plugin.network?.httpsHosts.map((host) => <li key={host}><code>{host}</code></li>)}</ul>
@@ -67,13 +73,13 @@ function NetworkScope({ plugin }: { plugin: PublicPluginInventoryItem }) {
   </div>
 }
 
-type Consent = { permission: PublicPermission; plugin: PublicPluginInventoryItem; revision: string; origin: HTMLElement }
+type Consent = { permission: PublicPermission; plugin: PermissionPlugin; revision: string; origin: HTMLElement }
 type FocusReturn = { origin: HTMLElement; pluginId: string; dialog: Element | null; closed: boolean; moved: boolean }
 
-export function PluginPermissionsPanel({ client, active }: { client: LauncherClient; active: boolean }) {
-  const [inventory, setInventory] = useState<PublicPluginInventory | null>(null)
+export function PluginPermissionsPanel({ client, active, mac = false }: { client: LauncherClient; active: boolean; mac?: boolean }) {
+  const [inventory, setInventory] = useState<PermissionInventory | null>(null)
   const credentialStatus = useHostCredentialStatus(client, active, inventory)
-  const current = useRef<PublicPluginInventory | null>(null)
+  const current = useRef<PermissionInventory | null>(null)
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -98,7 +104,18 @@ export function PluginPermissionsPanel({ client, active }: { client: LauncherCli
     if (!live.current) return
     setLoading(true)
     try {
-      const next = await client.listPublicPlugins()
+      let next:PermissionInventory
+      if (mac) {
+        if (!client.macPluginManagement) throw new Error('unavailable')
+        const snapshot=await client.macPluginManagement.list()
+        next={revision:snapshot.revision,items:snapshot.plugins.map(p=>({
+          pluginId:p.pluginId,name:p.name,enabled:p.enabled,iconUrl:null,
+          permissions:p.permissions.map(permission=>({...permission,supported:!p.cleanupPending})),
+          network:p.httpsHosts ? {httpsHosts:p.httpsHosts,credentials:p.networkCredentials??[]} : null,
+          settings:(p.secretFields??[]).map(f=>({definition:{...f,type:'secret'}})),
+          commands:p.commands.map(c=>({commandId:c.id,defaultName:c.defaultName,effectiveName:c.name}))
+        }))}
+      } else next=await client.listPublicPlugins()
       if (!live.current || owner !== epoch.current || request !== readSequence.current) return
       if (current.current && compareDecimalRevision(next.revision, current.current.revision) < 0) throw new Error('stale inventory')
       current.current = next; setInventory(next); setLoadError('')
@@ -109,7 +126,7 @@ export function PluginPermissionsPanel({ client, active }: { client: LauncherCli
     } finally {
       if (live.current && owner === epoch.current && request === readSequence.current) setLoading(false)
     }
-  }, [client])
+  }, [client,mac])
 
   useEffect(() => {
     if (!active) return
@@ -118,19 +135,19 @@ export function PluginPermissionsPanel({ client, active }: { client: LauncherCli
     pending.current.clear(); awaitingRead.current.clear(); setPendingIds(new Set())
     void reload()
     let disposed = false; let off: (() => void) | undefined
-    void client.listenPublicPluginPermissionsChanged?.(() => { if (!disposed) void reload() }).then((stop) => {
+    if (!mac) void client.listenPublicPluginPermissionsChanged?.(() => { if (!disposed) void reload() }).then((stop) => {
       if (disposed) stop(); else off = stop
     }).catch(() => { if (!disposed) setLoadError('权限变更监听不可用，请刷新后核对当前状态。') })
     return () => {
       disposed = true; live.current = false; epoch.current += 1; readSequence.current += 1; off?.()
       consentRef.current = null; setConsent(null); focusReturn.current = null
     }
-  }, [active, client, reload])
+  }, [active, client, reload, mac])
 
   useEffect(() => {
     if (!active) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === 'f' && !consentRef.current && !event.isComposing) {
+      if ((mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' && !consentRef.current && !event.isComposing) {
         event.preventDefault(); event.stopPropagation(); input.current?.focus()
       }
     }
@@ -140,7 +157,7 @@ export function PluginPermissionsPanel({ client, active }: { client: LauncherCli
     }
     document.addEventListener('keydown', onKey); document.addEventListener('focusin', onFocus)
     return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('focusin', onFocus) }
-  }, [active])
+  }, [active,mac])
 
   useEffect(() => {
     const returning = focusReturn.current
@@ -157,14 +174,17 @@ export function PluginPermissionsPanel({ client, active }: { client: LauncherCli
     focusReturn.current = { origin: confirmation.origin, pluginId: confirmation.plugin.pluginId, dialog: document.activeElement?.closest('[role="dialog"]') ?? document.querySelector('[role="dialog"]'), closed: false, moved: false }
     consentRef.current = null; setConsent(null)
   }
-  const mutate = async (plugin: PublicPluginInventoryItem, permission: PublicPermission, granted: boolean, revision: string) => {
+  const mutate = async (plugin: PermissionPlugin, permission: PublicPermission, granted: boolean, revision: string) => {
     if (!live.current || pending.current.has(plugin.pluginId)) return
     const expectedInventoryRevision = parseU64Decimal(revision)
     if (expectedInventoryRevision === null) { setRowErrors((errors) => ({ ...errors, [plugin.pluginId]: '清单版本无效，请刷新后重试。' })); return }
     const owner = epoch.current
     pending.current.add(plugin.pluginId); setPendingIds(new Set(pending.current)); setRowErrors((errors) => ({ ...errors, [plugin.pluginId]: '' }))
     try {
-      await client.setPublicPluginPermissionAccess({ pluginId: plugin.pluginId, permission, granted, expectedInventoryRevision })
+      if (mac) {
+        if (!client.macPluginManagement || !['clipboard.write','url.open','network.https','credentials.youdaoTranslation'].includes(permission)) throw new Error('unsupported')
+        await client.macPluginManagement.permission({pluginId:plugin.pluginId,permission:permission as import('./macos-plugin-management-client').MacPluginPermission,granted,expectedRevision:revision})
+      } else await client.setPublicPluginPermissionAccess({ pluginId: plugin.pluginId, permission, granted, expectedInventoryRevision })
     } catch (failure) {
       if (live.current && owner === epoch.current) {
         const stale = typeof failure === 'object' && failure !== null && 'code' in failure && failure.code === 'staleInventory'
@@ -175,7 +195,7 @@ export function PluginPermissionsPanel({ client, active }: { client: LauncherCli
     awaitingRead.current.add(plugin.pluginId)
     await reload()
   }
-  const toggle = (plugin: PublicPluginInventoryItem, permission: PublicPermission, granted: boolean, origin: HTMLElement) => {
+  const toggle = (plugin: PermissionPlugin, permission: PublicPermission, granted: boolean, origin: HTMLElement) => {
     if (!current.current || loadError || pending.current.has(plugin.pluginId) || consentRef.current) return
     if ((permission === 'network.https' || permission === 'selection.read' || permission === 'speech.speak' || isHostCredentialPermission(permission)) && granted) {
       const next = { permission, plugin, revision: current.current.revision, origin }; consentRef.current = next; setConsent(next)
