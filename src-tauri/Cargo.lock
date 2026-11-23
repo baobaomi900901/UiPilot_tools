@@ -5237,6 +5237,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "bytes",
+ "cc",
  "chrono",
  "chrono-tz",
  "core-foundation 0.10.1",

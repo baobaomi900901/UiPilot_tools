@@ -2,6 +2,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-runtime-preflight")) {
+        if std::env::args_os().count() != 2 { std::process::exit(2); }
+        let eligible = uipilot_lib::plugin_runtime_preflight();
+        println!("{}", if eligible {
+            r#"{"status":"eligibleNotConnected","connectionsCreated":0}"#
+        } else {
+            r#"{"status":"blockedSigningIdentity","connectionsCreated":0}"#
+        });
+        std::process::exit(if eligible { 0 } else { 3 });
+    }
     #[cfg(debug_assertions)]
     eprintln!(
         "[UiPilot dev] 主程序进程已启动（PID {}），正在初始化…",

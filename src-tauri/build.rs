@@ -33,6 +33,17 @@ fn main() {
     if helper_build {
         return;
     }
+    #[cfg(target_os = "macos")]
+    {
+        for file in ["host.m", "identity.m", "identity.h", "product.h"] {
+            println!("cargo:rerun-if-changed=macos-plugin-runtime/{file}");
+        }
+        cc::Build::new()
+            .files(["macos-plugin-runtime/identity.m", "macos-plugin-runtime/host.m"])
+            .flag("-fobjc-arc").compile("uipilot_runtime_identity");
+        println!("cargo:rustc-link-lib=framework=Security");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "g0_status", "g0_directory", "g0_copy_logs", "g0_clear_logs", "g0_passive", "g0_begin", "g0_overlay_info", "g0_overlay_ready", "g0_end",

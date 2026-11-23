@@ -48,6 +48,9 @@ name = "uipilot-everything-installer"
 path = "src/bin/uipilot-everything-installer/main.rs"
 required-features = ["installer-helper-build"]
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "=1.2.67"
+
 [build-dependencies]
 tauri-build = { version = "2.6.3", features = [] }
 sha2 = "=0.10.9"
