@@ -1,4 +1,4 @@
-mod loader;
+use uipilot_plugin_runtime_engine::{evaluate, DataOperation, EngineError};
 
 use rquickjs::{Context, Function, Module, Promise, Runtime};
 use serde_json::{json, Value};
@@ -56,15 +56,36 @@ struct ModuleSnapshot {
 }
 
 impl ModuleSnapshot {
-    fn into_graph(self) -> Result<(String, loader::Graph), ()> {
-        let graph = loader::Graph(
-            uipilot_runtime_bridge_probe::runtime_modules::RuntimeModuleGraph::new(
-                &self.entry,
-                self.modules.iter().map(|(p, s)| (p.as_str(), s.as_bytes())),
-            )?,
-        );
-        Ok((self.entry, graph))
+    fn into_graph(
+        self,
+    ) -> Result<uipilot_runtime_bridge_probe::runtime_modules::RuntimeModuleGraph, ()> {
+        uipilot_runtime_bridge_probe::runtime_modules::RuntimeModuleGraph::new(
+            &self.entry,
+            self.modules.iter().map(|(p, s)| (p.as_str(), s.as_bytes())),
+        )
     }
+}
+
+fn launcher_data_call(
+    owner: &Value,
+    call_id: u64,
+    operation: DataOperation,
+) -> Result<Value, EngineError> {
+    let request = match operation {
+        DataOperation::SettingGet(key) => json!({"operation": "settingGet", "key": key}),
+        DataOperation::StorageGet(key) => json!({"operation": "storageGet", "key": key}),
+        DataOperation::StorageSet(key, value) => {
+            json!({"operation": "storageSet", "key": key, "value": value})
+        }
+        DataOperation::StorageRemove(key) => json!({"operation": "storageRemove", "key": key}),
+    };
+    send(json!({"kind": "dataCall", "request": {"context": owner, "callId": call_id, "request": request}}))
+        .map_err(|_| EngineError)?;
+    let reply = read_frame().map_err(|_| EngineError)?;
+    if reply["context"] != *owner || reply["callId"] != call_id || reply["kind"] != "reply" {
+        return Err(EngineError);
+    }
+    Ok(reply["value"].clone())
 }
 
 fn run() -> Result<(), ()> {
@@ -190,18 +211,33 @@ fn run() -> Result<(), ()> {
         std::thread::sleep(Duration::from_secs(5));
         return Ok(());
     }
+    if launcher {
+        let graph = init.graph.ok_or(())?.into_graph()?;
+        let invocation = init.invocation.ok_or(())?;
+        let owner = context.clone();
+        let next = Cell::new(1u64);
+        let response = evaluate(
+            graph,
+            &invocation,
+            Instant::now() + Duration::from_secs(1),
+            move |operation| {
+                let call = next.get();
+                next.set(call.checked_add(1).ok_or(EngineError)?);
+                launcher_data_call(&owner, call, operation)
+            },
+        )
+        .map_err(|_| ())?;
+        return send(
+            json!({"kind":"complete","context":context,"response":{"requestId":request,"data":response}}),
+        );
+    }
     let runtime = Runtime::new().map_err(|_| ())?;
     runtime.set_memory_limit(8 * 1024 * 1024);
     runtime.set_max_stack_size(1024 * 1024);
     let deadline = Instant::now() + Duration::from_secs(1);
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
-    let module_graph = init.graph.map(ModuleSnapshot::into_graph).transpose()?;
-    if let Some((_, graph)) = &module_graph {
-        runtime.set_loader(graph.clone(), graph.clone());
-    }
     let engine = Context::full(&runtime).map_err(|_| ())?;
-    let data_mode =
-        mode.starts_with("data") || matches!(mode.as_str(), "installedDemo" | "launcherDemo");
+    let data_mode = mode.starts_with("data") || mode == "installedDemo";
     let response=engine.with(|ctx|->rquickjs::Result<String>{
         let next=Cell::new(1u64);let owner=context.clone();
         let bridge=Function::new(ctx.clone(),move |operation:String,key:String,value:String|->rquickjs::Result<String>{
@@ -234,10 +270,6 @@ fn run() -> Result<(), ()> {
         let factory:Function=ctx.eval(factory_source)?;
         let port:rquickjs::Value=factory.call((bridge,))?;
         let source = match mode.as_str() {
-            "launcherDemo" => {
-                let (entry, graph) = module_graph.as_ref().ok_or(rquickjs::Error::Exception)?;
-                graph.source(entry).ok_or(rquickjs::Error::Exception)?
-            }
             "installedDemo" => init.source.as_deref().ok_or(rquickjs::Error::Exception)?,
             "dataDemo" => include_str!("../../../examples/public-plugins/com.uipilot.demo-settings/package/runtime.js"),
             "dataMainUnknown" => r#"export async function onCommand(inv){return {requestId:inv.requestId,results:[{id:'a',title:'a',unknown:true}]};}"#,
@@ -259,13 +291,8 @@ fn run() -> Result<(), ()> {
             await testMemory.write('sample','fixed');const data=await testMemory.read('sample');
             return {requestId:inv.requestId,data};}"#,
         };
-        let entry = module_graph.as_ref().map_or("fixed-fixture.js", |(name, _)| name.as_str());
-        let invocation=ctx.json_parse(init.invocation.unwrap_or_else(|| json!({"requestId":request})).to_string())?;
-        let invocation = if launcher {
-            let freeze: Function = ctx.eval("(input) => { Object.freeze(input.context); return Object.freeze(input); }")?;
-            freeze.call((invocation,))?
-        } else { invocation };
-        let module=Module::declare(ctx.clone(),entry,source)?;
+        let invocation = ctx.json_parse(json!({"requestId":request}).to_string())?;
+        let module = Module::declare(ctx.clone(), "fixed-fixture.js", source)?;
         let(module,evaluated)=module.eval()?;evaluated.finish::<()>()?;
         let handler:Function=module.get("onCommand")?;
         let promise:Promise=handler.call((invocation,port))?;

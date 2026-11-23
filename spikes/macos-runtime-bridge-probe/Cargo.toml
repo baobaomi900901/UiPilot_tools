@@ -9,6 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
+uipilot-plugin-runtime-engine = { path = "../../src-tauri/plugin-runtime-engine" }
 rquickjs = { version = "=0.14.0", default-features = false, features = ["std", "loader"] }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.150"
