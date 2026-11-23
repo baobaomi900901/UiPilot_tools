@@ -329,6 +329,17 @@ impl MacPluginLifecycle {
     }
     /// Management reads validate the current durable file just like mutations.
     pub(crate) fn revision(&self) -> u64 { self.document.revision }
+    pub(super) fn diagnostic_state(&mut self, id: &str) -> Option<super::diagnostics::DiagnosticState> {
+        self.current().ok()?;
+        let inventory_revision = self.revision().to_string();
+        Some(match self.document.plugins.get(id) {
+            None => super::diagnostics::DiagnosticState::NotInstalled { inventory_revision },
+            Some(row) => super::diagnostics::DiagnosticState::Installed {
+                package_version: self.packages.get(id)?.manifest().version.clone(),
+                generation: row.generation.to_string(), inventory_revision, enabled: row.enabled, fault: None,
+            },
+        })
+    }
     pub(crate) fn management_snapshot(&mut self) -> Result<(u64, Vec<InstalledView>)> {
         self.current()?;
         let rows = self

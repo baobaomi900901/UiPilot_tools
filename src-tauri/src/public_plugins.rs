@@ -16,6 +16,7 @@ mod main_result_contract;
 mod runtime_error;
 mod delayed_messages;
 pub(crate) mod diagnostics;
+mod diagnostic_types;
 pub(crate) mod file_open;
 mod icon;
 mod manifest;

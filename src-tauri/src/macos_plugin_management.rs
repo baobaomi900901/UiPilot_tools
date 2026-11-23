@@ -23,6 +23,19 @@ use std::{
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tokio::sync::oneshot;
+use crate::public_plugins::diagnostics::{copy_report, DiagnosticReport};
+#[tauri::command]
+pub(crate) async fn get_macos_plugin_diagnostics(window: WebviewWindow, input: String) -> Result<DiagnosticReport, &'static str> {
+    work(&window, move |management| management.diagnostic(&input)).await
+}
+#[tauri::command]
+pub(crate) async fn copy_macos_plugin_diagnostics(window: WebviewWindow, input: DiagnosticReport) -> Result<(), &'static str> {
+    require_main(&window)?;
+    if input.platform != crate::manifest::PublicPlatform::Macos { return Err(FAILED); }
+    tauri::async_runtime::spawn_blocking(move || copy_report(&input, |text| {
+        crate::clipboard_history::copy_host_text(&text, || true).map(|_| ()).map_err(|_| ())
+    })).await.map_err(|_| FAILED)?.map_err(|_| FAILED)
+}
 const FAILED: &str = "pluginManagementUnavailable";
 static DIALOG_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DIALOG_GENERATION: AtomicU64 = AtomicU64::new(0);

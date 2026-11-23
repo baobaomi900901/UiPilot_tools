@@ -2,6 +2,7 @@ import { Button, Checkbox, Input, Modal, Select, Switch, type SwitchProps } from
 import { ArrowLeft, FolderOpen, RefreshCw, Star, Upload } from 'lucide-react'
 import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import type { MacBuiltinFeature, MacBuiltinRow, MacPluginManagementClient, MacPluginPreview, MacPluginRow, MacPluginSnapshot, OrdinarySetting, SettingValues } from './macos-plugin-management-client'
+import { formatPublicPluginDiagnostics, type PublicPluginDiagnosticReport } from './protocol'
 import './macos-plugin-management.css'
 
 export interface MacPluginManagementStatus { message: string; tone: 'default' | 'success' | 'error' }
@@ -62,6 +63,13 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const [selected, setSelected] = useState<string | null>(null)
   const [selectedCommand, setSelectedCommand] = useState<string | null>(null)
   const [commandDraft, setCommandDraft] = useState<string | null>(null)
+  const [report, setReport] = useState<PublicPluginDiagnosticReport | null>(null)
+  const detailOwner = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    detailOwner.current = selected
+    setReport(null)
+    return () => { detailOwner.current = null }
+  }, [selected, client])
   const [filter, setFilter] = useState('')
   const [filterFocusRequest, setFilterFocusRequest] = useState(0)
   const handledFilterFocus = useRef(0)
@@ -295,6 +303,28 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       </div>
     </> : plugin && snapshot && client ? <div className="mac-plugin-detail">
       <h2 ref={heading} tabIndex={-1}>{plugin.name}</h2><p>{plugin.description || '暂无插件说明'}</p><p className="mac-plugin-metadata">{plugin.pluginId} · {plugin.version}</p>
+      {client.diagnose && client.copyDiagnostic ? <section aria-label="插件诊断">
+        <Button disabled={busy} onClick={async () => {
+          if (!begin()) return
+          const epoch = generation.current
+          try {
+            const next = await client.diagnose!(plugin.pluginId)
+            if (owns(epoch) && detailOwner.current === plugin.pluginId) setReport(next)
+          } catch { if (owns(epoch)) { setReport(null); setError('无法读取诊断，请刷新后重试。') } }
+          finally { finish(epoch) }
+        }}>查看诊断</Button>
+        {report?.pluginId === plugin.pluginId ? <>
+          <p>{report.state === null ? '安装状态尚未确认。' : '诊断记录安装和启用配置。'}请核对插件标识和版本后复制。</p>
+          <Input.TextArea readOnly aria-label="诊断 JSON 预览" value={formatPublicPluginDiagnostics(report)} rows={10} />
+          <Button disabled={busy} onClick={async () => {
+            if (!begin()) return
+            const epoch = generation.current
+            try { await client.copyDiagnostic!(report); if (owns(epoch)) setNotice('已复制预览中的诊断。') }
+            catch { if (owns(epoch)) setError('无法复制诊断，请重试。') }
+            finally { finish(epoch) }
+          }}>复制此诊断</Button>
+        </> : null}
+      </section> : null}
       {plugin.cleanupPending ? <p>插件已停用。继续清理后，安装、设置、私有存储和钥匙串密钥将一并移除。</p> : <>
       {command ? <form className="mac-plugin-settings" aria-label="启动命令配置" noValidate onSubmit={e => {
         e.preventDefault()

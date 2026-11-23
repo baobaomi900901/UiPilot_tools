@@ -531,3 +531,16 @@ it.each([
   await click(action)
   expect(button('确认替换')).toBeDefined()
 })
+
+it('copies the exact diagnostic preview after the inventory revision changes', async () => {
+  const report = { schemaVersion: 1, hostVersion: '0.19.0', platform: 'macos', pluginId: row.pluginId,
+    state: { status: 'installed', packageVersion: row.version, generation: '1', inventoryRevision: '12', enabled: false, fault: null }, lastOperation: null } as const
+  const client = { ...fixture(), diagnose: vi.fn(async () => report), copyDiagnostic: vi.fn(async () => {}) }
+  await render(client); await select(); await click('查看诊断')
+  const preview = host.querySelector<HTMLTextAreaElement>('[aria-label="诊断 JSON 预览"]')!
+  expect(preview.value).toBe(JSON.stringify(report, null, 2))
+  await input('问候', 'private-value'); await click('保存设置'); await click('复制此诊断')
+  expect(client.copyDiagnostic).toHaveBeenCalledWith(report)
+  expect(client.diagnose).toHaveBeenCalledTimes(1)
+  expect(preview.value).not.toContain('private-value')
+})

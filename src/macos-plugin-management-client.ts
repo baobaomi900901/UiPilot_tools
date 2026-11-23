@@ -1,5 +1,5 @@
-import { parseNetworkCredentials, parsePublicSettingView, parseU64Decimal } from './protocol'
-import type { PluginNetworkCredential, PublicSettingDefinition } from './protocol'
+import { parsePublicPluginDiagnostics, parseNetworkCredentials, parsePublicSettingView, parseU64Decimal } from './protocol'
+import type { PublicPluginDiagnosticReport, PluginNetworkCredential, PublicSettingDefinition } from './protocol'
 
 export type MacPluginPermission = 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation'
 function permission(v: unknown): v is MacPluginPermission { return v === 'clipboard.write' || v === 'network.https' || v === 'credentials.youdaoTranslation' }
@@ -20,6 +20,8 @@ export interface MacPluginPreview { token: string; expectedRevision: string; plu
 export type MacBuiltinFeature = 'webSearch' | 'quicklinks'
 export interface MacBuiltinRow { feature: MacBuiltinFeature; name: string; command: string; enabled: boolean }
 export interface MacPluginManagementClient {
+  diagnose?(pluginId: string): Promise<PublicPluginDiagnosticReport>
+  copyDiagnostic?(report: PublicPluginDiagnosticReport): Promise<void>
   listBuiltins?(): Promise<readonly MacBuiltinRow[]>
   builtinEnabled?(input: { feature: MacBuiltinFeature; enabled: boolean }): Promise<readonly MacBuiltinRow[]>
 
@@ -112,6 +114,12 @@ export function createMacPluginManagementClient(invoke: (command: string, args?:
   const snapshot = (v: unknown) => { const parsed = parseMacPluginSnapshot(v); if (!parsed) throw 'pluginManagementUnavailable'; return parsed }
   const builtins = (v: unknown) => { const parsed = parseMacBuiltinRows(v); if (!parsed) throw 'builtinManagementUnavailable'; return parsed }
   return {
+    diagnose: pluginId => call('get_macos_plugin_diagnostics', pluginId, value => {
+      const report = parsePublicPluginDiagnostics(value)
+      if (!report || report.pluginId !== pluginId || report.platform !== 'macos') throw 'pluginManagementUnavailable'
+      return report
+    }),
+    copyDiagnostic: report => call('copy_macos_plugin_diagnostics', report, () => undefined),
     listBuiltins: () => call('list_macos_builtin_features', undefined, builtins),
     builtinEnabled: input => call('set_macos_builtin_enabled', input, builtins),
     changeSecret: input => call('change_macos_plugin_secret', input, snapshot),

@@ -308,26 +308,7 @@ pub(crate) struct PublicPluginUninstallCommit {
     receipt: Option<PluginOwnerCleanupReceipt>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum PublicPluginManagementError {
-    RefreshTargetMismatch,
-    RefreshVersionMismatch,
-    StaleInventory,
-    InvalidPackage,
-    IncompatiblePlatform,
-    IncompatibleApi,
-    UnsupportedPermission,
-    PermissionDenied,
-    RuntimeNotReady,
-    NameConflict,
-    InvalidToken,
-    ExpiredToken,
-    InvalidCaller,
-    DataCleanupPending,
-    #[serde(rename = "pluginUnavailable")]
-    Unavailable,
-}
+pub(crate) use super::diagnostic_types::PublicPluginManagementError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WindowStorageError {

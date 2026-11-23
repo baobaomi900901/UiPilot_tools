@@ -296,6 +296,7 @@ pub(crate) trait RuntimeInvalidation: Send + Sync {
 /// One authority belongs to the trusted main WebView. Its mutex serializes
 /// inventory mutations and request binding, never transport execution or a chooser.
 pub(crate) struct Management {
+    observations: super::diagnostics::Observations,
     network_candidate: bool,
     secret_write_pending: Arc<AtomicBool>,
     epoch: Arc<()>,
@@ -307,6 +308,23 @@ pub(crate) struct Management {
     pending: Option<Pending>,
     selection: Option<Selection>,
 }
+fn record_persistence<T>(mut attempt: Option<super::diagnostics::Attempt<'_>>, result: &std::result::Result<T, LifecycleError>) {
+    use super::diagnostics::{phase, CommitOutcome, Phase};
+    let (stage, outcome) = match result {
+        Ok(_) => (Phase::Complete, CommitOutcome::Committed),
+        Err(LifecycleError::CommitUncertain) => (Phase::Persistence, CommitOutcome::Unknown),
+        Err(_) => (Phase::Persistence, CommitOutcome::NotCommitted),
+    };
+    phase(&mut attempt, stage, outcome);
+    if let Some(attempt) = attempt {
+        attempt.finish(&result.as_ref().map(|_| ()).map_err(|e| match e {
+            LifecycleError::ConsentRequired => super::PublicPluginManagementError::PermissionDenied,
+            LifecycleError::CommandConflict => super::PublicPluginManagementError::NameConflict,
+            LifecycleError::Stale => super::PublicPluginManagementError::StaleInventory,
+            _ => super::PublicPluginManagementError::Unavailable,
+        }));
+    }
+}
 impl Management {
     fn load(appdata: &Path) -> Result<Self> {
         let base = ensure_management_root(appdata).map_err(|_| Error::Storage)?;
@@ -316,6 +334,7 @@ impl Management {
         Ok(Self {
             epoch: Arc::new(()),
             secret_write_pending: Arc::default(),
+            observations: Default::default(),
             network_candidate: false,
             host: MacPluginLifecycle::load(&inventory, &storage, &settings)?,
             appdata: appdata.to_owned(),
@@ -324,6 +343,14 @@ impl Management {
             runtime_owner: None,
             pending: None,
             selection: None,
+        })
+    }
+    pub(crate) fn diagnostic(&mut self, id: &str) -> Result<super::diagnostics::DiagnosticReport> {
+        if !super::manifest::valid_plugin_id(id) { return Err(Error::InvalidPackage); }
+        Ok(super::diagnostics::DiagnosticReport {
+            schema_version: 1, host_version: env!("CARGO_PKG_VERSION").into(),
+            platform: PublicPlatform::Macos, plugin_id: id.into(), state: self.host.diagnostic_state(id),
+            last_operation: self.observations.latest(id),
         })
     }
     pub(crate) fn list(&mut self) -> Result<Snapshot> {
@@ -514,12 +541,18 @@ impl Management {
         if unique.len() != approved.len() {
             return Err(Error::ConsentRequired);
         }
-        self.host.commit_install(pending.prepared, &unique)?;
+        let mut attempt = self.observations.start(&manifest.plugin_id, super::diagnostics::Operation::Replace);
+        let result = self.host.commit_install(pending.prepared, &unique);
+        record_persistence(attempt.take(), &result);
+        result?;
         self.list()
     }
     pub(crate) fn enabled(&mut self, id: &str, enabled: bool, expected: &str) -> Result<Snapshot> {
         self.expected(expected)?;
-        self.host.set_enabled(id, enabled)?;
+        let attempt = self.observations.start(id, super::diagnostics::Operation::Enable);
+        let result = self.host.set_enabled(id, enabled);
+        record_persistence(attempt, &result);
+        result?;
         self.list()
     }
     pub(crate) fn permission(

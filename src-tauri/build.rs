@@ -70,6 +70,8 @@ fn main() {
             "save_macos_plugin_settings",
             "purge_macos_plugin",
             "change_macos_plugin_secret",
+            "get_macos_plugin_diagnostics",
+            "copy_macos_plugin_diagnostics",
             "get_macos_plugin_secret_status",
             "list_macos_launcher_image_commands",
             "import_macos_launcher_image",

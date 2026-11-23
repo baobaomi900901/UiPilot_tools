@@ -2,6 +2,12 @@
 #![allow(dead_code)]
 
 pub(crate) use crate::manifest;
+pub(crate) use manifest::PublicPlatform;
+#[path = "public_plugins/diagnostic_types.rs"]
+mod diagnostic_types;
+use diagnostic_types::{PublicPluginFault, PublicPluginManagementError};
+#[path = "public_plugins/diagnostics.rs"]
+pub(crate) mod diagnostics;
 pub(crate) use manifest::PublicPackageError;
 #[path = "public_plugins/panel_keys.rs"]
 pub(crate) mod panel_keys;

@@ -459,6 +459,8 @@ pub fn run() {
             crate::macos_plugin_management::save_macos_plugin_settings,
             crate::macos_plugin_management::purge_macos_plugin,
             crate::macos_plugin_management::change_macos_plugin_secret,
+            crate::macos_plugin_management::get_macos_plugin_diagnostics,
+            crate::macos_plugin_management::copy_macos_plugin_diagnostics,
             crate::macos_plugin_management::get_macos_plugin_secret_status,
             crate::macos_launcher_image_session::list_macos_launcher_image_commands,
             crate::credentials::macos::list_credentials,
