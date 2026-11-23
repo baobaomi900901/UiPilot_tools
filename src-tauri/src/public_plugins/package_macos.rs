@@ -214,13 +214,19 @@ pub(super) struct WindowContent {
     pub(super) actions:bool,
     pub(super) files_declared:bool,
     pub(super) files_granted:bool,
+    pub(super) alarm:Option<super::alarm_asset::ValidatedAlarmAsset>,
     assets:ViewAssets,
 }
 impl WindowContent {
-    pub(super) fn from_installed(package:&VerifiedPackage,files_granted:bool)->Result<Self>{
+    pub(super) fn from_installed(package:&VerifiedPackage,files_granted:bool,timer_granted:bool,generation:u64)->Result<Self>{
         let manifest=package.manifest();
         let window=manifest.window.as_ref().ok_or(PublicPackageError::UnsupportedPermission)?;
-        Ok(Self{title:manifest.name.clone(),plugin_id:manifest.plugin_id.clone(),entry:window.entry.clone(),actions:window.runtime_actions,
+        let declared=manifest.permissions.contains(&super::manifest::PublicPermission::TimerControl);
+        let bytes=package.resource(super::alarm_asset::ALARM_PATH);
+        if declared != bytes.is_some(){return Err(PublicPackageError::InvalidPackage);}
+        let alarm=bytes.map(super::alarm_asset::PreparedAlarmAsset::from_snapshot).transpose()?
+            .filter(|_|timer_granted).map(|a|a.activate(&manifest.plugin_id,generation,generation,package.digest()));
+        Ok(Self{alarm,title:manifest.name.clone(),plugin_id:manifest.plugin_id.clone(),entry:window.entry.clone(),actions:window.runtime_actions,
             files_declared:manifest.permissions.contains(&super::manifest::PublicPermission::FilesOpenText),files_granted,
             assets:ViewAssets::from_installed(package,&window.entry)?})
     }

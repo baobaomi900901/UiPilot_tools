@@ -8,6 +8,7 @@ use crate::public_plugins::{
 use serde_json::json;
 use std::{os::unix::ffi::OsStringExt, path::PathBuf};
 extern "C" {
+    fn uipilot_window_timer_changed(signal:*mut c_void);
     fn uipilot_window_document_closed(signal:*mut c_void);
     fn uipilot_window_create(script: *const u8, len: usize) -> *mut c_void;
     fn uipilot_window_pick_text(
@@ -65,6 +66,7 @@ impl PrivateEndpoint for WindowEndpoint {
         match op {
             28 => crate::public_plugins::storage_document::limits::VALUE_FRAME,
             30 => 65_792,
+            32 => 4096,
             _ => 1024,
         }
     }
@@ -128,12 +130,21 @@ impl PrivateEndpoint for WindowEndpoint {
                 }
             }
             31 => json!(true),
+            32 => {
+                #[derive(Deserialize)]
+                #[serde(rename_all="camelCase",deny_unknown_fields)]
+                struct TimerRequest {request_id:String, op:crate::public_plugins::timer_macos::TimerCall}
+                let result=serde_json::from_slice::<TimerRequest>(input).map_err(|_|"InvalidTimerInput")
+                    .and_then(|r|self.doc.timer(&r.request_id,r.op,self.host.timers.get().map(Arc::as_ref)));
+                match result {Ok(state)=>json!({"data":state}), Err(error)=>json!({"error":error})}
+            }
             _ => return None,
         };
         Some((1, serde_json::to_vec(&reply).ok()?))
     }
 }
 impl HistorySignal {
+    fn timer_changed(&self) { unsafe { uipilot_window_timer_changed(self.0.as_ptr()) } }
     fn close_window(&self) { unsafe { uipilot_window_document_closed(self.0.as_ptr()) } }
 }
 pub(in crate::public_plugins) struct PrivateWindow {
@@ -180,6 +191,8 @@ impl PrivateWindow {
         };
         let Some(retirement) = NonNull::new(unsafe { uipilot_panel_history_signal(self.port.as_ptr()) }).map(HistorySignal) else { return false };
         if !doc.notify_on_close(Box::new(move || retirement.close_window())) { return false; }
+        let Some(timer)=NonNull::new(unsafe{uipilot_panel_history_signal(self.port.as_ptr())}).map(HistorySignal) else{return false};
+        if doc.timer_signal.set(Box::new(move ||timer.timer_changed())).is_err(){return false;}
         let entry = doc.content.entry.clone();
         let end = self.endpoint.insert(Arc::new(WindowEndpoint {
             host,
@@ -459,6 +472,62 @@ mod tests {
             assert_eq!(in_flight.join().unwrap(),Err("WindowRequestCancelledError"));
             assert_eq!(action(&b,"echo"),Ok(json!("界面")));
         });
+    }
+
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    #[test]
+    fn released_pomodoro_survives_window_close_and_claims_once_after_a_continuous_clock_jump() {
+        use crate::public_plugins::{launcher_runtime_macos::LauncherRuntime,notifications_macos::Notifications,timer_macos::Timers,timers::Clock};
+        struct Time(AtomicU64);
+        impl Clock for Time {fn now_ms(&self)->u64{self.0.load(Ordering::Acquire)}}
+        let temp=Temp::new();
+        let root=temp.root();
+        let host=Arc::new(ManagementState::default());
+        let events=Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed=events.clone();
+        let notices=Notifications::new(Arc::new(crate::macos_messages::Messages::load(root)),move |_,_,text|observed.lock().unwrap().push(text.to_owned()));
+        assert!(host.notifications.set(notices.clone()).is_ok());
+        let clock=Arc::new(Time(AtomicU64::new(10_000)));
+        let timers=Timers::new(clock.clone(),notices);
+        assert!(host.register_timers(timers.clone()));
+        let runtime=LauncherRuntime::local_service(host.clone());
+        let pkg=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("examples/public-plugins/com.uipilot.pomodoro/package");
+        let sealed=PanelContent::released_fixture(&pkg,false,&PublicPluginHost{platform:PublicPlatform::Windows,version:[0,22,0],api_version:1}).unwrap();
+        host.with(root,|m|{m.seed_candidate_panel(sealed);Ok(())}).unwrap();
+        let authority=Arc::new(WebViewGuardAuthority::default());
+        let id="com.uipilot.pomodoro";
+        let open=|session|{
+            let init=runtime.initialize_window(root,&host.epoch().unwrap(),id,"default",1,"离线计时完成",PluginInvocationTheme::Dark,1).unwrap();
+            let guard=authority.issue(WebViewGuardOwner::Content{label:format!("pomodoro-{session}"),plugin_id:id.into(),session_generation:session}).unwrap();
+            complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+            let doc=init.attach(session,authority.clone(),guard).unwrap();
+            assert!(doc.resource("assets/sounds/timer-alarm.wav").is_none());
+            let update=doc.take().unwrap();
+            assert_eq!(update.data["completionMessage"],"离线计时完成");
+            let endpoint=WindowEndpoint{host:host.clone(),doc,picker:Box::new(FakePicker{path:None,choose:Arc::new(||{}),focus:Default::default()})};
+            (endpoint,update.request_id)
+        };
+        let (first,rid)=open(1);
+        let timer=|end:&WindowEndpoint,rid:&str,op:Value|{
+            let bytes=serde_json::to_vec(&json!({"requestId":rid,"op":op})).unwrap();
+            serde_json::from_slice::<Value>(&end.route(32,&bytes).unwrap().1).unwrap()
+        };
+        let start=json!({"operation":"start","input":{"durationMs":600_000,"completionMessage":"离线计时完成"}});
+        assert_eq!(timer(&first,&rid,json!({"operation":"getState"}))["data"]["phase"],"idle");
+        assert_eq!(timer(&first,&rid,start.clone())["error"],"ExpiredWindowSessionError");
+        assert!(first.doc.acknowledge(&rid));
+        assert_eq!(timer(&first,&rid,start)["data"]["phase"],"running");
+        clock.0.fetch_add(60_000,Ordering::AcqRel);
+        assert_eq!(timer(&first,&rid,json!({"operation":"stop"}))["data"]["remainingMs"],540_000);
+        assert_eq!(timer(&first,&rid,json!({"operation":"start"}))["data"]["phase"],"running");
+        first.doc.close();
+        clock.0.fetch_add(3_600_000,Ordering::AcqRel);
+        timers.wake_test(); timers.wake_test();
+        assert_eq!(*events.lock().unwrap(),vec!["离线计时完成".to_owned()]);
+        let (second,rid)=open(2);
+        assert_eq!(timer(&second,&rid,json!({"operation":"getState"}))["data"]["phase"],"fired");
+        assert!(second.doc.acknowledge(&rid));
+        assert_eq!(timer(&second,&rid,json!({"operation":"reset"}))["data"]["phase"],"idle");
     }
 
 }

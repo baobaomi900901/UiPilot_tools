@@ -15,7 +15,7 @@
       if (closed || current !== owner) throw expired()
       const name=typeof error === 'string' ? error : error?.message
       if (['ExpiredWindowSessionError','FileOpenBusyError','WindowRequestBusyError'].includes(name)) throw panelJson.error(name)
-      throw panelJson.error(kind==='file' ? 'FileOpenFailedError' : kind==='storage' ? 'Storage' : 'WindowRequestUnavailableError')
+      throw panelJson.error(kind==='timer' ? 'TimerUnavailable' : kind==='file' ? 'FileOpenFailedError' : kind==='storage' ? 'Storage' : 'WindowRequestUnavailableError')
     }
     if (closed || current !== owner) throw expired()
     if (reply.error) throw panelJson.error(reply.error)
@@ -36,6 +36,44 @@
     },
     remove: async key => {await request(owner,'storage',{op:{operation:'remove',key:storageKey(key)}})()},
   })
+  const timer = owner => {
+    const read = async (op, notify, fromRead) => {
+      if (!owner || owner !== current || closed) throw expired()
+      const token = fromRead ? ++owner.readToken : 0
+      const state = await request(owner,'timer',{op},op.operation!=='getState')()
+      if (!state || !/^(0|[1-9][0-9]{0,19})$/.test(state.timerRevision) || !['idle','running','paused','fired'].includes(state.phase)) throw panelJson.error('TimerUnavailable')
+      const previous=owner.timerState
+      const newer=!previous || BigInt(state.timerRevision)>BigInt(previous.timerRevision)
+      const equal=previous && state.timerRevision===previous.timerRevision && state.phase==='running' && previous.phase==='running'
+        && state.durationMs===previous.durationMs && fromRead && token===owner.readToken
+      if (newer || equal) {
+        owner.timerState=freeze(state)
+        if (notify && newer && owner.timerHandler) {try {owner.timerHandler(owner.timerState)} catch {}}
+      }
+      return owner.timerState
+    }
+    return freeze({
+      getState:()=>read({operation:'getState'},false,true),
+      start:input=>read({operation:'start',input:input===undefined ? null : panelJson.snapshot(input,['durationMs','completionMessage'])},true,false),
+      stop:()=>read({operation:'stop'},true,false),
+      reset:()=>read({operation:'reset'},true,false),
+      onStateChanged(next) {
+        if (!owner || owner!==current || closed) throw expired()
+        if (owner.timerHandler || typeof next!=='function') throw new TypeError('one timer state handler required')
+        owner.timerHandler=next
+        return ()=>{if(owner.timerHandler===next) owner.timerHandler=undefined}
+      }
+    })
+  }
+  Object.defineProperty(window,'__UIPILOT_WINDOW_TIMER_CHANGED__',{value:async ()=>{
+    const owner=current
+    if(!owner || !owner.timerHandler || closed)return
+    const previous=owner.timerState
+    const next=await timer(owner).getState()
+    if(owner===current && !closed && (!previous || BigInt(next.timerRevision)>BigInt(previous.timerRevision))) {
+      try {owner.timerHandler?.(next)} catch {}
+    }
+  }})
   const shape = {
     onUpdate(next) {
       if (closed || handler || typeof next !== 'function') throw new TypeError('one window update handler required')
@@ -43,7 +81,7 @@
       void (async () => {
         const update = parse(await post('take'))
         if (!closed && handler === next && update) {
-          current = {requestId:update.requestId}
+          current = {requestId:update.requestId,readToken:0}
           await handler(panelJson.snapshot(update,['requestId','input','platform','theme','invokedAt','instanceNumber','data']))
           if (!closed && handler === next) ready = parse(await post('ack\n' + update.requestId)) === true
         }
@@ -51,6 +89,7 @@
       return () => { if (handler===next) { handler=undefined;ready=false;current=undefined } }
     },
     get storage() {return storage(current)},
+    get timer() {return timer(current)},
   }
   if (allowsFiles) Object.defineProperty(shape,'files',{enumerable:true,get() {
     const owner=current

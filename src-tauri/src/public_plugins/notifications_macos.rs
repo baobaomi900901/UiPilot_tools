@@ -5,6 +5,7 @@ use crate::macos_messages::Messages;
 use serde_json::Value;
 use std::{collections::BTreeMap,sync::{Arc,Mutex},time::Instant};
 pub(crate) struct Notifications {
+    pub(super) timer_retire:std::sync::OnceLock<Box<dyn Fn(&str,u64) + Send + Sync>>,
     allowed:Mutex<BTreeMap<String,(u64,String)>>,
     scheduler:Arc<DelayedMessageScheduler>,
     messages:Arc<Messages>,
@@ -12,13 +13,21 @@ pub(crate) struct Notifications {
 }
 impl Notifications {
     pub(crate) fn new(messages:Arc<Messages>, changed:impl Fn(Value,&str,&str) + Send + Sync + 'static)->Arc<Self>{
-        Arc::new(Self {allowed:Default::default(),scheduler:Default::default(),messages,changed:Box::new(changed)})
+        Arc::new(Self {timer_retire:Default::default(),allowed:Default::default(),scheduler:Default::default(),messages,changed:Box::new(changed)})
     }
     pub(crate) fn start(self:&Arc<Self>)->bool {
         let weak=Arc::downgrade(self);
         self.scheduler.start(move |message| {if let Some(host)=weak.upgrade(){host.deliver(message);}}).is_ok()
     }
     pub(crate) fn shutdown(&self){self.scheduler.shutdown();}
+    pub(super) fn available(&self)->bool{self.messages.available()}
+    pub(super) fn with_generation<T>(&self,id:&str,generation:u64,f:impl FnOnce(&str)->T)->Option<T>{
+        let allowed=self.allowed.lock().ok()?;
+        let (_,name)=allowed.get(id).filter(|(g,_)|*g==generation)?;
+        Some(f(name))
+    }
+    pub(super) fn persist(&self,id:&str,name:&str,text:&str)->Option<Value>{self.messages.publish(id,name,text).ok()}
+    pub(super) fn dispatch(&self,event:Value,name:&str,text:&str){(self.changed)(event,name,text);}
     pub(super) fn authorize(&self,id:&str,generation:u64,name:&str) {
         if let Ok(mut allowed)=self.allowed.lock() {
             allowed.insert(id.into(),(generation,name.into()));
@@ -26,7 +35,9 @@ impl Notifications {
     }
     pub(super) fn revoke(&self,id:&str) {
         if let Ok(mut allowed)=self.allowed.lock(){
-            allowed.remove(id);
+            if let Some((generation,_))=allowed.remove(id){
+                if let Some(retire)=self.timer_retire.get(){ retire(id,generation); }
+            }
             let _=self.scheduler.cancel_plugin(id);
         }
     }

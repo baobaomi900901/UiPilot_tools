@@ -47,6 +47,7 @@ pub(super) struct WindowDocument {
     authority: Arc<WebViewGuardAuthority>,
     storage: Arc<WindowStorage>,
     phase: Mutex<Phase>,
+    pub(super) timer_signal: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     action: Mutex<std::sync::Weak<super::launcher_runtime_macos::panel::Permit>>,
 }
@@ -100,6 +101,16 @@ impl WindowDocument {
         if !self.active() || action.upgrade().is_some() { return Err("WindowRequestBusyError"); }
         *action = Arc::downgrade(permit);
         Ok(())
+    }
+    pub(super) fn signal_timer(&self) {
+        if self.current(){if let Some(signal)=self.timer_signal.get(){signal();}}
+    }
+    pub(super) fn timer(&self,request:&str,call:super::timer_macos::TimerCall,service:Option<&super::timer_macos::Timers>)->Result<super::timers::PluginTimerState,&'static str>{
+        if request!=self.context.request_id || !self.authority.guarded_content(&self.guard,&self.content.plugin_id,self.session){return Err("ExpiredWindowSessionError");}
+        let phase=self.phase.lock().map_err(|_|"ExpiredWindowSessionError")?;
+        if matches!(*phase,Phase::Closed) || call.mutates() && !matches!(*phase,Phase::Active){return Err("ExpiredWindowSessionError");}
+        let alarm=self.content.alarm.as_ref().ok_or("PermissionDenied")?;
+        service.ok_or("TimerUnavailable")?.call(alarm,call)
     }
     pub(super) fn notify_on_close(&self, callback:Box<dyn FnOnce() + Send>) -> bool {
         let Ok(mut slot) = self.on_close.lock() else { return false; };
@@ -201,6 +212,7 @@ pub(super) enum StorageOperation {
 #[derive(Default)]
 pub(super) struct WindowDocuments(BTreeMap<String, Arc<WindowDocument>>);
 impl WindowDocuments {
+    pub(super) fn document(&self,id:&str)->Option<Arc<WindowDocument>>{self.0.get(id).cloned()}
     pub(super) fn attach(
         &mut self,
         content: WindowContent,
@@ -236,6 +248,7 @@ impl WindowDocuments {
             phase: Mutex::new(Phase::Prepared(update)),
             action: Default::default(),
             on_close: Default::default(),
+            timer_signal: Default::default(),
         });
         if let Some(old) = self.0.insert(id, doc.clone()) {
             old.close();

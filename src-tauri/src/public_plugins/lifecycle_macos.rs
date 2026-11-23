@@ -295,7 +295,9 @@ impl MacPluginLifecycle {
         if package.manifest().plugin_id!=id || row.package.get("digest").and_then(Value::as_str)!=Some(package.digest()) {return Err(LifecycleError::InvalidState);}
         if !row.grants.contains(&PublicPermission::UiWindow) || !package.manifest().permissions.contains(&PublicPermission::UiWindow) {return Err(LifecycleError::ConsentRequired);}
         let files=row.grants.contains(&PublicPermission::FilesOpenText) && package.manifest().permissions.contains(&PublicPermission::FilesOpenText);
-        let content=super::package_macos::WindowContent::from_installed(package,files).map_err(|_|LifecycleError::InvalidPackage)?;
+        let timer=[PublicPermission::TimerControl,PublicPermission::NotificationsPublish,PublicPermission::UiWindow].iter()
+            .all(|p|row.grants.contains(p)&&package.manifest().permissions.contains(p));
+        let content=super::package_macos::WindowContent::from_installed(package,files,timer,generation).map_err(|_|LifecycleError::InvalidPackage)?;
         let storage=self.runtime.as_ref().ok_or(LifecycleError::Runtime)?.window_storage(id,generation,session).map_err(|_|LifecycleError::Runtime)?;
         let windows=self.window_storage.entry(id.to_owned()).or_default();
         windows.retain(|w|w.strong_count()>0);

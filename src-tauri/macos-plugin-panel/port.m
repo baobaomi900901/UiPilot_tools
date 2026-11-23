@@ -17,6 +17,7 @@ static NSUInteger windowReplyLimit(uint32_t operation) {
     switch (operation) {
         // A legal control byte can expand to six ASCII bytes in JSON. Include
         // the macOS UTF-8 filename and the fixed success/error envelope.
+        case UI_WINDOW_TIMER: return 4096;
         case UI_WINDOW_FILE: return 6 * (8192 + 1024) + 256;
         case UI_WINDOW_STORAGE: return 5 * 1024 * 1024 + 8192;
         case UI_WINDOW_ACTION: return 65792 + 4096;
@@ -168,10 +169,10 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
             } else answer(nil,@"ExpiredWindowSessionError");
             return;
         }
-        NSString *prefix=[body hasPrefix:@"storage\n"] ? @"storage\n" : [body hasPrefix:@"action\n"] ? @"action\n" : [body hasPrefix:@"file\n"] ? @"file\n" : nil;
+        NSString *prefix=[body hasPrefix:@"storage\n"] ? @"storage\n" : [body hasPrefix:@"action\n"] ? @"action\n" : [body hasPrefix:@"timer\n"] ? @"timer\n" : [body hasPrefix:@"file\n"] ? @"file\n" : nil;
         if (!prefix) {answer(nil,@"ExpiredWindowSessionError");return;}
-        uint32_t op=[prefix isEqual:@"storage\n"]?UI_WINDOW_STORAGE:[prefix isEqual:@"action\n"]?UI_WINDOW_ACTION:UI_WINDOW_FILE;
-        NSUInteger max=op==UI_WINDOW_STORAGE ? 5*1024*1024+4096 : op==UI_WINDOW_ACTION ? 65792 : 128;
+        uint32_t op=[prefix isEqual:@"storage\n"]?UI_WINDOW_STORAGE:[prefix isEqual:@"action\n"]?UI_WINDOW_ACTION:[prefix isEqual:@"timer\n"]?UI_WINDOW_TIMER:UI_WINDOW_FILE;
+        NSUInteger max=op==UI_WINDOW_STORAGE ? 5*1024*1024+4096 : op==UI_WINDOW_ACTION ? 65792 : op==UI_WINDOW_TIMER ? 4096 : 128;
         NSData *data=[[body substringFromIndex:prefix.length] dataUsingEncoding:NSUTF8StringEncoding];
         if (!data || data.length>max) {answer(nil,@"InvalidWindowRequestError");return;}
         // Content cannot start unbounded work while a previous operation is pending.
@@ -404,6 +405,15 @@ void *uipilot_panel_history_signal(void *opaque) {
     UIPanelSignal *signal = [UIPanelSignal new];
     signal.port = (__bridge UIPanelPort *)opaque;
     return (__bridge_retained void *)signal;
+}
+void uipilot_window_timer_changed(void *opaque) {
+    if (!opaque) return;
+    UIPanelSignal *signal=(__bridge UIPanelSignal *)opaque;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIPanelPort *port=signal.port;
+        if (!port.independent || port.closed || !port.committed || ![port.view.URL isEqual:port.entry] || ![port call:UI_WINDOW_CURRENT data:nil]) return;
+        [port.view callAsyncJavaScript:@"return await window.__UIPILOT_WINDOW_TIMER_CHANGED__()" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+    });
 }
 void uipilot_window_document_closed(void *opaque) {
     if (!opaque) return;

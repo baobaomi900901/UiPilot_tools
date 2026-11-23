@@ -412,6 +412,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     let plugins=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>();
     if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.available()) && notifications.start() {
+        if let Some(timers)=crate::public_plugins::timer_macos::Timers::native(notifications.clone()){
+            let _=plugins.inner().register_timers(timers);
+        }
         let _=plugins.notifications.set(notifications);
     }
     #[cfg(feature = "macos-find-preview")]
@@ -545,6 +548,7 @@ pub fn run() {
                 tauri::RunEvent::Reopen { .. } => show(app),
                 tauri::RunEvent::ExitRequested { code, api, .. } => {
                     crate::macos_apps::end_invocation(app);
+                    if let Some(t)=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().timers.get(){t.shutdown();}
                     if let Some(n)=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().notifications.get(){n.shutdown();}
                     #[cfg(not(feature = "macos-find-preview"))]
                     let _ = (code, &api);

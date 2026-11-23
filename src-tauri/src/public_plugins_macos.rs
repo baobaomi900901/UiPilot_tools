@@ -15,6 +15,12 @@ pub(crate) mod panel_keys;
 mod data_scope;
 #[path = "public_plugins/delayed_messages.rs"]
 mod delayed_messages;
+#[path = "public_plugins/alarm_asset.rs"]
+mod alarm_asset;
+#[path = "public_plugins/timers.rs"]
+mod timers;
+#[path = "public_plugins/timer_macos.rs"]
+pub(crate) mod timer_macos;
 #[path = "public_plugins/notifications_macos.rs"]
 pub(crate) mod notifications_macos;
 #[path = "public_plugins/icon.rs"]

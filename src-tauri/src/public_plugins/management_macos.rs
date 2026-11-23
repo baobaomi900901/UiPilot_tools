@@ -715,6 +715,7 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    pub(crate) timers:std::sync::OnceLock<Arc<super::timer_macos::Timers>>,
     pub(crate) notifications:std::sync::OnceLock<Arc<super::notifications_macos::Notifications>>,
     observations: Arc<super::diagnostics::Observations>,
     pub(crate) panel_runtime: std::sync::OnceLock<Weak<super::launcher_runtime_macos::LauncherRuntime>>,
@@ -956,6 +957,16 @@ impl ManagementState {
     }
     pub(crate) fn selection_current(&self, selection: &Selection) -> bool {
         self.current_epoch(&selection.epoch) && selection.owner.active.load(Ordering::Acquire)
+    }
+    pub(crate) fn register_timers(self:&Arc<Self>,timers:Arc<super::timer_macos::Timers>)->bool{
+        let weak=Arc::downgrade(self);
+        if timers.changed.set(Box::new(move |id|{
+            if let Some(host)=weak.upgrade() {
+                let doc=host.windows.lock().ok().and_then(|windows|windows.document(id));
+                if let Some(doc)=doc{doc.signal_timer();}
+            }
+        })).is_err(){return false;}
+        self.timers.set(timers).is_ok()
     }
     pub(crate) fn reset_shares(&self) {
         if let Ok(mut panels) = self.panels.lock() { panels.close(); }
