@@ -34,13 +34,9 @@ impl PublicPluginHost {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PublicPackageError {
-    InvalidPackage,
-    IncompatiblePlatform,
-    IncompatibleApi,
-    UnsupportedPermission,
-}
+#[path = "package_error.rs"]
+mod package_error;
+pub(crate) use package_error::PublicPackageError;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
