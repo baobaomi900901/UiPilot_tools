@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
-import {readFileSync} from 'node:fs'
+import {cpSync,mkdtempSync,readFileSync,rmSync} from 'node:fs'
 import {resolve,relative} from 'node:path'
-import {expect,it,vi} from 'vitest'
+import {expect,it,onTestFinished,vi} from 'vitest'
 
 it('runs the translator’s explicit copy, local speech and stop buttons against its captured Panel',async()=>{
-  const folder=process.env.UIPILOT_TEST_TRANSLATE_DIST || resolve('examples/public-plugins/com.uipilot.translate/package/dist')
+  let folder=resolve('examples/public-plugins/com.uipilot.translate/package/dist')
+  if (process.env.UIPILOT_TEST_TRANSLATE_DIST) {
+    const temporary=mkdtempSync(resolve('.uipilot-translate-test-'))
+    onTestFinished(()=>rmSync(temporary,{recursive:true,force:true}))
+    folder=resolve(temporary,'dist')
+    cpSync(process.env.UIPILOT_TEST_TRANSLATE_DIST,folder,{recursive:true})
+  }
   const page=new DOMParser().parseFromString(readFileSync(resolve(folder,'panel.html'),'utf8'),'text/html')
   document.body.replaceChildren(...page.body.childNodes)
   const shared=['src-tauri/src/public_plugins/panel_action_json.js','src-tauri/src/panel_image_bridge.js','src/context-actions-ui.js','src/panel-context-actions.js'].map(f=>readFileSync(f,'utf8')).join('\n').replaceAll('export function','function')
