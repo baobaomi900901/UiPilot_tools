@@ -66,8 +66,8 @@ static NSInteger writeVerified(NSPasteboard *board, NSString *text) {
         board.changeCount!=sequence) return -1;
     return sequence;
 }
-void *uipilot_paste_write(uint64_t show,void *mainWindow,const uint8_t *bytes,size_t len) {
-    if (!uipilot_paste_ready(show,mainWindow) || !uipilot_paste_keys_released() || !bytes || !len || len>8192 || memchr(bytes,0,len)) return NULL;
+static void *writeReceipt(uint64_t show,void *mainWindow,const uint8_t *bytes,size_t len,size_t limit) {
+    if (!uipilot_paste_ready(show,mainWindow) || !uipilot_paste_keys_released() || !bytes || !len || len>limit || memchr(bytes,0,len)) return NULL;
     NSString *text=[[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
     if (!text) return NULL;
     NSInteger sequence=writeVerified(NSPasteboard.generalPasteboard,text);
@@ -75,6 +75,12 @@ void *uipilot_paste_write(uint64_t show,void *mainWindow,const uint8_t *bytes,si
     UiPasteReceipt *receipt=[UiPasteReceipt new];
     receipt.target=target;receipt.change=sequence;receipt.show=show;
     return (__bridge_retained void *)receipt;
+}
+void *uipilot_paste_write(uint64_t show,void *mainWindow,const uint8_t *bytes,size_t len) {
+    return writeReceipt(show,mainWindow,bytes,len,8192);
+}
+void *uipilot_history_paste_write(uint64_t show,void *mainWindow,const uint8_t *bytes,size_t len) {
+    return writeReceipt(show,mainWindow,bytes,len,1024*1024);
 }
 // Resolve the Command-layer 'v' using the active keyboard layout. No key code,
 // modifier or destination is supplied by the plugin.

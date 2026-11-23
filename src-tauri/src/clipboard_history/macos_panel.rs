@@ -29,6 +29,9 @@ impl PanelHistory {
             token,
         })
     }
+    pub(crate) fn paste_record(&self, id: &str) -> Result<String, super::ClipboardHistoryPasteError> {
+        self.history.paste_record(&self.token, id)
+    }
     pub(crate) fn copy(
         &self,
         id: &str,

@@ -27,7 +27,7 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
       requestHide():Promise<void>
       request(input:unknown): Promise<unknown>
       setStatus(input:{message:string,tone?:string}):Promise<void>
-      clipboardHistory: {list(input?: {query?: string}): Promise<{ revision: string, entries: unknown[] }>, onChanged(handler: (snapshot: {revision:string}) => void): () => void}
+      clipboardHistory: {paste(input:{id:string;routeSequence:string}):Promise<{outcome:string}>;list(input?: {query?: string}): Promise<{ revision: string, entries: unknown[] }>, onChanged(handler: (snapshot: {revision:string}) => void): () => void}
       onHostKey(callback: (event: {key:string}) => Promise<void> | void): () => void
       onUpdate(callback: (value: typeof update) => Promise<void> | void): () => void
       onReady(callback: (value: unknown) => void): void
@@ -305,4 +305,17 @@ it('acknowledges host hide before committing and drops a pending commit on page 
   await expect(failure.window.uipilotPluginPanel.focusHostInput()).rejects.toMatchObject({name:'windowFailed'})
   const stale=documentPort(async()=>'null',async()=>{throw new Error('expiredDocument')})
   await expect(stale.window.uipilotPluginPanel.requestHide()).resolves.toBeUndefined()
+})
+
+it('settles routed history paste before the host may deliver the record', async () => {
+  const order: string[] = []
+  const {window} = documentPort(async () => 'null', async message => {
+    if (message.startsWith('history.pasteObserved')) { order.push('observed'); return 'null' }
+    expect(message).toBe('history.paste\n{"id":"2","routeSequence":"1"}')
+    order.push('prepare')
+    return '{"outcome":"admitted"}'
+  })
+  expect(await window.uipilotPluginPanel.clipboardHistory.paste({id:'2',routeSequence:'1'})).toEqual({outcome:'admitted'})
+  order.push('caller resolved')
+  await vi.waitFor(()=>expect(order).toEqual(['prepare','caller resolved','observed']))
 })

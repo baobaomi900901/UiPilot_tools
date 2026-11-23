@@ -143,6 +143,21 @@
       if (query !== undefined && (query.length > 1024 || [...query].length > 512)) throw historyError('InvalidQuery')
       return readHistory(query)
     },
+    async paste(input) {
+      if (!active) throw historyError('ExpiredPanelSession')
+      const proto = input && typeof input === 'object' ? Object.getPrototypeOf(input) : undefined
+      if (proto === undefined || (proto !== null && Object.getPrototypeOf(proto) !== null) || Array.isArray(input) ||
+          ownKeys(input).length !== 2 || !ownKeys(input).includes('id') || !ownKeys(input).includes('routeSequence') ||
+          typeof input.id !== 'string' || typeof input.routeSequence !== 'string') throw new TypeError('invalid clipboard history paste input')
+      const sequence = input.routeSequence
+      if (!/^[1-9][0-9]{0,19}$/.test(sequence) || BigInt(sequence) > 18446744073709551615n) throw new TypeError('invalid clipboard history paste input')
+      const reply = parse(await post('history.paste\n' + stringify({id: input.id, routeSequence: sequence})))
+      if (!active) throw historyError('ExpiredPanelSession')
+      if (reply.error) throw historyError(reply.error)
+      if (reply.outcome !== 'admitted') throw historyError('PasteTargetUnavailable')
+      setTimeout(() => { if (active) post('history.pasteObserved\n' + sequence).catch(() => {}) }, 0)
+      return freeze({outcome:'admitted'})
+    },
     async copy(input) {
       if (!active) throw historyError('ExpiredPanelSession')
       if (!input || typeof input !== 'object' || Array.isArray(input) || ownKeys(input).length !== 1 ||

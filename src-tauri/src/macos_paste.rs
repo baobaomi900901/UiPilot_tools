@@ -10,6 +10,7 @@ extern "C" {
     fn uipilot_paste_end();
     fn uipilot_paste_keys_released()->bool;
     fn uipilot_paste_ready(show:u64,main:*mut c_void)->bool;
+    fn uipilot_history_paste_write(show:u64,main:*mut c_void,bytes:*const u8,len:usize)->*mut c_void;
     fn uipilot_paste_write(show:u64,main:*mut c_void,bytes:*const u8,len:usize)->*mut c_void;
     fn uipilot_paste_finish_async(receipt:*mut c_void,context:*mut c_void,complete:unsafe extern "C" fn(*mut c_void,bool));
     fn uipilot_paste_release(receipt:*mut c_void);
@@ -70,6 +71,49 @@ pub(super) async fn execute(window:WebviewWindow,runtime:Arc<LauncherRuntime>,ro
         return Ok(Outcome::failed(Code::PasteFailed,true));
     }
     Ok(outcome)
+}
+
+pub(crate) struct PanelPaste(pub(crate) tauri::AppHandle);
+
+impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPaste {
+    fn target(&self) -> Option<u64> {
+        let app = self.0.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        self.0.run_on_main_thread(move || {
+            let current = crate::macos_host::visible_invocation(&app).filter(|show| {
+                app.get_webview_window("main").and_then(|window|window.ns_window().ok())
+                    .is_some_and(|window| unsafe { uipilot_paste_ready(*show,window) })
+            });
+            let _ = send.send(current);
+        }).ok()?;
+        receive.recv_timeout(Duration::from_millis(500)).ok().flatten()
+    }
+    fn deliver(&self, paste: crate::public_plugins::panel_document_macos::HistoryPaste) {
+        let handle = self.0.clone();
+        tauri::async_runtime::spawn(async move {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !unsafe { uipilot_paste_keys_released() } {
+                if !paste.lease.valid() || Instant::now() >= deadline { return; }
+                tokio::time::sleep(Duration::from_millis(8)).await;
+            }
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if !crate::macos_host::main_invocation_current(&app,paste.show) {return;}
+                let Some(window) = app.get_webview_window("main").and_then(|w|w.ns_window().ok()) else {return};
+                let receipt = paste.lease.with_current(|| {
+                    if !paste.history.current() {return None;}
+                    std::ptr::NonNull::new(unsafe {
+                        uipilot_history_paste_write(paste.show, window, paste.text.as_ptr(), paste.text.len())
+                    }).map(|ptr|Receipt(ptr.as_ptr()))
+                }).flatten();
+                let Some(receipt) = receipt else {return;};
+                if crate::macos_host::hide_if_current(&app,paste.show).is_ok() {
+                    unsafe extern "C" fn finished(_: *mut c_void, _: bool) {}
+                    unsafe {uipilot_paste_finish_async(receipt.0,std::ptr::null_mut(),finished);}
+                }
+            });
+        });
+    }
 }
 
 #[cfg(test)]
