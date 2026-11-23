@@ -11948,8 +11948,10 @@ it('admits only Mac quicklink entry and well-formed custom completions through t
 })
 
 it('keeps Mac paste-event image bytes and suspends normal launcher Enter until cleared', async () => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
   Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) })
   const fake = fakeClient()
+  vi.mocked(fake.client.searchApps).mockResolvedValue({ requestId: 'normal', replaceLocalResults: true, items: [{ resultId: 'ordinary', title: 'Ordinary application', subtitle: 'App', activation: { kind: 'openQuicklinks' } }] })
   const macLauncherImage = {
     clipboardSequence: vi.fn(async () => 77),
     import: vi.fn(async () => ({ id: 'image', width: 1, height: 1, mimeType: 'image/png' as const, byteLength: 1, previewDataUrl: 'data:image/png;base64,AA==' })),
@@ -11962,11 +11964,18 @@ it('keeps Mac paste-event image bytes and suspends normal launcher Enter until c
   const keyDown = vi.spyOn(core, 'keyDown')
   try {
     const input = mounted.host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    await vi.waitFor(() => expect(input.getAttribute('aria-expanded')).toBe('true'))
+    const originalActive = input.getAttribute('aria-activedescendant')
+    expect(originalActive).toBeTruthy()
+    expect(mounted.host.textContent).toContain('1 个结果')
     const paste = new Event('paste', { bubbles: true, cancelable: true })
     const file = { type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([43]).buffer }
     Object.defineProperty(paste, 'clipboardData', { value: { items: [{ type: file.type, getAsFile: () => file }], files: [file] } })
     await act(async () => { input.dispatchEvent(paste) })
     expect(paste.defaultPrevented).toBe(true)
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(input.hasAttribute('aria-activedescendant')).toBe(false)
+    expect(mounted.host.textContent).not.toContain('1 个结果')
     expect(macLauncherImage.clipboardSequence).not.toHaveBeenCalled()
     expect(macLauncherImage.import).toHaveBeenCalledWith('paste-owner', expect.any(Number), { kind: 'bytes', mimeType: 'image/png', bytes: [43] })
     expect(mounted.host.querySelector('img[alt="已粘贴图片"]')).not.toBeNull()
@@ -11975,6 +11984,9 @@ it('keeps Mac paste-event image bytes and suspends normal launcher Enter until c
     await act(async () => { enter() })
     expect(keyDown).not.toHaveBeenCalledWith('Enter', false)
     await act(async () => { mounted.host.querySelector<HTMLButtonElement>('.launcher-image-preview button')!.click() })
+    expect(input.getAttribute('aria-expanded')).toBe('true')
+    expect(input.getAttribute('aria-activedescendant')).toBe(originalActive)
+    expect(mounted.host.textContent).toContain('1 个结果')
     await act(async () => { enter() })
     expect(keyDown).toHaveBeenCalledWith('Enter', false)
   } finally { await mounted.unmount(); core.destroy() }

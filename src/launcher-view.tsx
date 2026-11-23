@@ -872,7 +872,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   }, [activeFileIndex, file, snapshot.view])
 
   const imageMode = Boolean(imagePaste.image || imagePaste.capturing)
-  const statusResult = imageMode ? undefined : snapshot.results[snapshot.selectedIndex]
+  const visibleResults = imageMode ? [] : snapshot.results
+  const statusResult = visibleResults[snapshot.selectedIndex]
   const launcherResultsActive = snapshot.view === 'launcher' && !file && !panelActive && !imageMode
   const resultOperation = launcherResultsActive && statusResult && !snapshot.resultActionRerun
     ? statusResult.actions
@@ -889,10 +890,11 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     (snapshot.view === 'settings' && activeSettingsTab === 'credentials'
       ? credentialStatus.message : '') ||
     snapshot.shownNotice ||
-    snapshot.status ||
+    imagePaste.status ||
+    (!imageMode && snapshot.status) ||
     (panel ? panel.feedback?.status.message : '') ||
-    (snapshot.view === 'launcher' && !panelActive && snapshot.results.length
-      ? `${snapshot.results.length} 个结果`
+    (snapshot.view === 'launcher' && !panelActive && visibleResults.length
+      ? `${visibleResults.length} 个结果`
       : '')
   const messageBadgeCount = snapshot.messageCenter.status === 'unavailable'
     ? '!'
@@ -960,7 +962,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       </span>
     </Tooltip>
   )
-  const indexedLauncherResults = (imageMode ? [] : snapshot.results).map((item, index) => ({ item, index }))
+  const indexedLauncherResults = visibleResults.map((item, index) => ({ item, index }))
   const hasLauncherQuery = snapshot.queryControlValue !== ''
   const isApplicationResult = ({ item }: (typeof indexedLauncherResults)[number]) =>
     item.favorite === undefined && item.iconKind === undefined && item.pluginIconUrl === undefined
@@ -1504,9 +1506,9 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               aria-label={`${mainResultCommand.commandLabel} argument`}
               aria-autocomplete="list"
               aria-controls="launcher-results"
-              aria-expanded={snapshot.results.length > 0}
+              aria-expanded={visibleResults.length > 0}
               aria-activedescendant={
-                snapshot.selectedIndex >= 0 ? `launcher-result-${snapshot.results[snapshot.selectedIndex]?.key}` : undefined
+                statusResult ? `launcher-result-${statusResult.key}` : undefined
               }
               autoComplete="off"
               disabled={!snapshot.invocationId || snapshot.view !== 'launcher'}
@@ -1543,9 +1545,9 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               role="combobox"
               aria-autocomplete="list"
               aria-controls="launcher-results"
-              aria-expanded={snapshot.results.length > 0}
+              aria-expanded={visibleResults.length > 0}
               aria-activedescendant={
-                snapshot.selectedIndex >= 0 ? `launcher-result-${snapshot.results[snapshot.selectedIndex]?.key}` : undefined
+                statusResult ? `launcher-result-${statusResult.key}` : undefined
               }
               suffix={settingsControl}
               onPaste={imagePaste.paste}
@@ -1563,8 +1565,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
           <span>{imagePaste.image.width} × {imagePaste.image.height}</span>
           <button type="button" onClick={imagePaste.clear}>清除图片</button>
         </div>}
-        {imagePaste.status && <span role="status">{imagePaste.status}</span>}
-        <Spin spinning={snapshot.searchPending} size="small">
+        <Spin spinning={!imageMode && snapshot.searchPending} size="small">
         <div className="launcher-result-surface">
           {!imageMode && snapshot.commandHint ? <div className="command-hint">{snapshot.commandHint}</div> : null}
           <div
