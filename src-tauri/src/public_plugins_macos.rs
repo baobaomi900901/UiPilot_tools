@@ -43,6 +43,8 @@ mod request_contract;
 #[path = "public_plugins/content_json.rs"]
 mod content_json;
 pub(crate) use request_contract::PluginRequestContext;
+#[path = "public_plugins/baidu_ocr.rs"]
+pub(crate) mod baidu_ocr;
 #[path = "public_plugins/host_services.rs"]
 pub(crate) mod host_services;
 #[path = "public_plugins/runtime_error.rs"]

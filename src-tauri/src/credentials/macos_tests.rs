@@ -195,8 +195,42 @@ pub(crate) fn synthetic_youdao(
     crate::public_plugins::runtime_data_macos::PrepareYoudao,
     impl Fn(),
 ) {
+    let (store, disable) = synthetic_service(
+        root,
+        Service::YoudaoTranslation,
+        BTreeMap::from([
+            ("appId".into(), "synthetic-id".into()),
+            ("appKey".into(), "synthetic-secret".into()),
+        ]),
+    );
+    (
+        Arc::new(move |input, retire| store.prepare_youdao(input, retire)),
+        disable,
+    )
+}
+pub(crate) fn synthetic_baidu(
+    root: &std::path::Path,
+) -> (
+    impl Fn(&Retire) -> Result<crate::public_plugins::network::PluginNetworkRequest, &'static str>,
+    impl Fn(),
+) {
+    let (store, disable) = synthetic_service(
+        root,
+        Service::BaiduOcr,
+        BTreeMap::from([
+            ("appId".into(), "fixture-app".into()),
+            ("apiKey".into(), "fixture-api".into()),
+            ("secretKey".into(), "fixture-secret".into()),
+        ]),
+    );
+    (move |retire| store.prepare_baidu_ocr(retire), disable)
+}
+fn synthetic_service(
+    root: &std::path::Path,
+    service: Service,
+    values: BTreeMap<String, String>,
+) -> (Arc<Store<Fake>>, impl Fn()) {
     let store = Arc::new(Store::new(root.to_owned(), Fake::default()));
-    let service = Service::YoudaoTranslation;
     let added = store
         .add(MutationInput {
             service,
@@ -207,10 +241,7 @@ pub(crate) fn synthetic_youdao(
         service,
         expected_revision: added.revision.clone(),
         name: "Offline QA".into(),
-        values: BTreeMap::from([
-            ("appId".into(), "synthetic-id".into()),
-            ("appKey".into(), "synthetic-secret".into()),
-        ]),
+        values,
     };
     let candidate = store.prepare(&input).unwrap();
     let saved = store
@@ -223,20 +254,16 @@ pub(crate) fn synthetic_youdao(
             enabled: true,
         })
         .unwrap();
-    let reader = store.clone();
-    (
-        Arc::new(move |input, retire| reader.prepare_youdao(input, retire)),
-        move || {
-            let revision = store.list().unwrap().revision;
-            store
-                .enabled(EnabledInput {
-                    service,
-                    expected_revision: revision,
-                    enabled: false,
-                })
-                .unwrap();
-        },
-    )
+    (store.clone(), move || {
+        let revision = store.list().unwrap().revision;
+        store
+            .enabled(EnabledInput {
+                service,
+                expected_revision: revision,
+                enabled: false,
+            })
+            .unwrap();
+    })
 }
 
 #[test]

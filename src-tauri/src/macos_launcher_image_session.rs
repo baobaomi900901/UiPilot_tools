@@ -2,7 +2,10 @@
 use super::macos_launcher_image::{ImportError, Snapshot};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, Weak,
+};
 use tauri::{Manager, WebviewWindow};
 
 #[derive(Default)]
@@ -11,11 +14,79 @@ pub(crate) struct Images(Mutex<State>);
 struct State {
     owner: Option<String>,
     sequence: u64,
-    displayed: Option<(String, Snapshot)>,
-    staged: Option<(String, Snapshot)>,
+    displayed: Option<(String, OwnedImage)>,
+    staged: Option<(String, OwnedImage)>,
 }
 
+type Retire = crate::credentials::macos::Retire;
+
+struct OwnedImage {
+    snapshot: Arc<Snapshot>,
+    live: Arc<AtomicBool>,
+    users: Vec<Weak<dyn Fn() + Send + Sync>>,
+}
+impl Drop for OwnedImage {
+    fn drop(&mut self) {
+        self.live.store(false, Ordering::Release);
+        for callback in self.users.drain(..).filter_map(|entry| entry.upgrade()) {
+            callback();
+        }
+    }
+}
+/// Request-local authority, never serialized into a plugin invocation.
+pub(crate) struct OcrImage {
+    image: Weak<Snapshot>,
+    live: Arc<AtomicBool>,
+    id: String,
+    claimed: std::sync::atomic::AtomicBool,
+}
+impl OcrImage {
+    pub(crate) fn claim(&self, id: &str) -> Result<(), &'static str> {
+        if self.id != id || !self.current() {
+            return Err("expiredRequest");
+        }
+        if self.claimed.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return Err("serviceAlreadyUsed");
+        }
+        Ok(())
+    }
+    pub(crate) fn original(&self) -> Result<Vec<u8>, &'static str> {
+        self.image
+            .upgrade()
+            .filter(|_| self.current())
+            .map(|image| image.original.clone())
+            .ok_or("expiredRequest")
+    }
+    pub(crate) fn current(&self) -> bool {
+        self.live.load(Ordering::Acquire)
+    }
+}
 impl Images {
+    pub(crate) fn bind_ocr(
+        &self,
+        owner: &str,
+        id: &str,
+        retire: &Retire,
+    ) -> Result<OcrImage, &'static str> {
+        let mut state = self.0.lock().map_err(|_| "expiredRequest")?;
+        if state.owner.as_deref() != Some(owner) {
+            return Err("expiredRequest");
+        }
+        let (_, image) = state
+            .displayed
+            .as_mut()
+            .filter(|(shown, _)| shown == id)
+            .ok_or("expiredRequest")?;
+        image.users.retain(|user| user.strong_count() > 0);
+        image.users.push(Arc::downgrade(retire));
+        Ok(OcrImage {
+            image: Arc::downgrade(&image.snapshot),
+            live: image.live.clone(),
+            id: id.into(),
+            claimed: false.into(),
+        })
+    }
+
     pub(crate) fn reset(&self, owner: Option<u64>) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = State {
             owner: owner.map(|id| id.to_string()),
@@ -79,7 +150,14 @@ impl Images {
                 base64::engine::general_purpose::STANDARD.encode(&image.preview)
             ),
         };
-        state.staged = Some((preview.id.clone(), image));
+        state.staged = Some((
+            preview.id.clone(),
+            OwnedImage {
+                snapshot: Arc::new(image),
+                live: Arc::new(true.into()),
+                users: Vec::new(),
+            },
+        ));
         Ok(preview)
     }
 }
@@ -222,6 +300,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .1
+                .snapshot
                 .original,
             [1]
         );
@@ -240,6 +319,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .1
+                .snapshot
                 .original,
             [4]
         );
@@ -250,5 +330,108 @@ mod tests {
         images.reset(Some(2));
         assert!(images.confirm("1", 6).is_err());
         assert!(images.0.lock().unwrap().staged.is_none());
+    }
+}
+
+#[cfg(test)]
+mod ocr_tests {
+    use super::*;
+    use crate::public_plugins::{
+        network::macos::{offline_broker, NetworkBinding},
+        PluginRequestContext,
+    };
+    use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn fixed_service_uploads_only_the_confirmed_original_with_its_exact_credential() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "uipilot-private-ocr-service-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (prepare, disable) = crate::credentials::macos::synthetic_baidu(&root);
+        let (broker, sent) = offline_broker(vec![
+            (
+                200,
+                br#"{"access_token":"synthetic-ocr-token","expires_in":600,"scope":"brain_ocr"}"#
+                    .to_vec(),
+            ),
+            (
+                200,
+                br#"{"words_result":[{"words":"one"},{"words":"two"}],"extra":"hidden"}"#.to_vec(),
+            ),
+        ]);
+        let net = NetworkBinding::bind(
+            broker,
+            &PluginRequestContext {
+                plugin_id: "com.uipilot.qa-ocr".into(),
+                plugin_generation: 1,
+                request_id: "public-request-0000000000000001".into(),
+            },
+            1,
+            &["aip.baidubce.com".into()],
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap();
+        let cancel = net.clone();
+        let retire: Retire = Arc::new(move || cancel.retire());
+        let images = Images::default();
+        images.reset(Some(3));
+        images.reserve("3", 1, None).unwrap();
+        let image = crate::macos_launcher_image::normalize(
+            include_bytes!("../../examples/public-plugins/com.uipilot.demo-panel/package/icon.png"),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let original = image.original.clone();
+        let preview = images.finish("3", 1, image).unwrap();
+        assert!(images.bind_ocr("3", &preview.id, &retire).is_err());
+        images.confirm("3", 1).unwrap();
+        let binding = images.bind_ocr("3", &preview.id, &retire).unwrap();
+        assert_eq!(
+            net.recognize_image(&binding, "wrong", || panic!("wrong image"))
+                .await,
+            Err("expiredRequest")
+        );
+        let result = net
+            .recognize_image(&binding, &preview.id, || prepare(&retire))
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::json!({"text":"one\ntwo","lines":["one","two"]})
+        );
+        let calls = sent();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].1, "/oauth/2.0/token");
+        assert!(String::from_utf8_lossy(&calls[0].2).contains("client_secret=fixture-secret"));
+        assert_eq!(
+            calls[1].1,
+            "/rest/2.0/ocr/v1/general_basic?access_token=synthetic-ocr-token"
+        );
+        let form =
+            url::form_urlencoded::parse(&calls[1].2).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(form["image"].as_bytes())
+                .unwrap(),
+            original
+        );
+        assert_eq!(
+            net.recognize_image(&binding, &preview.id, || panic!("duplicate claim"))
+                .await,
+            Err("serviceAlreadyUsed")
+        );
+        disable();
+        assert_eq!(
+            net.require_host("aip.baidubce.com"),
+            Err(crate::public_plugins::network::PluginNetworkErrorCode::ExpiredRequest)
+        );
+        images.reset(None);
+        assert!(!binding.current());
+        assert!(binding.original().is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

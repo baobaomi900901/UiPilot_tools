@@ -145,6 +145,39 @@ pub(crate) struct PreparedPluginNetworkCall {
 }
 
 impl PreparedPluginNetworkCall {
+    #[cfg(target_os = "macos")]
+    /// Host business-service only. The public request validator remains capped at 64KiB.
+    pub(crate) fn baidu_ocr_upload(
+        &mut self,
+        token: &str,
+        png: &[u8],
+    ) -> Result<(), PluginNetworkErrorCode> {
+        if self.request.url.as_str() != super::super::baidu_ocr::OCR_URL
+            || self.request.method != PluginNetworkRequestMethod::Post
+            || png.is_empty()
+            || png.len() > crate::macos_launcher_image::ORIGINAL
+            || token.is_empty()
+            || token.len() > 8192
+        {
+            return Err(PluginNetworkErrorCode::InvalidNetworkRequest);
+        }
+        self.request
+            .url
+            .query_pairs_mut()
+            .append_pair("access_token", token);
+        self.request.body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("image", &base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png))
+            .finish()
+            .into_bytes();
+        // The provider bounds the complete Base64/percent-encoded form to 8MiB.
+        if self.request.body.len() > 8 * 1024 * 1024 {
+            return Err(PluginNetworkErrorCode::InvalidNetworkRequest);
+        }
+        self.request.content_type = Some("application/x-www-form-urlencoded");
+        self.deny_redirects();
+        Ok(())
+    }
+
     pub(super) fn identity(&self) -> &PluginNetworkCallIdentity {
         self.call.identity()
     }

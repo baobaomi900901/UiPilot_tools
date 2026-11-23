@@ -6,7 +6,7 @@ use objc2_app_kit::NSPasteboard;
 use objc2_foundation::NSString;
 
 const INPUT: usize = 8 * 1024 * 1024;
-const ORIGINAL: usize = 3 * 1024 * 1024;
+pub(crate) const ORIGINAL: usize = 3 * 1024 * 1024;
 const PREVIEW: usize = 40 * 1024;
 const FORMATS: [(&str, ImageFormat); 3] = [
     ("public.png", ImageFormat::Png),

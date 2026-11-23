@@ -153,7 +153,41 @@ impl<B: Backend> Store<B> {
         input: &crate::public_plugins::host_services::YoudaoInput,
         retire: &Retire,
     ) -> Result<crate::public_plugins::network::PluginNetworkRequest, &'static str> {
-        let service = Service::YoudaoTranslation;
+        self.prepare_service(Service::YoudaoTranslation, retire, |values| {
+            let mut entropy = [0u8; 16];
+            if unsafe { libc::getentropy(entropy.as_mut_ptr().cast(), entropy.len()) } != 0 {
+                return Err("credentialUnavailable");
+            }
+            let salt = entropy
+                .iter()
+                .map(|v| format!("{v:02x}"))
+                .collect::<String>();
+            input.request(values, &salt, &chrono::Utc::now().timestamp().to_string())
+        })
+    }
+
+    pub(crate) fn prepare_baidu_ocr(
+        &self,
+        retire: &Retire,
+    ) -> Result<crate::public_plugins::network::PluginNetworkRequest, &'static str> {
+        self.prepare_service(
+            Service::BaiduOcr,
+            retire,
+            crate::public_plugins::baidu_ocr::authentication,
+        )
+    }
+
+    fn prepare_service(
+        &self,
+        service: Service,
+        retire: &Retire,
+        prepare: impl FnOnce(
+            &BTreeMap<String, String>,
+        ) -> Result<
+            crate::public_plugins::network::PluginNetworkRequest,
+            &'static str,
+        >,
+    ) -> Result<crate::public_plugins::network::PluginNetworkRequest, &'static str> {
         let version = |doc: &Document| -> Result<u64, Error> {
             let unavailable = |code| Error {
                 code,
@@ -198,19 +232,7 @@ impl<B: Backend> Store<B> {
         {
             return Err("credentialUnavailable");
         }
-        let mut entropy = [0u8; 16];
-        if unsafe { libc::getentropy(entropy.as_mut_ptr().cast(), entropy.len()) } != 0 {
-            return Err("credentialUnavailable");
-        }
-        let salt = entropy
-            .iter()
-            .map(|v| format!("{v:02x}"))
-            .collect::<String>();
-        let request = input.request(
-            &stored.record.values,
-            &salt,
-            &chrono::Utc::now().timestamp().to_string(),
-        )?;
+        let request = prepare(&stored.record.values)?;
         self.access(|doc, _| {
             if doc.revision != revision || version(doc)? != saved {
                 return Err(Error::stale());
@@ -466,4 +488,4 @@ pub(crate) async fn save_credential(
 mod tests;
 
 #[cfg(test)]
-pub(crate) use tests::synthetic_youdao;
+pub(crate) use tests::{synthetic_baidu, synthetic_youdao};

@@ -64,8 +64,12 @@ impl NetworkBinding {
         }
     }
     pub(crate) fn require_host(&self, hostname: &str) -> Result<(), Error> {
-        if !self.current() { return Err(Error::ExpiredRequest); }
-        if !self.hosts.contains(hostname) { return Err(Error::NetworkTargetDenied); }
+        if !self.current() {
+            return Err(Error::ExpiredRequest);
+        }
+        if !self.hosts.contains(hostname) {
+            return Err(Error::NetworkTargetDenied);
+        }
         Ok(())
     }
     pub(crate) async fn request(
@@ -88,16 +92,61 @@ impl NetworkBinding {
         request: PluginNetworkRequest,
         deny_redirects: bool,
     ) -> Result<PluginNetworkResponse, Error> {
-        let mut prepared = {
-            let active = self.active.lock().map_err(|_| Error::ExpiredRequest)?;
-            if !*active || Instant::now() >= self.deadline {
-                return Err(Error::ExpiredRequest);
-            }
-            self.broker.admit(&self.context, &self.hosts, request)?
-        };
+        let mut prepared = self.admit(request)?;
         if deny_redirects {
             prepared.deny_redirects();
         }
+        self.deliver(prepared).await
+    }
+
+    fn admit(
+        &self,
+        request: PluginNetworkRequest,
+    ) -> Result<super::broker::PreparedPluginNetworkCall, Error> {
+        let active = self.active.lock().map_err(|_| Error::ExpiredRequest)?;
+        if !*active || Instant::now() >= self.deadline {
+            return Err(Error::ExpiredRequest);
+        }
+        self.broker.admit(&self.context, &self.hosts, request)
+    }
+
+    /// Fixed business service only. The public network method never accepts image bytes.
+    pub(crate) async fn recognize_image(
+        self: &Arc<Self>,
+        image: &crate::macos_launcher_image_session::OcrImage,
+        id: &str,
+        authenticate: impl FnOnce() -> Result<PluginNetworkRequest, &'static str>,
+    ) -> Result<crate::public_plugins::baidu_ocr::BaiduResponse, &'static str> {
+        use crate::public_plugins::{baidu_ocr as ocr, host_services::network_code};
+        self.require_host("aip.baidubce.com")
+            .map_err(network_code)?;
+        image.claim(id)?;
+        let auth = authenticate()?;
+        if auth.url != ocr::TOKEN_URL
+            || auth.method != super::broker::PluginNetworkRequestMethod::Post
+        {
+            return Err("invalidServiceRequest");
+        }
+        let response = self.execute(auth, true).await.map_err(network_code)?;
+        let original = image.original()?;
+        let token = ocr::access_token(response.status, &response.body)?;
+        let mut upload = self
+            .admit(ocr::form_request(ocr::OCR_URL, Default::default()))
+            .map_err(network_code)?;
+        upload
+            .baidu_ocr_upload(&token, &original)
+            .map_err(network_code)?;
+        let reply = self.deliver(upload).await.map_err(network_code)?;
+        if !image.current() {
+            return Err("expiredRequest");
+        }
+        ocr::parse_response(reply.status, &reply.body)
+    }
+
+    async fn deliver(
+        self: &Arc<Self>,
+        prepared: super::broker::PreparedPluginNetworkCall,
+    ) -> Result<PluginNetworkResponse, Error> {
         let owner = self.clone();
         let redirect = Arc::new(
             move |identity: &super::registry::PluginNetworkCallIdentity, hostname: &str| {
