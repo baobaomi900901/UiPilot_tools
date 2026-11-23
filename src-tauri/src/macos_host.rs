@@ -385,6 +385,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(settings);
     let credentials = std::sync::Arc::new(crate::credentials::macos::Store::new(app.path().app_data_dir()?, crate::macos_keychain::NativeKeychain::default() as crate::macos_keychain::NativeKeychain));
     app.manage(credentials.clone());
+    let ocr_credentials = credentials.clone();
+    if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()
+        .register_baidu(std::sync::Arc::new(move |retire| ocr_credentials.prepare_baidu_ocr(retire))) {
+        return Err("OCR credential service already registered".into());
+    }
     if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()
         .register_youdao(std::sync::Arc::new(move |input, retire| credentials.prepare_youdao(input, retire))) {
         return Err("credential service already registered".into());

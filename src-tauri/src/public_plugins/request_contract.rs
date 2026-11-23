@@ -11,7 +11,7 @@ pub(crate) struct PluginRequestContext {
 }
 
 impl PluginRequestContext {
-    pub(super) fn valid_shape(&self) -> bool {
+    pub(crate) fn valid_shape(&self) -> bool {
         valid_plugin_id(&self.plugin_id)
             && self.plugin_generation != 0
             && self
@@ -21,6 +21,16 @@ impl PluginRequestContext {
                     suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PluginImageInput {
+    pub(crate) id: String,
+    pub(crate) mime_type: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) byte_length: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

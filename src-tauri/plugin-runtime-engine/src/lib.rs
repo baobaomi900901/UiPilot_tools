@@ -52,6 +52,7 @@ impl<G: PackageModules> Loader for SnapshotLoader<G> {
 pub enum DataOperation {
     NetworkRequest(Value),
     YoudaoTranslate(Value),
+    BaiduOcr(Value),
     SettingGet(String),
     SecretConfigured(String),
     StorageGet(String),
@@ -136,6 +137,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 ctx.clone(),
                 move |op: String, key: String, value: String| {
                     let operation = match op.as_str() {
+                        "baiduOcr" if network_enabled => DataOperation::BaiduOcr(serde_json::from_str(&value).map_err(|_| bridge_error())?),
                         "youdaoTranslate" if network_enabled => DataOperation::YoudaoTranslate(serde_json::from_str(&value).map_err(|_| bridge_error())?),
                         "networkRequest" if network_enabled => DataOperation::NetworkRequest(
                             serde_json::from_str(&value).map_err(|_| bridge_error())?,

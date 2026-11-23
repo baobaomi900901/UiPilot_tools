@@ -593,6 +593,7 @@ impl Drop for PendingSecretWrite {
 #[derive(Default)]
 pub(crate) struct ManagementState {
     network_candidate: AtomicBool,
+    baidu: std::sync::OnceLock<super::runtime_data_macos::PrepareBaidu>,
     youdao: std::sync::OnceLock<super::runtime_data_macos::PrepareYoudao>,
     panels: Mutex<super::panel_document_macos::PanelDocuments>,
     shares: Arc<Mutex<super::share_macos::Shares>>,
@@ -608,6 +609,7 @@ pub(crate) struct ManagementState {
     pub(crate) before_reset_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl ManagementState {
+    pub(crate) fn register_baidu(&self, prepare: super::runtime_data_macos::PrepareBaidu) -> bool { self.baidu.set(prepare).is_ok() }
     pub(crate) fn register_youdao(&self, prepare: super::runtime_data_macos::PrepareYoudao) -> bool { self.youdao.set(prepare).is_ok() }
     pub(crate) fn enable_signed_network_candidate(&self) { self.network_candidate.store(true, Ordering::Release); }
     pub(crate) fn with_secret_presence(presence: super::runtime_data_macos::SecretPresence) -> Self {
@@ -731,6 +733,7 @@ impl ManagementState {
             let mut manager = Management::load(appdata)?;
             manager.quicklinks = self.quicklinks(appdata)?;
             manager.secret_write_pending = self.secret_write_pending.clone();
+            if let Some(prepare) = self.baidu.get() { manager.host.set_baidu(prepare.clone()); }
             if let Some(prepare) = self.youdao.get() { manager.host.set_youdao(prepare.clone()); }
             if let Some(presence) = &self.secret_presence {
                 manager.host.set_secret_presence(presence.clone());

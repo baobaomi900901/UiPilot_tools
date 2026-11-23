@@ -21,6 +21,9 @@ pub(crate) struct BaiduCommandInput {
 pub(crate) struct BaiduInput {
     pub(crate) image_id: String,
 }
+impl std::fmt::Debug for BaiduInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("BaiduInput(<redacted>)") }
+}
 #[derive(Serialize, PartialEq)]
 pub(crate) struct BaiduResponse {
     pub(crate) text: String,

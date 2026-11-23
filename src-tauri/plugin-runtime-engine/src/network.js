@@ -144,6 +144,7 @@
     invalidNetworkRequest: 'InvalidNetworkRequestError',
     invalidServiceRequest: 'InvalidServiceRequestError',
     servicePermissionDenied: 'ServicePermissionDeniedError',
+    serviceAlreadyUsed: 'InvalidServiceRequestError',
     credentialNotConfigured: 'CredentialNotConfiguredError',
     credentialDisabled: 'CredentialDisabledError',
     providerAuthentication: 'ProviderAuthenticationError',
@@ -197,5 +198,19 @@
       return deepFreeze(reply.value);
     },
   }));
-  return deepFreeze(nullRecord({ network, services: nullRecord({ youdao }) }));
+  const baidu = objectFreeze(nullRecord({
+    ocr: async function(input) {
+      let request;
+      try {
+        if (arguments.length !== 1) throw invalidNetworkRequest();
+        const fields = ownData(input, new SetConstructor(['imageId']));
+        if (typeof fields.imageId !== 'string' || !fields.imageId.length || fields.imageId.length > 512) throw invalidNetworkRequest();
+        request = stringify(fields);
+      } catch (_) { throw fail('InvalidServiceRequestError'); }
+      const reply = parse(call('baiduOcr', '', request));
+      if (!reply.ok) throw mapNetworkError({ code: reply.error });
+      return deepFreeze(reply.value);
+    },
+  }));
+  return deepFreeze(nullRecord({ network, services: nullRecord({ youdao, baidu }) }));
 }

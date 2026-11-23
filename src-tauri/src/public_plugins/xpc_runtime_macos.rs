@@ -37,7 +37,7 @@ impl Port {
         let call: super::super::runtime_data_macos::DataCall =
             serde_json::from_slice(bytes).ok()?;
         let (request_limit, reply_limit) = match &call.request {
-            DataOperation::NetworkRequest { .. } | DataOperation::YoudaoTranslate { .. } => (NETWORK_REQUEST_FRAME, NETWORK_REPLY_FRAME),
+            DataOperation::BaiduOcr { .. } | DataOperation::NetworkRequest { .. } | DataOperation::YoudaoTranslate { .. } => (NETWORK_REQUEST_FRAME, NETWORK_REPLY_FRAME),
             DataOperation::StorageSet { .. } => (VALUE_FRAME, CONTROL_FRAME),
             DataOperation::StorageGet { .. } | DataOperation::SettingGet { .. } => {
                 (CONTROL_FRAME, VALUE_FRAME)

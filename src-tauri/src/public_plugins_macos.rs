@@ -42,7 +42,7 @@ pub(crate) mod network;
 mod request_contract;
 #[path = "public_plugins/content_json.rs"]
 mod content_json;
-pub(crate) use request_contract::PluginRequestContext;
+pub(crate) use request_contract::{PluginImageInput, PluginRequestContext};
 #[path = "public_plugins/baidu_ocr.rs"]
 pub(crate) mod baidu_ocr;
 #[path = "public_plugins/host_services.rs"]

@@ -120,7 +120,7 @@ impl NetworkBinding {
         use crate::public_plugins::{baidu_ocr as ocr, host_services::network_code};
         self.require_host("aip.baidubce.com")
             .map_err(network_code)?;
-        image.claim(id)?;
+        image.claim(&self.context.plugin_id, self.context.plugin_generation, &self.context.request_id, id)?;
         let auth = authenticate()?;
         if auth.url != ocr::TOKEN_URL
             || auth.method != super::broker::PluginNetworkRequestMethod::Post

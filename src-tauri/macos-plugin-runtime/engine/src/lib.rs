@@ -105,14 +105,14 @@ fn run(
         deadline,
         move |op| {
             let key = match &op {
-                DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => "",
+                DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => "",
                 DataOperation::SettingGet(key)
                 | DataOperation::SecretConfigured(key)
                 | DataOperation::StorageGet(key)
                 | DataOperation::StorageRemove(key)
                 | DataOperation::StorageSet(key, _) => key,
             };
-            if !matches!(&op, DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_))
+            if !matches!(&op, DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_))
                 && (key.is_empty() || key.len() > 64)
             {
                 return Ok(json!({"ok":false,"error":"invalidOperation"}));
@@ -153,12 +153,13 @@ fn exchange(
     send: impl FnOnce(&[u8], &mut [u8]) -> usize,
 ) -> Result<Value, EngineError> {
     let (write_limit, read_limit) = match &operation {
-        DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => (NETWORK_REQUEST_FRAME, NETWORK_REPLY_FRAME),
+        DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => (NETWORK_REQUEST_FRAME, NETWORK_REPLY_FRAME),
         DataOperation::StorageSet(_, _) => (VALUE_FRAME, CONTROL_FRAME),
         DataOperation::StorageGet(_) | DataOperation::SettingGet(_) => (CONTROL_FRAME, VALUE_FRAME),
         _ => (CONTROL_FRAME, CONTROL_FRAME),
     };
     let request = match operation {
+        DataOperation::BaiduOcr(input) => json!({"operation":"baiduOcr","input":input}),
         DataOperation::YoudaoTranslate(input) => json!({"operation":"youdaoTranslate","input":input}),
         DataOperation::NetworkRequest(request) => {
             json!({"operation":"networkRequest","request":request})

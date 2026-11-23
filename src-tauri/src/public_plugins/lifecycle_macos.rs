@@ -207,6 +207,9 @@ impl MacPluginLifecycle {
             retirement: None,
         })
     }
+    pub(super) fn set_baidu(&mut self, prepare: super::runtime_data_macos::PrepareBaidu) {
+        if let Some(runtime) = &mut self.runtime { runtime.prepare_baidu = Some(prepare); }
+    }
     pub(super) fn set_youdao(&mut self, prepare: super::runtime_data_macos::PrepareYoudao) {
         if let Some(runtime) = &mut self.runtime { runtime.prepare_youdao = Some(prepare); }
     }
@@ -591,7 +594,10 @@ impl MacPluginLifecycle {
                     Some(_) => NetworkAccess::Denied,
                     None => NetworkAccess::Undeclared,
                 },
-                super::runtime_data_macos::YoudaoAccess {
+                super::runtime_data_macos::ServiceAccess {
+                    baidu_granted: grants.contains(&PublicPermission::CredentialsBaiduOcr) && package.manifest().permissions.contains(&PublicPermission::CredentialsBaiduOcr),
+                    ocr_command: package.manifest().command_by_id(command_id).is_some_and(|c| c.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr)),
+
                     granted: grants.contains(&PublicPermission::CredentialsYoudaoTranslation) && package.manifest().permissions.contains(&PublicPermission::CredentialsYoudaoTranslation),
                     legacy: package.manifest().legacy_command().is_some_and(|c| c.output_mode == super::manifest::PublicOutputMode::MainResult) && !package.manifest().runtime.result_actions,
                     extended: super::manifest::parse_canonical_version(&package.manifest().minimum_host_version).is_some_and(|v| v >= [0,18,0]),

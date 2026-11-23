@@ -1,5 +1,6 @@
 //! Main-launcher image ownership. Only the derived preview crosses the WebView boundary.
 use super::macos_launcher_image::{ImportError, Snapshot};
+use crate::public_plugins::{PluginImageInput, PluginRequestContext};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::sync::{
@@ -25,27 +26,46 @@ struct OwnedImage {
     live: Arc<AtomicBool>,
     users: Vec<Weak<dyn Fn() + Send + Sync>>,
 }
-impl Drop for OwnedImage {
-    fn drop(&mut self) {
+impl OwnedImage {
+    fn retire(self, callbacks: &mut Vec<Retire>) {
         self.live.store(false, Ordering::Release);
-        for callback in self.users.drain(..).filter_map(|entry| entry.upgrade()) {
-            callback();
-        }
+        callbacks.extend(self.users.into_iter().filter_map(|entry| entry.upgrade()));
     }
 }
-/// Request-local authority, never serialized into a plugin invocation.
+fn retire(slot: Option<(String, OwnedImage)>, callbacks: &mut Vec<Retire>) {
+    if let Some((_, image)) = slot {
+        image.retire(callbacks);
+    }
+}
+/// The SDK descriptor contains a request-scoped opaque ID. The renderer's preview ID never leaves the host.
 pub(crate) struct OcrImage {
     image: Weak<Snapshot>,
     live: Arc<AtomicBool>,
-    id: String,
-    claimed: std::sync::atomic::AtomicBool,
+    owner: PluginRequestContext,
+    pub(crate) descriptor: PluginImageInput,
+    request_live: AtomicBool,
+    claimed: AtomicBool,
 }
 impl OcrImage {
-    pub(crate) fn claim(&self, id: &str) -> Result<(), &'static str> {
-        if self.id != id || !self.current() {
+    pub(crate) fn retire(&self) {
+        self.request_live.store(false, Ordering::Release);
+    }
+    pub(crate) fn claim(
+        &self,
+        plugin: &str,
+        generation: u64,
+        request: &str,
+        id: &str,
+    ) -> Result<(), &'static str> {
+        if self.descriptor.id != id
+            || self.owner.plugin_id != plugin
+            || self.owner.plugin_generation != generation
+            || self.owner.request_id != request
+            || !self.current()
+        {
             return Err("expiredRequest");
         }
-        if self.claimed.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        if self.claimed.swap(true, Ordering::AcqRel) {
             return Err("serviceAlreadyUsed");
         }
         Ok(())
@@ -59,6 +79,8 @@ impl OcrImage {
     }
     pub(crate) fn current(&self) -> bool {
         self.live.load(Ordering::Acquire)
+            && self.request_live.load(Ordering::Acquire)
+            && self.image.strong_count() > 0
     }
 }
 impl Images {
@@ -66,8 +88,17 @@ impl Images {
         &self,
         owner: &str,
         id: &str,
+        context: &PluginRequestContext,
         retire: &Retire,
     ) -> Result<OcrImage, &'static str> {
+        if !context.valid_shape() {
+            return Err("expiredRequest");
+        }
+        let mut nonce = [0u8; 16];
+        if unsafe { libc::getentropy(nonce.as_mut_ptr().cast(), nonce.len()) } != 0 {
+            return Err("imageUnavailable");
+        }
+        let reference = format!("request-image-{:032x}", u128::from_be_bytes(nonce));
         let mut state = self.0.lock().map_err(|_| "expiredRequest")?;
         if state.owner.as_deref() != Some(owner) {
             return Err("expiredRequest");
@@ -82,16 +113,33 @@ impl Images {
         Ok(OcrImage {
             image: Arc::downgrade(&image.snapshot),
             live: image.live.clone(),
-            id: id.into(),
+            owner: context.clone(),
+            descriptor: PluginImageInput {
+                id: reference,
+                mime_type: "image/png".into(),
+                width: image.snapshot.width,
+                height: image.snapshot.height,
+                byte_length: image.snapshot.original.len(),
+            },
+            request_live: true.into(),
             claimed: false.into(),
         })
     }
 
     pub(crate) fn reset(&self, owner: Option<u64>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = State {
-            owner: owner.map(|id| id.to_string()),
-            ..Default::default()
-        };
+        let mut callbacks = Vec::new();
+        {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            retire(state.displayed.take(), &mut callbacks);
+            retire(state.staged.take(), &mut callbacks);
+            *state = State {
+                owner: owner.map(|id| id.to_string()),
+                ..Default::default()
+            };
+        }
+        for callback in callbacks {
+            callback();
+        }
     }
 
     fn reserve(
@@ -100,34 +148,47 @@ impl Images {
         sequence: u64,
         displayed: Option<&str>,
     ) -> Result<(), &'static str> {
+        let mut callbacks = Vec::new();
         let mut state = self.0.lock().map_err(|_| "imageUnavailable")?;
         if state.owner.as_deref() != Some(owner) || sequence <= state.sequence {
             return Err("expiredImage");
         }
         if let Some(id) = displayed {
             if state.staged.as_ref().is_some_and(|x| x.0 == id) {
+                retire(state.displayed.take(), &mut callbacks);
                 state.displayed = state.staged.take();
             } else if !state.displayed.as_ref().is_some_and(|x| x.0 == id) {
                 return Err("expiredImage");
             }
         } else {
-            state.displayed = None;
+            retire(state.displayed.take(), &mut callbacks);
         }
-        state.staged = None;
+        retire(state.staged.take(), &mut callbacks);
         state.sequence = sequence;
+        drop(state);
+        for callback in callbacks {
+            callback();
+        }
         Ok(())
     }
 
     fn confirm(&self, owner: &str, sequence: u64) -> Result<(), &'static str> {
+        let mut callbacks = Vec::new();
         let mut state = self.0.lock().map_err(|_| "imageUnavailable")?;
         if state.owner.as_deref() != Some(owner) || sequence != state.sequence {
             return Err("expiredImage");
         }
         let id = format!("launcher-image-{owner}-{sequence}");
         if state.staged.as_ref().is_some_and(|x| x.0 == id) {
+            retire(state.displayed.take(), &mut callbacks);
             state.displayed = state.staged.take();
         }
-        if state.displayed.as_ref().is_some_and(|x| x.0 == id) {
+        let current = state.displayed.as_ref().is_some_and(|x| x.0 == id);
+        drop(state);
+        for callback in callbacks {
+            callback();
+        }
+        if current {
             Ok(())
         } else {
             Err("expiredImage")
@@ -150,6 +211,9 @@ impl Images {
                 base64::engine::general_purpose::STANDARD.encode(&image.preview)
             ),
         };
+        if state.staged.is_some() {
+            return Err("expiredImage");
+        }
         state.staged = Some((
             preview.id.clone(),
             OwnedImage {
@@ -342,6 +406,44 @@ mod ocr_tests {
     };
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn clear_notifies_image_users_after_releasing_the_image_lock() {
+        let images = Arc::new(Images::default());
+        images.reset(Some(1));
+        images.reserve("1", 1, None).unwrap();
+        let preview = images
+            .finish(
+                "1",
+                1,
+                Snapshot {
+                    width: 1,
+                    height: 1,
+                    original: vec![1],
+                    preview: vec![2],
+                },
+            )
+            .unwrap();
+        images.confirm("1", 1).unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let observed = flag.clone();
+        let controller = images.clone();
+        let retire: Retire = Arc::new(move || {
+            assert!(controller.0.try_lock().unwrap().displayed.is_none());
+            observed.store(true, Ordering::Release);
+        });
+        let context = PluginRequestContext {
+            plugin_id: "com.example.ocr".into(),
+            plugin_generation: 1,
+            request_id: "public-request-0000000000000001".into(),
+        };
+        let lease = images
+            .bind_ocr("1", &preview.id, &context, &retire)
+            .unwrap();
+        images.reserve("1", 2, None).unwrap();
+        assert!(flag.load(Ordering::Acquire));
+        assert!(!lease.current());
+    }
+
     #[tokio::test]
     async fn fixed_service_uploads_only_the_confirmed_original_with_its_exact_credential() {
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
@@ -363,13 +465,14 @@ mod ocr_tests {
                 br#"{"words_result":[{"words":"one"},{"words":"two"}],"extra":"hidden"}"#.to_vec(),
             ),
         ]);
+        let context = PluginRequestContext {
+            plugin_id: "com.uipilot.qa-ocr".into(),
+            plugin_generation: 1,
+            request_id: "public-request-0000000000000001".into(),
+        };
         let net = NetworkBinding::bind(
             broker,
-            &PluginRequestContext {
-                plugin_id: "com.uipilot.qa-ocr".into(),
-                plugin_generation: 1,
-                request_id: "public-request-0000000000000001".into(),
-            },
+            &context,
             1,
             &["aip.baidubce.com".into()],
             Instant::now() + Duration::from_secs(10),
@@ -387,16 +490,45 @@ mod ocr_tests {
         .unwrap();
         let original = image.original.clone();
         let preview = images.finish("3", 1, image).unwrap();
-        assert!(images.bind_ocr("3", &preview.id, &retire).is_err());
+        assert!(images
+            .bind_ocr("3", &preview.id, &context, &retire)
+            .is_err());
         images.confirm("3", 1).unwrap();
-        let binding = images.bind_ocr("3", &preview.id, &retire).unwrap();
+        let binding = images
+            .bind_ocr("3", &preview.id, &context, &retire)
+            .unwrap();
         assert_eq!(
             net.recognize_image(&binding, "wrong", || panic!("wrong image"))
                 .await,
             Err("expiredRequest")
         );
+        assert_eq!(
+            net.recognize_image(&binding, &preview.id, || panic!("preview handle"))
+                .await,
+            Err("expiredRequest")
+        );
+        let next_context = PluginRequestContext {
+            request_id: "public-request-0000000000000002".into(),
+            ..context.clone()
+        };
+        let second = images
+            .bind_ocr("3", &preview.id, &next_context, &retire)
+            .unwrap();
+        assert_ne!(second.descriptor.id, binding.descriptor.id);
+        assert_eq!(
+            net.recognize_image(&second, &second.descriptor.id, || panic!("foreign context"))
+                .await,
+            Err("expiredRequest")
+        );
+        assert_eq!(
+            net.recognize_image(&binding, &second.descriptor.id, || panic!(
+                "foreign reference"
+            ))
+            .await,
+            Err("expiredRequest")
+        );
         let result = net
-            .recognize_image(&binding, &preview.id, || prepare(&retire))
+            .recognize_image(&binding, &binding.descriptor.id, || prepare(&retire))
             .await
             .unwrap();
         assert_eq!(
@@ -420,10 +552,16 @@ mod ocr_tests {
             original
         );
         assert_eq!(
-            net.recognize_image(&binding, &preview.id, || panic!("duplicate claim"))
-                .await,
+            net.recognize_image(&binding, &binding.descriptor.id, || panic!(
+                "duplicate claim"
+            ))
+            .await,
             Err("serviceAlreadyUsed")
         );
+        binding.retire();
+        assert!(!binding.current());
+        assert!(second.current());
+        second.claim(&next_context.plugin_id, next_context.plugin_generation, &next_context.request_id, &second.descriptor.id).unwrap();
         disable();
         assert_eq!(
             net.require_host("aip.baidubce.com"),

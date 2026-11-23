@@ -30,6 +30,7 @@ type Result<T> = std::result::Result<T, DataRuntimeError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum DataOperation {
+    BaiduOcr { input: super::baidu_ocr::BaiduInput },
     YoudaoTranslate { input: super::host_services::YoudaoInput },
     NetworkRequest { request: super::network::PluginNetworkRequest },
     StorageGet { key: String },
@@ -53,8 +54,12 @@ pub(crate) type SecretPresence = Arc<dyn Fn(&str, &str) -> std::result::Result<b
 // never authority reconstructed from a child's JSON.
 pub(crate) type PrepareYoudao = Arc<dyn Fn(&super::host_services::YoudaoInput, &crate::credentials::macos::Retire) -> std::result::Result<super::network::PluginNetworkRequest, &'static str> + Send + Sync>;
 
+pub(crate) type PrepareBaidu = Arc<dyn Fn(&crate::credentials::macos::Retire) -> std::result::Result<super::network::PluginNetworkRequest, &'static str> + Send + Sync>;
+
 #[derive(Default, Clone)]
-pub(crate) struct YoudaoAccess {
+pub(crate) struct ServiceAccess {
+    pub(crate) baidu_granted: bool,
+    pub(crate) ocr_command: bool,
     pub(crate) granted: bool,
     pub(crate) legacy: bool,
     pub(crate) extended: bool,
@@ -75,8 +80,10 @@ pub(crate) struct RuntimeDataBinding {
     context: PluginRequestContext,
     identity: PluginDataCallIdentity,
     scope: PluginDataScope,
-    youdao: YoudaoAccess,
+    services: ServiceAccess,
     prepare_youdao: Option<PrepareYoudao>,
+    prepare_baidu: Option<PrepareBaidu>,
+    image: Arc<std::sync::OnceLock<crate::macos_launcher_image_session::OcrImage>>,
     retirement: Arc<std::sync::OnceLock<crate::credentials::macos::Retire>>,
     network_declared: bool,
     network: Option<Arc<NetworkBinding>>,
@@ -110,11 +117,26 @@ impl RuntimeDataBinding {
     pub(crate) fn attach_service_retirement(&self, callback: crate::credentials::macos::Retire) -> bool {
         self.retirement.set(callback).is_ok()
     }
+    pub(crate) fn attach_image(&self, images: &crate::macos_launcher_image_session::Images, owner: &str, id: &str) -> std::result::Result<(), &'static str> {
+        if !self.services.ocr_command { return Err("invalidServiceRequest"); }
+        let retire = self.retirement.get().ok_or("expiredRequest")?;
+        self.image.set(images.bind_ocr(owner, id, &self.context, retire)?).map_err(|_| "expiredRequest")
+    }
+
+    fn recognize(&self, input: super::baidu_ocr::BaiduInput) -> std::result::Result<Value, &'static str> {
+        if !self.services.baidu_granted { return Err("servicePermissionDenied"); }
+        let image = self.image.get().ok_or("expiredRequest")?;
+        let network = self.network.as_ref().ok_or("permissionDenied")?;
+        let prepare = self.prepare_baidu.as_ref().ok_or("credentialUnavailable")?;
+        let retire = self.retirement.get().ok_or("expiredRequest")?;
+        tauri::async_runtime::block_on(network.recognize_image(image, &input.image_id, || prepare(retire)))
+            .and_then(|response| serde_json::to_value(response).map_err(|_| "networkResponseInvalid"))
+    }
     fn translate(&self, input: super::host_services::YoudaoInput) -> std::result::Result<Value, &'static str> {
         use super::host_services::{parse_response, network_code};
         input.validate()?;
-        if !self.youdao.granted { return Err("servicePermissionDenied"); }
-        if !self.youdao.legacy || input.extended_input() && !self.youdao.extended || input.multilingual_input() && !self.youdao.multilingual {
+        if !self.services.granted { return Err("servicePermissionDenied"); }
+        if !self.services.legacy || input.extended_input() && !self.services.extended || input.multilingual_input() && !self.services.multilingual {
             return Err("invalidServiceRequest");
         }
         let network = self.network.as_ref().ok_or("permissionDenied")?;
@@ -131,6 +153,7 @@ impl RuntimeDataBinding {
     }
     pub(crate) fn network_enabled(&self) -> bool { self.network_declared }
     pub(crate) fn revoke_admission(&self) {
+        if let Some(image) = self.image.get() { image.retire(); }
         if let Some(network) = &self.network { network.retire(); }
         let _ = self.gate.close(&self.identity);
         let _ = self.session.revoke_admission(&self.endpoint);
@@ -161,6 +184,8 @@ impl RuntimeDataBinding {
         let identity = call.identity();
         let id = identity.plugin_id();
         let result = match request.request {
+            DataOperation::BaiduOcr { input } if installed => self.recognize(input).map_err(DataRuntimeError::Service),
+            DataOperation::BaiduOcr { .. } => Err(DataRuntimeError::InvalidOperation),
             DataOperation::YoudaoTranslate { input } if installed => self.translate(input).map_err(DataRuntimeError::Service),
             DataOperation::YoudaoTranslate { .. } => Err(DataRuntimeError::InvalidOperation),
             DataOperation::NetworkRequest { request } => match self.network.as_ref().filter(|_| installed) {
@@ -218,6 +243,7 @@ pub(crate) struct RuntimeDataHost {
     storage: Arc<PluginStorageStore>,
     network_broker: Option<Arc<PluginHttpsBroker>>,
     pub(super) prepare_youdao: Option<PrepareYoudao>,
+    pub(super) prepare_baidu: Option<PrepareBaidu>,
     pub(super) secret_presence: Option<SecretPresence>,
     active: Option<RuntimeDataBinding>,
     next_epoch: u64,
@@ -238,6 +264,7 @@ impl RuntimeDataHost {
             active: None,
             network_broker: None,
             prepare_youdao: None,
+            prepare_baidu: None,
             secret_presence: None,
             next_epoch: 0,
             failed: false,
@@ -291,7 +318,7 @@ impl RuntimeDataHost {
             context,
             deadline,
             NetworkAccess::Undeclared,
-            YoudaoAccess::default(),
+            ServiceAccess::default(),
             cancel_previous,
             |host, scope, identity| {
                 let handle = host
@@ -314,7 +341,7 @@ impl RuntimeDataHost {
         definitions: &[PublicSettingV1],
         values: &BTreeMap<String, Value>,
         network_access: NetworkAccess<'_>,
-        youdao: YoudaoAccess,
+        services: ServiceAccess,
         deadline: Instant,
         cancel_previous: impl FnOnce() -> Result<()>,
     ) -> Result<RuntimeDataBinding> {
@@ -332,7 +359,7 @@ impl RuntimeDataHost {
             definitions: Arc::from(definitions),
             values: Arc::new(values.clone()),
         };
-        self.open_with_settings(context, deadline, network_access, youdao, cancel_previous, |_, _, _| Ok(settings))
+        self.open_with_settings(context, deadline, network_access, services, cancel_previous, |_, _, _| Ok(settings))
     }
 
     fn open_with_settings(
@@ -340,7 +367,7 @@ impl RuntimeDataHost {
         context: PluginRequestContext,
         deadline: Instant,
         network_access: NetworkAccess<'_>,
-        youdao: YoudaoAccess,
+        services: ServiceAccess,
         cancel_previous: impl FnOnce() -> Result<()>,
         prepare: impl FnOnce(&Self, &PluginDataScope, &PluginDataCallIdentity) -> Result<BoundSettings>,
     ) -> Result<RuntimeDataBinding> {
@@ -387,8 +414,10 @@ impl RuntimeDataHost {
                 context,
                 identity: identity.clone(),
                 scope,
-                youdao,
+                services,
                 prepare_youdao:self.prepare_youdao.clone(),
+                prepare_baidu: self.prepare_baidu.clone(),
+                image: Arc::default(),
                 retirement:Arc::default(),
                 network_declared: !matches!(network_access, NetworkAccess::Undeclared),
                 network,
