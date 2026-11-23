@@ -125,12 +125,17 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     } }
     finally { finish(epoch) }
   }
-  const choose = async (kind: 'archive' | 'directory') => {
+  const choose = async (kind: 'archive' | 'directory', expectedPluginId?: string) => {
     if (!snapshot || !client || needsReview || !begin()) return
     const epoch = generation.current
     try {
       const p = await client.prepare({ kind, expectedRevision: snapshot.revision })
       if (!owns(epoch)) { if (p) await client.cancel({ token: p.token }); return }
+      if (p && expectedPluginId && p.plugin.pluginId !== expectedPluginId) {
+        await client.cancel({ token: p.token })
+        if (owns(epoch)) setError('所选目录的插件 ID 与当前插件不一致，请重新选择开发目录。')
+        return
+      }
       preparedRef.current = p; setPrepared(p)
     } catch (e) { if (owns(epoch)) { setError(message(e)); setNeedsReview(true) } }
     finally { finish(epoch) }
@@ -225,7 +230,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     <div className="mac-plugin-toolbar">
       {selected ? <Button aria-label="返回插件列表" icon={<ArrowLeft size={16} />} disabled={busy} onClick={() => requestLeave(() => { clearDrafts(); setSelected(null) })} /> : <h2>插件</h2>}
       <Button aria-label="刷新插件列表" icon={<RefreshCw size={16} />} disabled={busy || !client} onClick={() => requestLeave(() => { clearDrafts(); void reload() })}>刷新</Button>
-      <Button icon={<FolderOpen size={16} />} disabled={disabled} onClick={() => requestLeave(() => void choose('directory'))}>导入开发目录</Button>
+      <Button icon={<FolderOpen size={16} />} disabled={disabled} onClick={() => requestLeave(() => void choose('directory', selected ?? undefined))}>{selected ? '从开发目录更新' : '导入开发目录'}</Button>
       <Button type="primary" icon={<Upload size={16} />} disabled={disabled} onClick={() => requestLeave(() => void choose('archive'))}>导入插件包</Button>
     </div>
     <p className="mac-plugin-runtime-note">可管理插件安装、设置和权限配置。当前 Mac 插件暂不能运行，启用及授权配置会保存。</p>

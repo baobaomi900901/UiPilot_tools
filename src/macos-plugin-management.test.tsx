@@ -35,6 +35,20 @@ it('requires explicit installation confirmation with exactly the prepared permis
   expect(client.commit).toHaveBeenCalledWith({ token: 'token-1', expectedRevision: '12', approvedPermissions: ['clipboard.write'] })
   expect(onStatusChange).toHaveBeenLastCalledWith({ message: '插件已安装，配置已保存；当前暂不能运行。', tone: 'success' })
 })
+it('discards an unrelated directory preview and lets the user select the current plugin again', async () => {
+  const { client, onStatusChange } = await render()
+  await select()
+  client.prepare.mockResolvedValueOnce({ token: 'wrong', expectedRevision: '12',
+    plugin: { ...row, pluginId: 'com.test.other' }, requiredPermissions: [] })
+  await click('从开发目录更新')
+  expect(client.cancel).toHaveBeenCalledWith({ token: 'wrong' })
+  expect(client.commit).not.toHaveBeenCalled()
+  expect(onStatusChange).toHaveBeenLastCalledWith({ message: expect.stringContaining('插件 ID'), tone: 'error' })
+  await click('从开发目录更新')
+  expect(client.prepare).toHaveBeenCalledWith({ kind: 'directory', expectedRevision: '12' })
+  await click('确认替换')
+  expect(client.commit).toHaveBeenCalledOnce()
+})
 it('moves focus only among visible plugin rows and preserves input method and modifier keys', async () => {
   const client = fixture()
   client.list.mockResolvedValueOnce({ ...snapshot, plugins: [row, { ...row, pluginId: 'com.test.second', name: '第二个插件' }, { ...row, pluginId: 'com.test.third', name: '第三个插件' }] })
