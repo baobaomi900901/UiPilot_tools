@@ -146,7 +146,7 @@ impl RuntimeDataBinding {
         network.require_host("openapi.youdao.com").map_err(network_code)?;
         let request = self.prepare_youdao.as_ref().ok_or("credentialUnavailable")?(&input,self.retirement.get().ok_or("expiredRequest")?)?;
         let response = if let Some(response) = input.unchanged_response() {
-            network.admit_local_service(request).map_err(network_code)?;
+            tauri::async_runtime::block_on(network.prepare(request)).map_err(network_code)?;
             response
         } else {
             let raw = tauri::async_runtime::block_on(network.execute(request,true)).map_err(network_code)?;

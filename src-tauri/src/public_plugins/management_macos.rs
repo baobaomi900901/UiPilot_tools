@@ -658,7 +658,7 @@ impl ManagementState {
         let read_bearer: super::network::macos::ReadBearer = Arc::new(|id, key| {
             let vault: Vault<NativeKeychain> = Vault::new(NativeKeychain::default());
             vault.authorize(Owner::Plugin(id.to_owned())).and_then(|token| vault.read(&token, key))
-                .ok().flatten().ok_or(super::network::PluginNetworkErrorCode::CredentialUnavailable)
+                .map_err(|_| super::network::PluginNetworkErrorCode::CredentialUnavailable)
         });
         Self { read_bearer: Some(read_bearer), secret_write: Some(write), ..Self::with_secret_presence(Arc::new(presence)) }
     }

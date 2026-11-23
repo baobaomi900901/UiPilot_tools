@@ -1306,7 +1306,7 @@ fn both_reference_bearer_scripts_use_installed_consent_and_exact_owner_after_reo
             m.use_test_bearer(Arc::new(move |plugin, setting| {
                 assert_eq!((plugin,setting),(owner.as_str(),key));
                 counted.fetch_add(1, Ordering::SeqCst);
-                Ok(crate::macos_keychain::SecretBytes::new(b"sample-token".to_vec()))
+                Ok(Some(crate::macos_keychain::SecretBytes::new(b"sample-token".to_vec())))
             }));
             m.use_test_network(broker);
             Ok(())
@@ -1325,7 +1325,7 @@ fn both_reference_bearer_scripts_use_installed_consent_and_exact_owner_after_reo
         }).unwrap();
         let Route::Published(denied)=launch(&runtime,&temp.0,2,&query,true).unwrap() else {panic!("missing command")};
         assert_eq!(denied.items[0].title,"PermissionDeniedError");
-        assert_eq!(reads.load(Ordering::SeqCst),1);
+        assert_eq!(reads.load(Ordering::SeqCst),2);
         assert!(sent().is_empty());
         drain(&runtime,&state);
     }

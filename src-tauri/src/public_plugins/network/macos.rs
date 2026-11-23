@@ -18,11 +18,13 @@ use crate::public_plugins::{
     manifest::PluginNetworkCredential,
     sensitive_bytes::{valid_bearer, SensitiveBytes},
 };
-pub(crate) type ReadBearer =
-    Arc<dyn Fn(&str, &str) -> Result<crate::macos_keychain::SecretBytes, Error> + Send + Sync>;
+pub(crate) type ReadBearer = Arc<
+    dyn Fn(&str, &str) -> Result<Option<crate::macos_keychain::SecretBytes>, Error> + Send + Sync,
+>;
 pub(crate) struct NetworkBinding {
     credentials: Vec<PluginNetworkCredential>,
     read_bearer: Option<ReadBearer>,
+    credential_health: std::sync::OnceLock<Result<(), Error>>,
     broker: Arc<PluginHttpsBroker>,
     context: PluginNetworkContextIdentity,
     hosts: BTreeSet<String>,
@@ -62,6 +64,7 @@ impl NetworkBinding {
             context: identity,
             credentials: credentials.to_vec(),
             read_bearer,
+            credential_health: Default::default(),
             hosts: hosts.iter().cloned().collect(),
             deadline,
             active: Mutex::new(true),
@@ -93,21 +96,23 @@ impl NetworkBinding {
     ) -> Result<PluginNetworkResponse, Error> {
         self.execute(request, false).await
     }
-    pub(crate) fn admit_local_service(&self, request: PluginNetworkRequest) -> Result<(), Error> {
-        let active = self.active.lock().map_err(|_| Error::ExpiredRequest)?;
-        if !*active || Instant::now() >= self.deadline {
-            return Err(Error::ExpiredRequest);
-        }
-        self.broker
-            .admit(&self.context, &self.hosts, request)
-            .map(drop)
-    }
     pub(crate) async fn execute(
         self: &Arc<Self>,
         request: PluginNetworkRequest,
         deny_redirects: bool,
     ) -> Result<PluginNetworkResponse, Error> {
-        let mut prepared = if request.credential.is_some() {
+        let mut prepared = self.prepare(request).await?;
+        if deny_redirects {
+            prepared.deny_redirects();
+        }
+        self.deliver(prepared).await
+    }
+
+    pub(crate) async fn prepare(
+        self: &Arc<Self>,
+        request: PluginNetworkRequest,
+    ) -> Result<super::broker::PreparedPluginNetworkCall, Error> {
+        if !self.credentials.is_empty() {
             // SecItem can outlive its caller. Reserve a bounded slot for the
             // native call itself, while allowing the request lease to drain.
             static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
@@ -127,17 +132,40 @@ impl NetworkBinding {
             }
         } else {
             self.admit(request)
-        }?;
-        if deny_redirects {
-            prepared.deny_redirects();
         }
-        self.deliver(prepared).await
     }
 
     fn admit(
         &self,
         request: PluginNetworkRequest,
     ) -> Result<super::broker::PreparedPluginNetworkCall, Error> {
+        if !self.current() {
+            return Err(Error::ExpiredRequest);
+        }
+        // Read durable records afresh for each admitted invocation. Cache only
+        // the health verdict. A later command gets a new cell after recovery.
+        self.credential_health
+            .get_or_init(|| {
+                let keys: BTreeSet<_> = self
+                    .credentials
+                    .iter()
+                    .map(|c| c.setting_key.as_str())
+                    .collect();
+                for key in keys {
+                    if !self.current() {
+                        return Err(Error::ExpiredRequest);
+                    }
+                    let reader = self.read_bearer.as_ref().ok_or(Error::PermissionDenied)?;
+                    let record = reader(&self.context.plugin_id, key)
+                        .map_err(|_| Error::PermissionDenied)?;
+                    if record.is_some_and(|secret| !valid_bearer(secret.as_bytes())) {
+                        return Err(Error::PermissionDenied);
+                    }
+                }
+                Ok(())
+            })
+            .as_ref()
+            .map_err(|err| *err)?;
         if !self.current() {
             return Err(Error::ExpiredRequest);
         }
@@ -154,7 +182,8 @@ impl NetworkBinding {
                     .read_bearer
                     .as_ref()
                     .ok_or(Error::CredentialUnavailable)?;
-                let secret = reader(&self.context.plugin_id, &binding.setting_key)?;
+                let secret = reader(&self.context.plugin_id, &binding.setting_key)?
+                    .ok_or(Error::CredentialUnavailable)?;
                 if !self.current() {
                     return Err(Error::ExpiredRequest);
                 }
@@ -197,7 +226,8 @@ impl NetworkBinding {
         let original = image.original()?;
         let token = ocr::access_token(response.status, &response.body)?;
         let mut upload = self
-            .admit(ocr::form_request(ocr::OCR_URL, Default::default()))
+            .prepare(ocr::form_request(ocr::OCR_URL, Default::default()))
+            .await
             .map_err(network_code)?;
         upload
             .baidu_ocr_upload(&token, &original)
@@ -415,9 +445,9 @@ mod credential_tests {
     async fn bearer_targets_only_its_declared_host_and_is_sensitive_on_the_wire() {
         let (net, transport) = binding(Arc::new(|id, key| {
             assert_eq!((id, key), ("com.test.owner", "token"));
-            Ok(crate::macos_keychain::SecretBytes::new(
+            Ok(Some(crate::macos_keychain::SecretBytes::new(
                 b"synthetic==".to_vec(),
-            ))
+            )))
         }));
         assert_eq!(
             net.request(request("other.example.com")).await.err(),
@@ -439,6 +469,65 @@ mod credential_tests {
         assert_eq!(value.as_bytes(), b"Bearer synthetic==");
     }
 
+    #[tokio::test]
+    async fn credential_record_health_controls_ordinary_and_referenced_requests_until_replacement()
+    {
+        let durable = Arc::new(Mutex::new(Some(b"invalid token".to_vec())));
+        let slot = durable.clone();
+        let reader: ReadBearer = Arc::new(move |_, _| {
+            Ok(slot
+                .lock()
+                .unwrap()
+                .clone()
+                .map(crate::macos_keychain::SecretBytes::new))
+        });
+        let ordinary = || {
+            let mut input = request("api.example.com");
+            input.credential = None;
+            input
+        };
+        let (old, transport) = binding(reader.clone());
+        assert_eq!(
+            old.request(ordinary()).await.err(),
+            Some(Error::PermissionDenied)
+        );
+        assert_eq!(
+            old.request(request("api.example.com")).await.err(),
+            Some(Error::PermissionDenied)
+        );
+        *durable.lock().unwrap() = None;
+        assert_eq!(
+            old.request(ordinary()).await.err(),
+            Some(Error::PermissionDenied)
+        );
+        assert!(transport.take_requests().is_empty());
+        old.retire();
+        let (missing, transport) = binding(reader.clone());
+        assert_eq!(
+            missing.request(request("api.example.com")).await.err(),
+            Some(Error::CredentialUnavailable)
+        );
+        assert_eq!(missing.request(ordinary()).await.unwrap().status, 200);
+        assert!(transport.take_requests()[0].sensitive_headers.is_empty());
+        missing.retire();
+        *durable.lock().unwrap() = Some(b"restored==".to_vec());
+        let (fresh, transport) = binding(reader);
+        assert_eq!(
+            fresh
+                .request(request("api.example.com"))
+                .await
+                .unwrap()
+                .status,
+            200
+        );
+        assert_eq!(
+            transport.take_requests()[0].sensitive_headers[0]
+                .1
+                .as_bytes(),
+            b"Bearer restored=="
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retiring_during_keychain_read_sends_no_request_and_releases_no_response() {
         let (entered, waiting) = mpsc::channel();
@@ -451,9 +540,9 @@ mod credential_tests {
                 .unwrap()
                 .recv_timeout(Duration::from_secs(3))
                 .unwrap();
-            Ok(crate::macos_keychain::SecretBytes::new(
+            Ok(Some(crate::macos_keychain::SecretBytes::new(
                 b"synthetic".to_vec(),
-            ))
+            )))
         }));
         let run = net.clone();
         let caller = tokio::spawn(async move { run.request(request("api.example.com")).await });
