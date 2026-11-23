@@ -59,7 +59,8 @@ int uipilot_selection_read(void *opaque,uint8_t *bytes,size_t capacity) {
         NSString *text=selection;
         if (text.length>8192 || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>8192) return -3;
         NSData *encoded=[text dataUsingEncoding:NSUTF8StringEncoding];
-        if (!encoded || !current(target)) return -2;
+        if (!current(target)) return -2;
+        if (!encoded) return -4;
         [encoded getBytes:bytes length:encoded.length];
         return (int)encoded.length;
     }
