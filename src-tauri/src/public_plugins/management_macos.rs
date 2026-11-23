@@ -832,15 +832,15 @@ impl ManagementState {
     }
     /// Installed metadata only. Never selects a Runtime adapter or opens a request.
     /// An empty launcher must not create an installation store on first launch.
-    pub(crate) fn unavailable_launcher_entries(
-        &self, appdata: &Path, query: &str,
+    pub(crate) fn launcher_entries(
+        &self, appdata: &Path, query: &str, main_results: bool,
     ) -> Result<Vec<crate::model::ResultItem>> {
         if !appdata.join("plugin-management-v1").try_exists().map_err(|_| Error::Storage)? {
             return Ok(Vec::new());
         }
         self.with(appdata, |manager| {
             let snapshot = manager.list()?;
-            Ok(unavailable_command_entries(&snapshot, query))
+            Ok(command_entries(&snapshot, query, if main_results { &manager.runtime_catalog } else { &[] }))
         })
     }
     pub(crate) fn open_runtime(
@@ -930,7 +930,7 @@ impl ManagementState {
 #[path = "management_macos_tests.rs"]
 mod tests;
 
-fn unavailable_command_entries(snapshot: &Snapshot, query: &str) -> Vec<crate::model::ResultItem> {
+fn command_entries(snapshot: &Snapshot, query: &str, runtime_catalog: &[RuntimeCommand]) -> Vec<crate::model::ResultItem> {
     use crate::model::{LauncherResultActivation, ResultFavorite, ResultItem};
     let query = query.trim();
     if query.len() > 65_536 || query.contains('\0') { return Vec::new(); }
@@ -945,11 +945,15 @@ fn unavailable_command_entries(snapshot: &Snapshot, query: &str) -> Vec<crate::m
                 query.is_empty() || command.name.contains(&query.to_lowercase()) || plugin.name.to_lowercase().contains(&query.to_lowercase())
             };
             if !matches { continue; }
+            let activation = runtime_catalog.iter().find(|r| r.plugin_id == plugin.plugin_id && r.command_id == command.id)
+                .and_then(|r| LauncherResultActivation::main_result_activation(r.plugin_id.clone(), r.command_id.clone(),
+                    r.name.clone(), if slash.is_some() { argument.trim().into() } else { String::new() }, r.favorite));
+            let subtitle = if activation.is_some() { plugin.name.clone() } else { format!("{} · 当前 Mac 版本暂不可运行", plugin.name) };
             rows.push(ResultItem {
                 result_id: String::new(), result_actions: None,
-                activation: LauncherResultActivation::UnavailablePlugin { plugin_id: plugin.plugin_id.clone(), command_id: command.id.clone(), favorite: command.favorite },
+                activation: activation.unwrap_or_else(|| LauncherResultActivation::UnavailablePlugin { plugin_id: plugin.plugin_id.clone(), command_id: command.id.clone(), favorite: command.favorite }),
                 title: format!("/{}", command.name),
-                subtitle: Some(format!("{} · 当前 Mac 版本暂不可运行", plugin.name)),
+                subtitle: Some(subtitle),
                 detail: None, icon: None, plugin_icon_url: None, icon_kind: None,
                 favorite: ResultFavorite::public_plugin(plugin.plugin_id.clone(), command.id.clone(), command.favorite),
                 has_default_action: false,

@@ -172,14 +172,15 @@ pub(crate) async fn search_apps(
             |intent| async move { currency.resolve(intent).await }).await);
     }
     if let Some(response) = quick_query(&service, token, &query) { return Ok(response); }
-    let plugins = if !service.runtime.available() {
+    let plugins = {
+        let available = service.runtime.available();
         let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
         let management = service.management.clone();
         let catalog_query = query.clone();
-        tauri::async_runtime::spawn_blocking(move || management.unavailable_launcher_entries(&root, &catalog_query))
+        tauri::async_runtime::spawn_blocking(move || management.launcher_entries(&root, &catalog_query, available))
             .await.map_err(|_| Error::unavailable())?
             .map_err(|_| Error { code: "searchUnavailable", message: "无法读取插件命令，请在设置中刷新插件列表" })?
-    } else { Vec::new() };
+    };
     let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
     let links = service.management.quicklinks(&root).map_err(|_| Error::unavailable())?;
     let links = tauri::async_runtime::spawn_blocking(move || links.list()).await.map_err(|_| Error::unavailable())?;

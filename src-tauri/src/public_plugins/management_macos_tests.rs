@@ -698,13 +698,13 @@ fn command_preferences_follow_ids_across_rename_reopen_upgrade_and_removal() {
     assert!(saved.plugins[0].commands[0].favorite);
     assert_eq!(saved.plugins[0].commands[1].name, "demo-lower");
     assert!(!saved.plugins[0].commands[1].favorite);
-    let rows = unavailable_command_entries(&saved, "");
+    let rows = command_entries(&saved, "", &[]);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].title, "/mac-upper");
     assert!(rows[0].favorite.as_ref().unwrap().favorite);
     assert_eq!(rows[1].title, "/demo-lower");
     assert!(!rows[1].favorite.as_ref().unwrap().favorite);
-    let lower = unavailable_command_entries(&saved, "/demo-lower hello");
+    let lower = command_entries(&saved, "/demo-lower hello", &[]);
     assert_eq!(lower.len(), 1);
     assert!(!lower[0].favorite.as_ref().unwrap().favorite);
 
@@ -761,7 +761,7 @@ fn invalid_or_conflicting_command_changes_never_mutate_the_inventory() {
 fn closed_runtime_catalog_reflects_installed_command_favorites_renames_and_disable_on_reopen() {
     let temp = Temp::new();
     let state = ManagementState::default();
-    assert!(state.unavailable_launcher_entries(&temp.0, "").unwrap().is_empty());
+    assert!(state.launcher_entries(&temp.0, "", false).unwrap().is_empty());
     assert!(!temp.0.join("plugin-management-v1").exists());
     {
         let mut manager = Management::load(&temp.0).unwrap();
@@ -771,7 +771,7 @@ fn closed_runtime_catalog_reflects_installed_command_favorites_renames_and_disab
         }, &installed.revision).unwrap();
     }
     for query in ["", "/", "/mac", "/mac-demo", "/mac-demo hello", "普通设置"] {
-        let rows = state.unavailable_launcher_entries(&temp.0, query).unwrap();
+        let rows = state.launcher_entries(&temp.0, query, false).unwrap();
         assert_eq!(rows.len(), 1, "{query}");
         assert_eq!(rows[0].title, "/mac-demo");
         assert!(rows[0].favorite.as_ref().unwrap().favorite);
@@ -780,17 +780,20 @@ fn closed_runtime_catalog_reflects_installed_command_favorites_renames_and_disab
         assert!(rows[0].subtitle.as_ref().unwrap().contains("暂不可运行"));
         assert!(matches!(&rows[0].activation, crate::model::LauncherResultActivation::UnavailablePlugin { plugin_id, command_id, favorite: true } if plugin_id == ID && command_id == "default"));
     }
+    let runnable = state.launcher_entries(&temp.0, "", true).unwrap();
+    assert!(matches!(&runnable[0].activation, crate::model::LauncherResultActivation::MainResultActivation {
+        plugin_id, command_id, command_label, favorite: true, .. } if plugin_id == ID && command_id == "default" && command_label == "mac-demo"));
     for query in ["/settings-demo", "/mac hello", "/find", "unknown"] {
-        assert!(state.unavailable_launcher_entries(&temp.0, query).unwrap().is_empty(), "{query}");
+        assert!(state.launcher_entries(&temp.0, query, false).unwrap().is_empty(), "{query}");
     }
     state.with(&temp.0, |m| m.favorite(ID, "default", false)).unwrap();
-    assert!(!state.unavailable_launcher_entries(&temp.0, "").unwrap()[0].favorite.as_ref().unwrap().favorite);
+    assert!(!state.launcher_entries(&temp.0, "", false).unwrap()[0].favorite.as_ref().unwrap().favorite);
     state.with(&temp.0, |m| { let revision = m.list()?.revision; m.enabled(ID, false, &revision)?; Ok(()) }).unwrap();
-    assert!(state.unavailable_launcher_entries(&temp.0, "").unwrap().is_empty());
+    assert!(state.launcher_entries(&temp.0, "", false).unwrap().is_empty());
     state.with(&temp.0, |m| { let revision = m.list()?.revision; m.enabled(ID, true, &revision)?; Ok(()) }).unwrap();
-    assert_eq!(state.unavailable_launcher_entries(&temp.0, "").unwrap().len(), 1);
+    assert_eq!(state.launcher_entries(&temp.0, "", false).unwrap().len(), 1);
     state.with(&temp.0, |m| { let revision = m.list()?.revision; m.remove(ID, &revision)?; Ok(()) }).unwrap();
-    assert!(state.unavailable_launcher_entries(&temp.0, "").unwrap().is_empty());
+    assert!(state.launcher_entries(&temp.0, "", false).unwrap().is_empty());
 }
 
 #[test]
@@ -820,7 +823,7 @@ fn package_toggle_survives_reload_and_preserves_each_command_settings_and_denied
     drop(manager);
 
     let state = ManagementState::default();
-    assert!(state.unavailable_launcher_entries(&temp.0, "/").unwrap().is_empty());
+    assert!(state.launcher_entries(&temp.0, "/", false).unwrap().is_empty());
     drop(state);
     let mut manager = Management::load(&temp.0).unwrap();
     let loaded = manager.list().unwrap();
@@ -836,7 +839,7 @@ fn package_toggle_survives_reload_and_preserves_each_command_settings_and_denied
     let mut manager = Management::load(&temp.0).unwrap();
     assert_eq!(serde_json::to_value(&manager.list().unwrap().plugins[0]).unwrap(), expected);
     drop(manager);
-    let rows = ManagementState::default().unavailable_launcher_entries(&temp.0, "/").unwrap();
+    let rows = ManagementState::default().launcher_entries(&temp.0, "/", false).unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().any(|row| row.title == "/mac-upper" && row.favorite.as_ref().unwrap().favorite));
     assert!(rows.iter().any(|row| row.title == "/demo-lower" && !row.favorite.as_ref().unwrap().favorite));
