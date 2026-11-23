@@ -53,4 +53,14 @@ if [[ "$identity" = - ]]; then
     test "$code" = 3
     grep -Fxq '{"status":"blockedSigningIdentity","connectionsCreated":0}' "$stage/report"
 fi
-mv "$app" "$destination"
+# Darwin renamex_np with RENAME_EXCL makes publication atomic even if another
+# process creates the destination between our initial check and this step.
+python3 - "$app" "$destination" <<'PYCODE'
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+rename = libc.renamex_np
+rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+if rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0x00000004):
+    err = ctypes.get_errno()
+    raise OSError(err, os.strerror(err), sys.argv[2])
+PYCODE

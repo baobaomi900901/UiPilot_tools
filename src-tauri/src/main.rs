@@ -13,6 +13,18 @@ fn main() {
         });
         std::process::exit(if eligible { 0 } else { 3 });
     }
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-runtime-acceptance")) {
+        if std::env::args_os().count() != 2 { std::process::exit(2); }
+        if !cfg!(feature = "macos-plugin-runtime-acceptance") {
+            eprintln!("plugin runtime acceptance transport is absent from this build");
+            std::process::exit(2);
+        }
+        if !uipilot_lib::plugin_runtime_preflight() {
+            println!(r#"{{"status":"blockedSigningIdentity","connectionsCreated":0}}"#);
+            std::process::exit(3);
+        }
+    }
     #[cfg(debug_assertions)]
     eprintln!(
         "[UiPilot dev] 主程序进程已启动（PID {}），正在初始化…",

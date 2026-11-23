@@ -2,8 +2,21 @@
 #import <xpc/xpc.h>
 #import <xpc/connection.h>
 #include <stdint.h>
+#include <stdatomic.h>
+#include <unistd.h>
 
-extern size_t uipilot_service_evaluate(const uint8_t *, size_t, uint8_t *, size_t);
+extern size_t uipilot_service_evaluate(const uint8_t *, size_t, uint8_t *, size_t,
+                                       bool (*cancelled)(const void *), const void *);
+@interface RequestOwner : NSObject {
+@public _Atomic(bool) retired;
+}
+@end
+@implementation RequestOwner
+@end
+static bool isRetired(const void *owner) {
+    RequestOwner *request = (__bridge RequestOwner *)owner;
+    return atomic_load(&request->retired);
+}
 static dispatch_queue_t sessions;
 static BOOL executing;
 static NSMutableSet *peers;
@@ -16,15 +29,30 @@ static void configurePeer(xpc_connection_t peer) {
     if (peers.count >= 8) { xpc_connection_cancel(peer); return; }
     [peers addObject:peer];
     xpc_connection_set_target_queue(peer, sessions);
+    RequestOwner *owner = [RequestOwner new];
     __block BOOL active = YES;
     __block BOOL consumed = NO;
+    __block BOOL awaitingFinish = NO;
     __weak xpc_connection_t weakPeer = peer;
     xpc_connection_set_event_handler(peer, ^(xpc_object_t event) {
         xpc_connection_t connection = weakPeer;
         if (!connection || !active) return;
+        if (awaitingFinish) {
+            if (xpc_get_type(event) != XPC_TYPE_DICTIONARY || xpc_dictionary_get_count(event) != 1 ||
+                xpc_dictionary_get_uint64(event, "finish") != 1) _exit(1);
+            xpc_object_t terminal = xpc_dictionary_create_reply(event);
+            if (!terminal) _exit(1);
+            awaitingFinish = NO;
+            active = NO;
+            xpc_dictionary_set_uint64(terminal, "ending", 1);
+            xpc_connection_send_message(connection, terminal);
+            xpc_connection_send_barrier(connection, ^{ _exit(0); });
+            return;
+        }
         if (xpc_get_type(event) != XPC_TYPE_DICTIONARY || consumed || executing ||
             xpc_dictionary_get_count(event) != 2 ||
             xpc_dictionary_get_uint64(event, "version") != 1) {
+            atomic_store(&owner->retired, true);
             active = NO;
             [peers removeObject:connection];
             xpc_connection_cancel(connection);
@@ -34,6 +62,7 @@ static void configurePeer(xpc_connection_t peer) {
         const void *bytes = xpc_dictionary_get_data(event, "request", &count);
         xpc_object_t reply = xpc_dictionary_create_reply(event);
         if (!reply || !bytes || !count || count > maxRequest) {
+            atomic_store(&owner->retired, true);
             active = NO;
             [peers removeObject:connection];
             xpc_connection_cancel(connection);
@@ -46,17 +75,18 @@ static void configurePeer(xpc_connection_t peer) {
             @autoreleasepool {
                 NSMutableData *result = [NSMutableData dataWithLength:maxResult];
                 size_t used = uipilot_service_evaluate(request.bytes, request.length,
-                                                       result.mutableBytes, result.length);
+                                                       result.mutableBytes, result.length, isRetired, (__bridge void *)owner);
                 dispatch_async(sessions, ^{
-                    executing = NO;
-                    if (!active) return;
-                    active = NO;
-                    [peers removeObject:connection];
-                    if (!used || used > maxResult) { xpc_connection_cancel(connection); return; }
+                    // One execution per service process, including failures. Do not
+                    // admit a second plugin into a process that ran the first.
+                    if (!active || !used || used > maxResult) _exit(1);
+                    awaitingFinish = YES;
                     xpc_dictionary_set_uint64(reply, "version", 1);
                     xpc_dictionary_set_data(reply, "result", result.bytes, used);
                     xpc_connection_send_message(connection, reply);
-                    xpc_connection_send_barrier(connection, ^{ xpc_connection_cancel(connection); });
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), sessions, ^{
+                        if (awaitingFinish) _exit(1);
+                    });
                 });
             }
         });
@@ -72,6 +102,7 @@ static void configurePeer(xpc_connection_t peer) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), sessions, ^{
         xpc_connection_t idle = weakPeer;
         if (idle && active && !consumed) {
+            atomic_store(&owner->retired, true);
             active = NO;
             [peers removeObject:idle];
             xpc_connection_cancel(idle);

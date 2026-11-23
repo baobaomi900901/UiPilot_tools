@@ -1,5 +1,5 @@
 //! Host scheduling/data/publication wiring, not a production execution engine.
-//! Only tests can provide a transport. The normal constructor is closed and
+//! A signed acceptance build can explicitly select its native adapter. The default is closed and
 //! never discovers inventory, launches a process, or evaluates plugin source.
 use super::host_command_names::host_command_names;
 pub(crate) use super::request_contract::PluginInvocationTheme as InvocationTheme;
@@ -89,6 +89,9 @@ struct RuntimeInput {
 trait RuntimeTransport: Send + Sync {
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error>;
 }
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[path = "xpc_runtime_macos.rs"]
+mod xpc;
 #[derive(Clone)]
 struct Cancellation(Arc<Control>);
 impl Cancellation {
@@ -196,6 +199,15 @@ static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
 impl LauncherRuntime {
     pub(crate) fn closed(management: Arc<ManagementState>, registry: ResultRegistry) -> Arc<Self> {
         Self::construct(management, registry, None, PublicActivationMode::Submit.request_timeout())
+    }
+    pub(crate) fn for_host(management: Arc<ManagementState>, registry: ResultRegistry) -> Arc<Self> {
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-runtime-acceptance"))
+            && std::env::args_os().count() == 2 && crate::plugin_runtime_preflight() {
+            return Self::construct(management, registry, Some(Arc::new(xpc::SignedAcceptance)),
+                                   PublicActivationMode::Submit.request_timeout());
+        }
+        Self::closed(management, registry)
     }
     fn construct(
         management: Arc<ManagementState>,

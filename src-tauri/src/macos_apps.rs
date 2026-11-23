@@ -33,7 +33,7 @@ struct Scan {
 
 impl MacApplications {
     fn new(cache: AppCache, registry: ResultRegistry, management: Arc<ManagementState>) -> Self {
-        let runtime = LauncherRuntime::closed(management.clone(), registry.clone());
+        let runtime = LauncherRuntime::for_host(management.clone(), registry.clone());
         Self {
             cache: Arc::new(cache),
             currency: std::sync::OnceLock::new(),

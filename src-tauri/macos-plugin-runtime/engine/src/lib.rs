@@ -53,6 +53,7 @@ struct Request {
 
 fn run(
     bytes: &[u8],
+    cancelled: impl Fn() -> bool + 'static,
     call: impl Fn(DataOperation) -> Result<Value, EngineError> + 'static,
 ) -> Option<String> {
     let start = Instant::now();
@@ -78,8 +79,14 @@ fn run(
     .ok()?;
     let invocation = serde_json::to_value(request.invocation).ok()?;
     let deadline = start + Duration::from_millis(u64::from(request.remaining_ms));
-    let result =
-        uipilot_plugin_runtime_engine::evaluate(graph, &invocation, deadline, call).ok()?;
+    let result = uipilot_plugin_runtime_engine::evaluate_cancellable(
+        graph,
+        &invocation,
+        deadline,
+        call,
+        cancelled,
+    )
+    .ok()?;
     (Instant::now() < deadline).then_some(result)
 }
 
@@ -92,6 +99,8 @@ pub unsafe extern "C" fn uipilot_service_evaluate(
     length: usize,
     output: *mut u8,
     capacity: usize,
+    is_cancelled: extern "C" fn(*const std::ffi::c_void) -> bool,
+    owner: *const std::ffi::c_void,
 ) -> usize {
     if input.is_null()
         || output.is_null()
@@ -104,7 +113,7 @@ pub unsafe extern "C" fn uipilot_service_evaluate(
     }
     std::panic::catch_unwind(|| {
         let bytes = unsafe { std::slice::from_raw_parts(input, length) };
-        let Some(result) = run(bytes, |_| Err(EngineError)) else {
+        let Some(result) = run(bytes, move || is_cancelled(owner), |_| Err(EngineError)) else {
             return 0;
         };
         if result.is_empty() || result.len() > capacity {
@@ -130,9 +139,31 @@ mod service_tests {
         "remainingMs":500})
     }
     #[test]
+    fn disconnect_interrupts_a_running_engine_before_its_deadline() {
+        let mut value = request();
+        value["graph"]["modules"]["runtime.js"] =
+            json!("export async function onCommand(){while(true) {}}");
+        value["remainingMs"] = json!(30_000);
+        let begin = Instant::now();
+        assert!(run(
+            &serde_json::to_vec(&value).unwrap(),
+            move || begin.elapsed() >= Duration::from_millis(20),
+            |_| Err(EngineError)
+        )
+        .is_none());
+        assert!(begin.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
     fn evaluates_a_bounded_owned_snapshot_and_rejects_stale_or_extra_authority() {
         let mut value = request();
-        let run_value = |v: &Value| run(&serde_json::to_vec(v).unwrap(), |_| Err(EngineError));
+        let run_value = |v: &Value| {
+            run(
+                &serde_json::to_vec(v).unwrap(),
+                || false,
+                |_| Err(EngineError),
+            )
+        };
         assert!(run_value(&value).unwrap().contains("hello"));
         value["owner"]["requestId"] = json!("public-request-0000000000000002");
         assert!(run_value(&value).is_none());

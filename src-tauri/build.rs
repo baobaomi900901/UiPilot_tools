@@ -35,12 +35,16 @@ fn main() {
     }
     #[cfg(target_os = "macos")]
     {
-        for file in ["host.m", "identity.m", "identity.h", "product.h"] {
+        for file in ["host.m", "identity.m", "identity.h", "product.h", "exit_watch.c", "exit_watch.h"] {
             println!("cargo:rerun-if-changed=macos-plugin-runtime/{file}");
         }
-        cc::Build::new()
-            .files(["macos-plugin-runtime/identity.m", "macos-plugin-runtime/host.m"])
-            .flag("-fobjc-arc").compile("uipilot_runtime_identity");
+        let mut build = cc::Build::new();
+        if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_RUNTIME_ACCEPTANCE").is_some() {
+            cc::Build::new().file("macos-plugin-runtime/exit_watch.c").compile("uipilot_runtime_exit_watch");
+            build.define("UIPILOT_RUNTIME_ACCEPTANCE", None);
+        }
+        build.files(["macos-plugin-runtime/identity.m", "macos-plugin-runtime/host.m"])
+            .flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=15.7.4").compile("uipilot_runtime_identity");
         println!("cargo:rustc-link-lib=framework=Security");
         println!("cargo:rustc-link-lib=framework=Foundation");
     }
