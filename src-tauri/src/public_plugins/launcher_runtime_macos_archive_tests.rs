@@ -200,6 +200,7 @@ fn multi_archive_dispatches_live_and_submit_with_shared_storage() {
         let revision = manager.list()?.revision;
         manager.command_preference("com.uipilot.demo-multi", "upper",
             crate::public_plugins::management_macos::CommandPreference {
+                hotkey: None,
                 name_override: Some("mac-upper".into()), favorite: true,
             }, &revision)?;
         Ok(())

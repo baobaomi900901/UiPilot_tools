@@ -43,6 +43,8 @@ type Result<T> = std::result::Result<T, LifecycleError>;
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CommandPreference {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hotkey: Option<String>,
     pub(crate) name_override: Option<String>,
     pub(crate) favorite: bool,
 }
@@ -869,6 +871,7 @@ fn validate(document: &Inventory) -> Result<BTreeMap<String, VerifiedPackage>> {
         return Err(LifecycleError::InvalidState);
     }
     let mut names = BTreeSet::new();
+    let mut chords = BTreeSet::new();
     let mut generations = BTreeSet::new();
     if document.plugins.values().any(|entry| entry.cleanup_pending && (entry.enabled || !entry.grants.is_empty())) {
         return Err(LifecycleError::InvalidState);
@@ -890,7 +893,7 @@ fn validate(document: &Inventory) -> Result<BTreeMap<String, VerifiedPackage>> {
             return Err(LifecycleError::InvalidState);
         }
         if entry.commands.iter().any(|(id, preference)| {
-            !package
+            preference.hotkey.as_deref().is_some_and(|hotkey| crate::macos_host::hotkey::chord_id(hotkey).is_none_or(|key| !chords.insert(key))) || !package
                 .manifest()
                 .normalized_commands()
                 .any(|(key, _)| key == id)

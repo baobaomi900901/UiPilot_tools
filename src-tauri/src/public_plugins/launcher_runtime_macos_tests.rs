@@ -958,6 +958,7 @@ fn renamed_favorite_catalog_and_dispatch_keep_the_original_command_identity() {
     state.with(&temp.0, |m| {
         let revision = m.list()?.revision;
         m.command_preference(ID, "default", super::super::management_macos::CommandPreference {
+            hotkey: None,
             name_override: Some("mac-settings".into()), favorite: true,
         }, &revision)?;
         Ok(())

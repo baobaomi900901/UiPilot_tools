@@ -2,7 +2,7 @@
 mod placement;
 
 #[path = "macos_hotkey.rs"]
-mod hotkey;
+pub(crate) mod hotkey;
 
 #[path = "macos_window_spaces.rs"]
 mod window_spaces;

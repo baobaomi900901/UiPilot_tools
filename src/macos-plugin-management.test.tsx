@@ -556,3 +556,18 @@ it('binds same-version reloading to the selected plugin and keeps the detail usa
   expect(onStatusChange.mock.lastCall?.[0].message).toContain('已保留原安装')
   expect(button('重新载入').disabled).toBe(false)
 })
+
+it('shows a suspended command shortcut and clears only the selected command at its captured revision',async()=>{
+  const client=fixture()
+  const upper={...row.commands[0],id:'upper',hotkey:'Meta+K'}
+  const lower={...row.commands[0],id:'lower',hotkey:'Meta+L'}
+  const configured={...snapshot,plugins:[{...row,commands:[upper,lower]}]}
+  client.list.mockResolvedValue(configured)
+  client.command.mockResolvedValue({...configured,revision:'13',plugins:[{...row,commands:[{...upper,hotkey:undefined},lower]}]})
+  await act(async()=>root.render(<MacPluginManagement client={client} commandShortcuts />))
+  await select()
+  expect(host.textContent).toContain('当前宿主尚未注册此命令快捷键')
+  await click('清除命令快捷键')
+  expect(client.command).toHaveBeenCalledExactlyOnceWith({pluginId:row.pluginId,commandId:'upper',expectedRevision:'12',favorite:false,nameOverride:null,shortcut:{hotkey:null}})
+  expect(host.textContent).toContain('未设置命令快捷键')
+})

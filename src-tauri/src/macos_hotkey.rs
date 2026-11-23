@@ -83,6 +83,24 @@ fn gesture(text: &str) -> Result<Gesture, HotkeyError> {
     Ok(Gesture::Chord(shortcut))
 }
 
+pub(crate) fn chord_id(text:&str)->Option<u32> {
+    match gesture(text).ok()? { Gesture::Chord(chord)=>Some(chord.id()), Gesture::DoubleCommand=>None }
+}
+fn with_free_command<T>(app:&AppHandle,text:Option<&str>,apply:impl FnOnce()->Result<T,HotkeyError>)->Result<T,HotkeyError>{
+    let Some(key)=text.and_then(chord_id) else { return apply(); };
+    let root=app.path().app_data_dir().map_err(|_|FAILED)?;
+    app.state::<Arc<crate::macos_plugin_management::ManagementState>>().with_free_command_chord(&root,key,apply)
+        .map_err(|_|FAILED)?.ok_or(CONFLICT)?
+}
+pub(crate) fn command_key_available(app:&AppHandle,text:&str)->bool {
+    let state=app.state::<LauncherHotkey>();
+    let Ok(bindings)=state.bindings.lock() else {return false};
+    let settings=app.state::<SettingsStore>().snapshot();
+    let Some(id)=chord_id(text) else{return false};
+    settings.translation_selection_hotkey.as_deref().and_then(chord_id)!=Some(id) &&
+        check_selection_chord(text,&settings,bindings.active).is_ok()
+}
+
 #[derive(serde::Serialize)]
 pub(super) struct SelectionSettings {
     hotkey: Option<String>,
@@ -116,6 +134,7 @@ fn check_selection_chord(text: &str, settings: &crate::settings::Settings, activ
 #[tauri::command]
 pub(super) fn set_translation_selection_hotkey(window: WebviewWindow, hotkey: Option<String>) -> Result<SelectionSettings, HotkeyError> {
     require_main(&window).map_err(|code| HotkeyError { code })?;
+    with_free_command(window.app_handle(),hotkey.as_deref(),|| {
     let launcher = window.state::<LauncherHotkey>();
     let bindings = launcher.bindings.lock().map_err(|_| FAILED)?;
     let store = window.state::<SettingsStore>();
@@ -123,7 +142,8 @@ pub(super) fn set_translation_selection_hotkey(window: WebviewWindow, hotkey: Op
         check_selection_chord(text, &store.snapshot(), bindings.active)?;
     }
     store.set_translation_selection_hotkey(hotkey.clone()).map_err(|_| FAILED)?;
-    Ok(selection_settings(hotkey))
+    Ok(selection_settings(hotkey.clone()))
+    })
 }
 
 trait Port {
@@ -359,22 +379,21 @@ pub(super) async fn save_hotkey(window: WebviewWindow, hotkey: HotkeyValue) -> R
     let (send, receive) = tokio::sync::oneshot::channel();
     window.run_on_main_thread(move || {
         let state = app.state::<LauncherHotkey>();
-        let result = if state.stopping.load(Ordering::Acquire) {
+        let result = with_free_command(&app,Some(&hotkey.hotkey),|| if state.stopping.load(Ordering::Acquire) {
             Err(FAILED)
         } else {
             let mut bindings = state.bindings.lock().expect("hotkey bindings");
             let settings = app.state::<SettingsStore>().snapshot();
             if settings.translation_selection_hotkey.as_deref().and_then(|text| gesture(text).ok())
                 .is_some_and(|selection| gesture(&hotkey.hotkey).ok() == Some(selection)) {
-                let _ = send.send(Err(CONFLICT));
-                return;
+                return Err(CONFLICT);
             }
             let previous = settings.hotkey;
             let result = bindings.rebind(&hotkey.hotkey, &previous, &mut Native { app: &app, request_permission: true });
             state.publish_binding(bindings.active);
             if result.is_ok() { let _ = app.state::<ShowMenu>().0.set_text("显示 UiPilot"); }
-            result.map(|_| hotkey)
-        };
+            result.map(|_| HotkeyValue{hotkey:hotkey.hotkey.clone()})
+        });
         let _ = send.send(result);
     }).map_err(|_| FAILED)?;
     receive.await.map_err(|_| FAILED)?

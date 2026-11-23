@@ -104,6 +104,8 @@ pub(crate) struct PermissionRow {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CommandRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hotkey: Option<String>,
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) default_name: String,
@@ -200,6 +202,7 @@ fn row(
         commands: manifest
             .normalized_commands()
             .map(|(id, cmd)| CommandRow {
+                hotkey: None,
                 id: id.into(),
                 name: cmd.default_name.clone(),
                 default_name: cmd.default_name.clone(),
@@ -218,6 +221,7 @@ fn view(view: InstalledView) -> PluginRow {
     }).collect();
     for command in &mut row.commands {
         if let Some(preference) = view.commands.get(&command.id) {
+            command.hotkey = preference.hotkey.clone();
             command.name = preference.name(&command.default_name).into();
             command.name_override = preference.name_override.clone();
             command.favorite = preference.favorite;
@@ -643,15 +647,28 @@ impl Management {
         &mut self,
         id: &str,
         command_id: &str,
-        preference: CommandPreference,
+        mut preference: CommandPreference,
         expected: &str,
     ) -> Result<Snapshot> {
         let current = self.expected(expected)?;
         let command = current.plugins.iter().find(|p| p.plugin_id == id)
             .and_then(|p| p.commands.iter().find(|c| c.id == command_id)).ok_or(Error::InvalidCommand)?;
+        preference.hotkey = command.hotkey.clone();
         self.check_quicklink_names(std::iter::once(preference.name_override.as_deref().unwrap_or(&command.default_name)))?;
         self.host
             .set_command_preference(id, command_id, preference)?;
+        self.list()
+    }
+    pub(crate) fn command_shortcut(&mut self,id:&str,cmd:&str,hotkey:Option<String>,expected:&str)->Result<Snapshot>{
+        let current=self.expected(expected)?;
+        let row=current.plugins.iter().find(|p|p.plugin_id==id && !p.cleanup_pending).ok_or(Error::Stale)?;
+        let command=row.commands.iter().find(|c|c.id==cmd).ok_or(Error::InvalidCommand)?;
+        if let Some(text)=hotkey.as_deref(){
+            let key=crate::macos_host::hotkey::chord_id(text).ok_or(Error::InvalidCommand)?;
+            if current.plugins.iter().any(|p|p.commands.iter().any(|c| (p.plugin_id!=id || c.id!=cmd) &&
+                c.hotkey.as_deref().and_then(crate::macos_host::hotkey::chord_id)==Some(key))) {return Err(Error::Conflict);}
+        }
+        self.host.set_command_preference(id,cmd,CommandPreference{hotkey,name_override:command.name_override.clone(),favorite:command.favorite})?;
         self.list()
     }
     /// Shared launcher favorite IPC only changes the named stable command.
@@ -667,6 +684,7 @@ impl Management {
             id,
             command_id,
             CommandPreference {
+                hotkey: None,
                 name_override: command.name_override.clone(),
                 favorite,
             },
@@ -967,6 +985,21 @@ impl ManagementState {
             }
         })).is_err(){return false;}
         self.timers.set(timers).is_ok()
+    }
+    pub(crate) fn with_free_command_chord<T>(&self,root:&Path,key:u32,apply:impl FnOnce()->T)->Result<Option<T>> {
+        // An uninitialized inventory cannot hold a reservation. Retain its lock
+        // until the settings write finishes so a concurrent first import waits.
+        {
+            let inner=self.inner.lock().map_err(|_|Error::Storage)?;
+            if inner.is_none() && !root.join("plugin-management-v1").try_exists().map_err(|_|Error::Storage)? {
+                return Ok(Some(apply()));
+            }
+        }
+        self.with(root,|m| {
+            let held=m.list()?.plugins.iter().any(|p|p.commands.iter().any(|c|
+                c.hotkey.as_deref().and_then(crate::macos_host::hotkey::chord_id)==Some(key)));
+            Ok((!held).then(apply))
+        })
     }
     pub(crate) fn paste_capture_needed(&self) -> bool {
         self.inner.try_lock().is_ok_and(|state| state.as_ref().is_some_and(|m| m.host.paste_capture_needed()))

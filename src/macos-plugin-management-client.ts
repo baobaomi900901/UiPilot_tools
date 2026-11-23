@@ -8,7 +8,7 @@ export type SettingValues = Readonly<Record<string, string | number | boolean>>
 export interface MacPluginRow {
   cleanupPending?: true
   pluginId: string; name: string; description: string | null; version: string; enabled: boolean
-  commands: readonly { id: string; name: string; defaultName: string; nameOverride: string | null; favorite: boolean }[]
+  commands: readonly { hotkey?: string; id: string; name: string; defaultName: string; nameOverride: string | null; favorite: boolean }[]
   permissions: readonly { permission: MacPluginPermission; granted: boolean }[]
   networkCredentials?: readonly PluginNetworkCredential[]
   httpsHosts?: readonly string[]
@@ -34,7 +34,7 @@ export interface MacPluginManagementClient {
   enabled(input: { pluginId: string; enabled: boolean; expectedRevision: string }): Promise<MacPluginSnapshot>
   permission(input: { pluginId: string; permission: MacPluginPermission; granted: boolean; expectedRevision: string }): Promise<MacPluginSnapshot>
   settings(input: { pluginId: string; updates: SettingValues; expectedRevision: string }): Promise<MacPluginSnapshot>
-  command(input: { pluginId: string; commandId: string; nameOverride: string | null; favorite: boolean; expectedRevision: string }): Promise<MacPluginSnapshot>
+  command(input: { shortcut?: {hotkey:string|null}; pluginId: string; commandId: string; nameOverride: string | null; favorite: boolean; expectedRevision: string }): Promise<MacPluginSnapshot>
   purge?(input: { pluginId: string; expectedRevision: string }): Promise<MacPluginSnapshot>
   remove(input: { pluginId: string; expectedRevision: string }): Promise<MacPluginSnapshot>
 }
@@ -49,7 +49,7 @@ function row(v: unknown): MacPluginRow | null {
   if (Object.prototype.hasOwnProperty.call(v, 'cleanupPending') && (v.cleanupPending !== true || v.enabled)) return null
   const commands = new Set<string>()
   for (const c of v.commands) {
-    if (!record(c) || !exact(c, ['id', 'name', 'defaultName', 'nameOverride', 'favorite']) || !text(c.id) || !text(c.name) || !text(c.defaultName) || !(c.nameOverride === null || text(c.nameOverride)) || c.name !== (c.nameOverride ?? c.defaultName) || typeof c.favorite !== 'boolean' || commands.has(c.id)) return null
+    if (!record(c) || !exact(c, ['id', 'name', 'defaultName', 'nameOverride', 'favorite', ...(Object.prototype.hasOwnProperty.call(c,'hotkey') ? ['hotkey'] : [])]) || (Object.prototype.hasOwnProperty.call(c,'hotkey') && (typeof c.hotkey !== 'string' || c.hotkey.length>96 || !c.hotkey.length)) || !text(c.id) || !text(c.name) || !text(c.defaultName) || !(c.nameOverride === null || text(c.nameOverride)) || c.name !== (c.nameOverride ?? c.defaultName) || typeof c.favorite !== 'boolean' || commands.has(c.id)) return null
     commands.add(c.id)
   }
   for (const p of v.permissions) if (!record(p) || !exact(p, ['permission', 'granted']) || !permission(p.permission) || typeof p.granted !== 'boolean' || (v.cleanupPending && p.granted)) return null

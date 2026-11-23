@@ -112,7 +112,11 @@ pub(crate) struct SettingsInput {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ShortcutChange { hotkey: Option<String> }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CommandInput {
+    shortcut: Option<ShortcutChange>,
     plugin_id: String,
     command_id: String,
     name_override: Option<String>,
@@ -173,11 +177,17 @@ pub(crate) async fn save_macos_plugin_command(
     input: CommandInput,
 ) -> Result<Snapshot, &'static str> {
     require_main(&window)?;
+    let app=window.app_handle().clone();
     work(&window, move |m| {
+        if let Some(change)=input.shortcut {
+            if change.hotkey.as_deref().is_some_and(|text| !crate::macos_host::hotkey::command_key_available(&app,text)) {return Err(Error::Conflict);}
+            return m.command_shortcut(&input.plugin_id,&input.command_id,change.hotkey,&input.expected_revision);
+        }
         m.command_preference(
             &input.plugin_id,
             &input.command_id,
             crate::public_plugins::management_macos::CommandPreference {
+                hotkey: None,
                 name_override: input.name_override,
                 favorite: input.favorite,
             },

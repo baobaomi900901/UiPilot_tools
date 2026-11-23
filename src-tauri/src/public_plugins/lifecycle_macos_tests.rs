@@ -616,7 +616,7 @@ fn old_inventory_without_preferences_loads_and_upgrade_removes_orphaned_command_
     drop(host);
     let mut host = temp.host();
     assert!(host.management_snapshot().unwrap().1[0].commands.is_empty());
-    host.set_command_preference(ID, "default", CommandPreference { name_override: Some("custom".into()), favorite: true }).unwrap();
+    host.set_command_preference(ID, "default", CommandPreference { hotkey: None, name_override: Some("custom".into()), favorite: true }).unwrap();
     install(&mut host, temp.modified("1.0.1", false, |manifest| {
         let mut command = manifest.as_object_mut().unwrap().remove("command").unwrap();
         command["id"] = json!("replacement");
@@ -633,7 +633,7 @@ fn changing_command_preference_retires_old_runtime_authority() {
     install(&mut host, temp.package("1.0.0", false));
     let old = open(&mut host);
     assert!(get(&old, 1, "greeting").is_ok());
-    host.set_command_preference(ID, "default", CommandPreference { name_override: Some("renamed".into()), favorite: true }).unwrap();
+    host.set_command_preference(ID, "default", CommandPreference { hotkey: None, name_override: Some("renamed".into()), favorite: true }).unwrap();
     assert_eq!(get(&old, 2, "greeting"), Err(DataRuntimeError::InvalidContext));
     assert!(get(&open(&mut host), 1, "greeting").is_ok());
 }

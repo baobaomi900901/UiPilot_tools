@@ -1,3 +1,5 @@
+import { HotkeyRecorderInput } from './hotkey-recorder-input'
+import type { HotkeyRecordingPhase } from './launcher-core'
 import { Button, Checkbox, Input, Modal, Select, Switch, type SwitchProps } from 'antd'
 import { ArrowLeft, FolderOpen, RefreshCw, Star, Upload } from 'lucide-react'
 import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react'
@@ -61,7 +63,7 @@ function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
   if (permission === 'credentials.youdaoTranslation') return '允许宿主使用已启用的有道翻译凭据'
   return permission === 'network.https' ? `允许通过 HTTPS 访问 ${row.httpsHosts?.join('、') ?? ''}${row.networkCredentials?.map(c => `；将密钥 ${c.settingKey} 以 Bearer 方式发送至 ${c.host}（引用 ${c.id}）`).join('') ?? ''}${row.networkCredentials?.length ? '。目标服务将收到凭据，也可能在响应中返回凭据。' : ''}` : '允许写入剪贴板'
 }
-export function MacPluginManagement({ client, ref, onStatusChange, initialTarget, onTargetHandled, mainResults = false }: { mainResults?: boolean; client?: MacPluginManagementClient; ref?: Ref<MacPluginManagementHandle>; onStatusChange?: (status: MacPluginManagementStatus) => void; initialTarget?: MacPluginCommandTarget; onTargetHandled?: () => void }) {
+export function MacPluginManagement({ client, ref, onStatusChange, initialTarget, onTargetHandled, commandShortcuts = false, onRecordingPhase, mainResults = false }: { commandShortcuts?: boolean; onRecordingPhase?: (phase:HotkeyRecordingPhase)=>void|Promise<void>; mainResults?: boolean; client?: MacPluginManagementClient; ref?: Ref<MacPluginManagementHandle>; onStatusChange?: (status: MacPluginManagementStatus) => void; initialTarget?: MacPluginCommandTarget; onTargetHandled?: () => void }) {
   const [builtins, setBuiltins] = useState<readonly MacBuiltinRow[]>([])
   const [snapshot, setSnapshot] = useState<MacPluginSnapshot | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
@@ -151,12 +153,14 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     if (selected) { requestLeave(() => { clearDrafts(); setSelected(null) }); return true }
     return false
   } }))
-  const mutate = async (operation: () => Promise<MacPluginSnapshot>, success: string, discardConflictingName = false) => {
+  const mutate = async (operation: () => Promise<MacPluginSnapshot>, success: string, discardConflictingName = false, shortcut = false) => {
     if (needsReview || !begin()) return
     const epoch = generation.current
     try { const value = await operation(); if (owns(epoch)) { publish(value); setNotice(success) } }
     catch (e) { if (owns(epoch)) {
-      if (discardConflictingName && errorCode(e) === 'pluginManagementConflict') {
+      if (shortcut && errorCode(e) === 'pluginManagementConflict') {
+        setError('此快捷键已被占用，原配置已保留。请录制其他组合键。')
+      } else if (discardConflictingName && errorCode(e) === 'pluginManagementConflict') {
         setCommandDraft(null)
         setNeedsReview(false)
         setError('启动名称与内置命令或已安装插件冲突，已恢复原名称。')
@@ -340,6 +344,19 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         {plugin.commands.length > 1 ? <div className="mac-plugin-field"><label htmlFor="mac-plugin-command">选择命令</label><Select id="mac-plugin-command" aria-label="选择命令" value={command.id} disabled={busy} options={plugin.commands.map(c => ({ value: c.id, label: `${c.id} · /${c.name}` }))} onChange={id => requestLeave(() => { clearDrafts(); setSelectedCommand(id) })} /></div> : null}
         <div className="mac-plugin-field"><label htmlFor="mac-plugin-command-name">启动名称</label><Input id="mac-plugin-command-name" aria-label="启动名称" prefix="/" placeholder={command.defaultName} value={commandDraft ?? command.name} disabled={disabled || drafts.size > 0} aria-invalid={commandDraft !== null && invalidCommand} aria-describedby={commandDraft !== null && invalidCommand ? "launcher-status-message" : undefined} onChange={e => { setCommandDraft(e.target.value); setNotice(''); setError('') }} />
         </div>
+        {commandShortcuts ? <div className="mac-plugin-field">
+          <label htmlFor="mac-plugin-command-shortcut">命令快捷键</label>
+          <div className="mac-plugin-form-actions">
+            <HotkeyRecorderInput key={JSON.stringify([plugin.pluginId,command.id,snapshot.revision])} id="mac-plugin-command-shortcut" label="命令快捷键"
+              platform="macos" allowDoubleTap={false} disabled={disabled || dirty} value={command.hotkey ?? ''} onRecordingPhase={onRecordingPhase}
+              onCommit={hotkey => mutate(() => client.command({pluginId:plugin.pluginId,commandId:command.id,nameOverride:command.nameOverride,
+                favorite:command.favorite,expectedRevision:snapshot.revision,shortcut:{hotkey}}),'命令快捷键已保存。',false,true)} />
+            <Button aria-label="清除命令快捷键" disabled={!command.hotkey || disabled || dirty} onClick={()=>void mutate(()=>client.command({
+              pluginId:plugin.pluginId,commandId:command.id,nameOverride:command.nameOverride,favorite:command.favorite,expectedRevision:snapshot.revision,shortcut:{hotkey:null}
+            }),'已清除命令快捷键。')}>清除</Button>
+          </div>
+          <span>{command.hotkey ? '已保存，当前宿主尚未注册此命令快捷键。' : '未设置命令快捷键'}</span>
+        </div> : null}
         <div className="mac-plugin-form-actions"><Button type="primary" htmlType="submit" disabled={disabled || drafts.size > 0 || commandDraft === null || invalidCommand}>保存启动名称</Button><Button disabled={disabled || drafts.size > 0 || (commandDraft ?? command.name) === command.defaultName} onClick={() => setCommandDraft(command.defaultName)}>恢复默认名称</Button><Button disabled={busy || commandDraft === null} onClick={() => setCommandDraft(null)}>取消名称修改</Button></div>
       </form> : null}
       <label className="mac-plugin-switch"><span>保存启用配置</span><ConfigurationSwitch aria-label="保存启用配置" checked={plugin.enabled} busy={busy} disabled={configurationBlocked || dirty} onChange={enabled => setPluginEnabled(plugin.pluginId, enabled)} /></label>

@@ -696,7 +696,12 @@ fn command_preferences_follow_ids_across_rename_reopen_upgrade_and_removal() {
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let mut m = Management::load(&temp.0).unwrap();
     let first = temp.install(&mut m);
-    let saved = m.command_preference(ID, "upper", CommandPreference { name_override: Some("mac-upper".into()), favorite: true }, &first.revision).unwrap();
+    let configured=m.command_shortcut(ID,"upper",Some("Meta+K".into()),&first.revision).unwrap();
+    assert_eq!(configured.plugins[0].commands[0].hotkey.as_deref(),Some("Meta+K"));
+    assert!(matches!(m.command_shortcut(ID,"lower",Some("Super+K".into()),&configured.revision),Err(Error::Conflict)));
+    assert!(matches!(m.command_shortcut(ID,"upper",None,&first.revision),Err(Error::Stale)));
+    let saved = m.command_preference(ID, "upper", CommandPreference { hotkey: None, name_override: Some("mac-upper".into()), favorite: true }, &configured.revision).unwrap();
+    assert_eq!(saved.plugins[0].commands[0].hotkey.as_deref(),Some("Meta+K"));
     assert_eq!(saved.plugins[0].commands[0].name, "mac-upper");
     assert!(saved.plugins[0].commands[0].favorite);
     assert_eq!(saved.plugins[0].commands[1].name, "demo-lower");
@@ -717,6 +722,10 @@ fn command_preferences_follow_ids_across_rename_reopen_upgrade_and_removal() {
     drop(m);
     let mut m = Management::load(&temp.0).unwrap();
     assert_eq!(m.list().unwrap().plugins[0].commands[0].name, "mac-upper");
+    let restored=m.list().unwrap();
+    assert_eq!(restored.plugins[0].commands[0].hotkey.as_deref(),Some("Meta+K"));
+    let cleared=m.command_shortcut(ID,"upper",None,&restored.revision).unwrap();
+    assert!(cleared.plugins[0].commands[0].hotkey.is_none());
     manifest["version"] = json!("1.0.1");
     manifest["commands"][0]["defaultName"] = json!("new-upper");
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
@@ -743,7 +752,7 @@ fn invalid_or_conflicting_command_changes_never_mutate_the_inventory() {
     let mut m = Management::load(&temp.0).unwrap();
     let installed = temp.install(&mut m);
     for name in ["", "Bad", "/test", "two words", "find", "web-search"] {
-        let error = m.command_preference(ID, "default", CommandPreference { name_override: Some(name.into()), favorite: true }, &installed.revision).err().unwrap();
+        let error = m.command_preference(ID, "default", CommandPreference { hotkey: None, name_override: Some(name.into()), favorite: true }, &installed.revision).err().unwrap();
         assert!(matches!(error, Error::InvalidCommand | Error::Conflict));
         let unchanged = m.list().unwrap();
         assert_eq!(unchanged.revision, installed.revision);
@@ -756,7 +765,7 @@ fn invalid_or_conflicting_command_changes_never_mutate_the_inventory() {
     manifest["pluginId"] = json!("com.test.second"); manifest["command"]["defaultName"] = json!("second");
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let current = temp.install(&mut m);
-    assert!(matches!(m.command_preference(ID, "default", CommandPreference { name_override: Some("second".into()), favorite: false }, &current.revision), Err(Error::Conflict)));
+    assert!(matches!(m.command_preference(ID, "default", CommandPreference { hotkey: None, name_override: Some("second".into()), favorite: false }, &current.revision), Err(Error::Conflict)));
     assert_eq!(m.list().unwrap().revision, current.revision);
 }
 
@@ -770,6 +779,7 @@ fn closed_runtime_catalog_reflects_installed_command_favorites_renames_and_disab
         let mut manager = Management::load(&temp.0).unwrap();
         let installed = temp.install(&mut manager);
         manager.command_preference(ID, "default", CommandPreference {
+            hotkey: None,
             name_override: Some("mac-demo".into()), favorite: true,
         }, &installed.revision).unwrap();
     }
@@ -817,6 +827,7 @@ fn package_toggle_survives_reload_and_preserves_each_command_settings_and_denied
     let mut manager = Management::load(&temp.0).unwrap();
     let installed = temp.install(&mut manager);
     let named = manager.command_preference(ID, "upper", CommandPreference {
+        hotkey: None,
         name_override: Some("mac-upper".into()), favorite: true,
     }, &installed.revision).unwrap();
     let saved = manager.settings(ID, &BTreeMap::from([("greeting".into(), json!("Mac test"))]), &named.revision).unwrap();
@@ -865,7 +876,7 @@ fn quicklinks_and_plugin_commands_share_both_sides_of_namespace() {
     }
     let link = m.save_quicklink(quicklink_input("shared-link")).unwrap().unwrap();
     let revision = m.list().unwrap().revision;
-    assert!(matches!(m.command_preference(ID, "default", CommandPreference { name_override: Some("shared-link".into()), favorite: true }, &revision), Err(Error::Conflict)));
+    assert!(matches!(m.command_preference(ID, "default", CommandPreference { hotkey: None, name_override: Some("shared-link".into()), favorite: true }, &revision), Err(Error::Conflict)));
     assert_eq!(m.list().unwrap().plugins[0].commands[0].name, "settings-demo");
     drop(m);
     let mut reopened = Management::load(&temp.0).unwrap();
