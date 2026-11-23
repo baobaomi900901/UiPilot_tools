@@ -73,11 +73,7 @@ fn panel(row: &InstalledView) -> bool {
             .manifest
             .permissions
             .contains(&PublicPermission::UiPanel)
-        && row
-            .manifest
-            .permissions
-            .iter()
-            .all(|permission| row.grants.contains(permission))
+        && row.grants.contains(&PublicPermission::UiPanel)
 }
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Receipt {

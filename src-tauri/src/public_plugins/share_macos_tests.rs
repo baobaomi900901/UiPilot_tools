@@ -39,7 +39,8 @@ fn official_ocr_to_translation_preserves_edits_and_only_the_selected_document_cl
     let source = source();
     let target = target();
     let now = Instant::now();
-    let rows = [package(OCR), package(TRANSLATE)];
+    let mut rows = [package(OCR), package(TRANSLATE)];
+    for row in &mut rows { row.grants.retain(|p| *p == PublicPermission::UiPanel); }
     let value = "  第一次\n编辑后的 OCR 文字  ";
     let choice = shares.begin(&source, 1, &rows, text(value)).unwrap();
     assert_eq!(choice.receivers.len(), 1);
