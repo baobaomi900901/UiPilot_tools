@@ -18,6 +18,14 @@
 | 签名主结果验收分支 | 产品 App 内嵌 XPC 服务，主结果发现、提交/live、设置、私有存储、复制准入及受控 HTTPS 已接线。三份原包与设置升级包可经本地服务 ABI 复验。独立 HTTPS 验收包走专用准入，保留原 Windows 示例的平台声明。 | 需要正式身份复验 XPC 双向签名、操作系统沙箱、进程退出及正常启动器往返。本地 ABI 与合成网络测试单独计数。 |
 | Panel、Window、OCR 与分享 | 已有图片原图和预览归属、正式 OCR/翻译清单与文本单接收者注册表测试。 | WK 原生媒体静音及回读仍待通过。普通用户的 Panel/Window 加载、OCR 调用与向实际面板交付待验收。 |
 
+### 图片与文件历史的范围及验收条件
+
+当前观察器只读取单个、仅声明 `public.utf8-plain-text` 的 item。文件、图片、多 item 和混合类型返回 Unsupported。每条历史文本最多 1 MiB，每个插件的私有索引最多 8 MiB。Launcher 已经支持用户明确粘贴图片作为命令输入，图片历史采集仍待设计。[观察器规格](../superpowers/specs/2026-11-07-macos-clipboard-observer-design.md) · [存储规格](../superpowers/specs/2026-11-07-macos-clipboard-storage-design.md)
+
+若扩充图片历史，需先决定可接收的原生类型、混合格式的选择规则、尺寸与解码预算、缩略图上限及原图的私有存储与清理策略。文件历史还需决定哪些文件 URL 可接受、如何保持用户授予的访问范围、文件移动或删除后的行为，以及向插件公开的摘要字段。完整路径只能在批准的宿主访问范围内处理。两者都需定义旧索引迁移、撤权、保留卸载与完全卸载的行为。
+
+验收先使用独立命名的 NSPasteboard、合成图片及临时文件，核对类型识别、大小边界、索引重开、跨插件隔离和完整卸载。图片需验证透明度、方向和派生预览；文件需覆盖多项、移动、删除及符号链接替换，核对插件摘要与日志均无私有路径。取得明确授权后，再在签名 App 上用专门的桌面测试资料验证 Finder 复制、原窗口恢复、单次粘贴和撤权。上述结果单独计入图片或文件历史。
+
 以 Windows 0.22 原归档运行 `node scripts/verify-macos-plugin-archives.mjs --service-abi` 可核对服务 ABI。独立 HTTPS 手测包由 `node scripts/prepare-macos-https-acceptance.mjs` 生成。
 
 签名验收分支可从开发目录导入 `tests/fixtures/public-plugins/macos-youdao`，授权后使用 `/qa-macos-youdao` 提交英文。自动测试使用同一清单与入口、合成钥匙串和传输，覆盖正常结果、去除供应方额外字段、撤销后复制失效及在途晚回复。真实供应方、真实钥匙串及签名系统往返待实测。
