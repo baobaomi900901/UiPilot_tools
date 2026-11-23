@@ -7,6 +7,7 @@ use std::{ffi::c_void, panic::AssertUnwindSafe, ptr::NonNull, rc::Rc, sync::Arc}
 
 fn script() -> String {
     let shared = [
+        include_str!("../panel_image_bridge.js"),
         include_str!("../../../src/context-actions-ui.js"),
         include_str!("../../../src/panel-context-actions.js"),
     ]
@@ -21,6 +22,7 @@ type Dispatch =
 extern "C" {
     fn uipilot_panel_create(script: *const u8, count: usize) -> *mut c_void;
     fn uipilot_panel_choose_receiver(port: *mut c_void, bytes: *const u8, len: usize, context: *mut c_void, complete: unsafe extern "C" fn(*mut c_void, i32)) -> bool;
+    fn uipilot_panel_image_changed(port: *mut c_void);
     fn uipilot_panel_share_snapshot(port: *mut c_void, request: *const u8, len: usize, context: *mut c_void, complete: unsafe extern "C" fn(*mut c_void, *const u8, usize)) -> bool;
     fn uipilot_panel_view(port: *mut c_void) -> *mut c_void;
     fn uipilot_panel_open(
@@ -91,6 +93,11 @@ impl Endpoint {
             let result = self.host.history_scope(&self.doc).err().map(|e| e.code());
             return Some((1, serde_json::to_vec(&result).ok()?));
         }
+        if op == 20 {
+            let images = self.host.panels.lock().ok()?.images(&self.doc)?;
+            images.replace(None)?;
+            return Some((1, b"true".to_vec()));
+        }
         if op == 11 {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -136,6 +143,8 @@ impl Endpoint {
             10 if bytes == b"keys.take" && panels.attached_entry(&self.doc).is_some() => {
                 Some((1, serde_json::to_vec(&panels.take_key(&self.doc)).ok()?))
             }
+            18 => Some((1, serde_json::to_vec(&panels.images(&self.doc).map(|images| images.owner.clone())).ok()?)),
+            19 => Some((1, serde_json::to_vec(&panels.images(&self.doc)?.event()?).ok()?)),
             17 => {
                 let request = std::str::from_utf8(bytes).ok()?;
                 let revision = panels.receiver_revision(&self.doc)?;
@@ -378,6 +387,13 @@ impl PrivatePanel {
             panels.close_document(&endpoint.doc);
         }
         false
+    }
+    pub(super) fn replace_image(&self, image: crate::macos_launcher_image_session::ConfirmedImage) -> bool {
+        let Some(endpoint) = &self.endpoint else { return false };
+        let Some(images) = endpoint.host.panels.lock().ok().and_then(|panels| panels.images(&endpoint.doc)) else { return false };
+        if images.replace(Some(image)).is_none() { return false; }
+        unsafe { uipilot_panel_image_changed(self.port.as_ptr()); }
+        true
     }
     pub(super) fn wake(&self) {
         unsafe {

@@ -84,6 +84,13 @@ impl OcrImage {
     }
 }
 impl Images {
+    pub(crate) fn confirmed(&self, owner: &str, id: &str) -> Option<ConfirmedImage> {
+        let state = self.0.lock().ok()?;
+        if state.owner.as_deref() != Some(owner) { return None; }
+        let (_, image) = state.displayed.as_ref().filter(|(shown,_)| shown == id)?;
+        Some(ConfirmedImage(image.snapshot.clone()))
+    }
+
     pub(crate) fn bind_ocr(
         &self,
         owner: &str,
@@ -211,17 +218,7 @@ impl Images {
         if state.owner.as_deref() != Some(owner) || sequence != state.sequence {
             return Err("expiredImage");
         }
-        let preview = Preview {
-            id: format!("launcher-image-{owner}-{sequence}"),
-            mime_type: "image/png",
-            width: image.width,
-            height: image.height,
-            byte_length: image.original.len(),
-            preview_data_url: format!(
-                "data:image/png;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(&image.preview)
-            ),
-        };
+        let preview = Preview::new(format!("launcher-image-{owner}-{sequence}"), &image);
         if state.staged.is_some() {
             return Err("expiredImage");
         }
@@ -237,6 +234,59 @@ impl Images {
     }
 }
 
+pub(crate) struct ConfirmedImage(Arc<Snapshot>);
+
+/// A Panel retains the exact normalized original and its paired preview after the launcher closes.
+pub(crate) struct PanelImages {
+    pub(crate) images: Images,
+    pub(crate) owner: String,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PanelImageEvent {
+    session_epoch: String,
+    revision: String,
+    image: Option<Preview>,
+}
+impl PanelImages {
+    pub(crate) fn new(epoch: u64) -> Self {
+        let images = Images::default();
+        images.reset(Some(epoch));
+        images.0.lock().unwrap().sequence = 1;
+        Self { images, owner: epoch.to_string() }
+    }
+    pub(crate) fn replace(&self, image: Option<ConfirmedImage>) -> Option<()> {
+        let mut callbacks = Vec::new();
+        {
+            let mut state = self.images.0.lock().ok()?;
+            if state.owner.as_ref() != Some(&self.owner) { return None; }
+            let revision = state.sequence.checked_add(1)?;
+            retire(state.displayed.take(), &mut callbacks);
+            state.sequence = revision;
+            state.displayed = image.map(|image| (
+                format!("panel-image-{}-{revision}", self.owner),
+                OwnedImage {snapshot:image.0,live:Arc::new(true.into()),users:Vec::new()},
+            ));
+        }
+        for retire in callbacks { retire(); }
+        Some(())
+    }
+    pub(crate) fn close(&self) -> Vec<Retire> {
+        let mut callbacks = Vec::new();
+        let mut state = self.images.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.owner = None;
+        retire(state.displayed.take(), &mut callbacks);
+        callbacks
+    }
+    pub(crate) fn event(&self) -> Option<PanelImageEvent> {
+        let state = self.images.0.lock().ok()?;
+        if state.owner.as_ref() != Some(&self.owner) { return None; }
+        Some(PanelImageEvent {
+            session_epoch:self.owner.clone(), revision:state.sequence.to_string(),
+            image: state.displayed.as_ref().map(|(id,image)| Preview::new(id.clone(), &image.snapshot)),
+        })
+    }
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Preview {
@@ -246,6 +296,15 @@ pub(crate) struct Preview {
     height: u32,
     byte_length: usize,
     preview_data_url: String,
+}
+
+impl Preview {
+    fn new(id: String, image: &Snapshot) -> Self {
+        Self {
+            id, mime_type:"image/png", width:image.width, height:image.height, byte_length:image.original.len(),
+            preview_data_url:format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(&image.preview)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -365,6 +424,32 @@ mod tests {
             original: vec![pixel],
             preview: vec![pixel],
         }
+    }
+
+    #[test]
+    fn panel_handoff_keeps_the_paired_original_and_preview_under_new_ids() {
+        let launcher = Images::default();
+        let id = launcher.synthetic_display(9);
+        let wrong = launcher.confirmed("8", &id);
+        assert!(wrong.is_none());
+        let snapshot = launcher.confirmed("9", &id).unwrap();
+        let original = snapshot.0.original.clone();
+        let preview = snapshot.0.preview.clone();
+        let panel = PanelImages::new(12);
+        panel.replace(Some(snapshot)).unwrap();
+        launcher.reset(None);
+        let event = panel.event().unwrap();
+        let image = event.image.unwrap();
+        assert_eq!(image.id, "panel-image-12-2");
+        assert_eq!(image.preview_data_url, format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(preview)));
+        let context = PluginRequestContext { plugin_id:"com.uipilot.ocr".into(),plugin_generation:1,request_id:"public-request-0000000000000001".into() };
+        let retire: Retire = Arc::new(||{});
+        let binding = panel.images.bind_ocr(&panel.owner, &image.id, &context, &retire).unwrap();
+        assert_ne!(binding.descriptor.id, image.id);
+        assert_eq!(binding.original().unwrap(), original);
+        assert_eq!(panel.close().len(),1);
+        assert!(panel.event().is_none());
+        assert!(binding.original().is_err());
     }
 
     #[test]

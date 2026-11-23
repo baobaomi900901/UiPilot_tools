@@ -161,6 +161,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         [body hasPrefix:@"share.failed\n"] ? @"share.failed\n" : nil;
     NSData *data = [(sharePrefix ? [body substringFromIndex:sharePrefix.length] : body) dataUsingEncoding:NSUTF8StringEncoding];
     uint32_t op = sharePrefix ? ([sharePrefix isEqual:@"share.claim\n"] ? UI_PANEL_SHARE_CLAIM : [sharePrefix isEqual:@"share.failed\n"] ? UI_PANEL_SHARE_READY_FAILED : UI_PANEL_SHARE_RECEIVED) : [body isEqual:@"ready"] ? UI_PANEL_READY : [body isEqual:@"take"] ? UI_PANEL_TAKE :
+        [body isEqual:@"image.take"] ? UI_PANEL_IMAGE_TAKE : [body isEqual:@"image.clear"] ? UI_PANEL_IMAGE_CLEAR :
         [body isEqual:@"keys.ready"] ? UI_PANEL_KEYS_READY : [body isEqual:@"keys.take"] ? UI_PANEL_KEYS_TAKE : UI_PANEL_ACK;
     UIPanelReply *result = [self call:op data:data];
     if (!result || result.mime != UI_PANEL_JSON || !result.data) { answer(nil, @"expiredDocument"); return; }
@@ -219,7 +220,10 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     UIPanelReply *source = [port call:UI_PANEL_SHARE_SOURCE data:nil];
     NSString *offers = source.data ? [[NSString alloc] initWithData:source.data encoding:NSUTF8StringEncoding] : nil;
     if (!([offers isEqual:@"true"] || [offers isEqual:@"false"])) { [port close]; return false; }
-    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@)", port.bootstrap, key, declared, receives, offers];
+    UIPanelReply *imageEpoch = [port call:UI_PANEL_IMAGE_EPOCH data:nil];
+    NSString *epoch = imageEpoch.data ? [[NSString alloc] initWithData:imageEpoch.data encoding:NSUTF8StringEncoding] : nil;
+    if (!epoch || (![epoch isEqual:@"null"] && [epoch rangeOfString:@"^\"[1-9][0-9]{0,19}\"$" options:NSRegularExpressionSearch].location == NSNotFound)) { [port close]; return false; }
+    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch];
     [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSURLComponents *components = [NSURLComponents new];
     components.scheme = scheme;
@@ -331,6 +335,13 @@ bool uipilot_panel_share_snapshot(void *opaque, const uint8_t *request, size_t l
     return true;
 }
 
+void uipilot_panel_image_changed(void *opaque) {
+    if (!NSThread.isMainThread || !opaque) return;
+    UIPanelPort *port = (__bridge UIPanelPort *)opaque;
+    if (port.committed && !port.closed && [port.view.URL isEqual:port.entry]) {
+        [port.view callAsyncJavaScript:@"return await window.__UIPILOT_PANEL_IMAGE__()" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+    }
+}
 void uipilot_panel_wake(void *opaque) {
     if (!NSThread.isMainThread || !opaque) return;
     UIPanelPort *port = (__bridge UIPanelPort *)opaque;

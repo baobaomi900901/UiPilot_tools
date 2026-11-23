@@ -21,6 +21,7 @@ enum UpdateState {
 
 struct Attached {
     content: PanelContent,
+    images: Option<Arc<crate::macos_launcher_image_session::PanelImages>>,
     identity: Document,
     authority: Arc<WebViewGuardAuthority>,
     guard: WebViewGuardHandle,
@@ -60,6 +61,7 @@ impl PanelDocuments {
         self.close();
         let identity = Document::attached(content.plugin_id.clone(), "default".into(), epoch);
         self.active = Some(Attached {
+            images: content.image_input.then(|| Arc::new(crate::macos_launcher_image_session::PanelImages::new(epoch))),
             content,
             identity: identity.clone(),
             ready: false,
@@ -91,6 +93,12 @@ impl PanelDocuments {
     pub(super) fn close(&mut self) {
         if let Some(doc) = self.active.take() {
             doc.authority.revoke(&doc.guard);
+            if let Some(images) = doc.images {
+                let notifications = images.close();
+                if !notifications.is_empty() {
+                    tauri::async_runtime::spawn_blocking(move || { for retire in notifications { retire(); } });
+                }
+            }
         }
     }
 
@@ -103,6 +111,10 @@ impl PanelDocuments {
         })
     }
 
+    pub(super) fn images(&self, caller: &Document) -> Option<Arc<crate::macos_launcher_image_session::PanelImages>> {
+        if !self.current(caller) { return None; }
+        self.active.as_ref()?.images.clone()
+    }
     pub(super) fn history(&self, caller: &Document) -> Result<Arc<crate::clipboard_history::PanelHistory>, crate::clipboard_history::ClipboardHistoryBridgeError> {
         use crate::clipboard_history::ClipboardHistoryBridgeError as Error;
         if !self.current(caller) { return Err(Error::ExpiredPanelSession); }

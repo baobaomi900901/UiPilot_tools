@@ -1,4 +1,4 @@
-((sessionKey, requiresKeys, receivesShares, offersShares) => {
+((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch) => {
   'use strict'
   /*__PANEL_CONTEXT_ACTIONS__*/
   const channel = window.webkit.messageHandlers.uipilotPanel
@@ -14,7 +14,19 @@
     }
     return value
   }
-  let statusSequence = 0n, sessionEpoch
+  let statusSequence = 0n, sessionEpoch = imageEpoch
+  const images = imageEpoch ? createPanelImageBridge({
+    enabled: true, epoch: () => sessionEpoch, active: () => active, registered: () => everRegistered,
+    json: {
+      snapshot: (input, keys) => {
+        if (!input || ownKeys(input).length !== keys.length || !keys.every(key => Object.hasOwn(input,key))) throw new TypeError()
+        return immutable(input)
+      },
+      error: name => Object.assign(new Error(name),{name}), errorName: () => 'ExpiredPanelSession',
+    },
+    invoke: async () => { await post('image.clear'); await takeImage() },
+  }) : null
+  const takeImage = async () => { if (active && images) images.receive(parse(await post('image.take'))) }
   let shareSource, shareReceiver, settledRequest
   const receiveShare = async requestId => {
     const event = parse(await post('share.claim\n' + requestId))
@@ -38,6 +50,7 @@
         try {
           const update = parse(await post('take'))
           if (!active || !update || !updateHandler) continue
+          images?.prepare(update.sessionEpoch)
           sessionEpoch = update.sessionEpoch
           actions.reset()
           await updateHandler(immutable(update))
@@ -45,6 +58,8 @@
           const notice = freeze({ sessionEpoch: update.sessionEpoch, requestId: update.requestId })
           if (parse(await post(stringify(notice))) && active && !queued) {
             settledRequest = notice.requestId
+            images?.markReady()
+            if (images) void takeImage().catch(() => {})
             const handler = readyHandler
             void Promise.resolve().then(async () => {
               if (!active || settledRequest !== notice.requestId || handler !== readyHandler) return
@@ -183,6 +198,7 @@
       },
       } : {}),
     }) } : {}),
+    ...(images ? {onImageChanged: images.register, clearImage: images.clear()} : {}),
     clipboardHistory: history,
     onReady(handler) {
       if (!active || everRegistered || readyHandler || typeof handler !== 'function') throw new TypeError('invalid ready handler')
@@ -211,7 +227,8 @@
       return stringify({type,text})
     } catch { return null }
   } })
+  if (images) Object.defineProperty(window, '__UIPILOT_PANEL_IMAGE__', {value: takeImage})
   Object.defineProperty(window, '__UIPILOT_PANEL_KEYS__', { value: takeKeys })
   Object.defineProperty(window, '__UIPILOT_PANEL_HISTORY_CHANGED__', { value: refreshHistory })
-  window.addEventListener('pagehide', () => { active = false; actions.reset(); subscriber = cachedHistory = undefined; shareSource = shareReceiver = updateHandler = readyHandler = undefined }, { once: true })
+  window.addEventListener('pagehide', () => { active = false; images?.close(); actions.reset(); subscriber = cachedHistory = undefined; shareSource = shareReceiver = updateHandler = readyHandler = undefined }, { once: true })
 })

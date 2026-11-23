@@ -194,6 +194,7 @@ pub(super) struct PanelContent {
     pub(super) plugin_id: String,
     pub(super) entry: String,
     pub(super) history: Option<Arc<crate::clipboard_history::PanelHistory>>,
+    pub(super) image_input: bool,
     pub(super) share_source: bool,
     pub(super) share_receiver: bool,
     pub(super) host_keys: Vec<super::manifest::PanelHostKeyDeclaration>,
@@ -211,7 +212,7 @@ impl PanelContent {
         let files = package.resources().filter(|(path, _)| {
             *path != manifest.runtime.entry && (*path == panel.entry || path.ends_with(".css") || path.ends_with(".js"))
         }).map(|(path, bytes)| (path.to_owned(), bytes.to_vec())).collect();
-        Ok(Self { plugin_id: manifest.plugin_id.clone(), entry: panel.entry.clone(), history: None, share_source: manifest.share.as_ref().is_some_and(|s| s.source == Some(true)), share_receiver: manifest.share.as_ref().and_then(|s| s.receivers.as_ref()).is_some_and(|r| !r.is_empty()), host_keys: panel.canonical_host_keys(), host_key_focus: panel.host_key_focus(), files })
+        Ok(Self { plugin_id: manifest.plugin_id.clone(), entry: panel.entry.clone(), history: None, image_input: panel.runtime_actions && manifest.legacy_command().is_some_and(|c| c.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr)), share_source: manifest.share.as_ref().is_some_and(|s| s.source == Some(true)), share_receiver: manifest.share.as_ref().and_then(|s| s.receivers.as_ref()).is_some_and(|r| !r.is_empty()), host_keys: panel.canonical_host_keys(), host_key_focus: panel.host_key_focus(), files })
     }
     #[cfg(test)]
     pub(super) fn read(path: &Path, archive: bool, host: &PublicPluginHost) -> Result<Self> {
