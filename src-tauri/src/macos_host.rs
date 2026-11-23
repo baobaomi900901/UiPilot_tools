@@ -154,7 +154,6 @@ fn position_on_active_display(window: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "macos-find-preview")]
 pub(crate) fn visible_invocation(app: &AppHandle) -> Option<u64> {
     let state = app.try_state::<Mutex<Presentation>>()?;
     let presentation = state.lock().ok()?;
