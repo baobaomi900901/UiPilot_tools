@@ -52,9 +52,17 @@
       }
       return owner.timerState
     }
+    owner && (owner.timerWake=()=>read({operation:'getState'},true,false))
     return freeze({
       getState:()=>read({operation:'getState'},false,true),
-      start:input=>read({operation:'start',input:input===undefined ? null : panelJson.snapshot(input,['durationMs','completionMessage'])},true,false),
+      start:async input=>{
+        let payload=null
+        if(input!==undefined){
+          try {payload=panelJson.snapshot(input,['durationMs','completionMessage'])}
+          catch {throw panelJson.error('InvalidTimerInput')}
+        }
+        return read({operation:'start',input:payload},true,false)
+      },
       stop:()=>read({operation:'stop'},true,false),
       reset:()=>read({operation:'reset'},true,false),
       onStateChanged(next) {
@@ -68,11 +76,7 @@
   Object.defineProperty(window,'__UIPILOT_WINDOW_TIMER_CHANGED__',{value:async ()=>{
     const owner=current
     if(!owner || !owner.timerHandler || closed)return
-    const previous=owner.timerState
-    const next=await timer(owner).getState()
-    if(owner===current && !closed && (!previous || BigInt(next.timerRevision)>BigInt(previous.timerRevision))) {
-      try {owner.timerHandler?.(next)} catch {}
-    }
+    await owner.timerWake?.()
   }})
   const shape = {
     onUpdate(next) {

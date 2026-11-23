@@ -36,3 +36,31 @@ it.each([true,false])('lets the released workbench explicitly import or cancel w
   await vi.waitFor(()=>expect(messages).toContain('file\n'+update.requestId))
   await vi.waitFor(()=>expect(doc.querySelector<HTMLTextAreaElement>('#input')!.value).toBe(value?.text??''))
 })
+
+it('delivers each concurrent timer revision once and rejects malformed start asynchronously',async()=>{
+  const frame=document.createElement('iframe')
+  document.body.append(frame)
+  const view=frame.contentWindow! as Window & {
+    uipilotPluginWindow:{onUpdate(h:()=>void):void,timer:{onStateChanged(h:(s:{timerRevision:string})=>void):void,start(v:unknown):Promise<unknown>}},
+    __UIPILOT_WINDOW_TIMER_CHANGED__():Promise<void>
+  }
+  const pending:Array<(v:string)=>void>=[]
+  const requestId='public-request-0000000000000001'
+  const ack=vi.fn()
+  Object.defineProperty(view,'webkit',{value:{messageHandlers:{uipilotWindow:{postMessage:async(raw:string)=>{
+    if(raw.endsWith('\ntake'))return JSON.stringify({requestId,input:'',platform:'macos',theme:'light',instanceNumber:1,invokedAt:'2026-11-24T00:00:00Z',data:null})
+    if(raw.includes('\nack\n')){ack();return 'true'}
+    return new Promise<string>(resolve=>pending.push(resolve))
+  }}}}})
+  const bridge=readFileSync('src-tauri/macos-plugin-panel/window.js','utf8').replace('/*__WINDOW_JSON__*/',()=>readFileSync('src-tauri/src/public_plugins/panel_action_json.js','utf8'))
+  new Function('window','document','return ('+bridge+')("test",false,false)')(view,view.document)
+  const received:string[]=[]
+  view.uipilotPluginWindow.onUpdate(()=>view.uipilotPluginWindow.timer.onStateChanged(s=>received.push(s.timerRevision)))
+  await vi.waitFor(()=>expect(ack).toHaveBeenCalledOnce())
+  await expect(view.uipilotPluginWindow.timer.start({durationMs:1000})).rejects.toMatchObject({name:'InvalidTimerInput'})
+  const a=view.__UIPILOT_WINDOW_TIMER_CHANGED__(), b=view.__UIPILOT_WINDOW_TIMER_CHANGED__()
+  const ready=(revision:string)=>JSON.stringify({data:{timerRevision:revision,phase:'idle',durationMs:null,remainingMs:null}})
+  pending[1](ready('2')); await b
+  pending[0](ready('1')); await a
+  expect(received).toEqual(['2'])
+})
