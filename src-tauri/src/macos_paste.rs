@@ -11,7 +11,7 @@ extern "C" {
     fn uipilot_paste_keys_released()->bool;
     fn uipilot_paste_ready(show:u64,main:*mut c_void)->bool;
     fn uipilot_paste_write(show:u64,main:*mut c_void,bytes:*const u8,len:usize)->*mut c_void;
-    fn uipilot_paste_finish(receipt:*mut c_void)->bool;
+    fn uipilot_paste_finish_async(receipt:*mut c_void,context:*mut c_void,complete:unsafe extern "C" fn(*mut c_void,bool));
     fn uipilot_paste_release(receipt:*mut c_void);
 }
 pub(super) fn begin(id:u64,eligible:bool){unsafe{uipilot_paste_begin(id,eligible)}}
@@ -46,17 +46,30 @@ pub(super) async fn execute(window:WebviewWindow,runtime:Arc<LauncherRuntime>,ro
     }
     let (tx,rx)=tokio::sync::oneshot::channel();
     let app=window.app_handle().clone();
+    let (finished,completion)=tokio::sync::oneshot::channel::<bool>();
+    unsafe extern "C" fn complete(context:*mut c_void,sent:bool){
+        let sender=unsafe{Box::from_raw(context.cast::<tokio::sync::oneshot::Sender<bool>>())};
+        let _=sender.send(sent);
+    }
     window.run_on_main_thread(move ||{
         let outcome=runtime.execute_with_paste(&root,&request,|_,_|false,|_,_|false,|text,admit|{
             let main=app.get_webview_window("main").and_then(|w|w.ns_window().ok()).ok_or(Code::PasteTargetUnavailable)?;
             transact(||unsafe{uipilot_paste_ready(id,main)},||unsafe{uipilot_paste_keys_released()},admit,
                 ||std::ptr::NonNull::new(unsafe{uipilot_paste_write(id,main,text.as_ptr(),text.len())}).map(|ptr|Receipt(ptr.as_ptr())),
                 ||crate::macos_host::hide_if_current(&app,id).is_ok(),
-                |receipt|unsafe{uipilot_paste_finish(receipt.0)})
+                |receipt|{
+                    let context=Box::into_raw(Box::new(finished)).cast();
+                    unsafe{uipilot_paste_finish_async(receipt.0,context,complete)};
+                    true
+                })
         });
         let _=tx.send(outcome);
     }).map_err(|_|Error::unavailable())?;
-    rx.await.map_err(|_|Error::unavailable())
+    let outcome=rx.await.map_err(|_|Error::unavailable())?;
+    if matches!(outcome,Outcome::PasteSent) && !completion.await.unwrap_or(false) {
+        return Ok(Outcome::failed(Code::PasteFailed,true));
+    }
+    Ok(outcome)
 }
 
 #[cfg(test)]

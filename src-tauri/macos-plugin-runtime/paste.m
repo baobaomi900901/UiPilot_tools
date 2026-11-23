@@ -8,11 +8,12 @@ extern NSRunningApplication *uipilot_paste_application(void *);
 
 static NSString *const receiptType=@"org.uipilot.explicit-paste-receipt";
 static id target;
-static uint64_t targetShow;
+static uint64_t targetShow,lastShow;
 
 @interface UiPasteReceipt : NSObject
 @property(strong) id target;
 @property NSInteger change;
+@property uint64_t show;
 @end
 @implementation UiPasteReceipt
 @end
@@ -21,6 +22,7 @@ static uint64_t targetShow;
 // polling is the only function intended for a background worker.
 void uipilot_paste_begin(uint64_t show,bool eligible) {
     if (!NSThread.isMainThread) return;
+    lastShow=show;
     if (!eligible) { target=nil; targetShow=0; return; }
     if (!targetShow || !NSRunningApplication.currentApplication.active) {
         target=nil;
@@ -71,7 +73,7 @@ void *uipilot_paste_write(uint64_t show,void *mainWindow,const uint8_t *bytes,si
     NSInteger sequence=writeVerified(NSPasteboard.generalPasteboard,text);
     if (sequence<0) return NULL;
     UiPasteReceipt *receipt=[UiPasteReceipt new];
-    receipt.target=target;receipt.change=sequence;
+    receipt.target=target;receipt.change=sequence;receipt.show=show;
     return (__bridge_retained void *)receipt;
 }
 // Resolve the Command-layer 'v' using the active keyboard layout. No key code,
@@ -95,16 +97,10 @@ static bool pasteKey(CGKeyCode *result) {
     CFRelease(source);
     return found;
 }
-bool uipilot_paste_finish(void *opaque) {
-    if (!opaque || !NSThread.isMainThread || targetShow || !uipilot_paste_keys_released()) return false;
-    UiPasteReceipt *receipt=(__bridge UiPasteReceipt *)opaque;
+static bool submitReceipt(UiPasteReceipt *receipt) {
+    if (!receipt || !NSThread.isMainThread || targetShow || lastShow!=receipt.show || !uipilot_paste_keys_released()) return false;
     void *owner=(__bridge void *)receipt.target;
     NSRunningApplication *app=uipilot_paste_application(owner);
-    if (!app || app.terminated || !uipilot_paste_target_current(owner,false)) return false;
-    NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
-    if (![front isEqual:app]) {
-        if (![front isEqual:NSRunningApplication.currentApplication] || ![app activateWithOptions:0]) return false;
-    }
     CGKeyCode key=0;
     if (!pasteKey(&key) || !CGPreflightPostEventAccess()) return false;
     CGEventRef down=CGEventCreateKeyboardEvent(NULL,key,true), up=CGEventCreateKeyboardEvent(NULL,key,false);
@@ -117,5 +113,29 @@ bool uipilot_paste_finish(void *opaque) {
     if (down) CFRelease(down);
     if (up) CFRelease(up);
     return submit;
+}
+static void awaitActivation(UiPasteReceipt *receipt,double deadline,void *ctx,void (*done)(void *,bool)) {
+    void *owner=(__bridge void *)receipt.target;
+    NSRunningApplication *original=uipilot_paste_application(owner);
+    NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (!receipt || targetShow || lastShow!=receipt.show || original.terminated ||
+        !uipilot_paste_keys_released() || NSPasteboard.generalPasteboard.changeCount!=receipt.change ||
+        NSProcessInfo.processInfo.systemUptime>deadline) {done(ctx,false);return;}
+    if ([front isEqual:original]) {done(ctx,submitReceipt(receipt));return;}
+    if (![front isEqual:NSRunningApplication.currentApplication]) {done(ctx,false);return;}
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        awaitActivation(receipt,deadline,ctx,done);
+    });
+}
+void uipilot_paste_finish_async(void *opaque,void *ctx,void (*done)(void *,bool)) {
+    UiPasteReceipt *receipt=(__bridge UiPasteReceipt *)opaque;
+    double deadline=NSProcessInfo.processInfo.systemUptime+0.5;
+    if (!receipt || !NSThread.isMainThread || targetShow || lastShow!=receipt.show || !uipilot_paste_keys_released()) {done(ctx,false);return;}
+    void *owner=(__bridge void *)receipt.target;
+    NSRunningApplication *app=uipilot_paste_application(owner);
+    NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (!app || app.terminated || !uipilot_paste_target_current(owner,false) || NSPasteboard.generalPasteboard.changeCount!=receipt.change ||
+        (![front isEqual:app] && (![front isEqual:NSRunningApplication.currentApplication] || ![app activateWithOptions:0]))) {done(ctx,false);return;}
+    awaitActivation(receipt,deadline,ctx,done);
 }
 void uipilot_paste_release(void *receipt) { if (receipt) CFRelease(receipt); }
