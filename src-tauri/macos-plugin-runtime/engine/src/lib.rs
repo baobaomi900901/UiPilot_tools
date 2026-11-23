@@ -304,6 +304,27 @@ mod service_tests {
         "remainingMs":500})
     }
     #[test]
+    fn released_text_snippet_classifies_links_without_host_effects() {
+        let mut frame=request();
+        frame["invocation"]["commandId"]=json!("transform");
+        frame["graph"]["modules"]["runtime.js"]=json!(include_str!("../../../../examples/public-plugins/com.uipilot.text-snippet/package/dist/runtime.js"));
+        for (text,link) in [("https://example.org/a?q=1",true),("http://例子.测试/路径",true),("https://user:pass@example.org/",false),("file:///tmp/fixture",false),("not a link",false)] {
+            frame["invocation"]["input"]=json!(text);
+            let result=run(&serde_json::to_vec(&frame).unwrap(),||false,|_,_,op|{
+                assert!(matches!(op,DataOperation::StorageGet(_)));
+                Ok(json!({"ok":true,"value":null}))
+            }).unwrap();
+            let rows:Value=serde_json::from_str(&result).unwrap();
+            let actions=rows["results"][0]["actions"].as_array().unwrap();
+            let types:Vec<_>=actions.iter().map(|a|a["type"].as_str().unwrap()).collect();
+            if link {
+                assert_eq!(types,["copyText","runtime","openUrl","pasteText"]);
+                assert_eq!(actions[2]["url"],text);
+            }else{assert!(!types.contains(&"openUrl"));}
+        }
+    }
+
+    #[test]
     fn released_ocr_panel_action_calls_baidu_only_with_its_request_image() {
         let mut value = request();
         value["networkEnabled"] = json!(true);

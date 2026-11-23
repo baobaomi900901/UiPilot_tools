@@ -1,5 +1,6 @@
 //! QuickJS evaluator for the service process. Callers provide a validated,
 //! immutable package graph and the request's admitted settings/storage port.
+mod url;
 use rquickjs::{
     loader::{ImportAttributes, Loader, Resolver},
     Context, Ctx, Error, Function, Module, Promise, Runtime,
@@ -129,6 +130,7 @@ pub fn ready<G: PackageModules>(graph: G, panel_actions: bool, window_actions: b
     runtime.set_loader(SnapshotLoader(graph.clone()), SnapshotLoader(graph.clone()));
     let engine = Context::full(&runtime).map_err(|_| EngineError)?;
     engine.with(|ctx| -> rquickjs::Result<()> {
+        url::install(&ctx)?;
         ctx.eval::<(),_>(include_str!("text_encoder.js"))?;
         let entry = graph.entry();
         let (module, evaluated) = Module::declare(ctx, entry, graph.source(entry).ok_or_else(bridge_error)?)?.eval()?;
@@ -206,6 +208,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 None
             };
             let api: rquickjs::Value = factory.call((bridge, network, notifications_enabled))?;
+            url::install(&ctx)?;
             ctx.eval::<(),_>(include_str!("text_encoder.js"))?;
             let input = ctx.json_parse(invocation.to_string())?;
             let freeze: Function = ctx.eval(
