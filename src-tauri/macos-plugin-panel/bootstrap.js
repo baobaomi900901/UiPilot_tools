@@ -33,7 +33,23 @@
       } while (active && queued)
     } finally { running = false }
   }
+  const historyError = name => Object.assign(new Error(name), { name })
+  const history = freeze({
+    async list(input = {}) {
+      if (!active) throw historyError('ExpiredPanelSession')
+      if (!input || typeof input !== 'object' || Array.isArray(input) || ownKeys(input).some(key => key !== 'query')) {
+        throw historyError('InvalidClipboardHistoryRequest')
+      }
+      const query = input.query === undefined ? '' : input.query
+      if (typeof query !== 'string' || query.length > 1024 || [...query].length > 512) throw historyError('InvalidQuery')
+      const reply = parse(await post('history.list\n' + query))
+      if (!active) throw historyError('ExpiredPanelSession')
+      if (reply.error) throw historyError(reply.error)
+      return immutable(reply.snapshot)
+    },
+  })
   const api = {
+    clipboardHistory: history,
     onReady(handler) {
       if (!active || everRegistered || readyHandler || typeof handler !== 'function') throw new TypeError('invalid ready handler')
       readyHandler = handler

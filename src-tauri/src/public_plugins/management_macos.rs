@@ -854,10 +854,22 @@ impl ManagementState {
     ) -> Result<super::share_macos::Document> {
         if !context.valid_shape() || session_epoch == 0 { return Err(Error::Stale); }
         self.with_epoch(root, epoch.clone(), |m| {
-            let content = m.host.panel_content(&context.plugin_id, context.plugin_generation, revision)?;
+            let content = m.host.panel_content(root, &context.plugin_id, context.plugin_generation, revision)?;
             self.panels.lock().map_err(|_| Error::Storage)?
                 .attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)
         })
+    }
+
+    pub(super) fn history_scope(&self, caller: &super::share_macos::Document) -> std::result::Result<Arc<crate::clipboard_history::PanelHistory>, crate::clipboard_history::ClipboardHistoryBridgeError> {
+        self.panels.lock().map_err(|_| crate::clipboard_history::ClipboardHistoryBridgeError::Unavailable)?.history(caller)
+    }
+    pub(super) fn panel_history(&self, caller: &super::share_macos::Document, query: &str) -> std::result::Result<crate::clipboard_history::ClipboardHistorySnapshot, crate::clipboard_history::ClipboardHistoryBridgeError> {
+        let scope = self.history_scope(caller)?;
+        let snapshot = scope.list(query)?;
+        if !Arc::ptr_eq(&scope, &self.history_scope(caller)?) {
+            return Err(crate::clipboard_history::ClipboardHistoryBridgeError::ExpiredPanelSession);
+        }
+        Ok(snapshot)
     }
 
     pub(crate) fn begin_document_share(

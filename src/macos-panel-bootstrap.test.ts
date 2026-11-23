@@ -8,7 +8,7 @@ const update = { sessionEpoch: '7', requestId: 'public-request-0000000000000001'
 function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true') {
   const post = vi.fn(async (message: string) => {
     expect(message.startsWith('fixed-synthetic-key\n')).toBe(true)
-    const payload = message.split('\n')[1]
+    const payload = message.slice(message.indexOf('\n') + 1)
     return payload === 'take' ? take() : payload === 'ready' ? 'true' : ack(payload)
   })
   const events = new Map<string, () => void>()
@@ -18,6 +18,7 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
   } as unknown as {
     __UIPILOT_PANEL_TAKE__(): Promise<void>
     uipilotPluginPanel: {
+      clipboardHistory: {list(input?: {query?: string}): Promise<{ revision: string, entries: unknown[] }>}
       onUpdate(callback: (value: typeof update) => Promise<void> | void): () => void
       onReady(callback: (value: unknown) => void): void
     }
@@ -32,7 +33,7 @@ it('delivers one frozen update to its own document and acknowledges only after i
   const { window, post } = documentPort(async () => JSON.stringify(update))
   const ready = vi.fn()
   const received = vi.fn(async payload => { expect(Object.isFrozen(payload.data)).toBe(true); await work })
-  expect(Object.keys(window.uipilotPluginPanel).sort()).toEqual(['onReady', 'onUpdate'])
+  expect(Object.keys(window.uipilotPluginPanel).sort()).toEqual(['clipboardHistory', 'onReady', 'onUpdate'])
   window.uipilotPluginPanel.onReady(ready)
   window.uipilotPluginPanel.onUpdate(received)
   await vi.waitFor(() => expect(received).toHaveBeenCalledOnce())
@@ -94,4 +95,21 @@ it.each([true, false])('drains a replacement while an earlier acknowledgement is
   await vi.waitFor(() => expect(noticed).toHaveBeenCalledTimes(1))
   expect(seen.mock.calls.map(([value]) => value.requestId)).toEqual(['1', '2'])
   expect(noticed.mock.calls[0][0].requestId).toBe('2')
+})
+
+it('queries bounded history through its own document and discards a reply after teardown', async () => {
+  let release!: (value: string) => void
+  const wait = new Promise<string>(resolve => { release = resolve })
+  const ack = vi.fn(async (payload: string) => payload.endsWith('pending') ? wait : '{"snapshot":{"revision":"3","entries":[]}}')
+  const { window, events } = documentPort(async () => 'null', ack)
+  const history = window.uipilotPluginPanel.clipboardHistory
+  const query = '😀'.repeat(512)
+  const result = await history.list({ query })
+  expect(ack).toHaveBeenCalledWith('history.list\n' + query)
+  expect(Object.isFrozen(result.entries)).toBe(true)
+  await expect(history.list({ query: query + 'x' })).rejects.toMatchObject({ name: 'InvalidQuery' })
+  const late = history.list({ query: 'pending' })
+  events.get('pagehide')!()
+  release('{"snapshot":{"revision":"4","entries":[]}}')
+  await expect(late).rejects.toMatchObject({ name: 'ExpiredPanelSession' })
 })

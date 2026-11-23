@@ -10,6 +10,12 @@ mod macos_observer;
 #[cfg(target_os = "macos")]
 mod macos_store;
 #[cfg(target_os = "macos")]
+mod macos_panel;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_panel::PanelHistory;
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use macos_panel::with_sample_panel_history;
+#[cfg(target_os = "macos")]
 mod macos_history;
 #[cfg(target_os = "macos")]
 mod macos_collector;

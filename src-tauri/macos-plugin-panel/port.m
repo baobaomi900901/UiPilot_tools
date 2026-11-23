@@ -26,6 +26,8 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
 @property(nonatomic, strong) WKNavigation *navigation;
 @property(nonatomic) void *context;
 @property(nonatomic) UiPanelDispatch dispatch;
+@property(nonatomic) UiPanelContextRef hold;
+@property(nonatomic) UiPanelContextRef releaseContext;
 @property(nonatomic) BOOL started;
 @property(nonatomic) BOOL closed;
 @property(nonatomic) BOOL committed;
@@ -103,11 +105,45 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     WKFrameInfo *frame = message.frameInfo;
     if (self.closed || !self.committed || !self.view || message.webView != self.view || controller != self.controller
         || message.world != WKContentWorld.pageWorld || !frame.isMainFrame || ![frame.request.URL isEqual:self.entry] || ![self.view.URL isEqual:self.entry]
-        || ![message.name isEqualToString:bridgeName] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > 560 || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
+        || ![message.name isEqualToString:bridgeName] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > 1100 || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
         answer(nil, @"expiredDocument");
         return;
     }
     NSString *body = [message.body substringFromIndex:self.keyPrefix.length];
+    if ([body hasPrefix:@"history.list\n"]) {
+        NSData *query = [[body substringFromIndex:@"history.list\n".length] dataUsingEncoding:NSUTF8StringEncoding];
+        if (!query || query.length > 2048) { answer(@"{\"error\":\"InvalidQuery\"}", nil); return; }
+        static dispatch_semaphore_t reads;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ reads = dispatch_semaphore_create(4); });
+        if (dispatch_semaphore_wait(reads, DISPATCH_TIME_NOW)) {
+            answer(@"{\"error\":\"ClipboardHistoryUnavailable\"}", nil); return;
+        }
+        void *context = self.context;
+        UiPanelDispatch call = self.dispatch;
+        UiPanelContextRef release = self.releaseContext;
+        self.hold(context);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            UIPanelReply *result = [UIPanelReply new];
+            bool ok = call(context, UI_PANEL_HISTORY_LIST, query.bytes, query.length, (__bridge void *)result, receive);
+            release(context);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                dispatch_semaphore_signal(reads);
+                if (self.closed || !self.committed || ![self.view.URL isEqual:self.entry]) {
+                    answer(@"{\"error\":\"ExpiredPanelSession\"}", nil); return;
+                }
+                UIPanelReply *scope = [self call:UI_PANEL_HISTORY_CURRENT data:nil];
+                NSString *error = [[NSString alloc] initWithData:scope.data ?: NSData.data encoding:NSUTF8StringEncoding];
+                if (![error isEqual:@"null"]) {
+                    answer([error isEqual:@"\"PermissionDenied\""] ? @"{\"error\":\"PermissionDenied\"}" : @"{\"error\":\"ExpiredPanelSession\"}", nil); return;
+                }
+                NSString *json = ok && result.mime == UI_PANEL_JSON && result.data ? [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding] : nil;
+                answer(json ?: @"{\"error\":\"ClipboardHistoryUnavailable\"}", nil);
+            });
+        });
+        return;
+    }
+    if (body.length > 512) { answer(nil, @"invalidMessage"); return; }
     NSData *data = [body dataUsingEncoding:NSUTF8StringEncoding];
     uint32_t op = [body isEqual:@"ready"] ? UI_PANEL_READY : [body isEqual:@"take"] ? UI_PANEL_TAKE : UI_PANEL_ACK;
     UIPanelReply *result = [self call:op data:data];
@@ -144,8 +180,8 @@ void *uipilot_panel_view(void *opaque) {
     if (!NSThread.isMainThread || !opaque) return NULL;
     return (__bridge void *)[(__bridge UIPanelPort *)opaque view];
 }
-bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, const uint8_t *bytes, size_t count) {
-    if (!NSThread.isMainThread || !opaque || !context || !dispatch || !bytes || count == 0 || count > 240) return false;
+bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, UiPanelContextRef hold, UiPanelContextRef release, const uint8_t *bytes, size_t count) {
+    if (!NSThread.isMainThread || !opaque || !context || !dispatch || !hold || !release || !bytes || count == 0 || count > 240) return false;
     UIPanelPort *port = (__bridge UIPanelPort *)opaque;
     if (port.closed || port.started) return false;
     NSString *path = [[NSString alloc] initWithBytes:bytes length:count encoding:NSUTF8StringEncoding];
@@ -153,6 +189,8 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, c
     port.started = YES;
     port.context = context;
     port.dispatch = dispatch;
+    port.hold = hold;
+    port.releaseContext = release;
     UIPanelReply *allowed = [port call:UI_PANEL_RESOURCE data:[path dataUsingEncoding:NSUTF8StringEncoding]];
     if (allowed.mime != UI_PANEL_HTML) { [port close]; return false; }
     NSURLComponents *components = [NSURLComponents new];

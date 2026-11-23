@@ -16,6 +16,8 @@ extern "C" {
         port: *mut c_void,
         context: *mut c_void,
         dispatch: Dispatch,
+        hold: unsafe extern "C" fn(*mut c_void),
+        release: unsafe extern "C" fn(*mut c_void),
         entry: *const u8,
         count: usize,
     ) -> bool;
@@ -42,6 +44,20 @@ struct Ack {
 
 impl Endpoint {
     fn message(&self, op: u32, bytes: &[u8]) -> Option<(u32, Vec<u8>)> {
+        // The native transport executes HISTORY_LIST on a bounded worker and
+        // rechecks HISTORY_CURRENT on the main thread before resolving the promise.
+        if op == 6 {
+            let query = std::str::from_utf8(bytes).ok()?;
+            let result = match self.host.panel_history(&self.doc, query) {
+                Ok(snapshot) => serde_json::json!({"snapshot":snapshot}),
+                Err(error) => serde_json::json!({"error":error.code()}),
+            };
+            return Some((1, serde_json::to_vec(&result).ok()?));
+        }
+        if op == 7 {
+            let result = self.host.history_scope(&self.doc).err().map(|e| e.code());
+            return Some((1, serde_json::to_vec(&result).ok()?));
+        }
         let mut panels = self.host.panels.lock().ok()?;
         match op {
             1 => {
@@ -84,7 +100,7 @@ unsafe extern "C" fn dispatch(
         if context.is_null() || len > 2048 || (len > 0 && bytes.is_null()) {
             return false;
         }
-        // WK calls synchronously on the main thread. PrivatePanel holds this box until native close returns.
+        // Main-thread callbacks borrow the port owner. Background reads hold their own retained Arc.
         let endpoint = unsafe { &*context.cast::<Endpoint>() };
         let input = if len == 0 {
             &[][..]
@@ -109,9 +125,19 @@ unsafe extern "C" fn dispatch(
     .unwrap_or(false)
 }
 
+unsafe extern "C" fn retain_endpoint(context: *mut c_void) {
+    unsafe {
+        Arc::increment_strong_count(context.cast::<Endpoint>());
+    }
+}
+unsafe extern "C" fn release_endpoint(context: *mut c_void) {
+    unsafe {
+        Arc::decrement_strong_count(context.cast::<Endpoint>());
+    }
+}
 pub(super) struct PrivatePanel {
     port: NonNull<c_void>,
-    endpoint: Option<Box<Endpoint>>,
+    endpoint: Option<Arc<Endpoint>>,
     instance: Rc<()>,
 }
 impl PrivatePanel {
@@ -141,12 +167,14 @@ impl PrivatePanel {
             .ok()
             .and_then(|panels| panels.guarded_entry(&doc, &proof.guard).map(str::to_owned));
         let Some(entry) = entry else { return false };
-        let endpoint = self.endpoint.insert(Box::new(Endpoint { host, doc }));
+        let endpoint = self.endpoint.insert(Arc::new(Endpoint { host, doc }));
         unsafe {
             uipilot_panel_open(
                 self.port.as_ptr(),
-                (&mut **endpoint as *mut Endpoint).cast(),
+                Arc::as_ptr(endpoint).cast_mut().cast(),
                 dispatch,
+                retain_endpoint,
+                release_endpoint,
                 entry.as_ptr(),
                 entry.len(),
             )
@@ -251,5 +279,71 @@ mod tests {
         assert!(active.message(4, &ack).is_none());
         active.message(5, b"").unwrap();
         assert!(active.message(1, b"dist/panel.html").is_none());
+    }
+    #[test]
+    fn reference_clipboard_panel_lists_only_its_granted_document_history() {
+        use crate::clipboard_history::{with_sample_panel_history, PanelHistory};
+        let plugin = "com.uipilot.clipboard-history";
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/public-plugins")
+            .join(plugin)
+            .join("package")
+            .canonicalize()
+            .unwrap();
+        let host = Arc::new(ManagementState::default());
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        with_sample_panel_history(plugin, |root| {
+            let attach = |epoch, granted| {
+                let mut content = PanelContent::read(
+                    &package,
+                    false,
+                    &PublicPluginHost::current(PublicPlatform::Windows),
+                )
+                .unwrap();
+                assert_eq!(content.plugin_id, plugin);
+                if granted {
+                    content.history = Some(Arc::new(PanelHistory::new(root, plugin)));
+                }
+                let guard = authority
+                    .issue(WebViewGuardOwner::Content {
+                        label: "test".into(),
+                        plugin_id: plugin.into(),
+                        session_generation: epoch,
+                    })
+                    .unwrap();
+                complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
+                let doc = host
+                    .panels
+                    .lock()
+                    .unwrap()
+                    .attach(content, epoch, 1, 1, authority.clone(), guard)
+                    .unwrap();
+                Endpoint {
+                    host: host.clone(),
+                    doc,
+                }
+            };
+            let list = |end: &Endpoint, query: &str| -> serde_json::Value {
+                serde_json::from_slice(&end.message(6, query.as_bytes()).unwrap().1).unwrap()
+            };
+            let allowed = attach(1, true);
+            let summary = list(&allowed, "DISTINGUISHABLE");
+            assert_eq!(summary["snapshot"]["revision"], "1");
+            let entries = summary["snapshot"]["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 1);
+            assert!(entries[0].get("text").is_none());
+            assert!(!entries[0]["textPreview"]
+                .as_str()
+                .unwrap()
+                .contains("distinguishable"));
+            assert_eq!(
+                list(&allowed, "private other")["snapshot"]["entries"],
+                serde_json::json!([])
+            );
+            assert_eq!(list(&allowed, &"字".repeat(513))["error"], "InvalidQuery");
+            let denied = attach(2, false);
+            assert_eq!(list(&allowed, "")["error"], "ExpiredPanelSession");
+            assert_eq!(list(&denied, "")["error"], "PermissionDenied");
+        });
     }
 }

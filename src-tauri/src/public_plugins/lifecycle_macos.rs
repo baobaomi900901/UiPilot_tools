@@ -274,7 +274,7 @@ impl MacPluginLifecycle {
             }
         }
     }
-    pub(super) fn panel_content(&mut self, id: &str, generation: u64, revision: u64) -> Result<super::package_macos::PanelContent> {
+    pub(super) fn panel_content(&mut self, appdata: &Path, id: &str, generation: u64, revision: u64) -> Result<super::package_macos::PanelContent> {
         self.current()?;
         let row = self.document.plugins.get(id).ok_or(LifecycleError::NotInstalled)?;
         if row.generation != generation || self.revision() != revision { return Err(LifecycleError::Stale); }
@@ -286,7 +286,11 @@ impl MacPluginLifecycle {
         if !row.grants.contains(&PublicPermission::UiPanel) || !pkg.manifest().permissions.contains(&PublicPermission::UiPanel) {
             return Err(LifecycleError::ConsentRequired);
         }
-        super::package_macos::PanelContent::from_installed(pkg).map_err(|_| LifecycleError::InvalidPackage)
+        let mut content = super::package_macos::PanelContent::from_installed(pkg).map_err(|_| LifecycleError::InvalidPackage)?;
+        if row.grants.contains(&PublicPermission::ClipboardHistoryRead) && pkg.manifest().permissions.contains(&PublicPermission::ClipboardHistoryRead) {
+            content.history = Some(Arc::new(crate::clipboard_history::PanelHistory::new(appdata, id)));
+        }
+        Ok(content)
     }
     pub(crate) fn clipboard_write_current(&mut self, id: &str, generation: u64) -> Result<bool> {
         self.current()?;
