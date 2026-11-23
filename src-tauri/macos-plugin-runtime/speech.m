@@ -18,11 +18,14 @@ bool uipilot_speech_voices(void *ctx, void (*visit)(void *, const char *, const 
 @interface UiSpeech : NSObject <AVSpeechSynthesizerDelegate>
 @property(strong) AVSpeechSynthesizer *synth;
 @property(strong) AVSpeechUtterance *utterance;
-@property(atomic) BOOL finished;
+@property(atomic) NSInteger terminal; // 0 playing, 1 completed, 2 cancelled
 @end
 @implementation UiSpeech
 - (void)speechSynthesizer:(AVSpeechSynthesizer *)synth didFinishSpeechUtterance:(AVSpeechUtterance *)utterance {
-    if (utterance == self.utterance) self.finished=YES;
+    if (utterance == self.utterance) self.terminal=1;
+}
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)synth didCancelSpeechUtterance:(AVSpeechUtterance *)utterance {
+    if (utterance == self.utterance) self.terminal=2;
 }
 @end
 
@@ -43,16 +46,16 @@ void *uipilot_speech_start(const char *voiceId,const uint8_t *text,size_t length
         return (__bridge_retained void *)owner;
     }
 }
-bool uipilot_speech_finished(void *handle) {
+int uipilot_speech_finished(void *handle) {
     @autoreleasepool {
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:NSDate.date];
-        return ((__bridge UiSpeech *)handle).finished;
+        return (int)((__bridge UiSpeech *)handle).terminal;
     }
 }
 bool uipilot_speech_stop(void *handle) {
     @autoreleasepool {
         UiSpeech *owner=(__bridge UiSpeech *)handle;
-        if (!owner.finished && ![owner.synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate] && owner.synth.isSpeaking) return false;
+        if (!owner.terminal && ![owner.synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate] && owner.synth.isSpeaking) return false;
         owner.synth.delegate=nil;
         CFRelease(handle);
         return true;

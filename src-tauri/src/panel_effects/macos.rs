@@ -8,7 +8,7 @@ extern "C" {
         visit: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, *const c_char),
     ) -> bool;
     fn uipilot_speech_start(id: *const c_char, text: *const u8, size: usize) -> *mut c_void;
-    fn uipilot_speech_finished(handle: *mut c_void) -> bool;
+    fn uipilot_speech_finished(handle: *mut c_void) -> i32;
     fn uipilot_speech_stop(handle: *mut c_void) -> bool;
 }
 pub(crate) struct NativeSpeech(Option<NonNull<c_void>>);
@@ -73,9 +73,10 @@ impl SpeechDriver for NativeSpeech {
         Ok(())
     }
     fn finished(&mut self, _: u32) -> Result<bool, EffectError> {
-        self.0
-            .map(|h| unsafe { uipilot_speech_finished(h.as_ptr()) })
-            .ok_or(EffectError::SpeechFailed)
+        let handle=self.0.ok_or(EffectError::SpeechFailed)?;
+        match unsafe {uipilot_speech_finished(handle.as_ptr())} {
+            0=>Ok(false),1=>Ok(true),_=>Err(EffectError::SpeechFailed)
+        }
     }
 }
 impl Drop for NativeSpeech {
