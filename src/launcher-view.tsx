@@ -348,7 +348,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const [quicklinksStatus, setQuicklinksStatus] = useState<QuicklinksUiStatus | null>(null)
   const colorScheme = resolveUiColorScheme(snapshot.theme, systemDark)
   const imagePaste = useMacLauncherImage(core.capabilities.platform === 'macos' ? core.client.macLauncherImage : undefined,
-    snapshot.view === 'launcher' && !snapshot.mainResultCommand && !snapshot.file && !snapshot.panel ? snapshot.invocationId : undefined)
+    snapshot.view === 'launcher' && !snapshot.mainResultCommand && !snapshot.file && !snapshot.panel ? snapshot.invocationId : undefined, core.submitMacImage, core.resetMacImageSearch)
   const queryRef = useRef<HTMLInputElement | null>(null)
   const mainResultInputRef = useRef<HTMLInputElement | null>(null)
   const panelInputRef = useRef<HTMLInputElement | null>(null)
@@ -871,7 +871,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     }
   }, [activeFileIndex, file, snapshot.view])
 
-  const imageMode = Boolean(imagePaste.image || imagePaste.capturing)
+  const imageMode = Boolean(imagePaste.image || imagePaste.capturing) && imagePaste.resultsSequence !== snapshot.querySequence
   const visibleResults = imageMode ? [] : snapshot.results
   const statusResult = visibleResults[snapshot.selectedIndex]
   const launcherResultsActive = snapshot.view === 'launcher' && !file && !panelActive && !imageMode
@@ -1564,6 +1564,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
           <img src={imagePaste.image.previewDataUrl} alt="已粘贴图片" />
           <span>{imagePaste.image.width} × {imagePaste.image.height}</span>
           <button type="button" onClick={imagePaste.clear}>清除图片</button>
+          {imagePaste.commands.map(command => <button key={JSON.stringify([command.pluginId, command.commandId])} type="button"
+            disabled={imagePaste.status === '正在识别图片'} onClick={() => void imagePaste.run(command)}>/{command.name}</button>)}
         </div>}
         <Spin spinning={!imageMode && snapshot.searchPending} size="small">
         <div className="launcher-result-surface">

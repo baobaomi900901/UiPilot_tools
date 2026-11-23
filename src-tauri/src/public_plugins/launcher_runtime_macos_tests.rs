@@ -1232,3 +1232,42 @@ fn credential_disable_during_translation_discards_even_a_transport_that_replies_
     assert!(matches!(job.join().unwrap(),Ok(Route::Stale)));
     drain(&runtime,&state);
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn image_descriptor_and_sdk_call_cross_the_service_abi_without_transmitting_pixels() {
+    use super::super::{manifest::{PublicPluginHost,PublicPlatform}, package_macos::read_directory, runtime_data_macos::{RuntimeDataHost,NetworkAccess,ServiceAccess}, network::macos::offline_broker, PluginRequestContext};
+    let dir = Temp::new();
+    fs::write(dir.0.join("package/runtime.js"), r#"export async function onCommand(i,api) {
+      if (Object.keys(i.image).sort().join() !== 'byteLength,height,id,mimeType,width' || !Object.isFrozen(i.image))
+        throw Error('descriptor');
+      const result = await api.services.baidu.ocr({imageId:i.image.id});
+      return {requestId:i.requestId,results:[{id:'line',title:result.text}]};
+    }"#).unwrap();
+    let package = read_directory(&dir.0.join("package"), &PublicPluginHost::current(PublicPlatform::Macos)).unwrap();
+    for name in ["settings","storage"] {
+        fs::create_dir(dir.0.join(name)).unwrap();
+        fs::set_permissions(dir.0.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut host=RuntimeDataHost::load(&dir.0.join("storage"),&dir.0.join("settings")).unwrap();
+    let (broker,sent)=offline_broker(vec![(200, br#"{"access_token":"abc","scope":"brain_ocr","expires_in":9}"#.to_vec()),(200, br#"{"words_result":[{"words":"fixture recognized"}]}"#.to_vec())]);
+    host.use_test_network(broker);
+    let (prepare,_) = crate::credentials::macos::synthetic_baidu(&dir.0);
+    host.prepare_baidu = Some(Arc::new(prepare));
+    let id = "public-request-0000000000000123";
+    let ctx=PluginRequestContext{plugin_id:ID.into(),plugin_generation:1,request_id:id.into()};
+    let deadline=Instant::now()+Duration::from_secs(10);
+    let binding=host.open_installed_request(ctx,&[],&Default::default(),NetworkAccess::Granted(&["aip.baidubce.com".into()]),ServiceAccess{ocr_command:true,baidu_granted:true,..Default::default()},deadline,||Ok(())).unwrap();
+    assert!(binding.attach_service_retirement(Arc::new(|| {})));
+    let images = crate::macos_launcher_image_session::Images::default();
+    let shown=images.synthetic_display(1);
+    let image=binding.attach_image(&images,"1",&shown).unwrap();
+    assert_ne!(image.id,shown);
+    let invocation=serde_json::from_value(json!({"image":image,"apiVersion":1,"requestId":id,"input":"","context":{"platform":"macos","theme":"dark","invokedAt":"2026-11-24T00:00:00Z"}})).unwrap();
+    let input=RuntimeInput{invocation,modules:package.runtime_modules().unwrap(),package,binding,deadline};
+    let response=xpc::test_engine_port(input,Cancellation(Arc::new(Control::default()))).unwrap();
+    let value:Value=serde_json::from_slice(&response.raw).unwrap();
+    assert_eq!(value["results"][0]["title"],"fixture recognized");
+    assert_eq!(sent().len(),2);
+    host.close(||Ok(())).unwrap();
+}

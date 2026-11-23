@@ -77,6 +77,8 @@ export type CompletionOrigin = Readonly<{
 }>
 
 export interface SearchAppsInput {
+  imageId?: string
+  imageCommand?: { pluginId: string; commandId: string }
   query: string
   invocationId: string
   querySequence: number

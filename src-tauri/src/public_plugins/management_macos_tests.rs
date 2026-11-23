@@ -898,7 +898,7 @@ fn lazy_quicklink_catalog_is_shared_with_mutations_without_creating_inventory() 
 fn image_discovery_reads_only_eligible_installed_command_metadata() {
     let temp = Temp::new();
     let state = ManagementState::default();
-    assert!(state.installed_image_commands(&temp.0).unwrap().is_empty());
+    assert!(state.installed_image_commands(&temp.0, false).unwrap().is_empty());
     assert!(!temp.0.join("plugin-management-v1").exists());
 
     // The Mac 0.19 installer still rejects image-capable packages. Exercise

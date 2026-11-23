@@ -58,6 +58,8 @@ import { createMessageCenterCore } from './message-center-core'
 import { safePublicPluginIconUrl } from './plugin-icon-url'
 
 export interface LauncherCore {
+  readonly submitMacImage: (displayId: string, target: { pluginId: string; commandId: string }, current: () => boolean) => Promise<number | undefined>
+  readonly resetMacImageSearch: () => void
   readonly capabilities: HostCapabilities
   readonly client: LauncherClient
   readonly getSnapshot: () => LauncherSnapshot
@@ -1981,6 +1983,30 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       acceptedResponseToken: captured.token,
     }
     minuteRefresh = owner
+  }
+
+  async function submitMacImage(displayId: string, target: { pluginId: string; commandId: string }, current: () => boolean): Promise<number | undefined> {
+    if (!capabilities.macPluginMainResults || capabilities.platform !== 'macos' || !model.invocationId ||
+      model.view !== 'launcher' || model.mainResultCommand || model.file || model.panel || !advanceApplicationSequence()) return
+    const owner: ApplicationSearchOwner = { token: ++token, epoch: model.viewEpoch, invocationId: model.invocationId, sequence: model.querySequence, query: model.query, submit: false }
+    searchToken = owner.token
+    model.searchPending = false
+    pendingDefaultActivation = undefined
+    clearResults()
+    publish(true)
+    const response = await client.searchApps({ invocationId: owner.invocationId, query: owner.query, querySequence: owner.sequence, submit: true,
+      imageId: displayId, imageCommand: { pluginId: target.pluginId, commandId: target.commandId } })
+    if (!current() || !ownsSearch(owner) || !response || response.mainResultCommand || response.windowTransferToken ||
+      response.items.some(item => item.activation.kind !== 'executeResult' && item.activation.kind !== 'informational')) return
+    finishSearch(owner, response)
+    return owner.sequence
+  }
+
+  function resetMacImageSearch(): void {
+    if (model.view !== 'launcher' || !model.invocationId || !advanceApplicationSequence()) return
+    clearResults()
+    beginSearch()
+    publish(true)
   }
 
   function beginSearch(submit = false, showPending = true, quietRefresh = false): void {
@@ -4529,6 +4555,8 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   return {
     client,
     capabilities,
+    submitMacImage,
+    resetMacImageSearch,
     getSnapshot,
     subscribe,
     start,

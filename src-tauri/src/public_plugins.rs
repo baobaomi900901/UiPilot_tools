@@ -1308,6 +1308,7 @@ impl PublicPluginService {
             PluginRequestOwner::Command(_) => (
                 "command",
                 serde_json::to_value(PluginInvocation {
+                    image: None,
                     command_id: self.manager()?.invocation_command_id(request)?,
                     api_version: 1,
                     request_id: request.context.request_id.clone(),

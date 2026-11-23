@@ -126,6 +126,17 @@ impl Images {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn synthetic_display(&self, owner: u64) -> String {
+        self.reset(Some(owner));
+        let owner = owner.to_string();
+        self.reserve(&owner, 1, None).unwrap();
+        let image = crate::macos_launcher_image::normalize(include_bytes!("../../examples/public-plugins/com.uipilot.demo-panel/package/icon.png"), image::ImageFormat::Png).unwrap();
+        let preview = self.finish(&owner, 1, image).unwrap();
+        self.confirm(&owner, 1).unwrap();
+        preview.id
+    }
+
     pub(crate) fn reset(&self, owner: Option<u64>) {
         let mut callbacks = Vec::new();
         {
@@ -312,8 +323,9 @@ pub(crate) async fn list_macos_launcher_image_commands(
         .path()
         .app_data_dir()
         .map_err(|_| "imageUnavailable")?;
+    let runtime_available = crate::macos_apps::plugin_main_results_available(&window);
     let rows =
-        tauri::async_runtime::spawn_blocking(move || manager.installed_image_commands(&root))
+        tauri::async_runtime::spawn_blocking(move || manager.installed_image_commands(&root, runtime_available))
             .await
             .map_err(|_| "imageUnavailable")?
             .map_err(|e| e.code())?;

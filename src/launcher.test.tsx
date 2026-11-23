@@ -12030,3 +12030,37 @@ it('runs Mac main-result suggestions, submit, and registered copy with full plug
     expect(client.listPublicPlugins).not.toHaveBeenCalled()
   } finally { await mounted.unmount(); core.destroy() }
 })
+
+it('submits the selected Mac image receiver and exposes only its registered result', async () => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const { client, emit } = fakeClient()
+  const target = { pluginId: 'com.uipilot.qa-ocr', commandId: 'default' }
+  vi.mocked(client.searchApps).mockImplementation(async request => request.imageId ? {
+    requestId: 'image-request', items: [{ resultId: 'ocr-copy', title: '识别出的文字', activation: executeActivation, hasDefaultAction: true }],
+  } : { requestId: 'ordinary', items: [{ resultId: 'app', title: '普通应用', activation: { kind: 'openQuicklinks' } }] })
+  const macLauncherImage = {
+    import: vi.fn(async () => ({ id: 'shown-id', width: 2, height: 2, mimeType: 'image/png' as const, byteLength: 1, previewDataUrl: 'data:image/png;base64,AA==' })),
+    commands: vi.fn(async () => [{ ...target, name: 'qa-ocr', runnable: true }]), clear: vi.fn(async () => {}),
+  }
+  const core = createLauncherCore({ ...client, macLauncherImage }, undefined, { ...previewCapabilities, platform: 'macos', plugins: false, macPluginMainResults: true })
+  await core.start()
+  const view = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('image-owner')))
+    const input = view.host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    const file = { type: 'image/png', size: 1, arrayBuffer: async () => Uint8Array.of(1).buffer }
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ type: file.type, getAsFile: () => file }], files: [file] } })
+    await act(async () => { input.dispatchEvent(paste) })
+    expect(view.host.textContent).not.toContain('普通应用')
+    const receiver = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-preview button')].find(button => button.textContent === '/qa-ocr')
+    expect(receiver).toBeDefined()
+    await act(async () => receiver!.click())
+    expect(client.searchApps).toHaveBeenCalledWith(expect.objectContaining({ imageId: 'shown-id', imageCommand: target, submit: true }))
+    await vi.waitFor(() => expect(view.host.querySelector('[role="option"]')?.textContent).toContain('识别出的文字'))
+    expect(client.executeResult).not.toHaveBeenCalled()
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'image-request', resultId: 'ocr-copy' }))
+  } finally { await view.unmount(); core.destroy() }
+})

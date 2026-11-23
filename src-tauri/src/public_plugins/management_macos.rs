@@ -240,6 +240,7 @@ pub(crate) struct RuntimeCommand {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImageCommand {
+    pub(crate) runnable: bool,
     pub(crate) plugin_id: String,
     pub(crate) command_id: String,
     pub(crate) name: String,
@@ -254,6 +255,7 @@ fn image_commands(rows: &[InstalledView]) -> Vec<ImageCommand> {
         for (id, command) in row.manifest.normalized_commands() {
             if command.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr) {
                 result.push(ImageCommand {
+                    runnable: false,
                     plugin_id: row.manifest.plugin_id.clone(), command_id: id.into(),
                     name: row.commands.get(id).and_then(|p| p.name_override.clone()).unwrap_or_else(|| command.default_name.clone()),
                 });
@@ -867,11 +869,28 @@ impl ManagementState {
     }
 
     /// A metadata-only query from image mode. Empty installations stay empty on disk.
-    pub(crate) fn installed_image_commands(&self, root: &Path) -> Result<Vec<ImageCommand>> {
+    pub(crate) fn image_runtime_command(&self, root: &Path, epoch: &ManagementEpoch, plugin: &str, command: &str) -> Result<RuntimeCommand> {
+        self.with_epoch(root, epoch.clone(), |manager| {
+            manager.list()?;
+            let (_, rows) = manager.host.management_snapshot()?;
+            if !image_commands(&rows).iter().any(|item| item.plugin_id == plugin && item.command_id == command) {
+                return Err(Error::Stale);
+            }
+            manager.runtime_catalog.iter().find(|item| item.plugin_id == plugin && item.command_id == command).cloned().ok_or(Error::Unsupported)
+        })
+    }
+    pub(crate) fn installed_image_commands(&self, root: &Path, runtime_available: bool) -> Result<Vec<ImageCommand>> {
         if !root.join("plugin-management-v1").try_exists().map_err(|_| Error::Storage)? {
             return Ok(Vec::new());
         }
-        self.with(root, |manager| Ok(image_commands(&manager.host.management_snapshot()?.1)))
+        self.with(root, |manager| {
+            manager.list()?;
+            let mut commands = image_commands(&manager.host.management_snapshot()?.1);
+            for item in &mut commands {
+                item.runnable = runtime_available && manager.runtime_catalog.iter().any(|command| command.plugin_id == item.plugin_id && command.command_id == item.command_id);
+            }
+            Ok(commands)
+        })
     }
 
     /// Only an available, explicitly routed command reaches this lazy inventory

@@ -170,7 +170,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
             let api: rquickjs::Value = factory.call((bridge, network))?;
             let input = ctx.json_parse(invocation.to_string())?;
             let freeze: Function = ctx.eval(
-                "(input) => { Object.freeze(input.context); return Object.freeze(input); }",
+                "(input) => { Object.freeze(input.context); if (input.image) Object.freeze(input.image); return Object.freeze(input); }",
             )?;
             let input: rquickjs::Value = freeze.call((input,))?;
             let entry = graph.entry();

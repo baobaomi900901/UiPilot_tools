@@ -117,10 +117,13 @@ impl RuntimeDataBinding {
     pub(crate) fn attach_service_retirement(&self, callback: crate::credentials::macos::Retire) -> bool {
         self.retirement.set(callback).is_ok()
     }
-    pub(crate) fn attach_image(&self, images: &crate::macos_launcher_image_session::Images, owner: &str, id: &str) -> std::result::Result<(), &'static str> {
+    pub(crate) fn attach_image(&self, images: &crate::macos_launcher_image_session::Images, owner: &str, id: &str) -> std::result::Result<super::PluginImageInput, &'static str> {
         if !self.services.ocr_command { return Err("invalidServiceRequest"); }
         let retire = self.retirement.get().ok_or("expiredRequest")?;
-        self.image.set(images.bind_ocr(owner, id, &self.context, retire)?).map_err(|_| "expiredRequest")
+        let image = images.bind_ocr(owner, id, &self.context, retire)?;
+        let descriptor = image.descriptor.clone();
+        self.image.set(image).map_err(|_| "expiredRequest")?;
+        Ok(descriptor)
     }
 
     fn recognize(&self, input: super::baidu_ocr::BaiduInput) -> std::result::Result<Value, &'static str> {

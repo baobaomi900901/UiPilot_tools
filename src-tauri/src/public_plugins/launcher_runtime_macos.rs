@@ -499,6 +499,27 @@ impl LauncherRuntime {
         if !self.current(&admission, &epoch) {
             return Ok(Route::Stale);
         }
+        self.run_command(appdata, &epoch, admission, invocation, sequence, command, input, submit, theme, None)
+    }
+
+    pub(crate) fn route_image(&self, appdata: &Path, invocation: u64, sequence: u64, theme: InvocationTheme,
+        images: &crate::macos_launcher_image_session::Images, display: &str, plugin_id: &str, command_id: &str,
+    ) -> Result<Route, Error> {
+        if !self.available() { return Ok(Route::NotHandled); }
+        let epoch = self.management.epoch().map_err(|_| Error::Unavailable)?;
+        let Some(admission) = self.admit_query(invocation, sequence, &epoch) else { return Ok(Route::Stale); };
+        let command = match self.management.image_runtime_command(appdata, &epoch, plugin_id, command_id) {
+            Ok(command) => command,
+            Err(super::management_macos::Error::Stale | super::management_macos::Error::Unsupported) => return Ok(Route::Stale),
+            Err(_) => return Err(Error::Storage),
+        };
+        self.run_command(appdata, &epoch, admission, invocation, sequence, command, "", true, theme, Some((images, display)))
+    }
+
+    fn run_command(&self, appdata: &Path, epoch: &ManagementEpoch, admission: Arc<()>, invocation: u64, sequence: u64,
+        command: super::management_macos::RuntimeCommand, input: &str, submit: bool, theme: InvocationTheme,
+        image: Option<(&crate::macos_launcher_image_session::Images, &str)>,
+    ) -> Result<Route, Error> {
         let number = NEXT_REQUEST
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| Error::Unavailable)?
@@ -588,13 +609,25 @@ impl LauncherRuntime {
             close_later(self.management.clone(), identity);
             return Err(Error::Unavailable);
         }
-        let command_context = submit.then(|| MainResultCommandContext {
+        let command_context = (submit && image.is_none()).then(|| MainResultCommandContext {
             plugin_id: command.plugin_id.clone(),
             command_id: command.command_id.clone(),
             command_label: command.name.clone(),
             argument: input.into(),
         });
+        let image = if let Some((images, id)) = image {
+            match run.binding.attach_image(images, &invocation.to_string(), id) {
+                Ok(descriptor) => Some(descriptor),
+                Err(_) => {
+                    drop(running);
+                    run.signal();
+                    close_later(self.management.clone(), identity);
+                    return Ok(Route::Stale);
+                }
+            }
+        } else { None };
         let wire = PluginInvocation {
+            image,
             api_version: 1,
             command_id: command.multi.then_some(command.command_id),
             request_id,

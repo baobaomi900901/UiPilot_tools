@@ -37,6 +37,8 @@ pub(crate) struct PluginImageInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PluginInvocation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image: Option<PluginImageInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) command_id: Option<String>,
     pub(crate) api_version: u32,
     pub(crate) request_id: String,

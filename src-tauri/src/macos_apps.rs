@@ -126,11 +126,15 @@ impl From<RegistryError> for Error {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+pub(crate) struct ImageCommandTarget { plugin_id: String, command_id: String }
+
 #[tauri::command]
 pub(crate) async fn search_apps(
     window: WebviewWindow, query: String, invocation_id: String, query_sequence: u64, submit: Option<bool>,
     completion_origin: Option<CompletionOrigin>, stable_command_target: Option<serde_json::Value>,
-    stable_builtin_target: Option<serde_json::Value>,
+    stable_builtin_target: Option<serde_json::Value>, image_id: Option<String>, image_command: Option<ImageCommandTarget>,
 ) -> Result<Option<SearchResponse>, Error> {
     require_main(&window).map_err(|_| Error::caller())?;
     if stable_command_target.is_some() || stable_builtin_target.is_some() {
@@ -138,6 +142,20 @@ pub(crate) async fn search_apps(
     }
     let app = window.app_handle();
     let service = app.state::<Arc<MacApplications>>();
+    if image_id.is_some() || image_command.is_some() {
+        let (Some(display), Some(target)) = (image_id, image_command) else { return Err(Error::stale()); };
+        if submit != Some(true) || completion_origin.is_some() || !service.runtime.available() { return Err(Error::stale()); }
+        let id = invocation_id.parse::<u64>().map_err(|_| Error::stale())?;
+        if id.to_string() != invocation_id { return Err(Error::stale()); }
+        let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
+        let theme = runtime_theme(app.state::<SettingsStore>().snapshot().theme, window.theme().ok());
+        let runtime = service.runtime.clone(); let host = app.clone();
+        let route = tauri::async_runtime::spawn_blocking(move || {
+            let images = host.state::<crate::macos_launcher_image_session::Images>();
+            runtime.route_image(&root, id, query_sequence, theme, images.inner(), &display, &target.plugin_id, &target.command_id)
+        }).await.map_err(|_| Error::unavailable())?.map_err(plugin_query_error)?;
+        return match route { Route::Published(result) => Ok(Some(result)), _ => Ok(None) };
+    }
     if completion_origin.is_some() && !service.runtime.available() {
         return Err(Error { code: "searchUnavailable", message: "此平台未启用命令搜索" });
     }
