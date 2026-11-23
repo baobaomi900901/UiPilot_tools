@@ -441,3 +441,28 @@ it('sends a new masked value only on save and clears only after confirmation', a
   expect(client.changeSecret).toHaveBeenLastCalledWith({ pluginId: row.pluginId, key: 'token', expectedRevision: '13', change: { operation: 'clear' } })
   expect(document.body.textContent).not.toContain('synthetic-test')
 })
+
+it.each(['设置密钥：令牌', '清除密钥：令牌'])('discards the original %s dialog before opening another plugin with the same secret key', async action => {
+  const first = { ...row, secretFields: [{ key: 'token', label: '令牌' }] }
+  const other = { ...first, name: '另一个插件', pluginId: 'com.test.second' }
+  const client = Object.assign(fixture(), { secretStatus: vi.fn(), changeSecret: vi.fn() })
+  client.list.mockResolvedValueOnce({ ...snapshot, plugins: [first, other] })
+  await render(client)
+  await select()
+  await click(action)
+  if (action.startsWith('设置')) {
+    const editor = document.querySelector<HTMLInputElement>('#mac-plugin-secret')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(editor, 'original-owner-only')
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  await act(async () => root.render(<MacPluginManagement client={client} initialTarget={{ pluginId: other.pluginId, commandId: 'default' }} />))
+  expect(host.querySelector('.mac-plugin-detail h2')?.textContent).toBe(other.name)
+  // Ant Design may keep a closing shell mounted for its animation.
+  const staleSubmit = button(action.startsWith('设置') ? '保存密钥' : '确认清除')
+  if (staleSubmit) await act(async () => staleSubmit.click())
+  expect(client.changeSecret).not.toHaveBeenCalled()
+  await click('设置密钥：令牌')
+  expect(document.querySelector<HTMLInputElement>('#mac-plugin-secret')?.value).toBe('')
+})

@@ -66,7 +66,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const preparedRef = useRef<MacPluginPreview | null>(null)
   const [leave, setLeave] = useState<(() => void) | null>(null)
   const [removeOpen, setRemoveOpen] = useState(false)
-  const [secretEdit, setSecretEdit] = useState<{ key: string; label: string; mode: 'set' | 'clear'; value: string } | null>(null)
+  const [secretEdit, setSecretEdit] = useState<{ pluginId: string; revision: string; key: string; label: string; mode: 'set' | 'clear'; value: string } | null>(null)
   const live = useRef(false)
   const generation = useRef(0)
   const section = useRef<HTMLElement | null>(null)
@@ -75,6 +75,12 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const owns = (epoch: number) => live.current && generation.current === epoch
   const plugin = snapshot?.plugins.find(p => p.pluginId === selected)
   const command = plugin?.commands.find(c => c.id === selectedCommand) ?? plugin?.commands[0]
+  const liveSecretEdit = useRef<typeof secretEdit>(null)
+  useLayoutEffect(() => {
+    liveSecretEdit.current = secretEdit && secretEdit.pluginId === plugin?.pluginId &&
+      secretEdit.revision === snapshot?.revision && (!initialTarget || handledTarget.current === initialTarget) ? secretEdit : null
+    return () => { liveSecretEdit.current = null }
+  }, [secretEdit, plugin, snapshot, initialTarget])
   const dirty = drafts.size > 0 || commandDraft !== null
   const clearDrafts = () => { setDrafts(new Map()); setCommandDraft(null) }
   useLayoutEffect(() => {
@@ -192,6 +198,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   useEffect(() => {
     if (!live.current || pending.current || needsReview || !snapshot || !initialTarget || handledTarget.current === initialTarget) return
     handledTarget.current = initialTarget
+    setSecretEdit(null)
     const targetPlugin = snapshot.plugins.find(p => p.pluginId === initialTarget.pluginId)
     if (targetPlugin?.commands.some(c => c.id === initialTarget.commandId)) {
       setSelected(initialTarget.pluginId); setSelectedCommand(initialTarget.commandId)
@@ -284,8 +291,8 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
           <div className="mac-plugin-form-actions">
             <Button aria-label={`检查密钥状态：${field.label}`} disabled={disabled} onClick={() => void checkSecret(field)}>检查状态</Button>
             {client.changeSecret ? <>
-              <Button aria-label={`设置密钥：${field.label}`} disabled={disabled} onClick={() => requestLeave(() => setSecretEdit({ ...field, mode: 'set', value: '' }))}>设置</Button>
-              <Button danger aria-label={`清除密钥：${field.label}`} disabled={disabled} onClick={() => requestLeave(() => setSecretEdit({ ...field, mode: 'clear', value: '' }))}>清除</Button>
+              <Button aria-label={`设置密钥：${field.label}`} disabled={disabled} onClick={() => requestLeave(() => setSecretEdit({ ...field, pluginId: plugin.pluginId, revision: snapshot.revision, mode: 'set', value: '' }))}>设置</Button>
+              <Button danger aria-label={`清除密钥：${field.label}`} disabled={disabled} onClick={() => requestLeave(() => setSecretEdit({ ...field, pluginId: plugin.pluginId, revision: snapshot.revision, mode: 'clear', value: '' }))}>清除</Button>
             </> : null}
           </div>
         </div>)}
@@ -317,16 +324,21 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         <Button type="primary" danger={secretEdit?.mode === 'clear'}
           disabled={disabled || !secretEdit || (secretEdit.mode === 'set' && (!secretEdit.value || new TextEncoder().encode(secretEdit.value).length > 65536))}
           onClick={() => {
-            if (!secretEdit || !plugin || !snapshot || !client?.changeSecret) return
+            if (!secretEdit || liveSecretEdit.current !== secretEdit || !plugin || !snapshot || !client?.changeSecret) return
+            if (secretEdit.pluginId !== plugin.pluginId || secretEdit.revision !== snapshot.revision ||
+              (initialTarget && handledTarget.current !== initialTarget)) {
+              setSecretEdit(null); setError(errors.pluginManagementStale); return
+            }
             const change = secretEdit.mode === 'set' ? { operation: 'set' as const, value: secretEdit.value } : { operation: 'clear' as const }
-            const input = { pluginId: plugin.pluginId, key: secretEdit.key, expectedRevision: snapshot.revision, change }
+            const input = { pluginId: secretEdit.pluginId, key: secretEdit.key, expectedRevision: secretEdit.revision, change }
             const changeSecret = client.changeSecret
+            liveSecretEdit.current = null
             setSecretEdit(null)
             void mutate(() => changeSecret(input), secretEdit.mode === 'clear' ? '密钥已清除。' : '密钥已保存。')
           }}>{secretEdit?.mode === 'clear' ? '确认清除' : '保存密钥'}</Button></>}>
       {secretEdit?.mode === 'set' ? <div className="mac-plugin-field"><label htmlFor="mac-plugin-secret">{secretEdit.label}</label>
         <Input id="mac-plugin-secret" type="password" autoComplete="new-password" value={secretEdit.value}
-          onChange={event => setSecretEdit({ ...secretEdit, value: event.target.value })} />
+          onChange={event => { if (liveSecretEdit.current === secretEdit) setSecretEdit({ ...secretEdit, value: event.target.value }) }} />
         <small>最多 64 KiB，留空不会清除已保存的密钥。</small></div>
         : secretEdit ? <p>从钥匙串中清除「{secretEdit.label}」？</p> : null}
     </Modal>
