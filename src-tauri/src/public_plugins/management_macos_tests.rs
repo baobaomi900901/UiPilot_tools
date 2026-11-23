@@ -42,6 +42,15 @@ impl Temp {
         .unwrap();
         Self(root)
     }
+    fn set_test_secret(&self, declared: bool, version: &str) {
+        let path = self.0.join("package/plugin.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest["version"] = json!(version);
+        let settings = manifest["settings"].as_array_mut().unwrap();
+        settings.retain(|setting| setting["key"] != "token");
+        if declared { settings.push(json!({"type":"secret","key":"token","label":"Token"})); }
+        fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    }
     fn add_permission(&self) {
         let path = self.0.join("package/plugin.json");
         let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -332,6 +341,80 @@ fn secret_status_checks_current_inventory_and_never_probes_an_ordinary_or_foreig
     assert_eq!(check(ID, "token", "0"), Err(Error::Stale));
     assert_eq!(check(ID, "token", rev), Ok(true));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn explicit_secret_write_clear_and_retain_uninstall_never_persist_value_in_inventory() {
+    use crate::macos_keychain::SecretBytes;
+    let temp = Temp::new();
+    temp.set_test_secret(true, "1.0.0");
+    let saved = Arc::new(Mutex::new(None));
+    let presence = saved.clone();
+    let write = saved.clone();
+    let state = ManagementState {
+        secret_write: Some(Arc::new(move |id, key, value| {
+            assert_eq!((id, key), (ID, "token"));
+            *write.lock().unwrap() = value.map(|v| v.as_bytes().to_vec());
+            Ok(())
+        })),
+        ..ManagementState::with_secret_presence(Arc::new(move |id, key| {
+            assert_eq!((id, key), (ID, "token"));
+            Ok(presence.lock().unwrap().is_some())
+        }))
+    };
+    let install = || state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+    let change = |key, rev, bytes| state.change_secret(&temp.0, state.epoch().unwrap(), ID, key, rev, bytes);
+    let status = |rev| state.secret_status(&temp.0, state.epoch().unwrap(), ID, "token", rev);
+    let initial = install();
+    let value = SecretBytes::new(b"synthetic-private-value".to_vec());
+    assert!(matches!(change("greeting", &initial.revision, Some(&value)), Err(Error::InvalidSetting)));
+    let confirmed = change("token", &initial.revision, Some(&value)).unwrap();
+    assert_ne!(confirmed.revision, initial.revision);
+    assert!(matches!(change("token", &initial.revision, None), Err(Error::Stale)));
+    assert!(status(&confirmed.revision).unwrap());
+    temp.set_test_secret(false, "1.0.1");
+    let upgraded = install();
+    assert_eq!(status(&upgraded.revision), Err(Error::InvalidSetting));
+    let path = temp.0.join("plugin-management-v1/inventory/com.uipilot.inventory/plugins.json");
+    let inventory = fs::read_to_string(path).unwrap();
+    assert!(!inventory.contains("synthetic-private-value"));
+    assert_eq!(serde_json::from_str::<Value>(&inventory).unwrap()["secretKeys"][ID], json!(["token"]));
+    state.with(&temp.0, |m| m.remove(ID, &upgraded.revision)).unwrap();
+    temp.set_test_secret(true, "1.0.2");
+    let reinstalled = install();
+    assert!(status(&reinstalled.revision).unwrap());
+    let cleared = change("token", &reinstalled.revision, None).unwrap();
+    assert!(!status(&cleared.revision).unwrap());
+}
+
+#[test]
+fn secret_mutation_reservation_survives_reset_and_reports_uncertain_native_outcome() {
+    use std::{sync::mpsc, thread};
+    let temp = Temp::new();
+    temp.set_test_secret(true, "1.0.0");
+    let (entered, started) = mpsc::channel();
+    let (release, finish) = mpsc::channel();
+    let finish = Mutex::new(finish);
+    let state = Arc::new(ManagementState {
+        secret_write: Some(Arc::new(move |_, _, _| {
+            entered.send(()).unwrap();
+            finish.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        })),
+        ..ManagementState::default()
+    });
+    let initial = state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+    let writer = state.clone();
+    let root = temp.0.clone();
+    let task = thread::spawn(move || writer.change_secret(&root, writer.epoch().unwrap(), ID, "token", &initial.revision, None));
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    state.reset();
+    let revision = state.with(&temp.0, |m| Ok(m.list()?.revision)).unwrap();
+    assert!(matches!(state.with(&temp.0, |m| m.remove(ID, &revision)), Err(Error::Busy)));
+    assert!(matches!(state.change_secret(&temp.0, state.epoch().unwrap(), ID, "token", &revision, None), Err(Error::Busy)));
+    release.send(()).unwrap();
+    assert!(matches!(task.join().unwrap(), Err(Error::SecretWriteUncertain)));
+    state.with(&temp.0, |m| m.remove(ID, &revision)).unwrap();
 }
 
 #[test]

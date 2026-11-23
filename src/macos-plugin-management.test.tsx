@@ -415,3 +415,29 @@ it('checks a declared secret only on explicit request and distinguishes an unava
   expect(client.secretStatus).toHaveBeenCalledWith({ pluginId: row.pluginId, key: 'token', expectedRevision: snapshot.revision })
   expect(onStatusChange).toHaveBeenLastCalledWith({ message: '访问令牌：未配置。', tone: 'default' })
 })
+
+it('sends a new masked value only on save and clears only after confirmation', async () => {
+  const updated = { ...snapshot, revision: '13', plugins: [{ ...row, secretFields: [{ key: 'token', label: '令牌' }] }] }
+  const client = Object.assign(fixture(), {
+    secretStatus: vi.fn(async () => false), changeSecret: vi.fn(async () => updated),
+  })
+  client.list.mockResolvedValueOnce({ ...updated, revision: '12' })
+  await render(client)
+  await select()
+  await click('设置密钥：令牌')
+  expect(button('保存密钥').disabled).toBe(true)
+  const editor = document.querySelector<HTMLInputElement>('#mac-plugin-secret')!
+  expect(editor.type).toBe('password')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(editor, 'synthetic-test')
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(client.changeSecret).not.toHaveBeenCalled()
+  await click('保存密钥')
+  expect(client.changeSecret).toHaveBeenCalledWith({ pluginId: row.pluginId, key: 'token', expectedRevision: '12', change: { operation: 'set', value: 'synthetic-test' } })
+  await click('清除密钥：令牌')
+  expect(client.changeSecret).toHaveBeenCalledTimes(1)
+  await click('确认清除')
+  expect(client.changeSecret).toHaveBeenLastCalledWith({ pluginId: row.pluginId, key: 'token', expectedRevision: '13', change: { operation: 'clear' } })
+  expect(document.body.textContent).not.toContain('synthetic-test')
+})

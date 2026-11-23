@@ -18,6 +18,7 @@ test('Mac production enables only a local main capability and its core commands'
     'allow-list-macos-builtin-features', 'allow-set-macos-builtin-enabled',
     'allow-list-macos-plugins', 'allow-prepare-macos-plugin-install', 'allow-commit-macos-plugin-install',
     'allow-cancel-macos-plugin-install', 'allow-set-macos-plugin-enabled', 'allow-set-macos-plugin-permission',
+    'allow-change-macos-plugin-secret',
     'allow-get-macos-plugin-secret-status',
     'allow-save-macos-plugin-command', 'allow-set-plugin-favorite', 'allow-set-builtin-feature-favorite',
     'allow-save-macos-plugin-settings', 'allow-remove-macos-plugin',

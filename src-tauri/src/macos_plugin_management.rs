@@ -112,6 +112,31 @@ pub(crate) struct SecretStatusInput {
     key: String,
     expected_revision: String,
 }
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum SecretChange {
+    Set { value: String },
+    Clear {},
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SecretChangeInput {
+    plugin_id: String,
+    key: String,
+    expected_revision: String,
+    change: SecretChange,
+}
+#[tauri::command]
+pub(crate) async fn change_macos_plugin_secret(window: WebviewWindow, input: SecretChangeInput) -> Result<Snapshot, &'static str> {
+    require_main(&window)?;
+    let value = match input.change {
+        SecretChange::Set { value } => Some(crate::macos_keychain::SecretBytes::new(value.into_bytes())),
+        SecretChange::Clear {} => None,
+    };
+    state_work(&window, move |state, root, epoch| {
+        state.change_secret(root, epoch, &input.plugin_id, &input.key, &input.expected_revision, value.as_ref())
+    }).await
+}
 #[tauri::command]
 pub(crate) async fn get_macos_plugin_secret_status(
     window: WebviewWindow, input: SecretStatusInput,
@@ -442,6 +467,16 @@ mod tests {
             serde_json::json!({"pluginId":"a.b","expectedRevision":"0","deleteData":true})
         )
         .is_err());
+    }
+    #[test]
+    fn secret_changes_have_distinct_set_and_clear_shapes() {
+        use serde_json::json;
+        for valid in [json!({"operation":"set","value":"synthetic"}),json!({"operation":"clear"})] {
+            assert!(serde_json::from_value::<SecretChange>(valid).is_ok());
+        }
+        for invalid in [json!({"operation":"clear","value":"synthetic"}),json!({"operation":"set"}),json!({"operation":"set","value":null})] {
+            assert!(serde_json::from_value::<SecretChange>(invalid).is_err());
+        }
     }
     #[test]
     fn old_completion_and_delayed_reset_never_take_a_new_native_panel() {

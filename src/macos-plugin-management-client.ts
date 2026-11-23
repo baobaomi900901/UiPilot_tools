@@ -18,6 +18,7 @@ export interface MacPluginManagementClient {
   listBuiltins?(): Promise<readonly MacBuiltinRow[]>
   builtinEnabled?(input: { feature: MacBuiltinFeature; enabled: boolean }): Promise<readonly MacBuiltinRow[]>
 
+  changeSecret?(input: { pluginId: string; key: string; expectedRevision: string; change: { operation: 'set'; value: string } | { operation: 'clear' } }): Promise<MacPluginSnapshot>
   secretStatus?(input: { pluginId: string; key: string; expectedRevision: string }): Promise<boolean>
   list(): Promise<MacPluginSnapshot>
   prepare(input: { kind: 'archive' | 'directory'; expectedRevision: string }): Promise<MacPluginPreview | null>
@@ -97,6 +98,7 @@ export function createMacPluginManagementClient(invoke: (command: string, args?:
   return {
     listBuiltins: () => call('list_macos_builtin_features', undefined, builtins),
     builtinEnabled: input => call('set_macos_builtin_enabled', input, builtins),
+    changeSecret: input => call('change_macos_plugin_secret', input, snapshot),
     secretStatus: input => call('get_macos_plugin_secret_status', input, value => {
       if (typeof value !== 'boolean') throw 'pluginSecretStatusUnavailable'
       return value

@@ -67,6 +67,10 @@ struct Inventory {
     revision: u64,
     next_generation: u64,
     plugins: BTreeMap<String, InstalledDocument>,
+    // Exact addresses only, never secret values. Retained after a manifest
+    // removes a field or the user removes an installation while retaining data.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    secret_keys: BTreeMap<String, BTreeSet<String>>,
 }
 impl Default for Inventory {
     fn default() -> Self {
@@ -75,6 +79,7 @@ impl Default for Inventory {
             revision: 0,
             next_generation: 0,
             plugins: BTreeMap::new(),
+            secret_keys: BTreeMap::new(),
         }
     }
 }
@@ -419,10 +424,20 @@ impl MacPluginLifecycle {
         }
         self.commit(candidate, id)
     }
-    fn commit(&mut self, mut candidate: Inventory, id: &str) -> Result<bool> {
+    pub(super) fn begin_secret_change(&mut self, id: &str, key: &str) -> Result<()> {
+        self.current()?;
+        if !self.document.plugins.contains_key(id) { return Err(LifecycleError::NotInstalled); }
+        let mut candidate = self.document.clone();
+        candidate.secret_keys.entry(id.to_owned()).or_default().insert(key.to_owned());
+        self.commit_changed(candidate, id).map(|_| ())
+    }
+    fn commit(&mut self, candidate: Inventory, id: &str) -> Result<bool> {
         if candidate == self.document {
             return Ok(false);
         }
+        self.commit_changed(candidate, id)
+    }
+    fn commit_changed(&mut self, mut candidate: Inventory, id: &str) -> Result<bool> {
         candidate.revision = candidate
             .revision
             .checked_add(1)
@@ -570,6 +585,10 @@ fn policy(package: &VerifiedPackage) -> Result<()> {
     Ok(())
 }
 fn validate(document: &Inventory) -> Result<BTreeMap<String, VerifiedPackage>> {
+    if document.secret_keys.iter().any(|(id, keys)| {
+        !super::manifest::valid_plugin_id(id) || keys.is_empty()
+            || keys.iter().any(|key| !super::manifest::valid_setting_key(key))
+    }) { return Err(LifecycleError::InvalidState); }
     if document.schema != 1
         || document.revision != document.next_generation
         || (document.revision == 0 && !document.plugins.is_empty())

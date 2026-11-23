@@ -36,6 +36,7 @@
     "allow-set-macos-plugin-enabled",
     "allow-set-macos-plugin-permission",
     "allow-save-macos-plugin-settings",
+    "allow-change-macos-plugin-secret",
     "allow-get-macos-plugin-secret-status",
     "allow-save-macos-plugin-command",
     "allow-set-plugin-favorite",

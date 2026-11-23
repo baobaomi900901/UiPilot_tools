@@ -17,6 +17,8 @@ const errors: Record<string, string> = {
   pluginManagementCapacity: '插件或安装清单超过当前容量限制。',
   pluginManagementConflict: '启动命令与内置命令或已安装插件冲突。',
   pluginManagementInvalidCommand: '启动名称无效，请使用小写字母、数字或短横线，以字母开头，最多 32 个字符。',
+  pluginSecretWriteUnavailable: '无法修改钥匙串中的密钥，请刷新后核对。',
+  pluginSecretWriteUncertain: '密钥修改结果尚未确认，请刷新并检查密钥状态。',
   pluginSecretStatusUnavailable: '无法确认钥匙串中的密钥状态。',
   pluginManagementInvalidSetting: '设置值无效，请核对后重新保存。',
   pluginManagementStorage: '无法读取或保存插件配置，请刷新核对。',
@@ -64,6 +66,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const preparedRef = useRef<MacPluginPreview | null>(null)
   const [leave, setLeave] = useState<(() => void) | null>(null)
   const [removeOpen, setRemoveOpen] = useState(false)
+  const [secretEdit, setSecretEdit] = useState<{ key: string; label: string; mode: 'set' | 'clear'; value: string } | null>(null)
   const live = useRef(false)
   const generation = useRef(0)
   const section = useRef<HTMLElement | null>(null)
@@ -94,22 +97,23 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     finally { finish(epoch) }
   }
   useEffect(() => {
-    generation.current++; live.current = true; pending.current = false; setBuiltins([]); setSnapshot(null); setSelected(null); clearDrafts(); setPrepared(null); setLeave(null); setRemoveOpen(false); setNeedsReview(false); void reload()
+    generation.current++; live.current = true; pending.current = false; setBuiltins([]); setSnapshot(null); setSelected(null); clearDrafts(); setPrepared(null); setLeave(null); setRemoveOpen(false); setSecretEdit(null); setNeedsReview(false); void reload()
     return () => { generation.current++; live.current = false; const p = preparedRef.current; preparedRef.current = null; if (p) void client?.cancel({ token: p.token }).catch(() => {}) }
     // The client is a stable host-owned instance with a cross-mount operation queue.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client])
   const requestLeave = (action: () => void) => {
     if (pending.current) { setNotice('正在处理，请稍候。'); return }
+    if (secretEdit) { setNotice('请先完成或取消密钥修改。'); return }
     if (preparedRef.current) { setNotice('请先完成或取消安装确认。'); return }
     if (dirty) setLeave(() => action)
     else action()
   }
   useImperativeHandle(ref, () => ({ requestLeave, focusFilter: () => {
-    if (leave || removeOpen || preparedRef.current || pending.current) return
+    if (leave || removeOpen || secretEdit || preparedRef.current || pending.current) return
     requestLeave(() => { clearDrafts(); setSelected(null); setNotice(''); setFilterFocusRequest(value => value + 1) })
   }, back: () => {
-    if (leave || removeOpen || preparedRef.current || pending.current) return true
+    if (leave || removeOpen || secretEdit || preparedRef.current || pending.current) return true
     if (selected) { requestLeave(() => { clearDrafts(); setSelected(null) }); return true }
     return false
   } }))
@@ -277,7 +281,13 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       {plugin.permissions.length ? <section aria-label="插件权限"><h3>权限配置</h3>{plugin.permissions.map(p => <label key={p.permission} className="mac-plugin-switch"><span>允许写入剪贴板（运行可用后生效）</span><ConfigurationSwitch aria-label="允许写入剪贴板" checked={p.granted} busy={busy} disabled={configurationBlocked || dirty} onChange={granted => void mutate(() => client.permission({ pluginId: plugin.pluginId, permission: p.permission, granted, expectedRevision: snapshot.revision }), '权限配置已保存。')} /></label>)}</section> : null}
       {plugin.secretFields?.length && client.secretStatus ? <section aria-label="密钥配置"><h3>密钥配置</h3>
         {plugin.secretFields.map(field => <div key={field.key} className="mac-plugin-switch"><span>{field.label}</span>
-          <Button aria-label={`检查密钥状态：${field.label}`} disabled={disabled} onClick={() => void checkSecret(field)}>检查状态</Button>
+          <div className="mac-plugin-form-actions">
+            <Button aria-label={`检查密钥状态：${field.label}`} disabled={disabled} onClick={() => void checkSecret(field)}>检查状态</Button>
+            {client.changeSecret ? <>
+              <Button aria-label={`设置密钥：${field.label}`} disabled={disabled} onClick={() => requestLeave(() => setSecretEdit({ ...field, mode: 'set', value: '' }))}>设置</Button>
+              <Button danger aria-label={`清除密钥：${field.label}`} disabled={disabled} onClick={() => requestLeave(() => setSecretEdit({ ...field, mode: 'clear', value: '' }))}>清除</Button>
+            </> : null}
+          </div>
         </div>)}
       </section> : null}
       {plugin.settings.length ? <form className="mac-plugin-settings" aria-label="普通设置" noValidate onSubmit={e => { e.preventDefault(); if (!invalid && drafts.size && !disabled && commandDraft === null) void mutate(() => client.settings({ pluginId: plugin.pluginId, expectedRevision: snapshot.revision, updates }), '设置已保存。') }}>
@@ -302,6 +312,24 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     <Modal title={installed ? '替换已安装插件' : '安装插件'} open={!!prepared} onCancel={() => void cancel()} closable={!busy} mask={{ closable: !busy }} keyboard={!busy} footer={<><Button disabled={busy} onClick={() => void cancel()}>取消</Button><Button type="primary" disabled={busy} onClick={() => void commit()}>{installed ? '确认替换' : '确认安装'}</Button></>}>
       {prepared ? <><p>{prepared.plugin.name}</p>{installed ? <p>当前版本：{installed.version}</p> : null}<p>目标版本：{prepared.plugin.version}</p><p>当前 Mac 暂不能运行此插件。</p>{prepared.requiredPermissions.length ? <p>本次确认将保存新增授权：写入剪贴板（运行可用后生效）。</p> : <p>本次安装没有新增权限。</p>}</> : null}
     </Modal>
-    <Modal title="移除插件" open={removeOpen} onCancel={() => setRemoveOpen(false)} footer={<><Button onClick={() => setRemoveOpen(false)}>取消</Button><Button danger disabled={disabled} onClick={() => { setRemoveOpen(false); if (plugin && snapshot && client) void mutate(() => client.remove({ pluginId: plugin.pluginId, expectedRevision: snapshot.revision }), '安装和普通设置已移除，插件存储数据已保留。') }}>移除安装和设置</Button></>}><p>移除 {plugin?.name} 的安装和普通设置，保留插件存储数据。再次安装时需要重新确认权限。</p></Modal>
+    <Modal title={secretEdit?.mode === 'clear' ? '清除密钥' : '设置密钥'} open={!!secretEdit} destroyOnHidden
+      onCancel={() => setSecretEdit(null)} footer={<><Button onClick={() => setSecretEdit(null)}>取消</Button>
+        <Button type="primary" danger={secretEdit?.mode === 'clear'}
+          disabled={disabled || !secretEdit || (secretEdit.mode === 'set' && (!secretEdit.value || new TextEncoder().encode(secretEdit.value).length > 65536))}
+          onClick={() => {
+            if (!secretEdit || !plugin || !snapshot || !client?.changeSecret) return
+            const change = secretEdit.mode === 'set' ? { operation: 'set' as const, value: secretEdit.value } : { operation: 'clear' as const }
+            const input = { pluginId: plugin.pluginId, key: secretEdit.key, expectedRevision: snapshot.revision, change }
+            const changeSecret = client.changeSecret
+            setSecretEdit(null)
+            void mutate(() => changeSecret(input), secretEdit.mode === 'clear' ? '密钥已清除。' : '密钥已保存。')
+          }}>{secretEdit?.mode === 'clear' ? '确认清除' : '保存密钥'}</Button></>}>
+      {secretEdit?.mode === 'set' ? <div className="mac-plugin-field"><label htmlFor="mac-plugin-secret">{secretEdit.label}</label>
+        <Input id="mac-plugin-secret" type="password" autoComplete="new-password" value={secretEdit.value}
+          onChange={event => setSecretEdit({ ...secretEdit, value: event.target.value })} />
+        <small>最多 64 KiB，留空不会清除已保存的密钥。</small></div>
+        : secretEdit ? <p>从钥匙串中清除「{secretEdit.label}」？</p> : null}
+    </Modal>
+    <Modal title="移除插件" open={removeOpen} onCancel={() => setRemoveOpen(false)} footer={<><Button onClick={() => setRemoveOpen(false)}>取消</Button><Button danger disabled={disabled} onClick={() => { setRemoveOpen(false); if (plugin && snapshot && client) void mutate(() => client.remove({ pluginId: plugin.pluginId, expectedRevision: snapshot.revision }), '安装和普通设置已移除，插件存储数据已保留。') }}>移除安装和设置</Button></>}><p>移除 {plugin?.name} 的安装和普通设置，保留插件存储数据和钥匙串密钥。再次安装时需要重新确认权限。</p></Modal>
   </section>
 }

@@ -35,6 +35,8 @@ pub(crate) enum Error {
     ConsentRequired,
     InvalidSetting,
     SecretStatusUnavailable,
+    SecretWriteUnavailable,
+    SecretWriteUncertain,
     InvalidCommand,
     Conflict,
     Capacity,
@@ -44,6 +46,8 @@ pub(crate) enum Error {
 impl Error {
     pub(crate) fn code(self) -> &'static str {
         match self {
+            Self::SecretWriteUnavailable => "pluginSecretWriteUnavailable",
+            Self::SecretWriteUncertain => "pluginSecretWriteUncertain",
             Self::SecretStatusUnavailable => "pluginSecretStatusUnavailable",
             Self::Storage => "pluginManagementStorage",
             Self::Stale => "pluginManagementStale",
@@ -230,6 +234,7 @@ pub(crate) trait RuntimeInvalidation: Send + Sync {
 /// One authority belongs to the trusted main WebView. Its mutex serializes
 /// inventory mutations and request binding, never transport execution or a chooser.
 pub(crate) struct Management {
+    secret_write_pending: Arc<AtomicBool>,
     epoch: Arc<()>,
     host: MacPluginLifecycle,
     appdata: PathBuf,
@@ -247,6 +252,7 @@ impl Management {
         let settings = ensure_private_child(&base, "settings").map_err(|_| Error::Storage)?;
         Ok(Self {
             epoch: Arc::new(()),
+            secret_write_pending: Arc::default(),
             host: MacPluginLifecycle::load(&inventory, &storage, &settings)?,
             appdata: appdata.to_owned(),
             quicklinks: Arc::new(crate::quicklinks::QuicklinksStore::new(appdata.to_owned())),
@@ -296,7 +302,17 @@ impl Management {
             plugins: rows.into_iter().map(view).collect(),
         })
     }
+    fn available_for_change(&self) -> Result<()> {
+        if self.secret_write_pending.load(Ordering::Acquire) { Err(Error::Busy) } else { Ok(()) }
+    }
+    fn secret_field(&mut self, id: &str, key: &str, revision: &str) -> Result<()> {
+        let snapshot = self.expected(revision)?;
+        let plugin = snapshot.plugins.iter().find(|p| p.plugin_id == id).ok_or(Error::Stale)?;
+        if !plugin.secret_fields.iter().any(|f| f.key == key) { return Err(Error::InvalidSetting); }
+        Ok(())
+    }
     fn expected(&mut self, expected: &str) -> Result<Snapshot> {
+        self.available_for_change()?;
         let expected = revision(expected)?;
         let snapshot = self.list()?;
         if revision(&snapshot.revision)? != expected {
@@ -496,6 +512,7 @@ impl Management {
         Ok(())
     }
     pub(crate) fn remove(&mut self, id: &str, expected: &str) -> Result<Snapshot> {
+        self.available_for_change()?;
         self.host.remove_expected(id, revision(expected)?)?;
         self.list()
     }
@@ -528,10 +545,17 @@ impl ManagementEpoch {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
+type SecretWrite = Arc<dyn Fn(&str, &str, Option<&crate::macos_keychain::SecretBytes>) -> Result<()> + Send + Sync>;
+struct PendingSecretWrite(Arc<AtomicBool>);
+impl Drop for PendingSecretWrite {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+}
 #[derive(Default)]
 pub(crate) struct ManagementState {
     inner: Mutex<Option<Management>>,
     secret_presence: Option<super::runtime_data_macos::SecretPresence>,
+    secret_write: Option<SecretWrite>,
+    secret_write_pending: Arc<AtomicBool>,
     quicklinks: Mutex<Option<(PathBuf, Arc<crate::quicklinks::QuicklinksStore>)>>,
     // Short ownership lock, never held over the management mutex or any IO.
     epoch: Mutex<Arc<()>>,
@@ -551,23 +575,54 @@ impl ManagementState {
                 .and_then(|token| vault.contains(&token, key))
                 .map_err(|_| super::runtime_data_macos::DataRuntimeError::Storage)
         };
-        Self::with_secret_presence(Arc::new(presence))
+        let write: SecretWrite = Arc::new(|id, key, value| {
+            let vault: Vault<NativeKeychain> = Vault::new(NativeKeychain::default());
+            let token = vault.authorize(Owner::Plugin(id.to_owned())).map_err(|_| Error::SecretWriteUnavailable)?;
+            let result = match value {
+                Some(bytes) => vault.write(&token, key, bytes),
+                None => vault.delete(&token, key).map(|_| ()),
+            };
+            result.map_err(|error| match error {
+                crate::macos_keychain::Error::MutationUnconfirmed => Error::SecretWriteUncertain,
+                _ => Error::SecretWriteUnavailable,
+            })
+        });
+        Self { secret_write: Some(write), ..Self::with_secret_presence(Arc::new(presence)) }
     }
     pub(crate) fn secret_status(
         &self, appdata: &Path, epoch: ManagementEpoch, id: &str, key: &str, revision: &str,
     ) -> Result<bool> {
-        let validate = |m: &mut Management| {
-            let current = m.expected(revision)?;
-            let plugin = current.plugins.iter().find(|p| p.plugin_id == id).ok_or(Error::Stale)?;
-            if !plugin.secret_fields.iter().any(|f| f.key == key) { return Err(Error::InvalidSetting); }
-            Ok(())
-        };
+        let validate = |m: &mut Management| m.secret_field(id, key, revision);
         self.with_epoch(appdata, epoch.clone(), validate)?;
         let probe = self.secret_presence.as_ref().ok_or(Error::SecretStatusUnavailable)?;
         // Keychain may block. Never hold the management or epoch mutex during SecItemCopyMatching.
         let result = probe(id, key).map_err(|_| Error::SecretStatusUnavailable);
         self.with_epoch(appdata, epoch, validate)?;
         result
+    }
+    pub(crate) fn change_secret(
+        &self, appdata: &Path, epoch: ManagementEpoch, id: &str, key: &str,
+        revision: &str, value: Option<&crate::macos_keychain::SecretBytes>,
+    ) -> Result<Snapshot> {
+        if value.is_some_and(|bytes| bytes.as_bytes().is_empty() || bytes.as_bytes().len() > 64 * 1024) {
+            return Err(Error::InvalidSetting);
+        }
+        let write = self.secret_write.as_ref().ok_or(Error::SecretWriteUnavailable)?;
+        let _reservation = self.with_epoch(appdata, epoch.clone(), |m| {
+            m.secret_field(id, key, revision)?;
+            // Only changed under the serial management lock. The guard remains
+            // live across reset and native IO and releases on every exit path.
+            m.secret_write_pending.store(true, Ordering::Release);
+            let guard = PendingSecretWrite(m.secret_write_pending.clone());
+            m.host.begin_secret_change(id, key)?;
+            Ok(guard)
+        })?;
+        let outcome = write(id, key, value);
+        // Generation retirement is durable even if the native operation fails.
+        // A lost caller cannot interpret that failure as a confirmed rollback.
+        let snapshot = self.with_epoch(appdata, epoch, |m| m.list()).map_err(|_| Error::SecretWriteUncertain)?;
+        outcome?;
+        Ok(snapshot)
     }
     pub(crate) fn quicklinks(&self, appdata: &Path) -> Result<Arc<crate::quicklinks::QuicklinksStore>> {
         let mut slot = self.quicklinks.lock().map_err(|_| Error::Storage)?;
@@ -610,6 +665,7 @@ impl ManagementState {
         if state.is_none() {
             let mut manager = Management::load(appdata)?;
             manager.quicklinks = self.quicklinks(appdata)?;
+            manager.secret_write_pending = self.secret_write_pending.clone();
             if let Some(presence) = &self.secret_presence {
                 manager.host.set_secret_presence(presence.clone());
             }
@@ -737,6 +793,7 @@ impl ManagementState {
         attach: impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement, LifecycleError>,
     ) -> Result<InstalledRequest> {
         self.with_epoch(appdata, epoch.clone(), |manager| {
+            manager.available_for_change()?;
             if manager.appdata != appdata
                 || !manager.runtime_catalog.iter().any(|c| {
                     c.plugin_id == command.plugin_id
@@ -791,6 +848,7 @@ impl ManagementState {
         admit: impl FnOnce() -> Option<T>,
     ) -> Result<T> {
         self.with_epoch(appdata, epoch, |manager| {
+            manager.available_for_change()?;
             if manager.appdata != appdata
                 || !manager
                     .runtime_owner

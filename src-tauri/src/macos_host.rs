@@ -437,6 +437,7 @@ pub fn run() {
             crate::macos_plugin_management::set_macos_plugin_enabled,
             crate::macos_plugin_management::set_macos_plugin_permission,
             crate::macos_plugin_management::save_macos_plugin_settings,
+            crate::macos_plugin_management::change_macos_plugin_secret,
             crate::macos_plugin_management::get_macos_plugin_secret_status,
             crate::macos_plugin_management::save_macos_plugin_command,
             crate::macos_plugin_management::set_plugin_favorite,
