@@ -1,4 +1,4 @@
-((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch) => {
+((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions) => {
   'use strict'
   /*__PANEL_CONTEXT_ACTIONS__*/
   const channel = window.webkit.messageHandlers.uipilotPanel
@@ -159,7 +159,27 @@
     invoke: () => Promise.reject(historyError('ExpiredPanelSession')),
   })
   document.addEventListener('keydown', event => { if (active && sessionEpoch) actions.handleKey(event) }, true)
+  let requestPending = false
+  const panelRequest = async function(input) {
+    if (!active || !settledRequest) throw panelJson.error('ExpiredPanelSession')
+    const requestId = settledRequest
+    let value
+    try {
+      if (arguments.length !== 1) throw new TypeError()
+      value = panelJson.snapshot(input, ['action','payload'], true, images ? ['imageId'] : [])
+      if (!panelJson.validAction(value.action) || (value.imageId !== undefined && !panelJson.validImageId(value.imageId))) throw new TypeError()
+    } catch { throw panelJson.error('InvalidPanelRequestError') }
+    if (requestPending) throw panelJson.error('PanelRequestBusyError')
+    requestPending = true
+    try {
+      const reply = parse(await post('action\n' + stringify({...value,requestId})))
+      if (!active || settledRequest !== requestId) throw panelJson.error('PanelRequestCancelledError')
+      if (reply.error) throw panelJson.error(panelJson.errorName(reply.error))
+      return panelJson.reply(reply.data)
+    } finally { requestPending = false }
+  }
   const api = {
+    ...(runtimeActions ? {request: panelRequest} : {}),
     onActions(provider) {
       if (!active) throw historyError('ExpiredPanelSession')
       return actions.register(provider)

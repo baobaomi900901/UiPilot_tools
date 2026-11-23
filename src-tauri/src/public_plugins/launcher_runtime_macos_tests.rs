@@ -1330,3 +1330,75 @@ fn both_reference_bearer_scripts_use_installed_consent_and_exact_owner_after_reo
         drain(&runtime,&state);
     }
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn released_ocr_document_action_reaches_the_fixed_offline_provider_with_its_original() {
+    use super::super::{manifest::{PublicPluginHost,PublicPlatform},package_macos::PanelContent,request_contract::PluginRequestContext,
+        webview_audio_guard::{NativeNavigation,WebViewGuardAuthority,WebViewGuardError,WebViewGuardOwner,complete_bootstrap}};
+    struct Navigation;
+    impl NativeNavigation for Navigation {fn navigate(&mut self)->Result<(),WebViewGuardError>{Ok(())}}
+    struct Service;
+    impl RuntimeTransport for Service {
+        fn run(&self,_:RuntimeInput,_:Cancellation)->Result<TerminalResult,Error>{panic!("unexpected mainResult")}
+        fn panel(&self,i:RuntimeInput<super::super::request_contract::PluginPanelActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
+            xpc::test_engine_port_measured(i,c).map(|(result,_)|result)
+        }
+    }
+    let temp = Temp::new();
+    let root = temp.0.join("ocr");
+    let dist = root.join("dist");
+    fs::create_dir_all(&dist).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/public-plugins");
+    fs::copy(fixtures.join("macos-share/ocr.json"),root.join("plugin.json")).unwrap();
+    for name in ["panel.html","panel.js","providers.js","runtime.js","panel-model.js"] {
+        fs::copy(fixtures.join("macos-ocr").join(name),dist.join(name)).unwrap();
+    }
+    let package = PanelContent::released_fixture(&root,false,&PublicPluginHost{platform:PublicPlatform::Windows,version:[0,22,0],api_version:1}).unwrap();
+    let host = Arc::new(ManagementState::default());
+    let (prepare,_)=crate::credentials::macos::synthetic_baidu(&temp.0);
+    assert!(host.register_baidu(Arc::new(prepare)));
+    let (broker, sent)=super::super::network::macos::offline_broker(vec![(200,br#"{"access_token":"fixture","scope":"brain_ocr","expires_in":9}"#.to_vec()),(200,br#"{"words_result":[{"words":"first"},{"words":"second"}]}"#.to_vec())]);
+    host.with(&temp.0,|m|{m.seed_candidate_panel(package); m.use_test_network(broker); Ok(())}).unwrap();
+    let runtime = LauncherRuntime::with_transport(host.clone(),registry(),Arc::new(Service),Duration::from_secs(5));
+    let authority=Arc::new(WebViewGuardAuthority::default());
+    let context=PluginRequestContext{plugin_id:"com.uipilot.ocr".into(),plugin_generation:1,request_id:"public-request-000000000000000a".into()};
+    let guard=authority.issue(WebViewGuardOwner::Content{label:"isolated-panel".into(),plugin_id:context.plugin_id.clone(),session_generation:12}).unwrap();
+    complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+    let doc=host.attach_guarded_panel(&temp.0,&host.epoch().unwrap(),&context,1,12,authority,guard,None,None).unwrap();
+    let images = {
+        let mut p=host.panels.lock().unwrap();
+        assert!(p.key_receiver(&doc));
+        assert!(p.ready(&doc));
+        assert!(p.queue_update(&doc,&context,String::new(),InvocationTheme::Dark,"2026-11-24T00:00:00Z".into(),json!({})));
+        p.take_update(&doc).unwrap();
+        assert!(p.acknowledge(&doc,"12",&context.request_id));
+        p.images(&doc).unwrap()
+    };
+    let launcher=crate::macos_launcher_image_session::Images::default();
+    let display=launcher.synthetic_display(1);
+    images.replace(launcher.confirmed("1",&display)).unwrap();
+    launcher.reset(None);
+    let action=|id:&str|serde_json::from_value(json!({"requestId":context.request_id,"action":"recognize","imageId":id,"payload":{"providerId":"baidu"}})).unwrap();
+    assert_eq!(runtime.panel_action(&doc,action(&display)),Err("PanelRequestCancelledError"));
+    assert!(sent().is_empty());
+    assert_eq!(runtime.panel_action(&doc,action("panel-image-12-2")).unwrap(),json!({"ok":true,"text":"first\nsecond","lines":["first","second"]}));
+    let calls=sent();
+    assert_eq!(calls.len(),2);
+    assert!(calls.iter().all(|call|call.0=="aip.baidubce.com"));
+    let (delayed, slow)=super::super::network::macos::tests::late_broker();
+    host.with(&temp.0,|m|{m.use_test_network(delayed);Ok(())}).unwrap();
+    let first = action("panel-image-12-2");
+    let rt=runtime.clone();
+    let document=doc.clone();
+    let job=thread::spawn(move || rt.panel_action(&document,first));
+    tauri::async_runtime::block_on(async {tokio::time::timeout(Duration::from_secs(3),slow.started.notified()).await.unwrap()});
+    assert_eq!(runtime.panel_action(&doc,action("panel-image-12-2")),Err("PanelRequestBusyError"));
+    images.replace(None).unwrap();
+    slow.resume.notify_one();
+    assert_eq!(job.join().unwrap(),Err("PanelRequestCancelledError"));
+    assert_eq!(runtime.panel_action(&doc,action("panel-image-12-2")),Err("PanelRequestCancelledError"));
+    host.panels.lock().unwrap().close();
+    assert_eq!(runtime.panel_action(&doc,action("panel-image-12-2")),Err("ExpiredPanelSession"));
+    assert!(sent().is_empty());
+}

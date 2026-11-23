@@ -619,6 +619,7 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    pub(super) panel_runtime: std::sync::OnceLock<Weak<super::launcher_runtime_macos::LauncherRuntime>>,
     network_candidate: AtomicBool,
     pub(super) panel_status: std::sync::OnceLock<Arc<dyn Fn(crate::panel_status::PanelStatusEvent) -> bool + Send + Sync>>,
     baidu: std::sync::OnceLock<super::runtime_data_macos::PrepareBaidu>,
@@ -997,6 +998,23 @@ impl ManagementState {
             Ok(command_entries(&snapshot, query, if main_results { &manager.runtime_catalog } else { &[] }))
         })
     }
+    pub(super) fn open_panel_runtime(&self, plugin:&str, generation:u64, revision:u64, owner:Arc<()>, request:&str,
+        deadline:Instant, current:impl FnOnce() -> bool, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement, LifecycleError>) -> Result<InstalledRequest> {
+        let epoch = self.epoch()?;
+        let mut state = self.inner.lock().map_err(|_| Error::Storage)?;
+        let manager = state.as_mut().ok_or(Error::Stale)?;
+        if !self.current_epoch(&epoch.0) || !Arc::ptr_eq(&manager.epoch,&epoch.0) || manager.host.revision() != revision { return Err(Error::Stale); }
+        manager.available_for_change()?;
+        if !current() { return Err(Error::Stale); }
+        let installed = manager.host.open_request(plugin,"default",request,deadline, |installed| {
+            let manifest = installed.package().manifest();
+            if installed.binding().context().plugin_generation != generation || !manifest.panel.as_ref().is_some_and(|p| p.runtime_actions)
+                || !installed.granted(PublicPermission::UiPanel) { return Err(LifecycleError::Stale); }
+            attach(installed)
+        })?;
+        manager.runtime_owner = Some(owner);
+        Ok(installed)
+    }
     pub(crate) fn open_runtime(
         &self,
         appdata: &Path,
@@ -1121,6 +1139,7 @@ fn command_entries(snapshot: &Snapshot, query: &str, runtime_catalog: &[RuntimeC
 
 #[cfg(test)]
 impl Management {
+    pub(crate) fn seed_candidate_panel(&mut self, package:super::package_macos::VerifiedPackage) { self.host.seed_candidate_panel(package); }
     pub(crate) fn use_test_bearer(&mut self, reader: super::network::macos::ReadBearer) { self.host.set_read_bearer(reader); }
     pub(crate) fn use_test_network(&mut self, broker: Arc<super::network::broker::PluginHttpsBroker>) {
         self.host.use_test_network(broker);

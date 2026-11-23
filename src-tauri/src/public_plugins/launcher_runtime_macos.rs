@@ -79,14 +79,15 @@ impl Error {
 struct TerminalResult {
     raw: Vec<u8>,
 }
-struct RuntimeInput {
-    invocation: PluginInvocation,
+struct RuntimeInput<I = PluginInvocation> {
+    invocation: I,
     package: VerifiedPackage,
     modules: super::runtime_modules::RuntimeModuleGraph,
     binding: RuntimeDataBinding,
     deadline: Instant,
 }
 trait RuntimeTransport: Send + Sync {
+    fn panel(&self, _: RuntimeInput<super::request_contract::PluginPanelActionInvocation>, _: Cancellation) -> Result<TerminalResult, Error> { Err(Error::Unavailable) }
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error>;
 }
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
@@ -195,6 +196,8 @@ pub(crate) struct LauncherRuntime {
     #[cfg(test)]
     before_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
+#[path = "panel_runtime_macos.rs"]
+pub(super) mod panel;
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
 impl LauncherRuntime {
     pub(crate) fn closed(management: Arc<ManagementState>, registry: ResultRegistry) -> Arc<Self> {
@@ -232,6 +235,7 @@ impl LauncherRuntime {
             management.register_runtime(Arc::downgrade(&hook)),
             Ordering::Release,
         );
+        if runtime.available() { let _ = management.panel_runtime.set(Arc::downgrade(&runtime)); }
         runtime
     }
     #[cfg(test)]

@@ -271,6 +271,9 @@ impl PanelImages {
         for retire in callbacks { retire(); }
         Some(())
     }
+    pub(crate) fn matches(&self, id: &str) -> bool {
+        self.images.0.lock().is_ok_and(|s| s.owner.as_ref() == Some(&self.owner) && s.displayed.as_ref().is_some_and(|(shown,_)| shown==id))
+    }
     pub(crate) fn close(&self) -> Vec<Retire> {
         let mut callbacks = Vec::new();
         let mut state = self.images.0.lock().unwrap_or_else(|e| e.into_inner());

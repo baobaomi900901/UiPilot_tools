@@ -111,7 +111,7 @@ unsafe extern "C" {
     ) -> usize;
 }
 
-fn request_frame(input: &RuntimeInput, remaining_ms: u32) -> Result<Vec<u8>, Error> {
+fn request_frame<I: serde::Serialize>(input: &RuntimeInput<I>, remaining_ms: u32) -> Result<Vec<u8>, Error> {
     let owner = input.binding.context();
     let frame = serde_json::to_vec(&json!({
         "version":1, "owner":owner, "invocation":input.invocation, "graph":input.modules,
@@ -126,6 +126,14 @@ fn request_frame(input: &RuntimeInput, remaining_ms: u32) -> Result<Vec<u8>, Err
 
 impl RuntimeTransport for SignedAcceptance {
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error> {
+        self.submit(input, cancel)
+    }
+    fn panel(&self, input: RuntimeInput<super::super::request_contract::PluginPanelActionInvocation>, cancel: Cancellation) -> Result<TerminalResult, Error> {
+        self.submit(input, cancel)
+    }
+}
+impl SignedAcceptance {
+    fn submit<I: serde::Serialize>(&self, input: RuntimeInput<I>, cancel: Cancellation) -> Result<TerminalResult, Error> {
         let remaining = || {
             input
                 .deadline
@@ -171,8 +179,8 @@ pub(super) fn test_engine_port(
     test_engine_port_measured(input, cancel).map(|(response, _)| response)
 }
 #[cfg(test)]
-pub(super) fn test_engine_port_measured(
-    input: RuntimeInput,
+pub(super) fn test_engine_port_measured<I: serde::Serialize>(
+    input: RuntimeInput<I>,
     cancel: Cancellation,
 ) -> Result<(TerminalResult, usize), Error> {
     // Only the unit-test binary links the service. Normal application builds contain

@@ -76,3 +76,5 @@ Mac 私有 Panel 候选的分享接收端使用已安装清单的 receiver 声�
 QuickJS 服务内核现可独立调度受限的 onPanelAction。冻结 Windows OCR 1.1.0 的原 Runtime 和 providers 模块已通过该服务入口，测试用请求专属图片引用和离线百度回包校验保留换行的识别结果。该测试未经过真实 XPC 或生产 Panel。
 
 OCR 1.1.0 原始页面已在 DOM 测试里通过 Mac 私有桥显示和清除图片预览。候选 Panel 可从 Launcher 确认态接收同一份原图、预览，到新会话后使用独立展示 ID；初始 Ready 后送达图片，清图或关闭使旧 OCR 引用失效。真实 WK、系统剪贴板、供应商和整包生产执行仍待实机验收。
+
+Panel.request 已从私有 WK 消息处理器接至已安装 Runtime 的独立 Panel action 入口。隔离验收使用冻结 OCR 清单、Runtime、合成图片和临时凭据，经真实服务 ABI 调用固定百度代理；并发请求返回 Busy，换图或关闭丢弃迟到结果。实际包仍受 Windows-only、0.22 版本及正式媒体/签名条件限制。

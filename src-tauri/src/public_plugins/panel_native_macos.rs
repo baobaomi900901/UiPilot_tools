@@ -7,6 +7,7 @@ use std::{ffi::c_void, panic::AssertUnwindSafe, ptr::NonNull, rc::Rc, sync::Arc}
 
 fn script() -> String {
     let shared = [
+        include_str!("panel_action_json.js"),
         include_str!("../panel_image_bridge.js"),
         include_str!("../../../src/context-actions-ui.js"),
         include_str!("../../../src/panel-context-actions.js"),
@@ -93,6 +94,15 @@ impl Endpoint {
             let result = self.host.history_scope(&self.doc).err().map(|e| e.code());
             return Some((1, serde_json::to_vec(&result).ok()?));
         }
+        if op == 22 {
+            let result = self.host.panel_runtime.get().and_then(std::sync::Weak::upgrade)
+                .ok_or("PanelRequestUnavailableError").and_then(|runtime| {
+                    let input = serde_json::from_slice(bytes).map_err(|_|"InvalidPanelRequestError")?;
+                    runtime.panel_action(&self.doc,input)
+                });
+            let reply = match result { Ok(data) => serde_json::json!({"data":data}), Err(error) => serde_json::json!({"error":error}) };
+            return Some((1,serde_json::to_vec(&reply).ok()?));
+        }
         if op == 20 {
             let images = self.host.panels.lock().ok()?.images(&self.doc)?;
             images.replace(None)?;
@@ -143,6 +153,17 @@ impl Endpoint {
             10 if bytes == b"keys.take" && panels.attached_entry(&self.doc).is_some() => {
                 Some((1, serde_json::to_vec(&panels.take_key(&self.doc)).ok()?))
             }
+            21 => Some((1,serde_json::to_vec(&(panels.action_enabled(&self.doc) &&
+                self.host.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.available()))).ok()?)),
+            23 => {
+                #[derive(Deserialize)]
+                #[serde(rename_all="camelCase",deny_unknown_fields)]
+                struct Scope {request_id:String,image_id:Option<String>}
+                let scope: Scope = serde_json::from_slice(bytes).ok()?;
+                let current = panels.settled(&self.doc,&scope.request_id) && scope.image_id.is_none_or(|id|
+                    panels.images(&self.doc).is_some_and(|images| images.matches(&id)));
+                Some((1,serde_json::to_vec(&current).ok()?))
+            }
             18 => Some((1, serde_json::to_vec(&panels.images(&self.doc).map(|images| images.owner.clone())).ok()?)),
             19 => Some((1, serde_json::to_vec(&panels.images(&self.doc)?.event()?).ok()?)),
             17 => {
@@ -192,7 +213,7 @@ unsafe extern "C" fn dispatch(
 ) -> bool {
     std::panic::catch_unwind(AssertUnwindSafe(|| {
         if context.is_null()
-            || len > if op == 11 { 4096 } else { 2048 }
+            || len > match op { 11 => 4096, 22 => 65_792, _ => 2048 }
             || (len > 0 && bytes.is_null())
         {
             return false;

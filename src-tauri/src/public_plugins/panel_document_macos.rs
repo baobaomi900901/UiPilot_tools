@@ -33,6 +33,8 @@ struct Attached {
     status_sequence: u64,
     client_sequence: u64,
     route_sequence: u64,
+    theme: PluginInvocationTheme,
+    action: Option<std::sync::Weak<super::launcher_runtime_macos::panel::Permit>>,
     keys: std::collections::VecDeque<(u64, super::panel_keys::HostKeyEnqueueInput)>,
     update: UpdateState,
 }
@@ -69,6 +71,7 @@ impl PanelDocuments {
             status_sequence: 0,
             client_sequence: 0,
             route_sequence: 0,
+            theme:PluginInvocationTheme::Dark, action:None,
             keys: Default::default(),
             update: UpdateState::Waiting,
             guard,
@@ -92,6 +95,7 @@ impl PanelDocuments {
 
     pub(super) fn close(&mut self) {
         if let Some(doc) = self.active.take() {
+            if let Some(action) = doc.action.and_then(|a| a.upgrade()) { action.cancel(); }
             doc.authority.revoke(&doc.guard);
             if let Some(images) = doc.images {
                 let notifications = images.close();
@@ -111,6 +115,16 @@ impl PanelDocuments {
         })
     }
 
+    pub(super) fn action_enabled(&self, caller: &Document) -> bool {
+        self.current(caller) && self.active.as_ref().is_some_and(|doc| doc.content.runtime_actions)
+    }
+    pub(super) fn begin_action(&mut self, caller: &Document, request: &str, permit: &Arc<super::launcher_runtime_macos::panel::Permit>) -> Result<(String,u64,u64,PluginInvocationTheme), &'static str> {
+        if !self.action_enabled(caller) || !self.settled(caller,request) { return Err("ExpiredPanelSession"); }
+        let doc = self.active.as_mut().ok_or("ExpiredPanelSession")?;
+        if doc.action.as_ref().and_then(|a| a.upgrade()).is_some() { return Err("PanelRequestBusyError"); }
+        doc.action = Some(Arc::downgrade(permit));
+        Ok((doc.content.plugin_id.clone(),doc.generation,doc.revision,doc.theme))
+    }
     pub(super) fn images(&self, caller: &Document) -> Option<Arc<crate::macos_launcher_image_session::PanelImages>> {
         if !self.current(caller) { return None; }
         self.active.as_ref()?.images.clone()
@@ -219,6 +233,8 @@ impl PanelDocuments {
         {
             return false;
         }
+        if let Some(action) = doc.action.as_ref().and_then(|a| a.upgrade()) { action.cancel(); }
+        doc.theme = theme;
         doc.keys.clear();
         doc.update = UpdateState::Queued(PluginPanelUpdate {
             request_id: context.request_id.clone(),

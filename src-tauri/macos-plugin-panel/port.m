@@ -34,6 +34,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
 @property(nonatomic) BOOL committed;
 @property(nonatomic) BOOL firstAction;
 @property(nonatomic) BOOL sharingSnapshot;
+@property(nonatomic) BOOL actionPending;
 @property(nonatomic, strong) NSAlert *shareChooser;
 - (void)close;
 @end
@@ -109,11 +110,39 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     WKFrameInfo *frame = message.frameInfo;
     if (self.closed || !self.committed || !self.view || message.webView != self.view || controller != self.controller
         || message.world != WKContentWorld.pageWorld || !frame.isMainFrame || ![frame.request.URL isEqual:self.entry] || ![self.view.URL isEqual:self.entry]
-        || ![message.name isEqualToString:bridgeName] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > 4160 || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
+        || ![message.name isEqualToString:bridgeName] || ![message.body isKindOfClass:NSString.class] || [(NSString *)message.body length] > 65856 || !self.keyPrefix || ![message.body hasPrefix:self.keyPrefix]) {
         answer(nil, @"expiredDocument");
         return;
     }
     NSString *body = [message.body substringFromIndex:self.keyPrefix.length];
+    if ([body hasPrefix:@"action\n"]) {
+        NSData *data = [[body substringFromIndex:@"action\n".length] dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data || data.length > 65792) { answer(@"{\"error\":\"InvalidPanelRequestError\"}", nil); return; }
+        if (self.actionPending) { answer(@"{\"error\":\"PanelRequestBusyError\"}", nil); return; }
+        NSDictionary *input = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        if (![input isKindOfClass:NSDictionary.class] || ![input[@"requestId"] isKindOfClass:NSString.class]) { answer(@"{\"error\":\"InvalidPanelRequestError\"}",nil); return; }
+        NSData *scope = [NSJSONSerialization dataWithJSONObject:@{@"requestId":input[@"requestId"],@"imageId":input[@"imageId"] ?: NSNull.null} options:0 error:NULL];
+        self.actionPending = YES;
+        void *context = self.context;
+        UiPanelDispatch call = self.dispatch;
+        UiPanelContextRef release = self.releaseContext;
+        self.hold(context);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            UIPanelReply *result = [UIPanelReply new];
+            bool ok = call(context, UI_PANEL_ACTION, data.bytes, data.length, (__bridge void *)result, receive);
+            release(context);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.actionPending = NO;
+                if (self.closed || !self.committed || ![self.view.URL isEqual:self.entry]) { answer(@"{\"error\":\"ExpiredPanelSession\"}",nil); return; }
+                UIPanelReply *current = [self call:UI_PANEL_ACTION_CURRENT data:scope];
+                if (![current.data isEqualToData:[@"true" dataUsingEncoding:NSUTF8StringEncoding]]) { answer(@"{\"error\":\"PanelRequestCancelledError\"}",nil); return; }
+                NSString *json = ok && result.mime == UI_PANEL_JSON ? [[NSString alloc] initWithData:result.data encoding:NSUTF8StringEncoding] : nil;
+                answer(json ?: @"{\"error\":\"PanelRequestUnavailableError\"}",nil);
+            });
+        });
+        return;
+    }
+    if (body.length > 4096 + 16) { answer(nil,@"invalidMessage"); return; }
     bool copying = [body hasPrefix:@"history.copy\n"];
     if (copying || [body hasPrefix:@"history.list\n"]) {
         NSData *query = [[body substringFromIndex:@"history.list\n".length] dataUsingEncoding:NSUTF8StringEncoding];
@@ -223,7 +252,10 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
     UIPanelReply *imageEpoch = [port call:UI_PANEL_IMAGE_EPOCH data:nil];
     NSString *epoch = imageEpoch.data ? [[NSString alloc] initWithData:imageEpoch.data encoding:NSUTF8StringEncoding] : nil;
     if (!epoch || (![epoch isEqual:@"null"] && [epoch rangeOfString:@"^\"[1-9][0-9]{0,19}\"$" options:NSRegularExpressionSearch].location == NSNotFound)) { [port close]; return false; }
-    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch];
+    UIPanelReply *action = [port call:UI_PANEL_ACTION_ENABLED data:nil];
+    NSString *runtimeActions = action.data ? [[NSString alloc] initWithData:action.data encoding:NSUTF8StringEncoding] : nil;
+    if (!([runtimeActions isEqual:@"true"] || [runtimeActions isEqual:@"false"])) { [port close]; return false; }
+    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%@,%@,%@,%@,%@)", port.bootstrap, key, declared, receives, offers, epoch, runtimeActions];
     [port.controller addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     NSURLComponents *components = [NSURLComponents new];
     components.scheme = scheme;
