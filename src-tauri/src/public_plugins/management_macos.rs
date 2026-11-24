@@ -984,6 +984,35 @@ impl ManagementState {
             }
         }).ok().flatten()
     }
+    fn open_inventory(&self, appdata: &Path, state: &mut Option<Management>) -> Result<()> {
+        if state.is_none() {
+            let mut manager = Management::load(appdata)?;
+            if let Some(host)=self.notifications.get(){manager.host.set_notifications(host.clone());}
+            manager.observations = self.observations.clone();
+            manager.quicklinks = self.quicklinks(appdata)?;
+            manager.secret_write_pending = self.secret_write_pending.clone();
+            if let Some(prepare) = self.baidu.get() { manager.host.set_baidu(prepare.clone()); }
+            if let Some(prepare) = self.youdao.get() { manager.host.set_youdao(prepare.clone()); }
+            if let Some(reader) = &self.read_bearer { manager.host.set_read_bearer(reader.clone()); }
+            if let Some(presence) = &self.secret_presence {
+                manager.host.set_secret_presence(presence.clone());
+            }
+            *state = Some(manager);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(crate) fn warm_paste_inventory(&self, appdata: &Path) -> Result<()> {
+        if !self.network_candidate.load(Ordering::Acquire)
+            || !appdata.join("plugin-management-v1").try_exists().map_err(|_| Error::Storage)?
+        {
+            return Ok(());
+        }
+        let mut state = self.inner.try_lock().map_err(|_| Error::Busy)?;
+        self.open_inventory(appdata, &mut state)
+    }
+
     pub(crate) fn with<T>(
         &self,
         appdata: &Path,
@@ -1001,20 +1030,7 @@ impl ManagementState {
         if !self.current_epoch(&epoch.0) {
             return Err(Error::Stale);
         }
-        if state.is_none() {
-            let mut manager = Management::load(appdata)?;
-            if let Some(host)=self.notifications.get(){manager.host.set_notifications(host.clone());}
-            manager.observations = self.observations.clone();
-            manager.quicklinks = self.quicklinks(appdata)?;
-            manager.secret_write_pending = self.secret_write_pending.clone();
-            if let Some(prepare) = self.baidu.get() { manager.host.set_baidu(prepare.clone()); }
-            if let Some(prepare) = self.youdao.get() { manager.host.set_youdao(prepare.clone()); }
-            if let Some(reader) = &self.read_bearer { manager.host.set_read_bearer(reader.clone()); }
-            if let Some(presence) = &self.secret_presence {
-                manager.host.set_secret_presence(presence.clone());
-            }
-            *state = Some(manager);
-        }
+        self.open_inventory(appdata, &mut state)?;
         let manager = state.as_mut().unwrap();
         manager.registered_shortcut = self.registered_shortcut.get().cloned();
         manager.network_candidate = self.network_candidate.load(Ordering::Acquire);

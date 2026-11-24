@@ -1419,6 +1419,48 @@ fn released_ocr_document_action_reaches_the_fixed_offline_provider_with_its_orig
     assert!(sent().is_empty());
 }
 
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn cold_candidate_inventory_precedes_first_paste_target_capture() {
+    use super::super::manifest::PublicPermission::ClipboardPaste;
+    let temp = Temp::new();
+    let install = ManagementState::default();
+    install.enable_signed_network_candidate();
+    install.warm_paste_inventory(&temp.0).unwrap();
+    assert!(!install.paste_capture_needed());
+    assert!(!temp.0.join("plugin-management-v1").exists());
+    temp.edit(|manifest| {
+        manifest["runtime"]["resultActions"] = json!(true);
+        manifest["permissions"] = json!(["clipboard.write","clipboard.paste"]);
+        manifest["minimumHostVersion"] = json!("0.14.0");
+    });
+    temp.install(&install);
+    let competing = ManagementState::default();
+    competing.enable_signed_network_candidate();
+    assert!(competing.warm_paste_inventory(&temp.0).is_err());
+    assert!(!competing.paste_capture_needed());
+    drop(install);
+
+    let ordinary = ManagementState::default();
+    ordinary.warm_paste_inventory(&temp.0).unwrap();
+    assert!(!ordinary.paste_capture_needed());
+    let cold = ManagementState::default();
+    cold.enable_signed_network_candidate();
+    assert!(!cold.paste_capture_needed());
+    cold.warm_paste_inventory(&temp.0).unwrap();
+    assert!(cold.paste_capture_needed());
+    cold.with(&temp.0, |manager| {
+        let rev = manager.list()?.revision;
+        manager.permission(ID, ClipboardPaste, false, &rev)?;
+        Ok(())
+    }).unwrap();
+    drop(cold);
+    let revoked = ManagementState::default();
+    revoked.enable_signed_network_candidate();
+    revoked.warm_paste_inventory(&temp.0).unwrap();
+    assert!(!revoked.paste_capture_needed());
+}
+
 #[cfg(feature="macos-plugin-runtime-acceptance")]
 #[test]
 fn scoped_main_result_paste_requires_submit_write_and_exact_surface() {
@@ -1521,6 +1563,9 @@ fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
     let host=Arc::new(ManagementState::default());
     host.enable_signed_network_candidate();
     let runtime=LauncherRuntime::local_service(host.clone());
+    assert!(!host.paste_capture_needed());
+    host.warm_paste_inventory(&temp.0).unwrap();
+    assert!(host.paste_capture_needed());
     start(&runtime,&runtime.registry);
     let Route::Published(restored)=launch(&runtime,&temp.0,1,"/latest-snippet",true).unwrap() else {panic!()};
     assert_eq!(restored.items[0].detail.as_deref(),Some("saved before upgrade"));

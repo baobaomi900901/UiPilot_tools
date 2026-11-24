@@ -441,6 +441,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
         let _=plugins.notifications.set(notifications);
     }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r| r.available()) {
+        // Capture eligibility must be known before the first launcher steals focus.
+        // A locked or invalid inventory leaves that invocation without a paste target.
+        if let Ok(root) = app.path().app_data_dir() {
+            let _ = plugins.warm_paste_inventory(&root);
+        }
+    }
     #[cfg(feature = "macos-find-preview")]
     if crate::host_capabilities::mac_find_enabled() { crate::macos_find_host::setup(app)?; }
     let open = MenuItem::with_id(app, "show", "显示 UiPilot", true, None::<&str>)?;
