@@ -163,7 +163,7 @@ text-snippet 的原包 Runtime 生成的 pasteText 动作已通过私有结果�
 
 ### CEF renderer 专用签名包预检
 
-普通版不包含 CEF。`macos-plugin-renderer-acceptance` 只添加无界面的宿主命令 `--plugin-renderer-preflight`。使用仓库原有的 arm64 Mac 构建命令创建 UI App 时，在 Tauri build 参数中追加 `--features macos-plugin-renderer-acceptance`。要组合既有 XPC，构建时使用 `--features macos-plugin-renderer-acceptance,macos-plugin-runtime-acceptance`，先按原 XPC 流程将已经启用 Hardened Runtime 的宿主组装为 XPC 候选。既有 XPC 必须已按该宿主配置和签名团队签好。
+普通版不包含 CEF。`macos-plugin-renderer-acceptance` 启用无界面的签名预检，以及空白页、固定媒体页和 Templates 首次呈现三个诊断入口。使用仓库原有的 arm64 Mac 构建命令创建 UI App 时，在 Tauri build 参数中追加 `--features macos-plugin-renderer-acceptance`。要组合既有 XPC，构建时使用 `--features macos-plugin-renderer-acceptance,macos-plugin-runtime-acceptance`，先按原 XPC 流程将已经启用 Hardened Runtime 的宿主组装为 XPC 候选。既有 XPC 必须已按该宿主配置和签名团队签好。
 
 在签名机运行以下命令。参数分别是上述 App、一个尚不存在的目标、来自官方的 CEF 158.0.3 macOS arm64 minimal 归档和受信任 CMake。脚本需要 Python 3.11+、Apple CLT 和可用的签名身份。SHA‑1 参数标识本地签名证书；归档字节单独按固定 SHA‑256 验证。
 
@@ -192,4 +192,8 @@ python3 scripts/stage-macos-plugin-renderer.py "$source_app" "$new_app" "$offici
 
 `--plugin-renderer-signed-templates-smoke` 用同一签名宿主、挂起验签、20 秒截止和专用进程组验证 Templates 首次呈现。staging 从仓内冻结的 Windows 提交 `bccecb134ed06e9692a8322be9d8a9b39e03c4a3` 提取原包的 7 个页面资源，编译为内存表；打包机需有该 Git 对象。每轮使用独立 Panel origin，实际响应须有对应 MIME、宿主 CSP、no-store 和 nosniff。原版页面经 document-start Mac SDK 完成 keys.ready、ready、take、ack，主题、筛选词和唯一模板标题符合固定快照后，宿主要求后续 480×320 OSR 帧有可见且不同的像素。验收成功返回 `signedTemplatesRendererClosed`。
 
-可在独立离屏程序用 `python3 spikes/macos-media-probe/cef/run.py --templates-client "$official_cef_archive" "$cmake"` 复验同一控制器、编译期资源及 SDK helper。此项覆盖一个固定首更和渲染；真实业务 Runtime、可变内容、用户输入和生产呈现仍需分别验收。有效 Apple 签名宿主链的正例须在签名机执行。
+```sh
+"$new_app/Contents/MacOS/UiPilot_tools" --plugin-renderer-signed-templates-smoke
+```
+
+可在独立离屏程序用 `python3 spikes/macos-media-probe/cef/run.py --templates-client "$official_cef_archive" "$cmake"` 复验同一控制器、编译期资源及 SDK helper。该命令同时回归使用同一 helper 的空白页和固定媒体页。此项覆盖一个固定首更和渲染。真实业务 Runtime、可变内容、用户输入和生产呈现仍需分别验收。有效 Apple 签名宿主链的正例须在签名机执行。
