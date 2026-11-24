@@ -1,6 +1,24 @@
 //! Shared foundations, not an enabled macOS plugin host.
 #![allow(dead_code)]
 
+fn invoked_at_rfc3339() -> String {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    format_invoked_at(now)
+}
+
+fn format_invoked_at(now: time::OffsetDateTime) -> String {
+    now.format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
+}
+
+#[test]
+fn invoked_at_preserves_the_local_calendar_day_and_offset() {
+    let utc = time::OffsetDateTime::from_unix_timestamp(86_399).unwrap();
+    let offset = time::UtcOffset::from_hms(8, 0, 0).unwrap();
+    assert_eq!(format_invoked_at(utc.to_offset(offset)), "1970-01-02T07:59:59+08:00");
+    assert_eq!(format_invoked_at(utc), "1970-01-01T23:59:59Z");
+}
+
 pub(crate) use crate::manifest;
 pub(crate) use manifest::PublicPlatform;
 #[path = "public_plugins/diagnostic_types.rs"]

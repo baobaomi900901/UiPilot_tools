@@ -206,7 +206,7 @@ impl LauncherRuntime {
                 CommandDocument::Window {plugin, command, revision} => self.management.open_window_command(root,epoch,plugin,command,revision,&id,owner.clone(),binding),
             }.ok()?;
             let invoked_at =
-                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                crate::public_plugins::invoked_at_rfc3339();
             let fault = std::cell::Cell::new(None);
             let execute = || {
                 {
@@ -431,8 +431,7 @@ impl LauncherRuntime {
                 context: PluginInvocationEnvironment {
                     platform: PluginInvocationPlatform::Macos,
                     theme,
-                    invoked_at: chrono::Utc::now()
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    invoked_at: crate::public_plugins::invoked_at_rfc3339(),
                 },
             };
             let package = receipt.package().clone();
