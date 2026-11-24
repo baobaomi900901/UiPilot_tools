@@ -1,0 +1,253 @@
+//! Explicit host QA session. Its source can only be constructed for a new, private pasteboard.
+//! No history writer, plugin dispatch, persistent grant, or general pasteboard entry point.
+use super::{
+    macos_observer::{
+        AuthorizationRevision, CapturedEvent, ChangeCount, Content, MacClipboardObserver,
+        ObservationLease, ReadBinding, Source, StartError,
+    },
+    model::MAX_IMAGE_PNG_BYTES,
+    preview::{encode_rgba_png_to, image_fingerprint, prepare_thumbnail, PreparedImage},
+};
+use crate::macos_launcher_image::{decode_rgba, CappedOutput, ImportError, INPUT};
+use objc2::rc::Retained;
+use objc2_app_kit::NSPasteboard;
+use objc2_foundation::NSString;
+use std::time::Duration;
+
+// Host-private: intentionally has no Serialize, Debug or public plugin representation.
+#[derive(Eq, PartialEq)]
+pub(super) struct HistoryImage {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) fingerprint: String,
+    pub(super) prepared: PreparedImage,
+}
+
+fn candidate(bytes: &[u8]) -> Content {
+    let rgba = match decode_rgba(bytes, image::ImageFormat::Png) {
+        Ok(rgba) => rgba,
+        Err(ImportError::TooLarge) => return Content::TooLarge,
+        Err(ImportError::Unsupported) => return Content::Unsupported,
+        Err(_) => return Content::Unavailable,
+    };
+    let (width, height) = rgba.dimensions();
+    let mut output = CappedOutput::new(MAX_IMAGE_PNG_BYTES);
+    let encoded = encode_rgba_png_to(&mut output, width, height, &rgba);
+    let Ok(png) = output.finish() else {
+        return Content::TooLarge;
+    };
+    if encoded.is_err() {
+        return Content::Unavailable;
+    }
+    let Ok(prepared) = prepare_thumbnail(width, height, &rgba, png) else {
+        return Content::Unavailable;
+    };
+    Content::Png(HistoryImage {
+        width,
+        height,
+        fingerprint: image_fingerprint(width, height, &rgba),
+        prepared,
+    })
+}
+
+struct NamedSource(Retained<NSPasteboard>);
+impl Source for NamedSource {
+    fn change_count(&self) -> Result<ChangeCount, ()> {
+        Ok(ChangeCount(self.0.changeCount()))
+    }
+    fn read_content(&mut self) -> Content {
+        let Some(items) = self.0.pasteboardItems() else {
+            return Content::Unavailable;
+        };
+        if items.len() != 1 {
+            return Content::Unsupported;
+        }
+        let item = items.objectAtIndex(0);
+        let types = item.types();
+        let png = NSString::from_str("public.png");
+        if types.len() != 1 || types.objectAtIndex(0) != png {
+            return Content::Unsupported;
+        }
+        let Some(data) = item.dataForType(&png) else {
+            return Content::Unavailable;
+        };
+        if data.len() > INPUT {
+            return Content::TooLarge;
+        }
+        candidate(&data.to_vec())
+    }
+}
+
+pub(super) struct PrivatePngBoard {
+    board: Retained<NSPasteboard>,
+    lease: Option<ObservationLease>,
+}
+impl PrivatePngBoard {
+    pub(super) fn new() -> Self {
+        Self {
+            board: NSPasteboard::pasteboardWithUniqueName(),
+            lease: None,
+        }
+    }
+
+    pub(super) fn replace_fixture_png(&self, bytes: &[u8]) -> bool {
+        if bytes.len() > INPUT {
+            return false;
+        }
+        self.board.clearContents();
+        self.board.setData_forType(
+            Some(&objc2_foundation::NSData::with_bytes(bytes)),
+            &NSString::from_str("public.png"),
+        )
+    }
+
+    /// Explicit grant for this synthetic board only. Stop the returned observer to revoke it.
+    pub(super) fn observe(
+        &mut self,
+        mut deliver: impl FnMut(CapturedEvent<()>) + Send + 'static,
+    ) -> Result<MacClipboardObserver, StartError> {
+        if self.lease.as_ref().is_some_and(ObservationLease::is_active) {
+            return Err(StartError::Unavailable);
+        }
+        let name = self.board.name().to_string();
+        let revision = AuthorizationRevision::new();
+        let observer = MacClipboardObserver::start_with_binding(
+            move || {
+                Ok(NamedSource(NSPasteboard::pasteboardWithName(
+                    &NSString::from_str(&name),
+                )))
+            },
+            Duration::from_millis(250),
+            move || Ok(ReadBinding::new(revision.clone(), Some(((), ())))),
+            || {
+                time::OffsetDateTime::now_utc()
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .map_err(|_| ())
+            },
+            move |result| {
+                if let Ok(event) = result {
+                    deliver(event)
+                }
+            },
+        )?;
+        self.lease = Some(observer.lease());
+        Ok(observer)
+    }
+}
+impl Drop for PrivatePngBoard {
+    fn drop(&mut self) {
+        if let Some(lease) = self.lease.take() {
+            lease.request_stop()
+        }
+        // SAFETY: this wrapper owns only a newly created unique pasteboard.
+        unsafe {
+            let _: () = objc2::msg_send![&*self.board, releaseGlobally];
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::macos_observer::{ReadOutcome, StopOutcome};
+    use super::*;
+    use objc2_foundation::NSData;
+    use std::{io::Cursor, sync::mpsc};
+
+    fn png() -> Vec<u8> {
+        let rgba = image::RgbaImage::from_fn(512, 2, |x, _| {
+            image::Rgba([x as u8, 4, 3, (x % 3 * 127) as u8])
+        });
+        let mut bytes = Cursor::new(Vec::new());
+        rgba.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn windows_history_pixels_fingerprint_and_thumbnail_keep_alpha() {
+        let Content::Png(image) = candidate(&png()) else {
+            panic!("missing candidate")
+        };
+        let expected = image::RgbaImage::from_fn(512, 2, |x, _| {
+            image::Rgba([x as u8, 4, 3, (x % 3 * 127) as u8])
+        });
+        assert_eq!(image.fingerprint, image_fingerprint(512, 2, &expected));
+        assert_eq!(
+            image::load_from_memory(&image.prepared.png)
+                .unwrap()
+                .into_rgba8(),
+            expected
+        );
+        let preview =
+            super::super::preview::decode_data_url_for_test(&image.prepared.thumbnail_data_url);
+        let pixels = image::load_from_memory(&preview).unwrap().into_rgba8();
+        assert_eq!(pixels.dimensions(), (256, 1));
+        for x in 0..256 {
+            assert_eq!(pixels.get_pixel(x, 0), expected.get_pixel(x * 2, 0));
+        }
+        assert!(matches!(
+            candidate(&[0xff, 0xd8, 0xff]),
+            Content::Unavailable
+        ));
+        assert!(matches!(candidate(&vec![0; INPUT + 1]), Content::TooLarge));
+    }
+
+    #[test]
+    fn normalized_png_limit_includes_final_chunk() {
+        let rgba = [1, 2, 3, 0];
+        let mut reference = Vec::new();
+        encode_rgba_png_to(&mut reference, 1, 1, &rgba).unwrap();
+        let mut at_limit = CappedOutput::new(reference.len());
+        encode_rgba_png_to(&mut at_limit, 1, 1, &rgba).unwrap();
+        assert_eq!(at_limit.finish().unwrap(), reference);
+        let mut below = CappedOutput::new(reference.len() - 1);
+        assert!(encode_rgba_png_to(&mut below, 1, 1, &rgba).is_err());
+        assert_eq!(below.finish(), Err(ImportError::TooLarge));
+    }
+
+    #[test]
+    fn changed_count_discards_decoded_candidate() {
+        struct Changing(std::cell::Cell<isize>);
+        impl Source for Changing {
+            fn change_count(&self) -> Result<ChangeCount, ()> {
+                Ok(ChangeCount(self.0.get()))
+            }
+            fn read_content(&mut self) -> Content {
+                let value = candidate(&png());
+                self.0.set(1);
+                value
+            }
+        }
+        assert!(matches!(
+            super::super::macos_observer::sample(&mut Changing(0.into()), ChangeCount(0)),
+            ReadOutcome::ChangedDuringRead
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires pasteboard service; creates only a private unique named board"]
+    fn private_board_session_rejects_mixed_and_retires_queued_png() {
+        objc2::rc::autoreleasepool(|_| {
+            let mut board = PrivatePngBoard::new();
+            let kind = NSString::from_str("public.utf8-plain-text");
+            assert!(board.replace_fixture_png(&png()));
+            assert!(board
+                .board
+                .setData_forType(Some(&NSData::with_bytes(b"x")), &kind));
+            let mut source = NamedSource(NSPasteboard::pasteboardWithName(&board.board.name()));
+            assert!(matches!(source.read_content(), Content::Unsupported));
+
+            let (tx, rx) = mpsc::channel();
+            let observer = board.observe(move |event| tx.send(event).unwrap()).unwrap();
+            assert!(board.replace_fixture_png(&png()));
+            let event = rx.recv_timeout(Duration::from_secs(4)).unwrap();
+            assert_eq!(
+                event.with_current(|o, _, _| matches!(o, ReadOutcome::Png(_))),
+                Some(true)
+            );
+            assert!(board.replace_fixture_png(&png()));
+            let queued = rx.recv_timeout(Duration::from_secs(4)).unwrap();
+            assert_eq!(observer.stop(), StopOutcome::Stopped);
+            assert_eq!(queued.with_current(|_, _, _| true), None);
+        });
+    }
+}

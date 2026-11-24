@@ -24,6 +24,7 @@ pub(super) struct ChangeCount(pub(super) isize);
 #[derive(Eq, PartialEq)]
 pub(super) enum ReadOutcome {
     Text { change_count: ChangeCount, text: String },
+    Png(super::macos_png_candidate::HistoryImage),
     Unsupported,
     Unavailable,
     TooLarge,
@@ -323,9 +324,9 @@ pub(super) trait Source {
     fn read_content(&mut self) -> Content;
 }
 #[derive(Eq, PartialEq)]
-pub(super) enum Content { Text(String), Unsupported, Unavailable, TooLarge }
+pub(super) enum Content { Text(String), Png(super::macos_png_candidate::HistoryImage), Unsupported, Unavailable, TooLarge }
 
-fn sample(source: &mut impl Source, expected: ChangeCount) -> ReadOutcome {
+pub(super) fn sample(source: &mut impl Source, expected: ChangeCount) -> ReadOutcome {
     match source.change_count() {
         Ok(count) if count == expected => {},
         Ok(_) => return ReadOutcome::ChangedDuringRead,
@@ -339,6 +340,7 @@ fn sample(source: &mut impl Source, expected: ChangeCount) -> ReadOutcome {
     }
     match content {
         Content::Text(text) => ReadOutcome::Text { change_count: expected, text },
+        Content::Png(image) => ReadOutcome::Png(image),
         Content::Unsupported => ReadOutcome::Unsupported,
         Content::Unavailable => ReadOutcome::Unavailable,
         Content::TooLarge => ReadOutcome::TooLarge,

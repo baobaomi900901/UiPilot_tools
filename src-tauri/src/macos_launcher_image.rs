@@ -5,7 +5,7 @@ use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, 
 use objc2_app_kit::NSPasteboard;
 use objc2_foundation::NSString;
 
-const INPUT: usize = 8 * 1024 * 1024;
+pub(crate) const INPUT: usize = 8 * 1024 * 1024;
 pub(crate) const ORIGINAL: usize = 3 * 1024 * 1024;
 const PREVIEW: usize = 40 * 1024;
 const FORMATS: [(&str, ImageFormat); 3] = [
@@ -28,10 +28,16 @@ pub(crate) struct Snapshot {
     pub preview: Vec<u8>,
 }
 
-struct CappedOutput {
+pub(crate) struct CappedOutput {
     data: Vec<u8>,
     limit: usize,
     exceeded: bool,
+}
+impl CappedOutput {
+    pub(crate) fn new(limit: usize) -> Self { Self { data: Vec::new(), limit, exceeded: false } }
+    pub(crate) fn finish(self) -> Result<Vec<u8>, ImportError> {
+        if self.exceeded { Err(ImportError::TooLarge) } else { Ok(self.data) }
+    }
 }
 impl Write for CappedOutput {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -48,11 +54,7 @@ impl Write for CappedOutput {
 }
 
 fn encode(pixels: &image::RgbaImage, limit: usize) -> Result<Vec<u8>, ImportError> {
-    let mut output = CappedOutput {
-        data: Vec::new(),
-        limit,
-        exceeded: false,
-    };
+    let mut output = CappedOutput::new(limit);
     let result = image::codecs::png::PngEncoder::new(&mut output).write_image(
         pixels.as_raw(),
         pixels.width(),
@@ -108,7 +110,7 @@ fn check_single_jpeg(bytes: &[u8]) -> Result<(), ImportError> {
     }
 }
 
-pub(super) fn normalize(bytes: &[u8], format: ImageFormat) -> Result<Snapshot, ImportError> {
+pub(crate) fn decode_rgba(bytes: &[u8], format: ImageFormat) -> Result<image::RgbaImage, ImportError> {
     if bytes.len() > INPUT {
         return Err(ImportError::TooLarge);
     }
@@ -140,7 +142,11 @@ pub(super) fn normalize(bytes: &[u8], format: ImageFormat) -> Result<Snapshot, I
     let orientation = decoder.orientation().map_err(|_| ImportError::Invalid)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(|_| ImportError::Invalid)?;
     image.apply_orientation(orientation);
-    let rgba = image.into_rgba8();
+    Ok(image.into_rgba8())
+}
+
+pub(super) fn normalize(bytes: &[u8], format: ImageFormat) -> Result<Snapshot, ImportError> {
+    let rgba = decode_rgba(bytes, format)?;
     let (width, height) = rgba.dimensions();
     let original = encode(&rgba, ORIGINAL)?;
     let mut edge = 512.min(width.max(height));

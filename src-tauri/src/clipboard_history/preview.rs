@@ -4,6 +4,7 @@ use super::model::{ClipboardHistoryError, MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX
 
 const DATA_URL_PREFIX: &str = "data:image/png;base64,";
 
+#[derive(Eq, PartialEq)]
 pub(super) struct PreparedImage {
     pub(super) png: Vec<u8>,
     pub(super) thumbnail_data_url: String,
@@ -95,6 +96,15 @@ pub(super) fn prepare_image(
 ) -> Result<PreparedImage, ClipboardHistoryError> {
     validate_rgba(width, height, rgba)?;
     let png = encode_rgba_png(width, height, rgba)?;
+    prepare_thumbnail(width, height, rgba, png)
+}
+
+pub(super) fn prepare_thumbnail(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    png: Vec<u8>,
+) -> Result<PreparedImage, ClipboardHistoryError> {
     let (thumbnail_width, thumbnail_height, thumbnail_rgba) = thumbnail_pixels(width, height, rgba);
     let mut candidate_width = thumbnail_width;
     let mut candidate_height = thumbnail_height;
@@ -153,18 +163,28 @@ fn validate_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<(), ClipboardHi
 
 fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, ClipboardHistoryError> {
     let mut bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|_| ClipboardHistoryError::InvalidCapture)?;
-        writer
-            .write_image_data(rgba)
-            .map_err(|_| ClipboardHistoryError::InvalidCapture)?;
-    }
+    encode_rgba_png_to(&mut bytes, width, height, rgba)?;
     Ok(bytes)
+}
+
+pub(super) fn encode_rgba_png_to(
+    output: impl std::io::Write,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), ClipboardHistoryError> {
+    let mut encoder = png::Encoder::new(output, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|_| ClipboardHistoryError::InvalidCapture)?;
+    writer
+        .write_image_data(rgba)
+        .map_err(|_| ClipboardHistoryError::InvalidCapture)?;
+    writer
+        .finish()
+        .map_err(|_| ClipboardHistoryError::InvalidCapture)
 }
 
 fn thumbnail_pixels(width: u32, height: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {

@@ -8,6 +8,8 @@ mod document;
 #[cfg(target_os = "macos")]
 mod macos_observer;
 #[cfg(target_os = "macos")]
+mod macos_png_candidate;
+#[cfg(target_os = "macos")]
 mod macos_store;
 #[cfg(target_os = "macos")]
 pub(crate) use macos_store::purge_text_history;
