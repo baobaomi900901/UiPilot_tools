@@ -1,3 +1,6 @@
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[path="macos_launcher_panel.rs"]
+pub(crate) mod launcher_panel;
 use std::{io, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use serde::Serialize;
@@ -94,20 +97,20 @@ pub(crate) fn prepare_paste_target(app:&AppHandle,id:u64) {
     paste::begin(id,service.runtime.available() && service.management.paste_capture_needed());
 }
 pub(crate) fn begin_invocation(app: &AppHandle, id: u64) {
-    app.state::<Arc<ManagementState>>().reset_shares();
     app.state::<crate::macos_launcher_image_session::Images>().reset(Some(id));
     let service = app.state::<Arc<MacApplications>>();
     service.registry.on_show(id.to_string());
+    service.management.reset_shares();
     service.runtime.begin_invocation(id);
     service.refresh();
 }
 
 pub(crate) fn end_invocation(app: &AppHandle) {
     paste::end();
-    app.state::<Arc<ManagementState>>().reset_shares();
     app.state::<crate::macos_launcher_image_session::Images>().reset(None);
     let service = app.state::<Arc<MacApplications>>();
     service.registry.hide_and_clear();
+    service.management.reset_shares();
     service.runtime.invalidate_current();
 }
 
@@ -225,7 +228,7 @@ pub(crate) async fn search_apps(
         let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
         let management = service.management.clone();
         let catalog_query = query.clone();
-        tauri::async_runtime::spawn_blocking(move || management.launcher_entries(&root, &catalog_query, available))
+        tauri::async_runtime::spawn_blocking(move || management.launcher_catalog(&root, &catalog_query, available))
             .await.map_err(|_| Error::unavailable())?
             .map_err(|_| Error { code: "searchUnavailable", message: "无法读取插件命令，请在设置中刷新插件列表" })?
     };
@@ -234,7 +237,7 @@ pub(crate) async fn search_apps(
     let links = tauri::async_runtime::spawn_blocking(move || links.list()).await.map_err(|_| Error::unavailable())?;
     if links.load_error.is_some() { return Err(Error { code: "quicklinkLoadFailed", message: "无法读取快速链接" }); }
     if query.trim().starts_with('/') || (crate::host_capabilities::mac_find_enabled() && query.trim().is_empty()) {
-        return Ok(publish_with_links(&service, app.state::<SettingsStore>().inner(), token, &query, plugins, &links.items));
+        return Ok(publish_catalog_with_links(&service, app.state::<SettingsStore>().inner(), token, &query, plugins, &links.items));
     }
     let retrying = *service.ready.borrow() == Some(false);
     if retrying { service.refresh(); }
@@ -243,7 +246,7 @@ pub(crate) async fn search_apps(
     if usable != Some(true) {
         return Err(Error { code: "searchUnavailable", message: "无法读取应用目录" });
     }
-    Ok(publish_with_links(&service, app.state::<SettingsStore>().inner(), token, &query, plugins, &links.items))
+    Ok(publish_catalog_with_links(&service, app.state::<SettingsStore>().inner(), token, &query, plugins, &links.items))
 }
 
 // Outer None means application search should continue; Some(None) means a
@@ -303,6 +306,11 @@ fn publish_with_plugins(service: &MacApplications, settings: &SettingsStore, tok
     publish_with_links(service, settings, token, query, plugins, &[])
 }
 fn publish_with_links(service: &MacApplications, settings: &SettingsStore, token: QueryToken, query: &str, plugins: Vec<crate::model::ResultItem>, links: &[crate::quicklinks::QuicklinkView]) -> Option<SearchResponse> {
+    publish_catalog_with_links(service,settings,token,query,(0,plugins),links)
+}
+fn publish_catalog_with_links(service: &MacApplications, settings: &SettingsStore, token: QueryToken, query:&str,
+    catalog:(u64,Vec<crate::model::ResultItem>), links:&[crate::quicklinks::QuicklinkView])->Option<SearchResponse>{
+    let (_revision, plugins)=catalog;
     let query = query.trim();
     let preview = crate::host_capabilities::mac_find_enabled();
     let command = query.starts_with('/') || (preview && query.is_empty());
@@ -327,7 +335,14 @@ fn publish_with_links(service: &MacApplications, settings: &SettingsStore, token
     }
     entries.extend(crate::macos_quicklinks::entries(&settings.snapshot(), query, links));
     if let Some(entry) = web_command_entry(settings, query) { entries.push(entry); }
-    entries.extend(plugins.into_iter().map(|item| (item, None)));
+    entries.extend(plugins.into_iter().map(|item| {
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        if let crate::model::LauncherResultActivation::PanelActivation { plugin_id, command_id, initial_argument, .. }=&item.activation {
+            let action=ResultAction::MacPanelEntry {plugin:plugin_id.clone(),command:command_id.clone(),argument:initial_argument.clone(),revision:_revision};
+            return (item,Some(action));
+        }
+        (item,None)
+    }));
     if let Some(entry) = web_entry(settings, query) { entries.push(entry); }
     service.registry.publish_if_latest(token, entries, || true, |id, items| {
         let mut response = search_response(id, items);

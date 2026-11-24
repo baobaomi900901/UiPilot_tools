@@ -686,6 +686,19 @@ pub(super) struct PrivatePanel {
     history_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     instance: Rc<()>,
 }
+pub(in crate::public_plugins) struct PanelDestination {
+    authority:Arc<super::webview_audio_guard::WebViewGuardAuthority>,
+    guard:super::webview_audio_guard::WebViewGuardHandle,
+    pub(in crate::public_plugins) session:u64,
+}
+impl PanelDestination {
+    pub(in crate::public_plugins) fn binding(&self)->(Arc<super::webview_audio_guard::WebViewGuardAuthority>, super::webview_audio_guard::WebViewGuardHandle) {
+        (self.authority.clone(),self.guard.clone())
+    }
+    pub(in crate::public_plugins) fn current(&self,plugin:&str)->bool{
+        self.authority.guarded_content(&self.guard,plugin,self.session)
+    }
+}
 impl PrivatePanel {
     pub(super) fn inert(_: MainThreadMarker) -> Option<Self> {
         let script = script();
@@ -696,6 +709,18 @@ impl PrivatePanel {
             history_wake: None,
             instance: Rc::new(()),
         })
+    }
+    pub(in crate::public_plugins) fn open_launcher(
+        &mut self, host:Arc<ManagementState>,runtime:&super::launcher_runtime_macos::LauncherRuntime,root:&std::path::Path,
+        ticket:super::launcher_runtime_macos::panel::launcher::PanelLaunch,session:u64,
+        authority:Arc<super::webview_audio_guard::WebViewGuardAuthority>,proof:&NativeMediaProof,
+    )->Option<super::launcher_runtime_macos::panel::launcher::PanelIdentity>{
+        if self.endpoint.is_some() || !proof.instance.ptr_eq(&Rc::downgrade(&self.instance)) ||
+            unsafe{uipilot_panel_view(self.port.as_ptr())}!=proof.view.as_ptr(){return None;}
+        let (doc,identity)=runtime.mount_panel(root,ticket,&PanelDestination{authority,guard:proof.guard.clone(),session})?;
+        if self.open(host.clone(),doc.clone(),proof,None){return Some(identity);}
+        if let Ok(mut panels)=host.panels.lock(){panels.close_document(&doc);}
+        None
     }
     /// Called only by the explicit host selection gesture with an attested view.
     /// Capture runs on a worker; opening still requires the same native proof.

@@ -935,6 +935,7 @@ fn image_discovery_reads_only_eligible_installed_command_metadata() {
     manifest["command"]["inputCapabilities"] = json!(["image.ocr"]);
     manifest["permissions"] = json!(["clipboard.write"]);
     let mut row = InstalledView {
+        generation:1,
         fault: None,
         icon_url: None,
         manifest: serde_json::from_value(manifest).unwrap(),

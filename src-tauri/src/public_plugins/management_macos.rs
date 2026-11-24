@@ -1392,14 +1392,7 @@ impl ManagementState {
     ) -> Result<super::share_macos::Document> {
         if !context.valid_shape() || session_epoch == 0 { return Err(Error::Stale); }
         self.with_epoch(root, epoch.clone(), |m| {
-            if let Some(owner) = self.history_owner.get() { owner.update(root, m.host.history_grants()); }
-            let owned_history = self.history_owner.get().and_then(|owner| owner.current(root));
-            let mut content = m.host.panel_content(root, history.or(owned_history.as_ref()), &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
-            #[cfg(feature="macos-plugin-runtime-acceptance")]
-            if content.history_paste {content.paste_authority=Some(self.paste_authority_at(revision)?);}
-            if content.history.is_none() {
-                content.pending_history = self.history_owner.get().and_then(|owner| owner.panel(root, &context.plugin_id));
-            }
+            let content=self.panel_content_for(m,root,&context.plugin_id,context.plugin_generation,revision,session_epoch,history)?;
             let mut panels = self.panels.lock().map_err(|_| Error::Storage)?;
             let doc = panels.attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)?;
             if let Some(opening) = opening {
@@ -1412,6 +1405,69 @@ impl ManagementState {
         })
     }
 
+    fn panel_content_for(&self,m:&mut Management,root:&Path,plugin:&str,generation:u64,revision:u64,session_epoch:u64,
+        history:Option<&Arc<crate::clipboard_history::MacHistory>>)->Result<super::package_macos::PanelContent> {
+            if let Some(owner) = self.history_owner.get() { owner.update(root, m.host.history_grants()); }
+            let owned_history = self.history_owner.get().and_then(|owner| owner.current(root));
+            let mut content = m.host.panel_content(root, history.or(owned_history.as_ref()), plugin, generation, revision, session_epoch)?;
+            #[cfg(feature="macos-plugin-runtime-acceptance")]
+            if content.history_paste {content.paste_authority=Some(self.paste_authority_at(revision)?);}
+            if content.history.is_none() {
+                content.pending_history = self.history_owner.get().and_then(|owner| owner.panel(root, plugin));
+            }
+        Ok(content)
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn launcher_panel_command(&self,root:&Path,epoch:&ManagementEpoch,plugin:&str,id:&str)
+        ->Result<Option<super::launcher_runtime_macos::panel::launcher::PanelCommand>> {
+        self.with_epoch(root,epoch.clone(),|m|{
+            let (public_revision,rows)=m.host.management_snapshot()?;
+            for row in rows {
+                if row.manifest.plugin_id!=plugin || row.cleanup_pending || !row.enabled || row.fault.is_some()
+                    || !row.grants.contains(&PublicPermission::UiPanel){continue;}
+                let Some(panel)=&row.manifest.panel else {continue};
+                // The installed macOS Panel profile accepts only the legacy default command.
+                let Some(c)=row.manifest.legacy_command() else{continue};
+                if id!="default" || c.output_mode!=PublicOutputMode::Panel || c.activation_mode!=PublicActivationMode::Submit {continue;}
+                return Ok(Some(super::launcher_runtime_macos::panel::launcher::PanelCommand{
+                    plugin:plugin.into(), command:id.into(), public_revision,revision:m.host.authority_revision(), generation:row.generation,
+                    name:row.commands.get(id).map_or(c.default_name.as_str(),|p|p.name(&c.default_name)).into(),
+                    placeholder:c.input_placeholder.clone(), keys:panel.canonical_host_keys(),required:c.input_required,
+                }));
+            }
+            Ok(None)
+        })
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn mount_launcher_panel(&self,root:&Path,epoch:&ManagementEpoch,command:&super::launcher_runtime_macos::panel::launcher::PanelCommand,
+        session:u64,authority:Arc<super::webview_audio_guard::WebViewGuardAuthority>,guard:super::webview_audio_guard::WebViewGuardHandle,
+        commit:impl FnOnce(&mut dyn FnMut())->bool)->Result<super::share_macos::Document>{
+        self.with_epoch(root,epoch.clone(),|m|{
+            if m.host.revision()!=command.public_revision || session==0{return Err(Error::Stale);}
+            let content=self.panel_content_for(m,root,&command.plugin,command.generation,command.revision,session,None)?;
+            let mut panels=self.panels.lock().map_err(|_|Error::Storage)?;
+            let mut prepared=Some((content,authority,guard));let mut result=None;
+            if !commit(&mut ||{if let Some((content,authority,guard))=prepared.take(){
+                result=panels.attach_launcher(command.clone(),content,session,authority,guard);
+            }}){return Err(Error::Stale);}
+            result.ok_or(Error::Stale)
+        })
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn open_launcher_panel_command(&self,root:&Path,epoch:&ManagementEpoch,sub:&super::launcher_runtime_macos::panel::launcher::Submission,
+        request:&str,owner:Arc<()>,attach:impl FnOnce(&InstalledRequest)->std::result::Result<Retirement,LifecycleError>)->Result<(InstalledRequest,u64,Instant)>{
+        self.with_epoch(root,epoch.clone(),|m|{
+            m.available_for_change()?;
+            if m.host.authority_revision()!=sub.command.revision || !self.panels.lock().is_ok_and(|p|p.submission_current(sub)){return Err(Error::Stale);}
+            let deadline=Instant::now()+Duration::from_secs(30);
+            let installed=m.host.open_request(&sub.command.plugin,&sub.command.command,request,deadline,|installed|{
+                if installed.binding().context().plugin_generation!=sub.command.generation || !installed.granted(PublicPermission::UiPanel){return Err(LifecycleError::Stale);}
+                attach(installed)
+            })?;
+            m.runtime_owner=Some(owner);
+            Ok((installed,sub.command.revision,deadline))
+        })
+    }
     pub(super) fn panel_clipboard_scope(&self, doc:&super::share_macos::Document)->std::result::Result<(bool,bool), &'static str>{
         let _management=self.inner.lock().map_err(|_|"ExpiredPanelSession")?;
         self.panels.lock().map_err(|_|"ExpiredPanelSession")?.clipboard(doc)
@@ -1532,12 +1588,15 @@ impl ManagementState {
     pub(crate) fn launcher_entries(
         &self, appdata: &Path, query: &str, main_results: bool,
     ) -> Result<Vec<crate::model::ResultItem>> {
+        self.launcher_catalog(appdata,query,main_results).map(|(_,items)|items)
+    }
+    pub(crate) fn launcher_catalog(&self,appdata:&Path,query:&str,main_results:bool)->Result<(u64,Vec<crate::model::ResultItem>)> {
         if !appdata.join("plugin-management-v1").try_exists().map_err(|_| Error::Storage)? {
-            return Ok(Vec::new());
+            return Ok((0,Vec::new()));
         }
         self.with(appdata, |manager| {
             let snapshot = manager.list()?;
-            Ok(command_entries(&snapshot, query, if main_results { &manager.runtime_catalog } else { &[] }))
+            Ok((revision(&snapshot.revision)?,command_entries(&snapshot, query, if main_results { &manager.runtime_catalog } else { &[] })))
         })
     }
     pub(super) fn with_selected_panel<T>(&self,root:&Path,epoch:&ManagementEpoch,context:&super::request_contract::PluginRequestContext,revision:u64,session:u64,

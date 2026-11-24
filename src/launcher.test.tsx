@@ -2846,8 +2846,8 @@ describe('shown and search ownership', () => {
     }
   })
 
-  it('opens a panel activation in one Enter, owns the epoch before first submit, and preserves the initial argument', async () => {
-    const { core, client, emit } = await startedCore()
+  it.each(['windows','macos'] as const)('opens a panel activation in one Enter, owns the epoch before first submit, and preserves the initial argument (%s)', async platform => {
+    const { core, client, emit } = await startedCore(emptySettings,{ ...previewCapabilities, platform })
     vi.mocked(client.searchApps).mockImplementation(async (request) => ({
       requestId: `panel-catalog-${request.querySequence}`,
       items: request.query === 'hello' ? [panelItem('hello')] : [],
@@ -2881,12 +2881,15 @@ describe('shown and search ownership', () => {
       inputType: 'insertText',
     })
     await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    const selectedQuery = vi.mocked(client.searchApps).mock.calls.slice(-1)[0]![0]
     core.keyDown('Enter', false)
 
     await vi.waitFor(() => expect(core.getSnapshot().panel?.sessionEpoch).toBe('7'))
     expect(client.openPluginPanel).toHaveBeenCalledWith({
       commandId: 'default', pluginId: 'com.uipilot.demo-panel',
       argument: 'hello',
+      ...(platform === 'macos' ? {invocationId: selectedQuery.invocationId, querySequence:selectedQuery.querySequence,
+        requestId: `panel-catalog-${selectedQuery.querySequence}`, resultId: panelItem('hello').resultId} : {}),
     })
     expect(client.submitPluginPanel).toHaveBeenCalledWith({
       sessionEpoch: '7',

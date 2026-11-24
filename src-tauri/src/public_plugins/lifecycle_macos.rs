@@ -187,6 +187,7 @@ impl InstalledRequest {
 }
 
 pub(crate) struct InstalledView {
+    pub(super) generation:u64,
     pub(super) fault: Option<super::PublicPluginFault>,
     pub(crate) icon_url: Option<String>,
     pub(crate) cleanup_pending: bool,
@@ -448,6 +449,7 @@ impl MacPluginLifecycle {
             .plugins
             .iter()
             .map(|(id, entry)| InstalledView {
+                generation:entry.generation,
                 fault: entry.fault,
                 icon_url: self.packages[id].resource(super::icon::ICON_PATH).map(|_| super::icon::installed_url(id, entry.generation)),
                 cleanup_pending: entry.cleanup_pending,

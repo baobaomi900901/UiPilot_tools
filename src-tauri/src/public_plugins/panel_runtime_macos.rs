@@ -9,6 +9,9 @@ use crate::public_plugins::{
 use serde::Deserialize;
 use serde_json::Value;
 
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[path="launcher_panel_macos.rs"]
+pub(crate) mod launcher;
 fn outcome_current(fault: Option<Error>, deadline: Instant) -> bool {
     match fault {
         None | Some(Error::PluginExecution) => Instant::now() < deadline,
@@ -113,8 +116,8 @@ pub(super) enum CommandDocument<'a> {
     Selection(&'a Arc<()>,u64),
     #[cfg(feature="macos-plugin-runtime-acceptance")]
     LauncherWindow(&'a WindowLaunch, &'a super::super::panel_native_macos::window::WindowDestination),
-    #[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]
-    TemplatesFixture,
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    MountedPanel(&'a launcher::Submission),
     Share(&'a super::super::share_macos::Opening),
     Window { plugin: &'a str, command: &'a str, revision: u64 },
 }
@@ -236,6 +239,12 @@ impl LauncherRuntime {
                         .set(installed.binding().clone())
                         .map_err(|_| LifecycleError::Runtime)?;
                     #[cfg(feature="macos-plugin-runtime-acceptance")]
+                    if let CommandDocument::MountedPanel(submission)=target {
+                        if !self.management.panels.lock().map_err(|_|LifecycleError::Runtime)?.bind_launcher_submission(submission,&permit) {
+                            return Err(LifecycleError::Stale);
+                        }
+                    }
+                    #[cfg(feature="macos-plugin-runtime-acceptance")]
                     if let CommandDocument::LauncherWindow(ticket, destination) = target {
                         let mut lane = self.lane.lock().map_err(|_| LifecycleError::Runtime)?;
                         if !Arc::ptr_eq(&lane.admission,&ticket.admission) || !destination.current(&ticket.plugin) { return Err(LifecycleError::Stale); }
@@ -263,13 +272,8 @@ impl LauncherRuntime {
             let (installed,revision,deadline) = match target {
                 CommandDocument::Selection(owner_id,revision)=>self.management.open_selected_translation(root,epoch,revision,&id,owner.clone(),||self.selection_current(owner_id),binding),
                 CommandDocument::Share(opening) => self.management.open_share_target(root,epoch,opening,&id,owner.clone(),binding),
-                #[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]
-                CommandDocument::TemplatesFixture => {
-                    let deadline = Instant::now() + Duration::from_secs(30);
-                    self.management.open_content_runtime(false, "com.uipilot.templates", 1, 1, owner.clone(), &id,
-                        deadline, || self.management.runtime_epoch_current(epoch), binding)
-                        .map(|installed| (installed, 1, deadline))
-                }
+                #[cfg(feature="macos-plugin-runtime-acceptance")]
+                CommandDocument::MountedPanel(submission)=>self.management.open_launcher_panel_command(root,epoch,submission,&id,owner.clone(),binding),
                 #[cfg(feature="macos-plugin-runtime-acceptance")]
                 CommandDocument::LauncherWindow(ticket, _) => self.management.open_window_command(root,epoch,
                     &ticket.plugin,&ticket.command,ticket.revision,&id,owner.clone(),binding),
@@ -303,7 +307,7 @@ impl LauncherRuntime {
                         .manifest()
                         .legacy_command()
                         .is_none()
-                        .then(|| match target { #[cfg(feature="macos-plugin-runtime-acceptance")] CommandDocument::LauncherWindow(ticket, _)=>ticket.command.clone(), CommandDocument::Selection(..)=>"default".into(), CommandDocument::Share(o) => o.command_id.clone(), CommandDocument::Window {command,..} => command.to_owned(), #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))] CommandDocument::TemplatesFixture => "default".into() }),
+                        .then(|| match target { #[cfg(feature="macos-plugin-runtime-acceptance")] CommandDocument::MountedPanel(sub)=>sub.command.command.clone(), #[cfg(feature="macos-plugin-runtime-acceptance")] CommandDocument::LauncherWindow(ticket, _)=>ticket.command.clone(), CommandDocument::Selection(..)=>"default".into(), CommandDocument::Share(o) => o.command_id.clone(), CommandDocument::Window {command,..} => command.to_owned() }),
                     context: PluginInvocationEnvironment {
                         platform: PluginInvocationPlatform::Macos,
                         theme,
@@ -566,13 +570,5 @@ impl LauncherRuntime {
             return Err("PanelRequestCancelledError");
         }
         result
-    }
-}
-
-#[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
-impl LauncherRuntime {
-    pub(in crate::public_plugins) fn templates_fixture_update(&self, root:&Path, epoch:&ManagementEpoch,
-        theme:InvocationTheme) -> Option<(super::super::PluginRequestContext,u64,String,Value)> {
-        self.run_content_command(root,epoch,CommandDocument::TemplatesFixture,"",theme)
     }
 }

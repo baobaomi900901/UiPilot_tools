@@ -28,6 +28,9 @@ pub(crate) enum ResultAction {
         query: String,
     },
     #[cfg(target_os = "macos")]
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    MacPanelEntry { plugin:String, command:String, argument:String, revision:u64 },
+    #[cfg(target_os = "macos")]
     MacOpenQuicklink { id: String, command: String, template: String, query: String },
     OpenQuicklink {
         id: String,
@@ -505,6 +508,14 @@ impl ResultRegistry {
             .lock()
             .expect("result registry lock poisoned");
         self.ticket_matches(&state, ticket)
+    }
+
+    #[cfg(all(target_os="macos",feature="macos-plugin-runtime-acceptance"))]
+    pub(crate) fn with_current_panel_entry(&self,ticket:&ExecutionTicket,commit:impl FnOnce())->bool {
+        let Ok(state)=self.inner.state.lock() else{return false};
+        if !self.ticket_matches(&state,ticket){return false;}
+        commit();
+        true
     }
 
     pub(crate) fn retire_result_set_if_current(&self, ticket: &ExecutionTicket) -> bool {

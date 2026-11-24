@@ -494,7 +494,7 @@ export interface LauncherClient {
   executeResult(input: { requestId: string; resultId: string }): Promise<ExecuteOutcome>
   executeResultAction(input: { requestId: string; resultId: string; actionId: string }): Promise<unknown>
   retireResultActions(input: { requestId: string }): Promise<void>
-  openPluginPanel(input: { pluginId: string; commandId: string; argument: string; stableCommandTarget?: CommandHotkeyEntry }): Promise<PluginPanelCommandResult>
+  openPluginPanel(input: { invocationId?: string; querySequence?: number; requestId?: string; resultId?: string; pluginId: string; commandId: string; argument: string; stableCommandTarget?: CommandHotkeyEntry }): Promise<PluginPanelCommandResult>
   submitPluginPanel(input: {
     sessionEpoch: U64Decimal
     argument: string

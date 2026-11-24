@@ -3461,6 +3461,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       model.launcherMode !== 'applications' ||
       model.executePending ||
       result.activation.kind !== 'panelActivation' ||
+      (capabilities.platform === 'macos' && (!model.requestId || !!stableCommandTarget)) ||
       !model.invocationId
     ) return
     const owner = {
@@ -3472,6 +3473,8 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       querySequence: model.querySequence,
       query: model.query,
       resultKey: result.key,
+      requestId: model.requestId,
+      resultId: result.resultId,
       pluginId: result.activation.pluginId,
       commandId: result.activation.commandId,
       argument: result.activation.initialArgument,
@@ -3481,7 +3484,13 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     publish(true)
     let pending: ReturnType<LauncherClient['openPluginPanel']>
     try {
-      pending = client.openPluginPanel({ pluginId: owner.pluginId, commandId: owner.commandId, argument: owner.argument, ...(stableCommandTarget ? { stableCommandTarget: { ...stableCommandTarget } } : {}) })
+      pending = client.openPluginPanel({
+        pluginId: owner.pluginId, commandId: owner.commandId, argument: owner.argument,
+        ...(capabilities.platform === 'macos' ? {
+          invocationId: owner.invocationId, querySequence: owner.querySequence,
+          requestId: owner.requestId, resultId: owner.resultId,
+        } : stableCommandTarget ? { stableCommandTarget: { ...stableCommandTarget } } : {}),
+      })
     } catch (error) {
       pending = Promise.reject(error)
     }

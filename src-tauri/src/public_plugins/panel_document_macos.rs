@@ -35,7 +35,11 @@ pub(crate) trait HistoryPastePort: Send + Sync {
     fn target(&self) -> Option<u64>;
     fn deliver(&self, paste: HistoryPaste);
 }
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+use super::launcher_runtime_macos::panel::launcher::{PanelCommand,Submission};
 struct Attached {
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    launcher:Option<(PanelCommand,u64, std::sync::Weak<super::launcher_runtime_macos::panel::Permit>)>,
     content: PanelContent,
     speech: crate::panel_effects::SpeechOwner,
     speech_listener: Arc<std::sync::OnceLock<Arc<dyn Fn(crate::panel_effects::SpeechState)+Send+Sync>>>,
@@ -61,8 +65,22 @@ struct Attached {
     update: UpdateState,
 }
 
+impl Attached {
+    fn retire_update(&mut self) {
+        if let Some(action) = self.action.as_ref().and_then(|a| a.upgrade()) { action.cancel(); }
+        self.keys.clear();
+        self.paste_key = None;
+        self.pending_paste = None;
+        self.paste_lease.revoke();
+        self.paste_lease = crate::panel_effects::EffectLease::new();
+        self.update = UpdateState::Waiting;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PanelDocuments {
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    last_launcher_session:u64,
     active: Option<Attached>,
 }
 
@@ -96,6 +114,7 @@ impl PanelDocuments {
         };
         if !content.speech_granted {speech.authorization.revoke();}
         self.active = Some(Attached {speech,speech_listener,
+            #[cfg(feature="macos-plugin-runtime-acceptance")] launcher:None,
             images: content.image_input.then(|| Arc::new(crate::macos_launcher_image_session::PanelImages::new(epoch))),
             content,
             identity: identity.clone(),
@@ -116,6 +135,38 @@ impl PanelDocuments {
         Some(identity)
     }
 
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn attach_launcher(&mut self, command:PanelCommand, content:PanelContent,session:u64,
+        authority:Arc<WebViewGuardAuthority>,guard:WebViewGuardHandle)->Option<Document>{
+        // Only an explicitly closed previous launcher page can be replaced.
+        if self.active.is_some() || session<=self.last_launcher_session {return None;}
+        let doc=self.attach(content,session,command.generation,command.revision,authority,guard)?;
+        self.last_launcher_session=session;
+        self.active.as_mut()?.launcher=Some((command,0,Default::default()));
+        Some(doc)
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn reserve_launcher_submission(&mut self,session:u64,intent:u64,input:&str)->Option<Submission>{
+        let doc=self.active.as_ref()?.identity.clone();
+        if !self.current(&doc){return None;}
+        let active=self.active.as_mut()?;
+        let (command,previous,run)=active.launcher.as_mut()?;
+        if active.epoch!=session || intent<=*previous || (command.required && input.trim().is_empty()){return None;}
+        if let Some(run)=run.upgrade(){run.cancel();}
+        *previous=intent;
+        let command=command.clone();
+        active.retire_update();
+        Some(Submission{doc,command,intent})
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn submission_current(&self,sub:&Submission)->bool{
+        self.current(&sub.doc) && self.active.as_ref().and_then(|d|d.launcher.as_ref()).is_some_and(|(_,intent,_)|*intent==sub.intent)
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn bind_launcher_submission(&mut self,sub:&Submission,permit:&Arc<super::launcher_runtime_macos::panel::Permit>)->bool{
+        if !self.submission_current(sub){return false;}
+        self.active.as_mut().unwrap().launcher.as_mut().unwrap().2=Arc::downgrade(permit);true
+    }
     pub(super) fn inventory_changed(&mut self, revision: u64) {
         if self
             .active
@@ -128,6 +179,8 @@ impl PanelDocuments {
 
     pub(super) fn close(&mut self) {
         if let Some(doc) = self.active.take() {
+            #[cfg(feature="macos-plugin-runtime-acceptance")]
+            if let Some(run)=doc.launcher.as_ref().and_then(|(_,_,w)|w.upgrade()){run.cancel();}
             if let Some(action) = doc.action.and_then(|a| a.upgrade()) { action.cancel(); }
             if let Some(storage) = doc.content.storage { storage.retire(); }
             doc.paste_lease.revoke();
@@ -353,13 +406,8 @@ impl PanelDocuments {
         {
             return false;
         }
-        if let Some(action) = doc.action.as_ref().and_then(|a| a.upgrade()) { action.cancel(); }
+        doc.retire_update();
         doc.theme = theme;
-        doc.keys.clear();
-        doc.paste_key = None;
-        doc.pending_paste = None;
-        doc.paste_lease.revoke();
-        doc.paste_lease = crate::panel_effects::EffectLease::new();
         doc.update = UpdateState::Queued(PluginPanelUpdate {
             request_id: context.request_id.clone(),
             input,

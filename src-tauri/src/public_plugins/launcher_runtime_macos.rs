@@ -219,7 +219,7 @@ pub(crate) struct LauncherRuntime {
     before_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 #[path = "panel_runtime_macos.rs"]
-pub(super) mod panel;
+pub(crate) mod panel;
 #[path="selection_macos.rs"]
 pub(super) mod selection;
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);

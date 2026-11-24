@@ -13,6 +13,7 @@ fn package(bytes: &[u8]) -> InstalledView {
     let manifest = parse_manifest(bytes, &host).unwrap();
     assert!(parse_manifest(bytes, &PublicPluginHost::current(PublicPlatform::Macos)).is_err());
     InstalledView {
+        generation:1,
         fault: None,
         icon_url: None,
         enabled: true,

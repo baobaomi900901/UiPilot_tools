@@ -44,17 +44,77 @@ impl Opened {
             Ok(())
         })
         .unwrap();
-        let runtime = LauncherRuntime::local_service(host.clone());
+        let registry = crate::result_registry::ResultRegistries::default()
+            .main()
+            .clone();
+        registry.on_show("1".into());
+        let runtime = LauncherRuntime::local_service_with_registry(
+            host.clone(),
+            registry.clone(),
+            std::time::Duration::from_secs(30),
+        );
+        runtime.begin_invocation(1);
+        assert!(matches!(
+            runtime
+                .route(
+                    root,
+                    1,
+                    1,
+                    "/templates",
+                    PluginInvocationTheme::Light,
+                    false,
+                    None
+                )
+                .unwrap(),
+            crate::public_plugins::launcher_runtime_macos::Route::NotHandled
+        ));
         assert!(runtime.available());
-        let management = host.epoch().unwrap();
         let theme = if epoch == 1 {
             PluginInvocationTheme::Light
         } else {
             PluginInvocationTheme::Dark
         };
-        let (context, revision, invoked_at, data) = runtime
-            .templates_fixture_update(root, &management, theme)
-            .expect("actual onCommand in local Runtime");
+        // The synthetic renderer admission supplies the same typed result that a qualified native owner would publish.
+        let token = registry
+            .begin_query(crate::result_registry::QueryDomain::Application, "1", 1)
+            .unwrap();
+        let revision = host
+            .with(root, |m| m.list())
+            .unwrap()
+            .revision
+            .parse()
+            .unwrap();
+        let (request, item) = registry
+            .publish_if_latest(
+                token,
+                vec![(
+                    (),
+                    Some(crate::result_registry::ResultAction::MacPanelEntry {
+                        plugin: PLUGIN.into(),
+                        command: "default".into(),
+                        argument: String::new(),
+                        revision,
+                    }),
+                )],
+                || true,
+                |id, rows| (id, rows.into_iter().next().unwrap().0),
+            )
+            .unwrap();
+        for (seq, argument, id) in [
+            (2, "", item.as_str()),
+            (1, "other", item.as_str()),
+            (1, "", "unknown-row"),
+        ] {
+            assert!(runtime
+                .prepare_panel(root, 1, seq, PLUGIN, "default", argument, &request, id)
+                .is_none());
+        }
+        assert!(runtime
+            .submit_mounted_panel(root, epoch, 1, "", theme)
+            .is_none());
+        let ticket = runtime
+            .prepare_panel(root, 1, 1, PLUGIN, "default", "", &request, &item)
+            .unwrap();
         let authority = Arc::new(WebViewGuardAuthority::default());
         let guard = authority
             .issue(WebViewGuardOwner::Content {
@@ -63,28 +123,40 @@ impl Opened {
                 session_generation: epoch,
             })
             .unwrap();
-        complete_bootstrap(&authority, &guard, &mut SyntheticNavigation).unwrap();
-        let doc = host
-            .attach_guarded_panel(
+        let unproved = runtime
+            .prepare_panel(root, 1, 1, PLUGIN, "default", "", &request, &item)
+            .unwrap();
+        assert!(runtime
+            .mount_panel(
                 root,
-                &management,
-                &context,
-                revision,
-                epoch,
-                authority,
-                guard,
-                None,
-                None,
+                unproved,
+                &PanelDestination {
+                    authority: authority.clone(),
+                    guard: guard.clone(),
+                    session: epoch
+                }
+            )
+            .is_none());
+        complete_bootstrap(&authority, &guard, &mut SyntheticNavigation).unwrap();
+        let (doc, _) = runtime
+            .mount_panel(
+                root,
+                ticket,
+                &PanelDestination {
+                    authority,
+                    guard,
+                    session: epoch,
+                },
             )
             .unwrap();
-        assert!(host.panels.lock().unwrap().queue_update(
-            &doc,
-            &context,
-            String::new(),
-            theme,
-            invoked_at,
-            data
-        ));
+        // Attachment returns the epoch without evaluating onCommand or queuing an update.
+        assert!(host.panels.lock().unwrap().take_update(&doc).is_none());
+        let (_, request_id) = runtime
+            .submit_mounted_panel(root, epoch, 1, "", theme)
+            .unwrap();
+        assert!(runtime
+            .submit_mounted_panel(root, epoch, 1, "", theme)
+            .is_none());
         Self {
             endpoint: Endpoint {
                 share: None,
@@ -92,7 +164,7 @@ impl Opened {
                 doc,
             },
             _runtime: runtime,
-            request_id: context.request_id,
+            request_id,
         }
     }
 
@@ -121,6 +193,25 @@ impl Opened {
         assert_eq!(ok, output.is_some());
         output
     }
+}
+
+#[test]
+fn launcher_panel_mounts_before_submission_and_expires_with_its_document() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let package = root.join("templates");
+    crate::public_plugins::package_macos::write_cef_reference_package("templates", &package);
+    let opened = Opened::open(&root, &package, 1);
+    assert!(opened.call(9, "keys.ready").is_some());
+    assert!(opened.call(2, "ready").is_some());
+    let take: Value = serde_json::from_str(&opened.call(3, "take").unwrap()).unwrap();
+    assert_eq!(take["requestId"], opened.request_id);
+    assert_eq!(take["data"]["templates"], json!([]));
+    assert_eq!(opened.call(5, "").unwrap(), "true");
+    assert!(opened
+        ._runtime
+        .submit_mounted_panel(&root, 1, 2, "", PluginInvocationTheme::Light)
+        .is_none());
 }
 
 #[derive(Deserialize)]
