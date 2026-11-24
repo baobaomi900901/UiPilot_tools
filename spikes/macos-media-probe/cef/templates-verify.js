@@ -19,6 +19,8 @@
   try {
     if ('webkit' in window || !window.uipilotPluginPanel || window.uipilotPluginWindow) throw Error()
     await wait(() => !by('new').disabled)
+    const colors = getComputedStyle(document.documentElement)
+    if (colors.getPropertyValue('--uipilot-color-surface').trim() !== (epoch === 1 ? '#ffffff' : '#0d0d0d')) throw Error()
     const rows = () => by('list').querySelectorAll('button')
     if (epoch === 1) {
       if (rows().length) throw Error()

@@ -94,6 +94,7 @@
         const update = parse(await post('take'))
         if (!closed && handler === next && update) {
           current = {requestId:update.requestId,readToken:0}
+          /*__MACOS_THEME__*/
           await handler(panelJson.snapshot(update,['requestId','input','platform','theme','invokedAt','instanceNumber','data']))
           if (!closed && handler === next) ready = parse(await post('ack\n' + update.requestId)) === true
         }

@@ -6,7 +6,7 @@
 #include <set>
 
 // Offscreen, program-owned NSView. Neither a window nor a display link is needed.
-static bool raster(NSView* view, bool occupied) {
+static bool raster(NSView* view, bool occupied, unsigned epoch = 0) {
   std::vector<uint32_t> output(OSR::width * OSR::height);
   CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
   CGContextRef ctx = CGBitmapContextCreate(output.data(), OSR::width, OSR::height, 8, OSR::width * 4,
@@ -18,10 +18,18 @@ static bool raster(NSView* view, bool occupied) {
   if (!occupied) return std::all_of(output.begin(), output.end(), [](uint32_t p){ return p == 0; });
   std::set<uint32_t> colors;
   for (auto p : output) if (p >> 24) colors.insert(p);
+  if (epoch) {
+    // Validate the underlying themed surface over an appreciable area of the original page.
+    uint32_t canvas = epoch == 1 ? 0xfff7f7f8 : 0xff07080a;
+    uint32_t surface = epoch == 1 ? 0xffffffff : 0xff0d0d0d;
+    size_t themed = std::count_if(output.begin(), output.end(),
+        [=](uint32_t pixel){ return pixel == canvas || pixel == surface; });
+    if (themed < output.size() / 8) return false;
+  }
   return colors.size() >= 16;
 }
 
-static bool present(NSView* view) {
+static bool present(NSView* view, unsigned epoch) {
   std::vector<unsigned char> raw(OSR::bytes);
   if (!OSR::transfer(STDIN_FILENO, raw.data(), raw.size(), false)) return false;
   NSData* copy = [NSData dataWithBytes:raw.data() length:raw.size()];
@@ -35,7 +43,7 @@ static bool present(NSView* view) {
   if (!img) return false;
   view.layer.contents = (__bridge id)img;
   CGImageRelease(img);
-  return raster(view, true);
+  return raster(view, true, epoch);
 }
 
 int main() {
@@ -59,7 +67,7 @@ int main() {
           h.magic != OSR::magic || h.owner != owner || h.epoch != epoch || epoch > 2 ||
           h.sequence != sequence+1 || h.reserved) break;
       if (!sequence && h.kind == OSR::pixels && h.width == OSR::width && h.height == OSR::height &&
-          h.length == OSR::bytes && present(view)) {
+          h.length == OSR::bytes && present(view, epoch)) {
         ++sequence;
         printf("offscreen-native-layer-painted %u\n", epoch);
       } else if (sequence == 1 && h.kind == OSR::retire && !h.width && !h.height && !h.length) {

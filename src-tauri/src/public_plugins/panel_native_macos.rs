@@ -15,6 +15,7 @@ fn script() -> String {
     .join("\n")
     .replace("export function", "function");
     include_str!("../../macos-plugin-panel/bootstrap.js")
+        .replace("/*__MACOS_THEME__*/", include_str!("../../macos-plugin-panel/theme.js"))
         .replace("/*__PANEL_CONTEXT_ACTIONS__*/", &shared)
         .replace("/*__PANEL_SPEECH__*/",include_str!("../panel_effects.js"))
 }

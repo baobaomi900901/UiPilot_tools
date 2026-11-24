@@ -45,6 +45,9 @@ def emit_sdk(root, repo, trace):
     panel=(native/'bootstrap.js').read_text().replace('/*__PANEL_CONTEXT_ACTIONS__*/',shared.replace('export function','function'))
     panel=panel.replace('/*__PANEL_SPEECH__*/',(rust/'panel_effects.js').read_text())
     window=(native/'window.js').read_text().replace('/*__WINDOW_JSON__*/',(rust/'public_plugins/panel_action_json.js').read_text())
+    theme = (native/'theme.js').read_text()
+    panel = panel.replace('/*__MACOS_THEME__*/', theme)
+    window = window.replace('/*__MACOS_THEME__*/', theme)
     lines=['constexpr char kTemplatesVerify[]='+json.dumps((HERE/'templates-verify.js').read_text(),ensure_ascii=False)+';',
            'constexpr char kSdkVerify[]='+json.dumps((HERE/'sdk-verify.js').read_text())+';',
            'constexpr char kPanelBootstrap[]='+json.dumps(panel)+';',

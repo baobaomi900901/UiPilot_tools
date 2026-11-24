@@ -18,12 +18,13 @@ def native_frames(root, env):
     header = struct.Struct('<Q8I')
     def frame(subject=owner, epoch=1, seq=1, length=614400, width=480):
         return header.pack(subject, 0x3152534f, 1, epoch, seq, width, 320, length, 0)
-    pixels = bytes(range(256))*(614400//256)
+    pixels = bytes((248,247,247,255))*(480*160) + bytes(range(256))*(307200//256)
     for data in (frame(subject=owner ^ 1), frame(epoch=2), frame(width=481),
                  frame(length=2**32-1), frame()[:8], frame()+pixels[:2048],
                  frame()+pixels, frame()+pixels+frame()):
         result = subprocess.run([binary], input=data, env=env, capture_output=True, timeout=8)
-        if result.returncode != 3 or not result.stdout.endswith(b'closed-native-layer-cleared\n'):
+        if (result.returncode != 3 or not result.stdout.endswith(b'closed-native-layer-cleared\n')
+                or (len(data) >= 614440 and not result.stdout.startswith(b'offscreen-native-layer-painted 1\n'))):
             raise RuntimeError('invalid frame or truncated stream did not clear the native view')
     reader = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
     fd = reader.stdin.fileno()

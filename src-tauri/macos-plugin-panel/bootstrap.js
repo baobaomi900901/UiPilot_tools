@@ -68,6 +68,7 @@
           images?.prepare(update.sessionEpoch)
           sessionEpoch = update.sessionEpoch
           actions.reset()
+          /*__MACOS_THEME__*/
           await updateHandler(immutable(update))
           if (!active) return
           const notice = freeze({ sessionEpoch: update.sessionEpoch, requestId: update.requestId })

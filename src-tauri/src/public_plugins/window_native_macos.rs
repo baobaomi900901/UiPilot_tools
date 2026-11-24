@@ -173,6 +173,7 @@ impl WindowDestination {
 impl PrivateWindow {
     pub(in crate::public_plugins) fn inert(_: MainThreadMarker) -> Option<Self> {
         let script = include_str!("../../macos-plugin-panel/window.js")
+            .replace("/*__MACOS_THEME__*/", include_str!("../../macos-plugin-panel/theme.js"))
             .replace("/*__WINDOW_JSON__*/", include_str!("panel_action_json.js"));
         let port = NonNull::new(unsafe { uipilot_window_create(script.as_ptr(), script.len()) })?;
         Some(Self {
