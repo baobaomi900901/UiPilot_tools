@@ -169,10 +169,10 @@ fn open_selected(path: &Path) -> Result<(OwnedFd, Vec<Identity>)> {
 }
 impl FileScope {
     /// Only a host-native selection may supply this object to an active history grant.
-    pub(crate) fn from_host_selection(selected: &Path) -> Result<Self> {
-        let (fd, ancestors) = open_selected(selected)?;
-        let root = ancestors.last().cloned().ok_or(StoreError::InvalidInput)?;
-        Ok(Self {
+    pub(crate) fn from_host_selection(selected: &Path) -> Option<Self> {
+        let (fd, ancestors) = open_selected(selected).ok()?;
+        let root = ancestors.last()?.clone();
+        Some(Self {
             fd,
             ancestors,
             selected: selected.to_owned(),

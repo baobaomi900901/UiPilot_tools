@@ -1640,7 +1640,9 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
         );
         if files_roundtrip {
             use crate::clipboard_history::FileScope;
-            let scope = FileScope::new();
+            let fixture = FileScope::new();
+            assert!(FileScope::from_host_selection(&fixture.root().join("absent")).is_none());
+            let scope = Arc::new(FileScope::from_host_selection(fixture.root()).unwrap());
             let file = scope.root().join("first %.txt");
             let dir = scope.root().join("nested folder");
             fs::write(&file, b"fixture").unwrap();
