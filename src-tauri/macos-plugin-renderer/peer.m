@@ -1,6 +1,9 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #import "smoke.h"
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
 
 bool uipilot_renderer_attest(pid_t pid,const char* path,const char* team,const char* hash) {
   @autoreleasepool {
@@ -18,7 +21,10 @@ bool uipilot_renderer_attest(pid_t pid,const char* path,const char* team,const c
     if(ok) {
       NSString* base=[(__bridge NSURL*)location path];
       NSString* actual=[[NSBundle bundleWithPath:base] executablePath] ?: base;
-      ok=[actual isEqualToString:[[NSFileManager defaultManager] stringWithFileSystemRepresentation:path length:strlen(path)]];
+      char observed[PATH_MAX], expected[PATH_MAX];
+      const char* observedPath=[actual fileSystemRepresentation];
+      ok=observedPath && realpath(observedPath,observed) && realpath(path,expected) &&
+         strcmp(observed,expected)==0;
     }
     if(location)CFRelease(location);
     if(code)CFRelease(code);
