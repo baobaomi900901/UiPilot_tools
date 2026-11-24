@@ -59,3 +59,22 @@ xcrun clang -Wall -Wextra -Werror spikes/macos-media-probe/lifecycle{,_test}.c -
 ```
 
 本次重跑纯 C 测试通过准入、退役及实例身份、计数耗尽三组检查。Panel 和 Window 的 open 继续核对原生视图、实例与文档 guard。若要保留现有 HTML 插件兼容性，重新评估的前提是取得可审查的原生前置隔离与替换保证，再分别验 WebAudio、媒体元素、语音、子帧、重新导航及真实进程替换，包含旧回调晚到和并行视图互不影响。另一项产品决定是批准由宿主渲染声明式控件、插件逻辑置于无网页媒体能力的独立运行时；这需要新的 UI 契约及原包兼容性评估。
+
+## arm64 Chrome 无界面对照
+
+在安装 Google Chrome 的 arm64 Mac 上，从仓库根目录运行：
+
+```sh
+node spikes/macos-media-probe/chromium-headless.mjs
+```
+
+脚本先用 codesign 深度校验 Apple 签名链、Google Team ID 和 bundle ID，并检查 arm64 架构。Chrome 158.0.8127.37 的原安装带有 FinderInfo；本机额外加 `codesign --strict` 会因这项元数据失败，实验没有改动安装。每轮启动独立的临时 HOME、profile 和浏览器进程组，通过继承的 DevTools pipe 通信。两轮都使用 `--disable-audio-output`，禁用音频输入及后台联网，只播放合成零样本 WAV 和零增益振荡器。每个页面只检查语音 API 是否存在。浏览器诊断取自该临时 Chrome 自身的 media-internals，不输出设备或路径。
+
+macOS 15.7.4、Chrome 158.0.8127.37 的两组结果：
+
+| 配置 | 初始及替换页面的 HTMLMedia / WebAudio 时钟 | SpeechSynthesis 与 utterance 两个接口 | 本次进程替换 |
+| --- | --- | --- | --- |
+| 假音频输出 | 均前进 | 均可见 | 已观察 |
+| 假音频输出并禁用 ScriptedSpeechSynthesis | 均前进 | 均不可见 | 已观察 |
+
+两轮均对当前实验的确切目标调用 `Page.crash` 并收到其 targetId 对应的崩溃事件，再新开受控目标复测。SystemInfo 同时观察到本浏览器的一项 renderer PID 退出和新 renderer PID 出现。CDP 没有将某个 PID 权威绑定到所测页面。实验从 Chrome 自己报告的命令行确认假输出开关；此版本 media-internals 未提供本探针可识别的假流分配回执，`observedFakeAllocation` 为 false。时钟和播放状态也不能独立证明物理设备的输出状态。此结果供 CEF 选型参考，实际 CEF 构建、进程级开关在嵌入宿主中的约束、所有文档与音频出口仍需验证。现有 WKWebView 的 Panel/Window 媒体门禁继续生效。
