@@ -100,6 +100,7 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=
 def main():
     parser = argparse.ArgumentParser()
     modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--interactive',action='store_true',help='exercise resized OSR, coalesced frames and local-only input')
     modes.add_argument('--frames',action='store_true',help='present two original Templates frames in an isolated offscreen native view')
     modes.add_argument('--templates',action='store_true',help='exercise the original Templates editor, QuickJS actions and private storage')
     modes.add_argument('--sdk',action='store_true',help='exercise document-start SDK transport and first updates')
@@ -107,7 +108,7 @@ def main():
     parser.add_argument('archive',type=Path)
     parser.add_argument('cmake',type=Path)
     args = parser.parse_args()
-    templates = args.templates or args.frames
+    templates = args.templates or args.frames or args.interactive
     h = hashlib.sha256()
     with args.archive.open('rb') as f:
         for block in iter(lambda:f.read(1024*1024), b''): h.update(block)
@@ -126,7 +127,7 @@ def main():
         host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates)
         if templates:
             from templates import driver_binary, exercise as exercise_templates
-            exercise_templates(host,root,driver_binary(),frames=args.frames)
+            exercise_templates(host,root,driver_binary(),frames=args.frames,interactive=args.interactive)
             return
         if args.assets or args.sdk:
             exercise(host,root,assets=True,sdk=args.sdk)

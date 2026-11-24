@@ -24,7 +24,7 @@
     const rows = () => by('list').querySelectorAll('button')
     if (epoch === 1) {
       if (rows().length) throw Error()
-      by('new').click()
+      if (!(document.activeElement === by('title') && by('title').value === 'Q')) by('new').click()
       edit(by('title'), title)
       edit(by('body'), body)
       by('preview').click()

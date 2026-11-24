@@ -6,6 +6,8 @@
 #include "templates_port.h"
 static TemplatesEndpoint templatesEndpoint;
 #include "osr_wire.h"
+#include "interactive_browser.h"
+static InteractiveBrowser interaction;
 static int frameFd = -1;
 static uint64_t frameOwner;
 static void sendFrame(int epoch, OSR::Kind kind, const void* buffer) {
@@ -145,10 +147,17 @@ class ContentProbe final : public AssetSchemes,
   CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
   CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
-  void GetViewRect(CefRefPtr<CefBrowser>, CefRect& r) override { r = CefRect(0, 0, 480, 320); }
+  void GetViewRect(CefRefPtr<CefBrowser>, CefRect& r) override { r = CefRect(0, 0, 480, 320);
+#ifdef UIPILOT_CEF_TEMPLATES
+    if(interaction.slot) r=CefRect(0,0,interaction.width,interaction.height);
+#endif
+ }
   void OnPaint(CefRefPtr<CefBrowser> browser, PaintElementType type, const RectList&, const void* buffer,
                int width, int height) override {
 #ifdef UIPILOT_CEF_TEMPLATES
+    if(interaction.slot && type==PET_VIEW && bound(browser)==session_ &&
+        browser->GetMainFrame()->GetURL()==session_->entry && browser->GetHost()->IsAudioMuted())
+      interaction.publish(epoch_,width,height,buffer);
     if (!paintPending_ || type != PET_VIEW || bound(browser) != session_) return;
     if (browser->GetMainFrame()->GetURL() != session_->entry || !browser->GetHost()->IsAudioMuted() ||
         width != OSR::width || height != OSR::height || !buffer) abort();
@@ -325,10 +334,74 @@ class ContentProbe final : public AssetSchemes,
     report("sdk-renderer-terminated");
     browser->GetHost()->CloseBrowser(true);
   }
+#ifdef UIPILOT_CEF_TEMPLATES
+  void tick(CefRefPtr<CefBrowser> browser,int epoch) {
+    auto& port=interaction;
+    if(epoch_!=epoch || !port.stage || bound(browser)!=session_) return;
+    if(!session_->live || !browser->GetHost()->IsAudioMuted() ||
+       browser->GetMainFrame()->GetURL()!=session_->entry) abort();
+    if(auto input=port.read()) {
+      const auto& e=*input;
+      if(e.owner!=port.owner) ++port.wrongOwner;
+      else if(e.epoch!=unsigned(epoch)) ++port.wrongEpoch;
+      else if(e.event==Interactive::key && !port.focused) ++port.unfocusedKeys;
+      if(e.owner==port.owner && e.epoch==unsigned(epoch) && e.sequence>port.inputSequence &&
+         e.width==unsigned(port.width) && e.height==unsigned(port.height)) {
+        port.inputSequence=e.sequence;
+        auto host=browser->GetHost();
+        if(e.event==Interactive::resize && epoch==1 && port.width==480 && !e.x && !e.y) {
+          port.width=640; port.height=400; host->WasResized();
+          browser->GetMainFrame()->ExecuteJavaScript(R"JS((async()=>{
+            const btn=document.querySelector('#new');
+            for(let i=0;i<100 && (innerWidth!==640||btn.disabled);i++)
+              await new Promise(resolve=>setTimeout(resolve,16));
+            if(innerWidth!==640||btn.disabled) throw Error();
+            const r=btn.getBoundingClientRect(),x=Math.floor(r.x+r.width/2),y=Math.floor(r.y+r.height/2);
+            if(document.elementFromPoint(x,y)!==btn) throw Error();
+            const field=document.querySelector('#title');
+            field.addEventListener('focus',()=>{document.title='osr-key'});
+            field.addEventListener('blur',()=>{
+              const r=field.getBoundingClientRect();
+              document.title='osr-blur:'+Math.floor(r.x+r.width/2)+':'+Math.floor(r.y+r.height/2);
+            });
+            field.addEventListener('input',e=>{
+              if(e.isTrusted && field===document.activeElement && field.value==='Q') document.title='osr-typed';
+            }, {once:true});
+            document.title='osr-target:'+x+':'+y;
+          })())JS",session_->entry,0);
+        } else if(e.event==Interactive::click && (port.stage==Interactive::target || port.stage==Interactive::blurred) && !port.clicked &&
+                  e.x==port.x && e.y==port.y && e.x>=0 && e.y>=0 && e.x<port.width && e.y<port.height) {
+          port.clicked=true;host->SetFocus(true); CefMouseEvent mouse;mouse.x=e.x;mouse.y=e.y;
+          host->SendMouseClickEvent(mouse,MBT_LEFT,false,1);host->SendMouseClickEvent(mouse,MBT_LEFT,true,1);
+        } else if(e.event==Interactive::blur && port.focused && !e.x && !e.y) {
+          port.focused=false; host->SetFocus(false);
+        } else if(e.event==Interactive::key && port.stage==Interactive::keyboard && port.focused && !e.x && !e.y) {
+          port.focused=false; CefKeyEvent k;k.type=KEYEVENT_CHAR;k.character='Q';k.unmodified_character='Q';
+          k.windows_key_code='Q';host->SendKeyEvent(k);
+        } else if(e.event==Interactive::finish && !e.x && !e.y &&
+                  ((epoch==1 && port.stage==Interactive::typed)||(epoch==2 && port.stage==Interactive::initial))) {
+          host->SetFocus(false);
+          browser->GetMainFrame()->ExecuteJavaScript(std::string(kTemplatesVerify)+"("+std::to_string(epoch)+")",session_->entry,0);
+        }
+      }
+    }
+    if(port.disconnected) {
+      port.stage=0;
+      {std::lock_guard lock(session_->gate);session_->live=false;}
+      rendererLost_=true;
+      browser->GetHost()->CloseBrowser(true);
+      return;
+    }
+    browser->GetHost()->Invalidate(PET_VIEW);
+    CefRefPtr<ContentProbe> self=this;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16*NSEC_PER_MSEC),dispatch_get_main_queue(),^{self->tick(browser,epoch);});
+  }
+#endif
   void verifySdk(CefRefPtr<CefBrowser> browser) {
     if (!loaded_ || !first_.settled || verified_) return;
     verified_ = true;
 #ifdef UIPILOT_CEF_TEMPLATES
+    if(interaction.slot) { interaction.stage=Interactive::initial; tick(browser,epoch_);return; }
     browser->GetMainFrame()->ExecuteJavaScript(std::string(kTemplatesVerify) + "(" + std::to_string(epoch_) + ")", session_->entry, 0);
 #else
     auto dto = window_ ? kWindowUpdate[epoch_ - 1] : kPanelUpdate[epoch_ - 1];
@@ -415,6 +488,25 @@ class ContentProbe final : public AssetSchemes,
 #endif
   void OnTitleChange(CefRefPtr<CefBrowser> browser, const CefString& title) override {
 #ifdef UIPILOT_CEF_SDK
+#ifdef UIPILOT_CEF_TEMPLATES
+    if(interaction.slot && interaction.stage && bound(browser)==session_ &&
+       browser->GetMainFrame()->GetURL()==session_->entry) {
+      auto& p=interaction;
+      if(title.ToString().starts_with("osr-target:") && p.stage==Interactive::initial) {
+        int x,y; char tail;
+        if(sscanf(title.ToString().c_str(),"osr-target:%d:%d%c",&x,&y,&tail)!=2 ||
+           x<0 || y<0 || x>=p.width || y>=p.height) abort();
+        p.x=x;p.y=y;p.stage=Interactive::target;
+      } else if(title.ToString().starts_with("osr-blur:") && p.stage==Interactive::keyboard) {
+        int x,y;char tail;
+        if(sscanf(title.ToString().c_str(),"osr-blur:%d:%d%c",&x,&y,&tail)!=2 ||
+           x<0 || y<0 || x>=p.width || y>=p.height) abort();
+        p.x=x;p.y=y;p.focused=false;p.clicked=false;p.stage=Interactive::blurred;
+      } else if(title=="osr-key" && p.clicked && (p.stage==Interactive::target || p.stage==Interactive::blurred)) {
+        p.focused=true;p.stage=Interactive::keyboard;
+      } else if(title=="osr-typed" && p.stage==Interactive::keyboard && !p.focused) p.stage=Interactive::typed;
+    }
+#endif
     if (title == "cef-sdk-failed" || title == "cef-sdk-stale-accepted") abort();
     if (title == "cef-sdk-checked") {
 #ifdef UIPILOT_CEF_TEMPLATES
@@ -433,6 +525,11 @@ class ContentProbe final : public AssetSchemes,
         session_->live = false;
       }
 #ifdef UIPILOT_CEF_TEMPLATES
+      if(interaction.slot) {
+        if(epoch_==1 && (interaction.wrongOwner!=1 || interaction.wrongEpoch!=1 ||
+                        interaction.unfocusedKeys!=2)) abort();
+        interaction.retire(epoch_);
+      }
       if (frameFd >= 0) {
         sendFrame(epoch_, OSR::retire, nullptr);
         paintDone_ = false;
@@ -581,6 +678,7 @@ int main(int argc, char** argv) {
     unsetenv("UIPILOT_QA_FRAME_OWNER");
     unsetenv("UIPILOT_QA_FRAME_FD");
   }
+  interaction.start();
   templatesEndpoint.start();
 #endif
   CefScopedLibraryLoader loader;

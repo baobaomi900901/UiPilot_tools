@@ -7,9 +7,10 @@
 
 // Offscreen, program-owned NSView. Neither a window nor a display link is needed.
 static bool raster(NSView* view, bool occupied, unsigned epoch = 0) {
-  std::vector<uint32_t> output(OSR::width * OSR::height);
+  size_t width=view.bounds.size.width,height=view.bounds.size.height;
+  std::vector<uint32_t> output(width * height);
   CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
-  CGContextRef ctx = CGBitmapContextCreate(output.data(), OSR::width, OSR::height, 8, OSR::width * 4,
+  CGContextRef ctx = CGBitmapContextCreate(output.data(), width, height, 8, width * 4,
       rgb, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
   CGColorSpaceRelease(rgb);
   if (!ctx) return false;
@@ -29,13 +30,12 @@ static bool raster(NSView* view, bool occupied, unsigned epoch = 0) {
   return colors.size() >= 16;
 }
 
-static bool present(NSView* view, unsigned epoch) {
-  std::vector<unsigned char> raw(OSR::bytes);
-  if (!OSR::transfer(STDIN_FILENO, raw.data(), raw.size(), false)) return false;
+static bool presentBytes(NSView* view, unsigned epoch, const std::vector<unsigned char>& raw) {
+  size_t width=view.bounds.size.width,height=view.bounds.size.height;
   NSData* copy = [NSData dataWithBytes:raw.data() length:raw.size()];
   CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)copy);
   CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
-  CGImageRef img = CGImageCreate(OSR::width, OSR::height, 8, 32, OSR::width * 4, rgb,
+  CGImageRef img = CGImageCreate(width, height, 8, 32, width * 4, rgb,
       kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst, provider, nullptr, false,
       kCGRenderingIntentDefault);
   CGColorSpaceRelease(rgb);
@@ -45,6 +45,13 @@ static bool present(NSView* view, unsigned epoch) {
   CGImageRelease(img);
   return raster(view, true, epoch);
 }
+
+static bool present(NSView* view, unsigned epoch) {
+  std::vector<unsigned char> raw(OSR::bytes);
+  return OSR::transfer(STDIN_FILENO, raw.data(), raw.size(), false) && presentBytes(view,epoch,raw);
+}
+
+#include "interactive_view.h"
 
 int main() {
   @autoreleasepool {
@@ -56,6 +63,7 @@ int main() {
     view.wantsLayer = YES;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    if (getenv("UIPILOT_QA_CONTROL")) return interactiveView(view, owner);
     uint32_t epoch = 1, sequence = 0;
     bool clean = false;
     for (;;) {

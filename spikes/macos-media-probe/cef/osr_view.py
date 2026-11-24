@@ -42,3 +42,78 @@ def native_frames(root, env):
         if reader.stdin: reader.stdin.close()
         if reader.poll() is None: reader.kill()
         reader.wait()
+
+
+@contextmanager
+def interactive_frames(root, env):
+    import socket
+    import tempfile
+    binary = root/'interactive-view'
+    subprocess.run(['/usr/bin/clang++','-std=c++20','-fobjc-arc','-framework','AppKit',
+                    '-framework','QuartzCore','-framework','CoreGraphics',
+                    Path(__file__).with_suffix('.mm'),'-o',binary],check=True)
+    verify_interactive_disconnect(binary, env, root)
+    owner = format(secrets.randbelow(2**64-1)+1,'x')
+    browser, viewer = socket.socketpair()
+    with tempfile.TemporaryFile(dir=root) as slot, browser, viewer:
+        slot.truncate(8+48+640*400*4)  # kernel-zeroed lock and initial empty frame
+        common = {'UIPILOT_QA_FRAME_OWNER':owner,'UIPILOT_QA_SLOT':str(slot.fileno())}
+        proc = subprocess.Popen([binary], pass_fds=(slot.fileno(),viewer.fileno()),
+            env=env | common | {'UIPILOT_QA_CONTROL':str(viewer.fileno())},stdout=subprocess.PIPE)
+        viewer.close()
+        try:
+            yield browser, common | {'UIPILOT_QA_CONTROL':str(browser.fileno())}
+            output = proc.communicate(timeout=10)[0].decode().splitlines()
+            if proc.returncode or len(output)!=7 or output[0]!='interactive-first-native-frame' or not output[1].startswith('interactive-latest-frame-gap ') or output[2:]!=[
+                    'interactive-local-click','interactive-original-focused-field-typed',
+                    'interactive-retired-clear 1','interactive-retired-clear 2','interactive-closed-clear']:
+                raise RuntimeError(f'interactive AppKit view failed: {output}')
+            print('\n'.join(output))
+        finally:
+            if proc.poll() is None: proc.kill()
+            proc.wait()
+
+
+def verify_interactive_disconnect(binary, env, root):
+    """After a proven native draw, corrupt a boundary or lose the writer while it owns the slot."""
+    import ctypes
+    import mmap
+    import select
+    import socket
+    import tempfile
+    owner = 19
+    meta = struct.Struct('<QQ6I2i')
+    frame = [owner,1,1,480,320,1920,614400,1,0,0]
+    swap = ctypes.CDLL('/usr/lib/libSystem.B.dylib').OSAtomicCompareAndSwap32Barrier
+    swap.argtypes = (ctypes.c_int32,ctypes.c_int32,ctypes.c_void_p)
+    swap.restype = ctypes.c_bool
+    for field, invalid in ((None,0),(0,18),(2,2),(3,777),(5,1),(6,2**32-1)):
+        producer, recipient = socket.socketpair()
+        with tempfile.TemporaryFile(dir=root) as slot, producer, recipient:
+            slot.truncate(1024056)
+            with mmap.mmap(slot.fileno(),0) as memory:
+                meta.pack_into(memory,8,*frame)
+                memory[56:56+614400] = bytes(range(256))*2400
+                proc = subprocess.Popen([binary],pass_fds=(slot.fileno(),recipient.fileno()),
+                    env=env | {'UIPILOT_QA_FRAME_OWNER':format(owner,'x'),'UIPILOT_QA_SLOT':str(slot.fileno()),
+                               'UIPILOT_QA_CONTROL':str(recipient.fileno())}, stdout=subprocess.PIPE)
+                recipient.close()
+                try:
+                    if not select.select([proc.stdout],[],[],4)[0] or proc.stdout.readline()!=b'interactive-first-native-frame\n':
+                        raise RuntimeError('initial native frame absent before negative test')
+                    lock=ctypes.addressof(ctypes.c_uint32.from_buffer(memory))
+                    if not swap(0,1,lock): raise RuntimeError('fixture failed to acquire shared slot')
+                    if field is None:
+                        producer.close()
+                    else:
+                        changed=frame.copy()
+                        changed[1]=2
+                        changed[field]=invalid
+                        meta.pack_into(memory,8,*changed)
+                        if not swap(1,0,lock): raise RuntimeError('fixture lost shared slot')
+                    output=proc.communicate(timeout=4)[0]
+                    if proc.returncode!=3 or output!=b'interactive-closed-clear\n':
+                        raise RuntimeError('bad metadata or peer loss left native content visible')
+                finally:
+                    if proc.poll() is None: proc.kill()
+                    proc.wait()
