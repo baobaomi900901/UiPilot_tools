@@ -86,7 +86,7 @@ def stage(source, profile, identity, output):
             "--entitlements", policy, app)
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
         requirement = f'identifier "{BUNDLE}" and anchor apple generic and certificate leaf[subject.OU] = "{expected[TEAM]}"'
-        run("/usr/bin/codesign", "--verify", "--strict", "-R", requirement, app)
+        run("/usr/bin/codesign", "--verify", "--strict", f"-R={requirement}", app)
         require(host_entitlements(app) == expected, "signed entitlements differ")
         prefix = tmp / "cert"
         run("/usr/bin/codesign", "-d", f"--extract-certificates={prefix}", app)

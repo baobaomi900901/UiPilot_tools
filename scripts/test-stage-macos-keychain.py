@@ -68,6 +68,7 @@ class Policy(unittest.TestCase):
                 supplied.write_bytes(b"synthetic CMS bytes")
                 candidate = root / "candidate.app"
                 signed = None
+                requirement_checks = []
 
                 def mock_run(tool, *args):
                     nonlocal signed
@@ -79,6 +80,12 @@ class Policy(unittest.TestCase):
                             return plistlib.dumps(profile())
                         return f'  1) {identity} "Synthetic signer"'.encode()
                     elif tool.endswith("/codesign"):
+                        if args[0] == "--verify" and "--deep" not in args:
+                            self.assertEqual(args, ("--verify", "--strict",
+                                f'-R=identifier "{bundle}" and anchor apple generic and certificate leaf[subject.OU] = "{team}"',
+                                args[-1]))
+                            self.assertEqual(args[-1].name, "UiPilot.app")
+                            requirement_checks.append(True)
                         if "--xml" in args:
                             return plistlib.dumps({} if signed is None else signed)
                         if "--force" in args:
@@ -101,6 +108,7 @@ class Policy(unittest.TestCase):
                         stage["stage"](source, supplied, identity, candidate)
                         self.assertEqual((candidate / "Contents/embedded.provisionprofile").read_bytes(),
                                          supplied.read_bytes())
+                self.assertEqual(requirement_checks, [True])
                 self.assertFalse((contents / "embedded.provisionprofile").exists())
 
 
