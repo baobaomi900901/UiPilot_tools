@@ -395,9 +395,8 @@ mod tests {
             crate::model::LauncherResultActivation::UnavailablePlugin { .. }
         ));
         assert!(host
-            .runtime_commands(root, &host.epoch().unwrap(), "json-workbench", false)
-            .unwrap()
-            .is_empty());
+            .runtime_discovery(root, &host.epoch().unwrap(), "json-workbench", false)
+            .unwrap().0.is_none());
         let session = |n: u64| {
             let rev = host
                 .with(root, |m| m.list())

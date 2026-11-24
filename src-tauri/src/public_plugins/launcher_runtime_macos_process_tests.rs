@@ -461,7 +461,7 @@ fn installed_command_suggestion_previews_without_running_then_dispatches_its_ide
         panic!("expected a command candidate")
     };
     assert_eq!(suggestions.items.len(), 1);
-    let LauncherResultActivation::MainResultActivation {
+    let crate::model::LauncherResultActivation::MainResultActivation {
         plugin_id,
         command_id,
         command_label,

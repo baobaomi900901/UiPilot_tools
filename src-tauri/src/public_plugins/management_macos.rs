@@ -112,6 +112,8 @@ pub(crate) struct PermissionRow {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CommandRow {
+    #[serde(skip)]
+    summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) hotkey_active: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -217,6 +219,7 @@ fn row(
         commands: manifest
             .normalized_commands()
             .map(|(id, cmd)| CommandRow {
+                summary: cmd.summary.clone(),
                 hotkey_active: None,
                 hotkey: None,
                 id: id.into(),
@@ -279,7 +282,6 @@ pub(crate) struct RuntimeCommand {
     pub(crate) plugin_id: String,
     pub(crate) command_id: String,
     pub(crate) name: String,
-    pub(crate) summary: Option<String>,
     pub(crate) input_placeholder: Option<String>,
     pub(crate) mode: PublicActivationMode,
     pub(crate) input_required: bool,
@@ -424,7 +426,6 @@ impl Management {
                             .and_then(|p| p.name_override.clone())
                             .unwrap_or_else(|| c.default_name.clone()),
                         favorite: row.commands.get(id).is_some_and(|p| p.favorite),
-                        summary: c.summary.clone(),
                         input_placeholder: c.input_placeholder.clone(),
                         mode: c.activation_mode,
                         input_required: c.input_required,
@@ -1483,29 +1484,18 @@ impl ManagementState {
 
     /// Only an available, explicitly routed command reaches this lazy inventory
     /// read. Revalidate persisted snapshots; never follow original source paths.
-    pub(crate) fn runtime_commands(
-        &self,
-        appdata: &Path,
-        epoch: &ManagementEpoch,
-        name: &str,
-        include_prefix: bool,
-    ) -> Result<Vec<RuntimeCommand>> {
+    pub(crate) fn runtime_discovery(
+        &self, appdata: &Path, epoch: &ManagementEpoch, name: &str, include_prefix: bool,
+    ) -> Result<(Option<RuntimeCommand>, Vec<crate::model::ResultItem>)> {
         self.with_epoch(appdata, epoch.clone(), |manager| {
-            manager.list()?;
-            if let Some(command) = manager.runtime_catalog.iter().find(|c| c.name == name) {
-                return Ok(vec![command.clone()]);
-            }
-            Ok(if include_prefix {
-                manager
-                    .runtime_catalog
-                    .iter()
-                    .filter(|command| command.name.starts_with(name))
-                    .take(20)
-                    .cloned()
-                    .collect()
+            let snapshot = manager.list()?;
+            let exact = manager.runtime_catalog.iter().find(|c| c.name == name).cloned();
+            let suggestions = if exact.is_none() && include_prefix {
+                command_entries(&snapshot, &format!("/{name}"), &manager.runtime_catalog)
             } else {
                 Vec::new()
-            })
+            };
+            Ok((exact, suggestions))
         })
     }
     /// Installed metadata only. Never selects a Runtime adapter or opens a request.
@@ -1693,39 +1683,105 @@ impl ManagementState {
 #[path = "management_macos_tests.rs"]
 mod tests;
 
-fn command_entries(snapshot: &Snapshot, query: &str, runtime_catalog: &[RuntimeCommand]) -> Vec<crate::model::ResultItem> {
+fn command_entries(
+    snapshot: &Snapshot,
+    query: &str,
+    runtime_catalog: &[RuntimeCommand],
+) -> Vec<crate::model::ResultItem> {
     use crate::model::{LauncherResultActivation, ResultFavorite, ResultItem};
     let query = query.trim();
-    if query.len() > 65_536 || query.contains('\0') { return Vec::new(); }
+    if query.len() > 65_536 || query.contains('\0') {
+        return Vec::new();
+    }
     let slash = query.strip_prefix('/');
-    let (needle, argument) = slash.unwrap_or(query).split_once(char::is_whitespace).unwrap_or((slash.unwrap_or(query), ""));
+    let (needle, argument) = slash
+        .unwrap_or(query)
+        .split_once(char::is_whitespace)
+        .unwrap_or((slash.unwrap_or(query), ""));
+    let folded = query.to_lowercase();
+    let folded_prefix = needle.to_lowercase();
     let mut rows = Vec::new();
-    for plugin in snapshot.plugins.iter().filter(|p| p.enabled) {
+    for plugin in snapshot
+        .plugins
+        .iter()
+        .filter(|p| p.enabled && !p.cleanup_pending && p.fault.is_none())
+    {
         for command in &plugin.commands {
             let matches = if slash.is_some() {
-                if argument.is_empty() { command.name.starts_with(needle) } else { command.name == needle }
+                if argument.is_empty() {
+                    command.name.starts_with(needle)
+                        || plugin.name.to_lowercase().contains(&folded_prefix)
+                } else {
+                    command.name == needle
+                }
             } else {
-                query.is_empty() || command.name.contains(&query.to_lowercase()) || plugin.name.to_lowercase().contains(&query.to_lowercase())
+                command.favorite || command.name.to_lowercase().contains(&folded)
             };
-            if !matches { continue; }
-            let activation = runtime_catalog.iter().find(|r| r.plugin_id == plugin.plugin_id && r.command_id == command.id)
-                .and_then(|r| LauncherResultActivation::main_result_activation(r.plugin_id.clone(), r.command_id.clone(),
-                    r.name.clone(), if slash.is_some() { argument.trim().into() } else { String::new() }, r.favorite));
-            let subtitle = if activation.is_some() { plugin.name.clone() } else { format!("{} · 当前 Mac 版本暂不可运行", plugin.name) };
-            rows.push(ResultItem {
-                result_id: String::new(), result_actions: None,
-                activation: activation.unwrap_or_else(|| LauncherResultActivation::UnavailablePlugin { plugin_id: plugin.plugin_id.clone(), command_id: command.id.clone(), favorite: command.favorite }),
-                title: format!("/{}", command.name),
-                subtitle: Some(subtitle),
-                detail: None, icon: None, plugin_icon_url: plugin.icon_url.clone(), icon_kind: None,
-                favorite: ResultFavorite::public_plugin(plugin.plugin_id.clone(), command.id.clone(), command.favorite),
-                has_default_action: false,
-            });
+            if !matches {
+                continue;
+            }
+            rows.push((plugin, command));
         }
     }
-    rows.sort_by(|a, b| b.favorite.as_ref().is_some_and(|f| f.favorite).cmp(&a.favorite.as_ref().is_some_and(|f| f.favorite)).then_with(|| a.title.cmp(&b.title)));
-    rows.truncate(100);
-    rows
+    rows.sort_by(|(lp, lc), (rp, rc)| {
+        rc.favorite
+            .cmp(&lc.favorite)
+            .then_with(|| lc.name.cmp(&rc.name))
+            .then_with(|| lp.plugin_id.cmp(&rp.plugin_id))
+            .then_with(|| lc.id.cmp(&rc.id))
+    });
+    rows.into_iter()
+        .take(100)
+        .map(|(plugin, command)| {
+            let activation = runtime_catalog
+                .iter()
+                .find(|r| r.plugin_id == plugin.plugin_id && r.command_id == command.id)
+                .and_then(|r| {
+                    LauncherResultActivation::main_result_activation(
+                        r.plugin_id.clone(),
+                        r.command_id.clone(),
+                        r.name.clone(),
+                        if slash.is_some() {
+                            argument.trim().into()
+                        } else {
+                            String::new()
+                        },
+                        r.favorite,
+                    )
+                });
+            let mut subtitle = format!("{} · {}", plugin.name, command.id);
+            if let Some(summary) = &command.summary {
+                subtitle.push_str(" · ");
+                subtitle.push_str(summary);
+            }
+            if activation.is_none() {
+                subtitle.push_str(" · 当前 Mac 版本暂不可运行");
+            }
+            ResultItem {
+                result_id: String::new(),
+                result_actions: None,
+                activation: activation.unwrap_or_else(|| {
+                    LauncherResultActivation::UnavailablePlugin {
+                        plugin_id: plugin.plugin_id.clone(),
+                        command_id: command.id.clone(),
+                        favorite: command.favorite,
+                    }
+                }),
+                title: format!("/{}", command.name),
+                subtitle: Some(subtitle),
+                detail: None,
+                icon: None,
+                plugin_icon_url: plugin.icon_url.clone(),
+                icon_kind: None,
+                favorite: ResultFavorite::public_plugin(
+                    plugin.plugin_id.clone(),
+                    command.id.clone(),
+                    command.favorite,
+                ),
+                has_default_action: false,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

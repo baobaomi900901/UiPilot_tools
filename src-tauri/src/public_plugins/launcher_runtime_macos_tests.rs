@@ -971,12 +971,15 @@ fn renamed_favorite_catalog_and_dispatch_keep_the_original_command_identity() {
     }));
     let runtime = LauncherRuntime::with_transport(state.clone(), registry.clone(), fake, Duration::from_secs(5));
     start(&runtime, &registry);
-    let Route::Published(catalog) = launch(&runtime, &temp.0, 1, "/mac", false).unwrap() else { panic!("catalog missing") };
+    let Route::Published(catalog) = launch(&runtime, &temp.0, 1, "/普通设置", false).unwrap() else { panic!("catalog missing") };
     assert_eq!(catalog.items.len(), 1);
     assert_eq!(catalog.items[0].title, "/mac-settings");
+    assert_eq!(catalog.items[0].subtitle.as_deref(), Some("普通设置示例 · default · 查看当前普通设置"));
+    assert!(matches!(&catalog.items[0].activation, crate::model::LauncherResultActivation::MainResultActivation {favorite:true,..}));
+    assert!(matches!(launch(&runtime, &temp.0, 2, "/普通设置 argument", true), Ok(Route::NotHandled)));
     assert_eq!(catalog.items[0].favorite, crate::model::ResultFavorite::public_plugin(ID.into(), "default".into(), true));
-    assert!(matches!(launch(&runtime, &temp.0, 2, "/settings-demo", true), Ok(Route::NotHandled)));
-    let Route::Published(result) = launch(&runtime, &temp.0, 3, "/mac-settings", true).unwrap() else { panic!("dispatch missing") };
+    assert!(matches!(launch(&runtime, &temp.0, 3, "/settings-demo", true), Ok(Route::NotHandled)));
+    let Route::Published(result) = launch(&runtime, &temp.0, 4, "/mac-settings", true).unwrap() else { panic!("dispatch missing") };
     assert_eq!(result.items[0].title, "renamed result");
     drain(&runtime, &state);
 }

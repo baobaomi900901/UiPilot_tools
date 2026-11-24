@@ -16,7 +16,7 @@ use super::{
 use crate::{
     clipboard_history::{HostCopyError, HostCopyOutcome},
     model::{
-        search_response, LauncherResultActivation, MainResultCommandContext, ResultItem,
+        search_response, MainResultCommandContext, ResultItem,
         SearchResponse,
     },
     result_registry::{
@@ -480,7 +480,7 @@ impl LauncherRuntime {
             });
         };
 
-        let commands = match self.management.runtime_commands(
+        let (command, suggestions) = match self.management.runtime_discovery(
             appdata,
             &epoch,
             name,
@@ -493,48 +493,20 @@ impl LauncherRuntime {
             Err(super::management_macos::Error::Stale) => return Ok(Route::Stale),
             Err(_) => return Err(Error::Storage),
         };
-        let Some(first) = commands.first() else {
+        let Some(command) = command else {
+            if !suggestions.is_empty() && target.is_none() && origin.is_none() {
+                return Ok(self.publish_catalog(&admission, &epoch, invocation, sequence, suggestions, None));
+            }
             return Ok(if origin.is_some() || target.is_some() {
                 Route::Stale
             } else {
                 Route::NotHandled
             });
         };
-        if target.is_some_and(|entry| entry.plugin_id != first.plugin_id || entry.command_id != first.command_id ||
-            entry.binding_revision != first.revision || name != first.name || !current_binding(entry)) {
+        if target.is_some_and(|entry| entry.plugin_id != command.plugin_id || entry.command_id != command.command_id ||
+            entry.binding_revision != command.revision || name != command.name || !current_binding(entry)) {
             return Ok(Route::Stale);
         }
-        if first.name != name {
-            let items = commands
-                .into_iter()
-                .filter_map(|command| {
-                    let title = format!("/{}", command.name);
-                    let favorite = crate::model::ResultFavorite::public_plugin(command.plugin_id.clone(), command.command_id.clone(), command.favorite);
-                    let activation = LauncherResultActivation::main_result_activation(
-                        command.plugin_id,
-                        command.command_id,
-                        command.name,
-                        String::new(),
-                        false,
-                    )?;
-                    Some(ResultItem {
-                        result_actions: None,
-                        result_id: String::new(),
-                        activation,
-                        title,
-                        subtitle: command.summary,
-                        detail: None,
-                        icon: None,
-                        plugin_icon_url: command.icon_url,
-                        icon_kind: None,
-                        favorite,
-                        has_default_action: false,
-                    })
-                })
-                .collect();
-            return Ok(self.publish_catalog(&admission, &epoch, invocation, sequence, items, None));
-        }
-        let command = commands.into_iter().next().expect("nonempty catalog");
         if let Some(origin) = &origin {
             if origin.plugin_id != command.plugin_id
                 || origin.command_id.as_deref().unwrap_or("default") != command.command_id
