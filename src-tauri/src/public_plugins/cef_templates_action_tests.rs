@@ -136,7 +136,7 @@ struct Packet {
 #[ignore = "isolated CEF templates QA pipe"]
 fn cef_templates_action_driver() {
     let source = tempfile::tempdir().unwrap();
-    let package = source.path().join("templates");
+    let package = source.path().canonicalize().unwrap().join("templates");
     crate::public_plugins::package_macos::write_cef_reference_package("templates", &package);
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
