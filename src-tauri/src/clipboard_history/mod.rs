@@ -7,7 +7,7 @@ mod model;
 mod document;
 #[cfg(target_os = "macos")]
 mod macos_observer;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 mod macos_png_candidate;
 #[cfg(target_os = "macos")]
 mod macos_store;

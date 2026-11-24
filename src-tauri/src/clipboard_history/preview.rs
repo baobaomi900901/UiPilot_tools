@@ -89,6 +89,7 @@ pub(super) fn files_fingerprint(paths: &[std::path::PathBuf]) -> String {
     hex_digest(hasher.finalize().as_slice())
 }
 
+#[cfg(any(windows, test))]
 pub(super) fn prepare_image(
     width: u32,
     height: u32,
