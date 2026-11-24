@@ -45,6 +45,9 @@ mod package_macos;
 #[path = "../../../src-tauri/src/public_plugins/package_rules.rs"]
 mod package_rules;
 
+#[path = "../../../src-tauri/src/public_plugins/diagnostic_types.rs"]
+mod diagnostic_types;
+pub(crate) use diagnostic_types::PublicPluginFault;
 pub(crate) use manifest::PublicPackageError;
 
 /// Strict bounded-frame JSON check shared with the real private data service.
