@@ -3085,5 +3085,18 @@ label,
 .launcher-surface { position: relative; }
 .launcher-drag-region { position: absolute; inset: 0 0 auto; z-index: 1; height: 8px; cursor: grab; }
 
-.launcher-image-preview { display: flex; align-items: center; gap: 8px; }
-.launcher-image-preview img { width: 48px; height: 48px; object-fit: contain; }
+.launcher-image-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 4px;
+}
+.launcher-image-input img {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  border: 1px solid var(--uipilot-ui-border);
+  border-radius: 6px;
+}
+.launcher-image-input .ant-btn { width: 24px; height: 28px; }
+.launcher-image-commands { display: flex; align-items: center; gap: 8px; }

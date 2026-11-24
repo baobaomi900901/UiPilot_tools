@@ -11978,7 +11978,7 @@ it('admits only Mac quicklink entry and well-formed custom completions through t
   expect(resultAvailable({ ...host, screenshot: false }, screenshot.activation, screenshot)).toBe(false)
 })
 
-it('keeps Mac paste-event image bytes and suspends normal launcher Enter until cleared', async () => {
+it.each(['button', 'backspace', 'button-with-text', 'backspace-after-text'] as const)('keeps Mac paste-event image bytes and removes the input prefix with %s', async method => {
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
   Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) })
   const fake = fakeClient()
@@ -11991,6 +11991,7 @@ it('keeps Mac paste-event image bytes and suspends normal launcher Enter until c
   const core = createLauncherCore({ ...fake.client, macLauncherImage }, undefined, { ...previewCapabilities, platform: 'macos' })
   await core.start()
   fake.emit(shown('paste-owner'))
+  const bind = vi.spyOn(nativeInput, 'bindNativeTextInput')
   const mounted = await mountLauncherView(core)
   const keyDown = vi.spyOn(core, 'keyDown')
   try {
@@ -12009,14 +12010,62 @@ it('keeps Mac paste-event image bytes and suspends normal launcher Enter until c
     expect(mounted.host.textContent).not.toContain('1 个结果')
     expect(macLauncherImage.clipboardSequence).not.toHaveBeenCalled()
     expect(macLauncherImage.import).toHaveBeenCalledWith('paste-owner', expect.any(Number), { kind: 'bytes', mimeType: 'image/png', bytes: [43] }, undefined)
-    expect(mounted.host.querySelector('img[alt="已粘贴图片"]')).not.toBeNull()
+    const prefix = input.closest('.ant-input-affix-wrapper')!.querySelector('.ant-input-prefix')
+    expect(prefix?.querySelector('img[alt="已粘贴的图片"]')).toBeTruthy()
+    expect(mounted.host.querySelector('.launcher-results-region img[alt="已粘贴的图片"]')).toBeNull()
+    expect(mounted.host.querySelector('input[role="combobox"]')).toBe(input)
+    input.focus()
+    const backspace = (init: KeyboardEventInit = {}) => {
+      const key = new KeyboardEvent('keydown', {key:'Backspace',bubbles:true,cancelable:true,...init})
+      input.dispatchEvent(key)
+      return key.defaultPrevented
+    }
+    expect(backspace({isComposing:true})).toBe(false)
+    expect(backspace({keyCode:229})).toBe(false)
+    expect(macLauncherImage.clear).not.toHaveBeenCalled()
     expect(mounted.host.querySelector('#launcher-results [role="option"]')).toBeNull()
     const enter = () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await act(async () => { enter() })
     expect(keyDown).not.toHaveBeenCalledWith('Enter', false)
-    await act(async () => { mounted.host.querySelector<HTMLButtonElement>('.launcher-image-preview button')!.click() })
+    if (method === 'button-with-text' || method === 'backspace-after-text') {
+      const registration = bind.mock.calls.find(([node]) => node === input)!
+      const edit = (value: string, inputType: string) =>
+        act(async () => registration[2]({kind:'ordinaryInput',control:registration[1],value,inputType}))
+      await edit('abc', 'insertText')
+      input.setSelectionRange(0,0)
+      expect(backspace()).toBe(false)
+      input.setSelectionRange(1,2)
+      expect(backspace()).toBe(false)
+      await edit('ac', 'deleteContentBackward')
+      expect(input.value).toBe('ac')
+      if (method === 'backspace-after-text') {
+        input.select()
+        expect(backspace()).toBe(false)
+        await edit('', 'deleteContentBackward')
+        expect(prefix?.querySelector('img')).toBeTruthy()
+      }
+      expect(macLauncherImage.clear).not.toHaveBeenCalled()
+    }
+    if (method === 'backspace' || method === 'backspace-after-text') {
+      await act(async () => { expect(backspace()).toBe(true) })
+    } else {
+      const remove = prefix!.querySelector<HTMLButtonElement>('[aria-label="移除图片"]')!
+      const down = new MouseEvent('mousedown', {bubbles:true,cancelable:true})
+      remove.dispatchEvent(down)
+      expect(down.defaultPrevented).toBe(true)
+      remove.focus()
+      await act(async () => { remove.click() })
+    }
+    expect(document.activeElement).toBe(input)
+    expect(macLauncherImage.clear).toHaveBeenCalledTimes(1)
+    if (method === 'button-with-text') {
+      expect(input.value).toBe('ac')
+      expect(core.getSnapshot().query).toBe('ac')
+      await vi.waitFor(() => expect(fake.client.searchApps).toHaveBeenCalledWith(expect.objectContaining({query:'ac'})))
+    } else {
+      expect(input.getAttribute('aria-activedescendant')).toBe(originalActive)
+    }
     expect(input.getAttribute('aria-expanded')).toBe('true')
-    expect(input.getAttribute('aria-activedescendant')).toBe(originalActive)
     expect(mounted.host.textContent).toContain('1 个结果')
     await act(async () => { enter() })
     expect(keyDown).toHaveBeenCalledWith('Enter', false)
@@ -12086,16 +12135,23 @@ it('submits the selected Mac image receiver and exposes only its registered resu
     Object.defineProperty(paste, 'clipboardData', { value: { items: [{ type: file.type, getAsFile: () => file }], files: [file] } })
     await act(async () => { input.dispatchEvent(paste) })
     expect(view.host.textContent).not.toContain('普通应用')
-    const blocked = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-preview button')].find(button => button.textContent?.includes('请在设置中授予 OCR 所需权限'))
+    const blocked = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-commands button')].find(button => button.textContent?.includes('请在设置中授予 OCR 所需权限'))
     expect(blocked?.disabled).toBe(true)
     const ordinaryCalls = vi.mocked(client.searchApps).mock.calls.length
     await act(async () => {
       const registration = bind.mock.calls.find(([node]) => node === input)!
-      registration[2]({ kind: 'ordinaryInput', control: registration[1], value: 'READER', inputType: 'insertText' })
+      registration[2]({kind:'compositionStart',control:registration[1]})
+      registration[2]({kind:'compositionInput',control:registration[1],value:'READER',inputType:'insertCompositionText'})
+    })
+    expect(input.value).toBe('READER')
+    expect(view.host.querySelector('.launcher-image-commands button')).toBeNull()
+    await act(async () => {
+      const registration = bind.mock.calls.find(([node]) => node === input)!
+      registration[2]({kind:'compositionBoundary',control:registration[1]})
     })
     expect(view.host.textContent).not.toContain('/second')
     expect(client.searchApps).toHaveBeenCalledTimes(ordinaryCalls)
-    const receiver = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-preview button')].find(button => button.textContent === '/qa-ocr')
+    const receiver = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-commands button')].find(button => button.textContent === '/qa-ocr')
     expect(receiver).toBeDefined()
     await act(async () => receiver!.click())
     expect(client.searchApps).toHaveBeenCalledWith(expect.objectContaining({ imageId: 'shown-id', imageCommand: target, submit: true }))

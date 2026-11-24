@@ -1005,7 +1005,20 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         },
       ].filter(({ results }) => results.length > 0)
 
+  const removeInputImage = () => {
+    const filter = imagePaste.query
+    imagePaste.clear(filter === snapshot.queryControlValue)
+    if (filter !== snapshot.queryControlValue) {
+      core.text({ kind: 'ordinaryInput', control: snapshot.queryControl, value: filter, inputType: 'insertReplacementText' })
+    }
+    queryRef.current?.focus()
+  }
   const queryKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.key === 'Backspace' && imagePaste.image && !imagePaste.query && !imagePaste.composingFilter && !composing(event)) {
+      event.preventDefault()
+      removeInputImage()
+      return
+    }
     if (imageMode && ['Enter', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
       if (!composing(event)) event.preventDefault()
       return
@@ -1554,7 +1567,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               value={imagePaste.image ? imagePaste.query : snapshot.queryControlValue}
               consumeText={record => {
                 if (!imagePaste.image) return false
-                if ('value' in record) imagePaste.filter(record.value)
+                imagePaste.edit(record)
                 return true
               }}
               id={`launcher-query-${snapshot.queryControl}`}
@@ -1571,6 +1584,11 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 statusResult ? `launcher-result-${statusResult.key}` : undefined
               }
               suffix={settingsControl}
+              prefix={imagePaste.image ? <span className="launcher-image-input">
+                <img src={imagePaste.image.previewDataUrl} alt="已粘贴的图片" />
+                <Button className="launcher-image-remove" type="text" size="small" aria-label="移除图片" icon={<X aria-hidden size={14} />}
+                  onMouseDown={event => event.preventDefault()} onClick={removeInputImage} />
+              </span> : undefined}
               onPaste={imagePaste.paste}
               onKeyDown={queryKeyDown}
               onBound={reportQueryBound}
@@ -1581,10 +1599,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       </div>
 
       <div className="launcher-results-region">
-        {imagePaste.image && <div className="launcher-image-preview">
-          <img src={imagePaste.image.previewDataUrl} alt="已粘贴图片" />
-          <span>{imagePaste.image.width} × {imagePaste.image.height}</span>
-          <button type="button" onClick={imagePaste.clear}>清除图片</button>
+        {imagePaste.image && imagePaste.commands.length > 0 && <div className="launcher-image-commands">
           {imagePaste.commands.map(command => <button key={JSON.stringify([command.pluginId, command.commandId])} type="button"
             disabled={!command.runnable || Boolean(command.disabledReason) || imagePaste.status === '正在识别图片'} onClick={() => void imagePaste.run(command)}>
             /{command.name}{command.disabledReason ? ` · ${command.disabledReason}` : command.runnable ? '' : ' · 当前 Mac 版本暂不可运行'}

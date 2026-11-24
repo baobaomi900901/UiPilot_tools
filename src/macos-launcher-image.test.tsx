@@ -50,3 +50,26 @@ it('leaves text paste alone, keeps a good image after a bad paste, and releases 
   expect(client.clear).toHaveBeenCalledWith('1', expect.any(Number))
   await act(async () => root.unmount())
 })
+
+it('uses the current input after import and preserves an edited filter when replacing its image', async () => {
+  let finish!: (preview: LauncherImagePreview) => void
+  const client = { import: vi.fn(async () => ({...image,id:'replacement'})), clear: vi.fn(async () => {}) }
+  client.import.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const root = createRoot(document.createElement('div'))
+  let current!: ReturnType<typeof useMacLauncherImage>
+  function View({query}:{query:string}) {
+    current=useMacLauncherImage(client,'owner',undefined,undefined,query)
+    return null
+  }
+  try {
+    await act(async () => root.render(<View query="first" />))
+    await act(async () => current.paste(event('image/png',true)))
+    await act(async () => root.render(<View query="changed while importing" />))
+    await act(async () => finish(image))
+    expect(current.query).toBe('changed while importing')
+    await act(async () => current.edit({kind:'ordinaryInput',control:1,inputType:'insertText',value:'filter'}))
+    await act(async () => current.paste(event('image/png',true)))
+    expect(current.image?.id).toBe('replacement')
+    expect(current.query).toBe('filter')
+  } finally {await act(async () => root.unmount())}
+})

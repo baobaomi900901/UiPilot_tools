@@ -1,3 +1,4 @@
+import type { ClassifiedTextRecord } from './protocol'
 import { useLayoutEffect, useRef, useState, type ClipboardEvent } from 'react'
 
 export interface LauncherImagePreview {
@@ -25,6 +26,10 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
   const [image, setImage] = useState<LauncherImagePreview>()
   const [status, setStatus] = useState('')
   const [query, setQuery] = useState('')
+  const compositionDraft = useRef<string | null>(null)
+  const [composingFilter, setComposingFilter] = useState(false)
+  const launcherQuery = useRef(initialQuery)
+  useLayoutEffect(() => { launcherQuery.current = initialQuery }, [initialQuery])
   const [commands, setCommands] = useState<ImageCommand[]>([])
   const [resultsSequence, setResultsSequence] = useState<number>()
   const recognizing = useRef(false)
@@ -33,6 +38,8 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
   const displayed = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     displayed.current = undefined
+    compositionDraft.current = null
+    setComposingFilter(false)
     recognizing.current = searched.current = false
     setCommands([])
     setResultsSequence(undefined)
@@ -69,9 +76,9 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
       return client.import(owner, ticket, source, displayed.current)
     }).then(async result => {
       if (!result || ticket !== sequence.current) return
+      if (!displayed.current) setQuery(launcherQuery.current)
       displayed.current = result.id
       setCommands([])
-      setQuery(initialQuery)
       setImage(result)
       setStatus('正在查找图片插件命令')
       try {
@@ -107,19 +114,36 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
       if (current()) recognizing.current = false
     }
   }
-  const filtered = commands.filter(row => row.name.startsWith(query.trim()) ||
+  const filtered = composingFilter ? [] : commands.filter(row => row.name.startsWith(query.trim()) ||
     row.displayName?.toLowerCase().includes(query.trim().toLowerCase()))
-  const filter = (value: string) => {
+  const edit = (record: ClassifiedTextRecord) => {
+    let value: string
+    if (record.kind === 'compositionStart') {
+      compositionDraft.current = query
+      setComposingFilter(true)
+      value = query
+    } else if (record.kind === 'compositionInput') {
+      if (compositionDraft.current === null) return
+      value = record.value
+      compositionDraft.current = value
+    } else {
+      if (record.kind === 'compositionBoundary' && compositionDraft.current === null) return
+      value = record.kind === 'ordinaryInput' ? record.value : compositionDraft.current ?? ''
+      compositionDraft.current = null
+      setComposingFilter(false)
+    }
     setQuery(value)
     setResultsSequence(undefined)
     if (recognizing.current) { ++sequence.current; recognizing.current = false }
     setStatus('选择图片插件命令')
   }
-  const clear = () => {
+  const clear = (refreshSearch = true) => {
     if (!client || !owner) return
     const ticket = ++sequence.current
     recognizing.current = false
-    if (searched.current) resetSearch?.()
+    compositionDraft.current = null
+    setComposingFilter(false)
+    if (searched.current && refreshSearch) resetSearch?.()
     searched.current = false
     displayed.current = undefined
     setCommands([])
@@ -134,5 +158,5 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
       if (ticket === sequence.current) setStatus('无法清除图片')
     })
   }
-  return { paste, image, status: status === '选择图片插件命令' && !filtered.length ? '没有匹配的图片插件命令' : status, clear, run, query, filter, commands: filtered, resultsSequence, capturing: status === '正在读取图片' }
+  return { paste, image, status: composingFilter ? '' : status === '选择图片插件命令' && !filtered.length ? '没有匹配的图片插件命令' : status, clear, run, query, edit, composingFilter, commands: filtered, resultsSequence, capturing: status === '正在读取图片' }
 }
