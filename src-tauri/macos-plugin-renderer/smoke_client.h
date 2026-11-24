@@ -6,9 +6,10 @@
 #include <cmath>
 #include <cstdio>
 
-class SmokeClient final : public CefApp, public CefBrowserProcessHandler, public CefRequestContextHandler,
+class SmokeClient : public CefApp, public CefBrowserProcessHandler, public CefRequestContextHandler,
                     public CefClient, public CefLifeSpanHandler, public CefRequestHandler,
                     public CefLoadHandler, public CefDisplayHandler, public CefRenderHandler {
+ protected:
   std::string cache_;
   CefRefPtr<CefRequestContext> context_;
   CefRefPtr<CefBrowser> browser_;
@@ -18,6 +19,8 @@ class SmokeClient final : public CefApp, public CefBrowserProcessHandler, public
   std::string lastSample_;
   unsigned sample_=0;
   double firstElement_=0, firstContext_=0;
+  virtual std::string target() const {return media_?kMediaUrl:"about:blank";}
+  virtual CefRefPtr<CefDictionaryValue> browserInfo(CefRefPtr<CefRequestContext>) {return nullptr;}
   bool current(CefRefPtr<CefBrowser> b) const {
     return browser_ && browser_->IsSame(b) && context_ && b->GetHost()->GetRequestContext()->IsSame(context_) &&
         context_->GetContentSetting("","",CEF_CONTENT_SETTING_TYPE_SOUND)==CEF_CONTENT_SETTING_VALUE_BLOCK &&
@@ -31,7 +34,7 @@ class SmokeClient final : public CefApp, public CefBrowserProcessHandler, public
     dispatch_async(dispatch_get_main_queue(),^{
       auto main=b->GetMainFrame();
       self->verifiedBeforeClose_=self->documentReady_ && self->current(b) && main && main->IsMain() &&
-          main->GetURL()==(self->media_?kMediaUrl:"about:blank");
+          main->GetURL()==self->target();
       b->GetHost()->CloseBrowser(true);
     });
   }
@@ -75,7 +78,7 @@ class SmokeClient final : public CefApp, public CefBrowserProcessHandler, public
     ctx->SetContentSetting("","",CEF_CONTENT_SETTING_TYPE_SOUND,CEF_CONTENT_SETTING_VALUE_BLOCK);
     if(ctx->GetContentSetting("","",CEF_CONTENT_SETTING_TYPE_SOUND)!=CEF_CONTENT_SETTING_VALUE_BLOCK) {CefQuitMessageLoop();return;}
     CefWindowInfo info;info.SetAsWindowless(nullptr);
-    if(!CefBrowserHost::CreateBrowser(info,this,"about:blank",CefBrowserSettings(),nullptr,ctx)) CefQuitMessageLoop();
+    if(!CefBrowserHost::CreateBrowser(info,this,"about:blank",CefBrowserSettings(),browserInfo(ctx),ctx)) CefQuitMessageLoop();
   }
   void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
     if(browser_ || !b->GetHost()->GetRequestContext()->IsSame(context_)) { b->GetHost()->CloseBrowser(true);return; }

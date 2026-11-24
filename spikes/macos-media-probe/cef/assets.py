@@ -37,7 +37,7 @@ def export(root,sdk=False):
     if sdk: emit_sdk(root,repo,test.stdout)
     (root/'assets.inc').write_text('\n'.join(lines))
 
-def emit_sdk(root, repo, trace):
+def bootstrap_sources(repo):
     rust = repo/'src-tauri/src'
     native = repo/'src-tauri/macos-plugin-panel'
     shared = '\n'.join(p.read_text() for p in [rust/'public_plugins/panel_action_json.js',
@@ -48,6 +48,11 @@ def emit_sdk(root, repo, trace):
     theme = (native/'theme.js').read_text()
     panel = panel.replace('/*__MACOS_THEME__*/', theme)
     window = window.replace('/*__MACOS_THEME__*/', theme)
+    return panel, window
+
+
+def emit_sdk(root, repo, trace):
+    panel, window = bootstrap_sources(repo)
     lines=['constexpr char kTemplatesVerify[]='+json.dumps((HERE/'templates-verify.js').read_text(),ensure_ascii=False)+';',
            'constexpr char kSdkVerify[]='+json.dumps((HERE/'sdk-verify.js').read_text())+';',
            'constexpr char kPanelBootstrap[]='+json.dumps(panel)+';',

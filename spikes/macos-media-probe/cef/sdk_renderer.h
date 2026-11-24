@@ -111,6 +111,10 @@ class SdkRenderer final : public AssetSchemes, public CefRenderProcessHandler {
     if (!info || !info->HasKey("key") || !info->HasKey("entry")) return;
     const std::string key = info->GetString("key"), entry = info->GetString("entry");
     if (key.size() != 36 || key.find_first_not_of("0123456789abcdef-") != std::string::npos) return;
+#ifdef UIPILOT_SIGNED_TEMPLATES
+    if (!entry.starts_with("uipilot-panel://") || !entry.ends_with("/dist/panel.html") ||
+        entry.size()!=16+36+16 || entry.substr(16,36).find_first_not_of("0123456789abcdef-")!=std::string::npos) return;
+#endif
     ports_.emplace(b->GetIdentifier(), new RendererPort(entry, key, entry.starts_with("uipilot-panel://")));
   }
   // Destruction of the initial blank browser representation can share the active identifier.

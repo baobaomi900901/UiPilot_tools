@@ -9,12 +9,17 @@ mod renderer_smoke;
 
 fn main() {
     #[cfg(target_os = "macos")]
-    if std::env::args_os().skip(1).any(|arg| arg == "--plugin-renderer-signed-smoke" || arg == "--plugin-renderer-signed-media-smoke") {
+    if std::env::args_os().skip(1).any(|arg| arg == "--plugin-renderer-signed-smoke" || arg == "--plugin-renderer-signed-media-smoke" || arg == "--plugin-renderer-signed-templates-smoke") {
         let (status, starts, code) = if std::env::args_os().count() != 2 {
             ("invalidArguments",0,2)
         } else {
             #[cfg(feature = "macos-plugin-renderer-acceptance")]
-            { renderer_smoke::run(std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-renderer-signed-media-smoke"))) }
+            { let mode = match std::env::args().nth(1).as_deref() {
+                Some("--plugin-renderer-signed-templates-smoke") => 2,
+                Some("--plugin-renderer-signed-media-smoke") => 1,
+                _ => 0,
+            };
+            renderer_smoke::run(mode) }
             #[cfg(not(feature = "macos-plugin-renderer-acceptance"))]
             { ("acceptanceBuildRequired",0,2) }
         };

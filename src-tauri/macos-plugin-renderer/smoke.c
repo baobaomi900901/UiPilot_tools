@@ -69,14 +69,14 @@ static bool exited(pid_t pid) {
          (info.si_code==CLD_EXITED || info.si_code==CLD_KILLED || info.si_code==CLD_DUMPED);
 }
 
-static pid_t launch(const char* executable,const char* dir,int socket,bool media) {
+static pid_t launch(const char* executable,const char* dir,int socket,unsigned mode) {
   char home[PATH_MAX+24],tmp[PATH_MAX+24],cf[PATH_MAX+24];
   if(strlen(dir)>=PATH_MAX) return -1;
   snprintf(home,sizeof(home),"HOME=%s",dir);
   snprintf(tmp,sizeof(tmp),"TMPDIR=%s",dir);
   snprintf(cf,sizeof(cf),"CFFIXED_USER_HOME=%s",dir);
   char* env[]={home,tmp,cf,"PATH=/usr/bin:/bin",NULL};
-  char* argv[]={(char*)executable,media?"--uipilot-internal-media":"--uipilot-internal-blank",NULL};
+  char* argv[]={(char*)executable,mode==2?"--uipilot-internal-templates":mode==1?"--uipilot-internal-media":"--uipilot-internal-blank",NULL};
   posix_spawn_file_actions_t actions;
   posix_spawnattr_t attr;
   if(posix_spawn_file_actions_init(&actions)) return -1;
@@ -97,8 +97,9 @@ static pid_t launch(const char* executable,const char* dir,int socket,bool media
 }
 
 int uipilot_renderer_smoke(const char* executable,const char* dir,const char* team,const char* hash,
-                          bool media,uint32_t timeout_ms,uint32_t* starts) {
+                          unsigned mode,uint32_t timeout_ms,uint32_t* starts) {
   *starts=0;
+  if(mode>2) return 1;
   int sockets[2], yes=1;
   if(socketpair(AF_UNIX,SOCK_STREAM,0,sockets)) return 1;
   if(setsockopt(sockets[0],SOL_SOCKET,SO_NOSIGPIPE,&yes,sizeof(yes))) {
@@ -107,9 +108,11 @@ int uipilot_renderer_smoke(const char* executable,const char* dir,const char* te
   uint64_t deadline=millis()+timeout_ms;
   struct uip_render_receipt expected={.tag=UIP_RECEIPT};
   _Static_assert(sizeof(UIP_RECEIPT)==sizeof(UIP_MEDIA_RECEIPT),"fixed receipt size");
-  if(media) memcpy(expected.tag,UIP_MEDIA_RECEIPT,sizeof(expected.tag));
+  _Static_assert(sizeof(UIP_RECEIPT)==sizeof(UIP_TEMPLATES_RECEIPT),"fixed receipt size");
+  if(mode==2) memcpy(expected.tag,UIP_TEMPLATES_RECEIPT,sizeof(expected.tag));
+  if(mode==1) memcpy(expected.tag,UIP_MEDIA_RECEIPT,sizeof(expected.tag));
   arc4random_buf(expected.nonce,sizeof(expected.nonce));
-  pid_t pid=launch(executable,dir,sockets[1],media);
+  pid_t pid=launch(executable,dir,sockets[1],mode);
   close(sockets[1]);
   if(pid<1) {close(sockets[0]);return 1;}
   int result=1;

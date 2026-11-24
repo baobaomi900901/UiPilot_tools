@@ -6,7 +6,11 @@ class AssetSchemes : public CefApp {
  public:
   void OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) override {
     int options = CEF_SCHEME_OPTION_STANDARD | CEF_SCHEME_OPTION_SECURE | CEF_SCHEME_OPTION_CORS_ENABLED;
+#ifdef UIPILOT_SIGNED_TEMPLATES
+    for (const char* scheme : {"uipilot-panel"})
+#else
     for (const char* scheme : {"uipilot-panel", "uipilot-window"})
+#endif
       if (!registrar->AddCustomScheme(scheme, options)) abort();
   }
 

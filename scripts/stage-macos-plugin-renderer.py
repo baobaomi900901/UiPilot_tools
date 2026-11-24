@@ -49,7 +49,7 @@ def build_marker(exe):
                     name,segment,_,cap,off=struct.unpack_from('<16s16sQQI',data,72+80*i)
                     if name.rstrip(b'\0')==b'__uiprqa' and segment.rstrip(b'\0')==b'__TEXT' and cap==16:
                         f.seek(off)
-                        return f.read(16)==b'UIPILOT-CEF-QA03'
+                        return f.read(16)==b'UIPILOT-CEF-QA04'
             data=data[length:]
     return False
 
@@ -127,7 +127,11 @@ def stage(source, destination, archive, cmake, identity):
         fixture=(ROOT/'spikes/macos-media-probe/cef/concurrent.html').read_bytes()
         media_url='data:text/html;base64,'+base64.b64encode(fixture).decode('ascii')
         (work/'media-url.inc').write_text('static constexpr char kMediaUrl[]="'+media_url+'";\n')
-        cxx.extend(['-I',work])
+        import sys
+        sys.path.insert(0,str(ROOT/'spikes/macos-media-probe/cef'))
+        from templates_material import generate
+        generate(work)
+        cxx.extend(['-I',work,'-DUIPILOT_SIGNED_TEMPLATES','-DUIPILOT_CEF_SDK','-DUIPILOT_CEF_ASSETS'])
         browser=manifest(component,name,identifier)
         run(*cxx,COMPONENT/'browser.mm',wrapper,'-framework','Cocoa','-framework','Security','-o',browser)
         subprocess_bin=work/'cef-child'
@@ -157,7 +161,7 @@ def stage(source, destination, archive, cmake, identity):
         expected=(3,'blockedSigningIdentity') if identity=='-' else (0,'eligibleNotStarted')
         require(report.returncode==expected[0] and json.loads(report.stdout)=={'status':expected[1],'rendererStarts':0},
                 'staged host did not confirm the expected signing preflight')
-        for mode in (('--plugin-renderer-signed-smoke','--plugin-renderer-signed-media-smoke') if identity=='-' else ()):
+        for mode in (('--plugin-renderer-signed-smoke','--plugin-renderer-signed-media-smoke','--plugin-renderer-signed-templates-smoke') if identity=='-' else ()):
             denied=subprocess.run([exe,mode],capture_output=True,timeout=90)
             require(denied.returncode==3 and json.loads(denied.stdout)=={'status':'blockedSigningIdentity','rendererStarts':0},
                     'ad-hoc smoke should have rejected before process creation')

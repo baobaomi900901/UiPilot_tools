@@ -189,3 +189,7 @@ python3 scripts/stage-macos-plugin-renderer.py "$source_app" "$new_app" "$offici
 同一签名候选另支持 `--plugin-renderer-signed-media-smoke`。空白主文档通过上下文、SOUND BLOCK 和原生静音检查后，只放行一次编译入包的固定页面。它的首段脚本验证两个语音合成接口均不存在，启动全零 PCM、零音量 HTMLMedia 和零增益 WebAudio；两次抽样间隔 500 ms，两种时钟都须推进超过 100 ms。宿主要求该轮专用回执、正常退出和进程组排空，才返回 `signedMediaRendererClosed`。普通或临时签名版本的结果与空白测试相同。
 
 运行 `python3 spikes/macos-media-probe/cef/run.py --smoke-client "$official_cef_archive" "$cmake"` 可在独立离屏 CEF 测试 App 中复跑同一控制器和同一页面。此项覆盖页面和原生状态，真实签名宿主入口的正例仍待签名机执行；该测试不能证明物理设备静音或插件页面已获生产准入。
+
+`--plugin-renderer-signed-templates-smoke` 用同一签名宿主、挂起验签、20 秒截止和专用进程组验证 Templates 首次呈现。staging 从仓内冻结的 Windows 提交 `bccecb134ed06e9692a8322be9d8a9b39e03c4a3` 提取原包的 7 个页面资源，编译为内存表；打包机需有该 Git 对象。每轮使用独立 Panel origin，实际响应须有对应 MIME、宿主 CSP、no-store 和 nosniff。原版页面经 document-start Mac SDK 完成 keys.ready、ready、take、ack，主题、筛选词和唯一模板标题符合固定快照后，宿主要求后续 480×320 OSR 帧有可见且不同的像素。验收成功返回 `signedTemplatesRendererClosed`。
+
+可在独立离屏程序用 `python3 spikes/macos-media-probe/cef/run.py --templates-client "$official_cef_archive" "$cmake"` 复验同一控制器、编译期资源及 SDK helper。此项覆盖一个固定首更和渲染；真实业务 Runtime、可变内容、用户输入和生产呈现仍需分别验收。有效 Apple 签名宿主链的正例须在签名机执行。

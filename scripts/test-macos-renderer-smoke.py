@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(dir='/private/tmp',prefix='uip-render-process-t
         args=['/usr/bin/clang','-arch','arm64','-Wall','-Wextra','-Werror','-I',src,fixtures/(name+'.c')]
         if name=='driver': args.append(src/'smoke.c')
         subprocess.run([*args,'-o',tmp/name],check=True)
-    for case,expected in [('ok','0 1'),('media','0 1'),('mediaWrongTag','1 1'),('reject','2 0'),('slowpeer','3 0'),('partial','1 1'),('wrong','1 1'),
+    for case,expected in [('ok','0 1'),('media','0 1'),('mediaWrongTag','1 1'),('templates','0 1'),('templatesWrongTag','1 1'),('reject','2 0'),('slowpeer','3 0'),('partial','1 1'),('wrong','1 1'),
                           ('oversize','1 1'),('nonzero','1 1'),('crash','1 1'),('stall','3 1'),
                           ('descendant','3 1')]:
         work=tmp/case

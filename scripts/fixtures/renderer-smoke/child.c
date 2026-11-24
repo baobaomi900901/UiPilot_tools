@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 int main(int argc,char** argv) {
-  if(argc!=2||(strcmp(argv[1],"--uipilot-internal-media")&&strcmp(argv[1],"--uipilot-internal-blank"))||getpid()!=getpgrp()||
+  if(argc!=2||(strcmp(argv[1],"--uipilot-internal-templates")&&strcmp(argv[1],"--uipilot-internal-media")&&strcmp(argv[1],"--uipilot-internal-blank"))||getpid()!=getpgrp()||
      getenv("UIP_TEST_PARENT_ONLY")||strcmp(getenv("HOME"),getenv("TMPDIR"))||
      strcmp(getenv("HOME"),getenv("CFFIXED_USER_HOME"))) return 8;
   FILE* ran=fopen("executed","wx");
@@ -20,6 +20,7 @@ int main(int argc,char** argv) {
   if(!control || !fgets(mode,sizeof(mode),control)) return 8;
   fclose(control);
   struct uip_render_receipt receipt={.tag=UIP_RECEIPT};
+  if(!strcmp(mode,"templates")&&!strcmp(argv[1],"--uipilot-internal-templates")) memcpy(receipt.tag,UIP_TEMPLATES_RECEIPT,sizeof(receipt.tag));
   if(!strcmp(mode,"media")&&!strcmp(argv[1],"--uipilot-internal-media")) memcpy(receipt.tag,UIP_MEDIA_RECEIPT,sizeof(receipt.tag));
   if(recv(UIP_RENDER_FD,receipt.nonce,sizeof(receipt.nonce),MSG_WAITALL)!=sizeof(receipt.nonce)) return 8;
   char extra;
