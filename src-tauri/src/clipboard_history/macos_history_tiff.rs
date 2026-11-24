@@ -1,6 +1,9 @@
 //! Signed history accepts single-image, chunky, unsigned 8-bit RGB and RGBA TIFF.
 use crate::macos_launcher_image::{ImportError as E, INPUT};
-use image::{metadata::Orientation, DynamicImage, RgbImage, RgbaImage};
+use image::{
+    metadata::{Cicp, Orientation},
+    DynamicImage, RgbImage, RgbaImage,
+};
 use std::{collections::BTreeSet, io::Cursor};
 use tiff::{
     decoder::{Decoder, DecodingResult, Limits},
@@ -10,7 +13,7 @@ use tiff::{
 
 // Decoder::new visits the first IFD before with_limits is available. Bound its tag
 // table and every referenced value first, including strip-offset and byte-count arrays.
-fn bounded_directory(data: &[u8]) -> Result<(), E> {
+fn bounded_directory(data: &[u8]) -> Result<Option<&[u8]>, E> {
     if data.len() > INPUT {
         return Err(E::TooLarge);
     }
@@ -57,14 +60,15 @@ fn bounded_directory(data: &[u8]) -> Result<(), E> {
     }
     let mut seen = BTreeSet::new();
     let mut total = 0;
+    let mut embedded_profile = None;
     for index in 0..count {
         let p = start + 2 + 12 * index;
         let tag = short(p)?;
         if !seen.insert(tag) {
             return Err(E::Invalid);
         }
-        // Reject subimages, palettes, non-default color transforms/profiles and tiled layouts.
-        if matches!(tag, 255 | 291 | 301 | 318..=325 | 330 | 342 | 513 | 514 | 529..=532 | 34665 | 34675 | 34853 | 40965)
+        // Reject subimages, palettes, alternate color transforms and tiled layouts.
+        if matches!(tag, 255 | 291 | 301 | 318..=325 | 330 | 342 | 513 | 514 | 529..=532 | 34665 | 34853 | 40965)
         {
             return Err(E::Unsupported);
         }
@@ -85,19 +89,45 @@ fn bounded_directory(data: &[u8]) -> Result<(), E> {
         }
         if length > 4 {
             let offset = long(p + 8)?;
-            if data
+            let value = data
                 .get(offset..offset.checked_add(length).ok_or(E::Invalid)?)
-                .is_none()
-            {
-                return Err(E::Invalid);
+                .ok_or(E::Invalid)?;
+            if tag == 34675 {
+                // TIFF ICC Profile is an UNDEFINED byte array. Only the system's
+                // known bytes may select a transform. No embedded profile is parsed.
+                if short(p + 2)? != 7 || length < 128 {
+                    return Err(E::Unsupported);
+                }
+                embedded_profile = Some(value);
             }
+        } else if tag == 34675 {
+            return Err(E::Unsupported);
         }
     }
-    Ok(())
+    Ok(embedded_profile)
+}
+
+fn system_color_space(embedded: &[u8]) -> Result<Cicp, E> {
+    use objc2_app_kit::NSColorSpace;
+    for (space, cicp) in [
+        (NSColorSpace::sRGBColorSpace(), Cicp::SRGB),
+        (NSColorSpace::displayP3ColorSpace(), Cicp::DISPLAY_P3),
+    ] {
+        if space
+            .ICCProfileData()
+            .is_some_and(|native| native.len() == embedded.len() && native.to_vec() == embedded)
+        {
+            return Ok(cicp);
+        }
+    }
+    Err(E::Unsupported)
 }
 
 pub(super) fn decode(data: &[u8]) -> Result<RgbaImage, E> {
-    bounded_directory(data)?;
+    let color_space = bounded_directory(data)?
+        .map(system_color_space)
+        .transpose()?
+        .unwrap_or(Cicp::SRGB);
     let mut limits = Limits::default();
     limits.decoding_buffer_size = 64 * 1024 * 1024;
     limits.intermediate_buffer_size = 16 * 1024 * 1024;
@@ -180,7 +210,59 @@ pub(super) fn decode(data: &[u8]) -> Result<RgbaImage, E> {
         DynamicImage::ImageRgba8(RgbaImage::from_raw(width, height, pixels).ok_or(E::Invalid)?)
     };
     image.apply_orientation(orientation);
-    Ok(image.into_rgba8())
+    let mut rgba = image.into_rgba8();
+    if color_space == Cicp::DISPLAY_P3 {
+        // ImageBuffer converts in place with bounded scratch, after alpha recovery.
+        rgba.set_color_space(Cicp::DISPLAY_P3)
+            .map_err(|_| E::Unsupported)?;
+        rgba.apply_color_space(Cicp::SRGB, Default::default())
+            .map_err(|_| E::Unsupported)?;
+    }
+    Ok(rgba)
+}
+
+#[cfg(test)]
+pub(crate) fn appkit_icc_fixture(p3: bool, unknown: bool) -> Vec<u8> {
+    let source: &[u8] = if p3 {
+        include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-display-p3.tiff")
+    } else {
+        include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-p3-to-srgb.tiff")
+    };
+    with_system_profile(source, p3, unknown)
+}
+
+#[cfg(test)]
+fn with_system_profile(source: &[u8], p3: bool, unknown: bool) -> Vec<u8> {
+    use objc2_app_kit::NSColorSpace;
+    let space = if p3 {
+        NSColorSpace::displayP3ColorSpace()
+    } else {
+        NSColorSpace::sRGBColorSpace()
+    };
+    let mut profile = space
+        .ICCProfileData()
+        .expect("built-in system profile")
+        .to_vec();
+    if unknown {
+        *profile.last_mut().unwrap() ^= 1;
+    }
+    // Preserve all native TIFF tags/pixels and replace the terminal ICC byte array
+    // with the current machine's standard profile so OS profile changes are covered.
+    let mut data = source.to_vec();
+    assert_eq!(&data[..2], b"MM");
+    let start = u32::from_be_bytes(data[4..8].try_into().unwrap()) as usize;
+    let count = u16::from_be_bytes(data[start..start + 2].try_into().unwrap()) as usize;
+    let tag = (0..count)
+        .map(|n| start + 2 + 12 * n)
+        .find(|&p| data[p..p + 2] == 34675u16.to_be_bytes())
+        .unwrap();
+    let offset = u32::from_be_bytes(data[tag + 8..tag + 12].try_into().unwrap()) as usize;
+    let old = u32::from_be_bytes(data[tag + 4..tag + 8].try_into().unwrap()) as usize;
+    assert_eq!(offset + old, data.len());
+    data.truncate(offset);
+    data[tag + 4..tag + 8].copy_from_slice(&(profile.len() as u32).to_be_bytes());
+    data.extend_from_slice(&profile);
+    data
 }
 
 #[cfg(test)]
@@ -191,6 +273,47 @@ mod tests {
         include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-sample.tiff");
     const ASSOCIATED: &[u8] =
         include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-associated-sample.tiff");
+
+    #[test]
+    fn tiff_system_icc_matches_full_profiles_and_converts_straight_channels() {
+        let p3 = decode(&appkit_icc_fixture(true, false)).unwrap();
+        let srgb = decode(&appkit_icc_fixture(false, false)).unwrap();
+        assert_eq!(p3.dimensions(), (5, 3));
+        for (converted, reference) in p3.pixels().zip(srgb.pixels()) {
+            assert_eq!(converted.0, [27, 57, 99, 127]);
+            assert_eq!(reference.0, [26, 56, 98, 127]);
+            assert!(converted.0[..3]
+                .iter()
+                .zip(&reference.0[..3])
+                .all(|(x, y)| x.abs_diff(*y) <= 1));
+        }
+        assert!(matches!(
+            decode(&appkit_icc_fixture(true, true)),
+            Err(E::Unsupported)
+        ));
+        assert!(matches!(
+            decode(&appkit_icc_fixture(false, true)),
+            Err(E::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn tiff_system_icc_palette_tracks_native_srgb_with_exact_alpha() {
+        let p3 =
+            include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-p3-palette.tiff");
+        let srgb =
+            include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-srgb-palette.tiff");
+        let converted = decode(&with_system_profile(p3, true, false)).unwrap();
+        let reference = decode(&with_system_profile(srgb, false, false)).unwrap();
+        assert_eq!(converted.dimensions(), (5, 3));
+        assert_eq!(converted.dimensions(), reference.dimensions());
+        for (actual, oracle) in converted.pixels().zip(reference.pixels()) {
+            assert_eq!(actual[3], oracle[3]);
+            for channel in 0..3 {
+                assert!(actual[channel].abs_diff(oracle[channel]) <= 1);
+            }
+        }
+    }
 
     fn tag_at(data: &[u8], target: u16) -> usize {
         assert_eq!(&data[..2], b"MM");

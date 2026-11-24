@@ -1686,16 +1686,54 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool) {
                     0,
                 );
             }
+            for (p3, expected) in [(true, [27, 57, 99, 127]), (false, [26, 56, 98, 127])] {
+                let encoded = crate::clipboard_history::appkit_icc_fixture(p3, false);
+                assert!(board.replace_fixture_tiff(&encoded, None));
+                observed(&["public.tiff"], 1);
+                let list = serde_json::to_value(host.panel_history(&replacement, "").unwrap()).unwrap();
+                let row = &list["entries"][0];
+                let preview = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    row["previewDataUrl"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix("data:image/png;base64,")
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    image::load_from_memory(&preview)
+                        .unwrap()
+                        .into_rgba8()
+                        .get_pixel(0, 0)
+                        .0,
+                    expected
+                );
+                let icc_copy_reply = super::super::panel_native_macos::history_copy_reply(
+                    &host,
+                    &replacement,
+                    row["id"].as_str().unwrap(),
+                );
+                assert_eq!(icc_copy_reply, json!({"outcome":"copied"}));
+                assert_eq!(
+                    image::load_from_memory(&board.copied_png().unwrap())
+                        .unwrap()
+                        .into_rgba8()
+                        .get_pixel(0, 0)
+                        .0,
+                    expected
+                );
+                observed(
+                    &["com.uipilot.history-copy", "public.png", "public.tiff"],
+                    0,
+                );
+            }
             let revision = host.panel_history(&replacement, "").unwrap().revision;
-            let p3 =
-                include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-display-p3.tiff");
-            assert!(board.replace_fixture_tiff(p3, None));
-            observed(&["public.tiff"], 0);
-            assert_eq!(
-                host.panel_history(&replacement, "").unwrap().revision,
-                revision
-            );
-            assert!(board.replace_fixture_tiff(straight, Some(png.get_ref())));
+            let unknown = crate::clipboard_history::appkit_icc_fixture(true, true);
+            assert!(board.replace_fixture_tiff(&unknown,None));
+            observed(&["public.tiff"],0);
+            assert_eq!(host.panel_history(&replacement,"").unwrap().revision,revision);
+            assert!(board.replace_fixture_tiff(&unknown, Some(png.get_ref())));
             observed(&["public.png", "public.tiff"], 1);
             let snap = serde_json::to_value(host.panel_history(&replacement, "").unwrap()).unwrap();
             assert_eq!(snap["entries"][0]["id"], "2");

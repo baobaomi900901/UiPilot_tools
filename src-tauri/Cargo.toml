@@ -28,7 +28,7 @@ macos-find-preview = [
 # For an isolated macOS permission-validation account; never implied by a normal build.
 macos-login-item-preview = []
 # Requires an explicit process flag and a validated product/service signature pair.
-macos-plugin-runtime-acceptance = ["dep:tiff"]
+macos-plugin-runtime-acceptance = ["dep:tiff", "objc2-app-kit/NSColorSpace"]
 macos-g0-validator = ["dep:objc2-screen-capture-kit", "dep:objc2-core-graphics"]
 macos-find-system-qa = ["macos-find-preview"]
 macos-find-qa-probe = ["macos-find-system-qa"]
