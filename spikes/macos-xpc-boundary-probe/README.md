@@ -34,3 +34,24 @@ spikes/macos-xpc-boundary-probe/build.sh
 - `Security.framework/Headers/SecCode.h` / `SecStaticCode.h`：先检查签名有效性，再信任 signing information。
 
 本探针不把 pipe 子进程或临时签名当作 Apple XPC 隔离验收；没有证书不触发放宽策略。
+
+## 独立验证 App Sandbox 文件与回环网络限制
+
+在 arm64 Mac 上显式执行：
+
+```sh
+python3 spikes/macos-xpc-boundary-probe/sandbox_effect.py
+```
+
+脚本编译一次 C 探针，复制成两个无界面 App，以相同的探针专用 bundle ID 临时签名并开启 Hardened Runtime。受限副本使用产品 `src-tauri/macos-plugin-runtime/Service.entitlements`。脚本核对两个签名、架构及签入的 entitlement，然后直接运行各自的可执行文件。运行需要系统的 Python 3、Xcode 命令行工具及创建临时夹具的权限。原有 `build.sh` 不会启动这项测试。
+
+两个进程分别读、追加写同一个合成 sentinel，并连接脚本在 127.0.0.1 上创建的临时 TCP 监听端口。脚本在每次运行前恢复原始内容，运行后复核文件字节，控制组还须实际接受到连接。在 macOS 15.7.4（24G517）上，两次运行都取得以下回执并以 0 退出：
+
+```json
+{"variant": "control", "read": "allowed", "write": "allowed", "loopback": "allowed"}
+{"variant": "sandbox", "read": "denied", "write": "denied", "loopback": "denied"}
+```
+
+只有系统返回 `EACCES` 或 `EPERM` 才计作拒绝。判定不匹配会失败；探针异常退出时脚本报告退出状态、返回 3，不能据此推断沙箱效果。测试仅操作自己在 `/Users/Shared` 下创建的私有临时目录和临时构建目录，并在结束时清理。macOS 可能为专用标识创建沙箱容器或系统日志，脚本不会读取或清理它们。
+
+上述结果只覆盖该环境下同一 entitlement 配置的独立进程，对应的是合成文件和 IPv4 回环 TCP 客户端访问。正式签名的 PluginRuntime.xpc 仍须实际通过双端身份检查，由 launchd 启动并在服务上下文复验沙箱和进程生命周期。产品预检和媒体隔离仍有各自的验收条件。
