@@ -182,7 +182,7 @@ export function PluginPermissionsPanel({ client, active, mac = false }: { client
     pending.current.add(plugin.pluginId); setPendingIds(new Set(pending.current)); setRowErrors((errors) => ({ ...errors, [plugin.pluginId]: '' }))
     try {
       if (mac) {
-        if (!client.macPluginManagement || !['clipboard.write','url.open','network.https','credentials.youdaoTranslation'].includes(permission)) throw new Error('unsupported')
+        if (!client.macPluginManagement || !['ui.panel','clipboard.history.read','clipboard.write','url.open','network.https','credentials.youdaoTranslation'].includes(permission)) throw new Error('unsupported')
         await client.macPluginManagement.permission({pluginId:plugin.pluginId,permission:permission as import('./macos-plugin-management-client').MacPluginPermission,granted,expectedRevision:revision})
       } else await client.setPublicPluginPermissionAccess({ pluginId: plugin.pluginId, permission, granted, expectedInventoryRevision })
     } catch (failure) {

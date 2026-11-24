@@ -1,54 +1,18 @@
 //! Explicit host QA session. Its source can only be constructed for a new, private pasteboard.
 //! No history writer, plugin dispatch, persistent grant, or general pasteboard entry point.
+pub(super) use super::macos_history_image::{candidate, HistoryImage};
 use super::{
     macos_observer::{
         AuthorizationRevision, CapturedEvent, ChangeCount, Content, MacClipboardObserver,
         ObservationLease, ReadBinding, Source, StartError,
     },
-    model::MAX_IMAGE_PNG_BYTES,
-    preview::{encode_rgba_png_to, image_fingerprint, prepare_thumbnail, PreparedImage},
+    preview::{encode_rgba_png_to, image_fingerprint},
 };
-use crate::macos_launcher_image::{decode_rgba, CappedOutput, ImportError, INPUT};
+use crate::macos_launcher_image::{CappedOutput, ImportError, INPUT};
 use objc2::rc::Retained;
 use objc2_app_kit::NSPasteboard;
 use objc2_foundation::NSString;
 use std::time::Duration;
-
-// Host-private: intentionally has no Serialize, Debug or public plugin representation.
-#[derive(Eq, PartialEq)]
-pub(super) struct HistoryImage {
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) fingerprint: String,
-    pub(super) prepared: PreparedImage,
-}
-
-pub(super) fn candidate(bytes: &[u8]) -> Content {
-    let rgba = match decode_rgba(bytes, image::ImageFormat::Png) {
-        Ok(rgba) => rgba,
-        Err(ImportError::TooLarge) => return Content::TooLarge,
-        Err(ImportError::Unsupported) => return Content::Unsupported,
-        Err(_) => return Content::Unavailable,
-    };
-    let (width, height) = rgba.dimensions();
-    let mut output = CappedOutput::new(MAX_IMAGE_PNG_BYTES);
-    let encoded = encode_rgba_png_to(&mut output, width, height, &rgba);
-    let Ok(png) = output.finish() else {
-        return Content::TooLarge;
-    };
-    if encoded.is_err() {
-        return Content::Unavailable;
-    }
-    let Ok(prepared) = prepare_thumbnail(width, height, &rgba, png) else {
-        return Content::Unavailable;
-    };
-    Content::Png(HistoryImage {
-        width,
-        height,
-        fingerprint: image_fingerprint(width, height, &rgba),
-        prepared,
-    })
-}
 
 struct NamedSource(Retained<NSPasteboard>);
 impl Source for NamedSource {
@@ -196,6 +160,37 @@ impl PrivatePngBoard {
         self.board.changeCount()
     }
 
+    pub(crate) fn replace_fixture_text(&self, text: &str) -> bool {
+        self.board.clearContents();
+        self.board.setString_forType(
+            &NSString::from_str(text),
+            &NSString::from_str("public.utf8-plain-text"),
+        )
+    }
+
+    pub(crate) fn replace_fixture_image_formats(
+        &self,
+        png: Option<&[u8]>,
+        tiff: bool,
+        marker: bool,
+    ) -> bool {
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{NSPasteboardItem, NSPasteboardWriting};
+        use objc2_foundation::{NSArray, NSData};
+        let item = NSPasteboardItem::new();
+        let put = |kind: &str, bytes: &[u8]| {
+            item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(kind))
+        };
+        if png.is_some_and(|data| !put("public.png", data))
+            || (tiff && !put("public.tiff", b"opaque alternate"))
+            || (marker && !put("com.uipilot.history-copy", b"1"))
+        {
+            return false;
+        }
+        let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
+        self.board.clearContents();
+        self.board.writeObjects(&NSArray::from_slice(&[writer]))
+    }
     pub(crate) fn replace_fixture_png(&self, bytes: &[u8]) -> bool {
         if bytes.len() > INPUT {
             return false;

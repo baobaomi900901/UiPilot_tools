@@ -407,7 +407,7 @@ impl MacPluginLifecycle {
         self.document.plugins.iter().filter_map(|(id, row)| {
             let manifest = self.packages.get(id)?.manifest();
             let granted = |p| row.grants.contains(&p) && manifest.permissions.contains(&p);
-            (row.enabled && !row.cleanup_pending && granted(PublicPermission::ClipboardHistoryRead))
+            (row.enabled && !row.cleanup_pending && granted(PublicPermission::UiPanel) && granted(PublicPermission::ClipboardHistoryRead))
                 .then(|| (id.clone(), (row.generation, granted(PublicPermission::ClipboardHistoryCopy))))
         }).collect()
     }
@@ -597,8 +597,7 @@ impl MacPluginLifecycle {
     ) -> Result<bool> {
         self.current()?;
         let package = self.packages.get(id).ok_or(LifecycleError::NotInstalled)?;
-        if !matches!(permission, PublicPermission::ClipboardWrite | PublicPermission::UrlOpen | PublicPermission::NetworkHttps | PublicPermission::CredentialsYoudaoTranslation)
-            || !declarations(package).contains(&permission)
+        if !management_permission(package, permission) || !declarations(package).contains(&permission)
         {
             return Err(LifecycleError::ConsentRequired);
         }
@@ -873,12 +872,19 @@ impl Drop for MacPluginLifecycle {
 fn declarations(package: &VerifiedPackage) -> BTreeSet<PublicPermission> {
     package.manifest().permissions.iter().copied().collect()
 }
+fn management_permission(package: &VerifiedPackage, permission: PublicPermission) -> bool {
+    match permission {
+        PublicPermission::UiPanel | PublicPermission::ClipboardHistoryRead => {
+            super::manifest::is_mac_readonly_history(package.manifest())
+        }
+        PublicPermission::ClipboardWrite | PublicPermission::UrlOpen | PublicPermission::NetworkHttps
+        | PublicPermission::CredentialsYoudaoTranslation => true,
+        _ => false,
+    }
+}
+
 fn policy(package: &VerifiedPackage) -> Result<()> {
-    // Other permissions require scope-aware separate consent/service contracts.
-    if declarations(package)
-        .iter()
-        .any(|p| !matches!(p, PublicPermission::ClipboardWrite | PublicPermission::UrlOpen | PublicPermission::NetworkHttps | PublicPermission::CredentialsYoudaoTranslation))
-    {
+    if declarations(package).iter().any(|p| !management_permission(package, *p)) {
         return Err(LifecycleError::ConsentRequired);
     }
     Ok(())

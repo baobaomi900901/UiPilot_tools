@@ -102,14 +102,30 @@ struct State {
     copies: BTreeMap<String, Arc<CopyEpoch>>,
     stores: BTreeMap<String, Arc<Mutex<MacTextStore>>>,
 }
-struct Inner { location: PathBuf, root_identity: RootIdentity, lifecycle: Mutex<()>, state: Mutex<State> }
+struct Inner { candidate:bool, location: PathBuf, root_identity: RootIdentity, lifecycle: Mutex<()>, state: Mutex<State> }
 pub(crate) struct MacHistory { inner: Arc<Inner> }
 
 impl MacHistory {
     pub(super) fn open(location: &Path) -> Result<Self> {
+        Self::open_profile(location,false)
+    }
+    pub(super) fn open_profile(location: &Path, candidate: bool) -> Result<Self> {
         let root_identity = MacTextStore::prepare_root(location)?;
-        Ok(Self { inner: Arc::new(Inner { location: location.to_owned(), root_identity, lifecycle: Mutex::new(()),
-            state: Mutex::new(State { stopped: false, revision: AuthorizationRevision::new(), active: BTreeMap::new(), copies: BTreeMap::new(), stores: BTreeMap::new() }) }) })
+        Ok(Self {
+            inner: Arc::new(Inner {
+                candidate,
+                location: location.to_owned(),
+                root_identity,
+                lifecycle: Mutex::new(()),
+                state: Mutex::new(State {
+                    stopped: false,
+                    revision: AuthorizationRevision::new(),
+                    active: BTreeMap::new(),
+                    copies: BTreeMap::new(),
+                    stores: BTreeMap::new(),
+                }),
+            }),
+        })
     }
     pub(super) fn existing_panel_access(&self, root: &Path, id: &str) -> Option<AccessToken> {
         if root != self.inner.location { return None; }
@@ -131,6 +147,8 @@ impl MacHistory {
         let needs_store = !lock(&self.inner.state).stores.contains_key(id);
         if needs_store {
             let store = MacTextStore::open_bound(&self.inner.location, id, self.inner.root_identity)?;
+            #[cfg(feature = "macos-plugin-runtime-acceptance")]
+            let store=if self.inner.candidate {let mut store=store;store.enable_candidate()?;store} else {store};
             lock(&self.inner.state).stores.insert(id.into(), Arc::new(Mutex::new(store)));
         }
         let epoch = Arc::new(Epoch { #[cfg(test)] mixed: Default::default(), active: AtomicBool::new(true), gate: Mutex::new(()), read: Arc::new(ReadGate::new()), panel: Default::default() });
@@ -306,18 +324,41 @@ impl MacHistory {
         event.with_current(|outcome| self.ingest_contents(outcome, batch, captured_at))
             .ok_or(HistoryError::PermissionDenied)?
     }
-    fn ingest_contents(&self, outcome: &ReadOutcome, batch: CaptureBatch, captured_at: &str) -> Result<IngestReport> {
-        if !Weak::ptr_eq(&batch.owner, &Arc::downgrade(&self.inner)) { return Err(HistoryError::PermissionDenied); }
-        if lock(&self.inner.state).stopped { return Err(HistoryError::Stopped); }
-        let ReadOutcome::Text { text, .. } = outcome else { return Ok(IngestReport::default()); };
-        if text.len() > super::macos_store::MAX_TEXT { return Err(HistoryError::Storage); }
+    fn ingest_contents(
+        &self,
+        outcome: &ReadOutcome,
+        batch: CaptureBatch,
+        captured_at: &str,
+    ) -> Result<IngestReport> {
+        if !Weak::ptr_eq(&batch.owner, &Arc::downgrade(&self.inner)) {
+            return Err(HistoryError::PermissionDenied);
+        }
+        if lock(&self.inner.state).stopped {
+            return Err(HistoryError::Stopped);
+        }
+        match outcome {
+            ReadOutcome::Text { text, .. } if text.len() > super::macos_store::MAX_TEXT => {
+                return Err(HistoryError::Storage)
+            }
+            ReadOutcome::Text { .. } => {}
+            #[cfg(feature = "macos-plugin-runtime-acceptance")]
+            ReadOutcome::Png(_) if self.inner.candidate => {}
+            _ => return Ok(IngestReport::default()),
+        }
         let mut report = IngestReport::default();
         for token in batch.targets {
-            match self.with_token(&token, |store| store.capture(text.clone(), captured_at.into())) {
+            match self.with_token(&token, |store| match outcome {
+                ReadOutcome::Text { text, .. } => store.capture(text.clone(), captured_at.into()),
+                #[cfg(feature = "macos-plugin-runtime-acceptance")]
+                ReadOutcome::Png(image) => store.capture_image(image, captured_at),
+                _ => Err(StoreError::InvalidInput),
+            }) {
                 Ok(result) => {
                     report.accepted += 1;
-                    if !matches!(result, super::CaptureOutcome::Unchanged { .. }) { token.changed(); }
-                },
+                    if !matches!(result, super::CaptureOutcome::Unchanged { .. }) {
+                        token.changed();
+                    }
+                }
                 Err(HistoryError::PermissionDenied | HistoryError::Stopped) => report.denied += 1,
                 Err(HistoryError::Storage | HistoryError::InvalidQuery) => report.failed += 1,
             }

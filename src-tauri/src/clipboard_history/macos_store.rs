@@ -11,6 +11,7 @@ pub(super) const MAX_INDEX: usize = 8 * 1024 * 1024;
 const MIXED_QA_ROOT: &str = "clipboard-history-mixed-qa-v2";
 #[cfg(test)]
 const PNG_QA_ROOT: &str = "clipboard-history-png-qa-v1";
+const SIGNED_ROOT: &str = "clipboard-history-candidate-v2";
 const ROOT: &str = "clipboard-history";
 const CURRENT: &str = "index.json";
 const STAGE: &str = "index.pending";
@@ -84,6 +85,7 @@ fn identity(fd: &OwnedFd) -> Result<(u64, u64)> {
 pub(super) struct MacTextStore {
     location: PathBuf, namespace: &'static str, id: String, parent: OwnedFd, root: OwnedFd, directory: OwnedFd,
     document: HistoryDocument, raw: Option<Vec<u8>>, poisoned: bool,
+    #[cfg(feature = "macos-plugin-runtime-acceptance")] mixed: Option<Box<super::macos_mixed_store::MixedStore>>,
     #[cfg(test)] pub(super) fail_next: Option<FailurePoint>,
     #[cfg(test)] pub(super) before_publish: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -117,6 +119,27 @@ impl MacTextStore {
     pub(super) fn open_png_qa(location: &Path, id: &str) -> Result<Self> {
         Self::open_namespace(location, id, None, PNG_QA_ROOT)
     }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(super) fn enable_candidate(&mut self) -> Result<()> {
+        let file = Self::open_namespace(&self.location, &self.id, None, SIGNED_ROOT)?;
+        if identity(&file.parent)? != identity(&self.parent)? {
+            return Err(StoreError::Storage);
+        }
+        self.mixed = Some(Box::new(super::macos_mixed_store::MixedStore::open_file(
+            self, file,
+        )?));
+        Ok(())
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(super) fn capture_image(
+        &mut self,
+        image: &super::macos_history_image::HistoryImage,
+        at: &str,
+    ) -> Result<CaptureOutcome> {
+        let mixed = self.mixed.as_mut().ok_or(StoreError::InvalidInput)?;
+        mixed.check()?;
+        mixed.capture_image(image, at)
+    }
     #[cfg(test)]
     pub(super) fn mixed_qa_file(&self) -> Result<Self> {
         if self.namespace != ROOT {return Err(StoreError::InvalidInput)}
@@ -125,7 +148,7 @@ impl MacTextStore {
         if identity(&file.parent)? != identity(&self.parent)? {return Err(StoreError::Storage)}
         Ok(file)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "macos-plugin-runtime-acceptance"))]
     pub(super) fn locked_legacy_document(&self) -> Result<HistoryDocument> {
         self.check_current()?;
         if self.namespace != ROOT {return Err(StoreError::InvalidInput)}
@@ -148,7 +171,7 @@ impl MacTextStore {
         storage(fs::flock(&directory, FlockOperation::NonBlockingLockExclusive))?;
         let mut store = Self { location: location.to_owned(), namespace, id: id.to_owned(), parent, root, directory,
             document: HistoryDocument::default(), raw: None, poisoned: false,
-            #[cfg(test)] fail_next: None, #[cfg(test)] before_publish: None };
+            #[cfg(feature = "macos-plugin-runtime-acceptance")] mixed: None, #[cfg(test)] fail_next: None, #[cfg(test)] before_publish: None };
         store.validate_location()?;
         store.discard_orphan_stage()?;
         let raw = store.read_current()?;
@@ -210,6 +233,7 @@ impl MacTextStore {
         Ok(())
     }
     pub(super) fn snapshot(&self, query: Option<&str>) -> Result<ClipboardHistorySnapshot> {
+        #[cfg(feature = "macos-plugin-runtime-acceptance")] if let Some(mixed)=self.mixed.as_ref(){mixed.check()?; return mixed.snapshot(query.unwrap_or(""));}
         if query.is_some_and(|query| query.chars().count() > 512) { return Err(StoreError::InvalidQuery); }
         self.check_current()?;
         let query = query.unwrap_or("").trim().to_lowercase();
@@ -218,11 +242,13 @@ impl MacTextStore {
             .filter_map(document::text_summary).collect() })
     }
     pub(super) fn text_record(&self, id: &str) -> Result<Option<String>> {
+        #[cfg(feature = "macos-plugin-runtime-acceptance")] if let Some(mixed)=self.mixed.as_ref(){mixed.check()?; return mixed.text_record(id);}
         self.check_current()?;
         Ok(self.document.entries.iter().find(|entry| entry.id == id).and_then(|entry|
             match &entry.payload { HistoryEntryPayload::Text { text, .. } => Some(text.clone()), _ => None }))
     }
     pub(super) fn capture(&mut self, text: String, captured_at: String) -> Result<CaptureOutcome> {
+        #[cfg(feature = "macos-plugin-runtime-acceptance")] if let Some(mixed)=self.mixed.as_mut(){mixed.check()?; return mixed.capture_text(text,&captured_at);}
         if text.len() > MAX_TEXT || captured_at.len() > 64 { return Err(StoreError::InvalidInput); }
         self.check_current()?;
         let mut candidate = self.document.clone();
@@ -232,6 +258,7 @@ impl MacTextStore {
         Ok(mutation.outcome)
     }
     pub(super) fn promote(&mut self, id: &str) -> Result<bool> {
+        #[cfg(feature = "macos-plugin-runtime-acceptance")] if let Some(mixed)=self.mixed.as_mut(){mixed.check()?; return mixed.promote(id);}
         self.check_current()?;
         let mut candidate = self.document.clone();
         if !document::promote(&mut candidate,id).map_err(|_|StoreError::Corrupt)? {return Ok(false);}
@@ -239,6 +266,7 @@ impl MacTextStore {
         Ok(true)
     }
     pub(super) fn remove(&mut self, id: &str) -> Result<bool> {
+        #[cfg(feature = "macos-plugin-runtime-acceptance")] if let Some(mixed)=self.mixed.as_mut(){mixed.check()?; return mixed.remove(id);}
         self.check_current()?;
         let mut candidate = self.document.clone();
         if !document::remove(&mut candidate, id).map_err(|_| StoreError::Corrupt)? { return Ok(false); }
@@ -246,6 +274,7 @@ impl MacTextStore {
         Ok(true)
     }
     pub(super) fn clear(&mut self) -> Result<()> {
+        #[cfg(feature = "macos-plugin-runtime-acceptance")] if let Some(mixed)=self.mixed.as_mut(){mixed.check()?; return mixed.clear();}
         self.check_current()?;
         let mut candidate = self.document.clone();
         document::clear(&mut candidate).map_err(|_| StoreError::Corrupt)?;
@@ -263,16 +292,12 @@ impl MacTextStore {
         self.document = candidate;
         Ok(())
     }
-    #[cfg(test)]
-    pub(super) fn qa_document(&self) -> Result<Option<&[u8]>> {
+    #[cfg(any(test, feature = "macos-plugin-runtime-acceptance"))]
+    pub(super) fn raw_document(&self) -> Result<Option<&[u8]>> {
         self.check_current()?;
         Ok(self.raw.as_deref())
     }
-    #[cfg(test)]
-    pub(super) fn publish_qa_document(&mut self, raw: Vec<u8>) -> Result<()> {
-        self.publish_raw(raw)
-    }
-    fn publish_raw(&mut self, raw: Vec<u8>) -> Result<()> {
+    pub(super) fn publish_raw(&mut self, raw: Vec<u8>) -> Result<()> {
         if raw.len() > MAX_INDEX { return Err(StoreError::InvalidInput); }
         self.check_current()?;
         let fd = storage(fs::openat(&self.directory, STAGE, OFlags::WRONLY | OFlags::CREATE
@@ -377,6 +402,7 @@ pub(super) fn purge_png_qa_history(location: &Path, id: &str) -> Result<()> {
 }
 /// Follow the management cleanup receipt. The QA namespaces exist only in test builds.
 pub(crate) fn purge_plugin_history(location: &Path, id: &str) -> std::result::Result<(), ()> {
+    purge_history_namespace(location, id, SIGNED_ROOT).map_err(|_| ())?;
     purge_text_history(location, id)?;
     #[cfg(test)]
     {

@@ -61,9 +61,49 @@ pub(crate) struct HistoryOwner {
 
 impl HistoryOwner {
     pub(crate) fn native() -> Option<Self> {
-        Self::with_start(Box::new(|history| MacHistoryCollector::start(history, |_| {}).map_err(|_| ())))
+        Self::with_profile(
+            cfg!(feature = "macos-plugin-runtime-acceptance"),
+            Box::new(|history| MacHistoryCollector::start(history, |_| {}).map_err(|_| ())),
+        )
     }
 
+    #[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]
+    pub(crate) fn candidate_on_private_board(
+        board: &super::PrivatePngBoard,
+    ) -> (Self, mpsc::Receiver<usize>) {
+        let (name, lease) = board.destination_parts();
+        let (send, receive) = mpsc::channel();
+        let owner = Self::with_profile(
+            true,
+            Box::new(move |history| {
+                let name = name.clone();
+                let lifetime = lease.clone();
+                let report = send.clone();
+                MacHistoryCollector::start_with(
+                    history,
+                    move || {
+                        let board = lifetime
+                            .with_current(|| {
+                                objc2_app_kit::NSPasteboard::pasteboardWithName(
+                                    &objc2_foundation::NSString::from_str(&name),
+                                )
+                            })
+                            .ok_or(super::macos_observer::StartError::Unavailable)?;
+                        Ok(super::macos_observer::NativeSource(board))
+                    },
+                    || Ok("2026-11-24T00:00:00Z".into()),
+                    move |outcome| {
+                        if let Ok(report_value) = outcome {
+                            let _ = report.send(report_value.accepted);
+                        }
+                    },
+                )
+                .map_err(|_| ())
+            }),
+        )
+        .unwrap();
+        (owner, receive)
+    }
     #[cfg(test)]
     pub(crate) fn quiet_qa() -> Self {
         use super::macos_observer::{ChangeCount, Content, Source};
@@ -88,7 +128,11 @@ impl HistoryOwner {
         .unwrap()
     }
 
+    #[cfg(test)]
     fn with_start(start: Start) -> Option<Self> {
+        Self::with_profile(false, start)
+    }
+    fn with_profile(candidate:bool,start: Start) -> Option<Self> {
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
         let (wake, changes) = mpsc::channel();
@@ -114,7 +158,7 @@ impl HistoryOwner {
                     let mut state = shared.lock().unwrap();
                     if sequence == state.generation { state.failed_at = Some(Instant::now()); }
                 };
-                let Ok(history) = MacHistory::open(&root).map(Arc::new) else { failed(); continue; };
+                let Ok(history) = MacHistory::open_profile(&root,candidate).map(Arc::new) else { failed(); continue; };
                 let authorized = grants.iter().all(|(id, (_, copy))| {
                     history.authorize(id).is_ok_and(|read| !copy || history.authorize_copy(&read).is_ok())
                 });

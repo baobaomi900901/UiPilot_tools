@@ -63,6 +63,8 @@ function ConfigurationSwitch({ busy, disabled, onChange, ...props }: SwitchProps
 }
 function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
   if (permission === 'url.open') return '允许通过默认浏览器打开 HTTP 或 HTTPS 链接'
+  if (permission === 'ui.panel') return '显示插件面板'
+  if (permission === 'clipboard.history.read') return '收集并读取最近的文本和 PNG 图片'
   if (permission === 'credentials.youdaoTranslation') return '允许宿主使用已启用的有道翻译凭据'
   return permission === 'network.https' ? `允许通过 HTTPS 访问 ${row.httpsHosts?.join('、') ?? ''}${row.networkCredentials?.map(c => `；将密钥 ${c.settingKey} 以 Bearer 方式发送至 ${c.host}（引用 ${c.id}）`).join('') ?? ''}${row.networkCredentials?.length ? '。目标服务将收到凭据，也可能在响应中返回凭据。' : ''}` : '允许写入剪贴板'
 }

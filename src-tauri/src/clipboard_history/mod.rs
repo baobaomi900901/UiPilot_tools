@@ -7,6 +7,8 @@ mod model;
 mod document;
 #[cfg(target_os = "macos")]
 mod macos_observer;
+#[cfg(all(target_os = "macos", any(test, feature = "macos-plugin-runtime-acceptance")))]
+mod macos_history_image;
 #[cfg(all(target_os = "macos", test))]
 mod macos_png_candidate;
 #[cfg(all(target_os = "macos", test))]
@@ -15,7 +17,7 @@ mod macos_png_copy;
 pub(crate) use macos_png_candidate::PrivatePngBoard;
 #[cfg(all(target_os = "macos", test))]
 mod macos_png_store;
-#[cfg(all(target_os = "macos", test))]
+#[cfg(all(target_os = "macos", any(test, feature = "macos-plugin-runtime-acceptance")))]
 mod macos_mixed_store;
 #[cfg(all(target_os = "macos", test))]
 mod macos_file_list;

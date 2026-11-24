@@ -105,3 +105,15 @@ it('requires an exact nonempty network host scope for candidate package consent'
   }
   expect(parseMacPluginPreview({ ...preview, requiredPermissions: ['network.https', 'network.https'] })).toBeNull()
 })
+it('round-trips the signed read-only history consent without granting copy or paste', () => {
+  const permissions = [
+    { permission: 'ui.panel', granted: false },
+    { permission: 'clipboard.history.read', granted: false },
+  ]
+  const history = { ...plugin, permissions }
+  const requiredPermissions = permissions.map(p => p.permission)
+  expect(parseMacPluginPreview({ token: 'history', expectedRevision: '1', plugin: history, requiredPermissions })?.requiredPermissions).toEqual(requiredPermissions)
+  for (const permission of ['clipboard.history.copy', 'clipboard.history.paste']) {
+    expect(parseMacPluginSnapshot({ revision: '1', plugins: [{ ...history, permissions: [...permissions, { permission, granted: true }] }] })).toBeNull()
+  }
+})

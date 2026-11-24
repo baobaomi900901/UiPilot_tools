@@ -20,9 +20,13 @@
 
 ### 图片与文件历史的范围及验收条件
 
+签名 Runtime 验收构建提供只读图文历史。安装包须声明 macOS、单一提交式 Panel 命令及两项权限 `ui.panel`、`clipboard.history.read`。仅在签名 Runtime 可用、插件启用且两项均获准时启动观察；撤回任一授权会关闭该会话。单 item 的纯文本、PNG、PNG 附带 TIFF 可入库；只有 TIFF、多个 item 或带宿主回写标记的内容不入库。PNG 输入最多 8 MiB，规范化原图最多 4 MiB。插件只收到尺寸和限额缩略图。源文件、原图和系统文件 URL 均不交给插件。
+
+首次授权时，宿主从锁定的旧文本索引原子迁入独立候选目录 `clipboard-history-candidate-v2`，保留历史 ID、修订和排序。其后观察与 Panel 共用一份图文索引；文本与图片合计最多 50 条、8 MiB。允许查询、删除、清空和修订通知。保留数据卸载会保留索引，完全卸载按同一可重试清理收据删除。独立命名板测试通过管理安装、原生读取、Panel 查询和撤权。该清单不授予复制或粘贴；真实签名双端身份、WK 媒体、通用板及跨应用操作仍待单独验证。
+
 文件列表另有显式 QA 入口。它逐项读取唯一命名板的本地文件 URL，最多 64 项、总计 64 KiB，只对专属临时目录核对身份，不读取文件正文。混合索引保留列表顺序和重复项，与图文共用 50 条和 8 MiB 上限。Panel 可按任一文件名筛选、移除或清空；摘要仅含 kind、id、capturedAt、firstFileName、fileCount、available。原对象改名或被替换时重新查询会显示不可用，原对象移回可恢复；采集时缺失的文件须发生新的采集才可用。仓库重开后须重新绑定原测试范围。显式复制经 Panel op12 重新核对文档、授权、记录、文件范围及对象身份，再向唯一命名板写入有序、保留重复项的文件 URL。AppKit 文件读取器可识别目录；宿主回写标记抑制本次回流。普通采集、Finder 授权、真实通用板及跨应用粘贴仍待独立验收。
 
-当前观察器只读取单个、仅声明 `public.utf8-plain-text` 的 item。文件、图片、多 item 和混合类型返回 Unsupported。每条历史文本最多 1 MiB，每个插件的私有索引最多 8 MiB。Launcher 已经支持用户明确粘贴图片作为命令输入，图片历史采集仍待设计。[观察器规格](../superpowers/specs/2026-11-07-macos-clipboard-observer-design.md) · [存储规格](../superpowers/specs/2026-11-07-macos-clipboard-storage-design.md)
+普通版文本观察器只读取单个、仅声明 `public.utf8-plain-text` 的 item。文件、图片、多 item 和混合类型返回 Unsupported。每条历史文本最多 1 MiB，每个插件的私有索引最多 8 MiB。Launcher 已经支持用户明确粘贴图片作为命令输入，图片历史采集仍待设计。[观察器规格](../superpowers/specs/2026-11-07-macos-clipboard-observer-design.md) · [存储规格](../superpowers/specs/2026-11-07-macos-clipboard-storage-design.md)
 
 宿主测试构建另有独立的 PNG 入站验收候选。它只观察自己创建的唯一命名测试板，需要显式启动；停止会使排队事件失效。只接受单 item、唯一 `public.png`，输入最多 8 MiB，最长边 4096、总计最多 1600 万像素，拒绝动画。解码后用 Windows 历史算法生成 RGBA 指纹、宿主私有 PNG（最多 10 MiB）与最长边 256 的缩略图。原始编码元数据不参与输出。结果仅在内存中供宿主验收；普通收集器和插件历史列表仍只处理文本。独立测试入口为 `cargo test --manifest-path src-tauri/Cargo.toml --lib macos_png_candidate`。有 pasteboard 服务时可另加 `-- --ignored` 验证命名板。
 

@@ -24,8 +24,8 @@ pub(super) struct ChangeCount(pub(super) isize);
 #[derive(Eq, PartialEq)]
 pub(super) enum ReadOutcome {
     Text { change_count: ChangeCount, text: String },
-    #[cfg(test)]
-    Png(super::macos_png_candidate::HistoryImage),
+    #[cfg(any(test, feature = "macos-plugin-runtime-acceptance"))]
+    Png(super::macos_history_image::HistoryImage),
     Unsupported,
     Unavailable,
     TooLarge,
@@ -327,8 +327,8 @@ pub(super) trait Source {
 #[derive(Eq, PartialEq)]
 pub(super) enum Content {
     Text(String),
-    #[cfg(test)]
-    Png(super::macos_png_candidate::HistoryImage),
+    #[cfg(any(test, feature = "macos-plugin-runtime-acceptance"))]
+    Png(super::macos_history_image::HistoryImage),
     Unsupported,
     Unavailable,
     TooLarge,
@@ -348,7 +348,7 @@ pub(super) fn sample(source: &mut impl Source, expected: ChangeCount) -> ReadOut
     }
     match content {
         Content::Text(text) => ReadOutcome::Text { change_count: expected, text },
-        #[cfg(test)]
+        #[cfg(any(test, feature = "macos-plugin-runtime-acceptance"))]
         Content::Png(image) => ReadOutcome::Png(image),
         Content::Unsupported => ReadOutcome::Unsupported,
         Content::Unavailable => ReadOutcome::Unavailable,
@@ -357,11 +357,23 @@ pub(super) fn sample(source: &mut impl Source, expected: ChangeCount) -> ReadOut
 }
 
 // Intentionally neither Send nor Sync. Created and released on its worker.
-struct NativeSource(Retained<NSPasteboard>);
+pub(super) struct NativeSource(pub(super) Retained<NSPasteboard>);
 impl Source for NativeSource {
     fn change_count(&self) -> Result<ChangeCount, ()> { Ok(ChangeCount(self.0.changeCount())) }
     fn read_content(&mut self) -> Content {
         let Some(items) = self.0.pasteboardItems() else { return Content::Unavailable; };
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        if items.len()==1 {
+            let item=items.objectAtIndex(0);
+            let types=item.types();
+            let png=NSString::from_str("public.png");
+            let tiff=NSString::from_str("public.tiff");
+            if (1..=2).contains(&types.len()) && types.iter().any(|t| t==png) && types.iter().all(|t| t==png || t==tiff) {
+                let Some(data)=item.dataForType(&png) else {return Content::Unavailable};
+                if data.len()>crate::macos_launcher_image::INPUT {return Content::TooLarge;}
+                return super::macos_history_image::candidate(&data.to_vec());
+            }
+        }
         let classification = classify_offer(items.len(), || {
             let types = items.objectAtIndex(0).types();
             if types.len() > MAX_TYPES { return Err(Content::TooLarge); }

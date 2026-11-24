@@ -599,3 +599,16 @@ it('shows a suspended command shortcut and clears only the selected command at i
   expect(client.command).toHaveBeenCalledExactlyOnceWith({pluginId:row.pluginId,commandId:'upper',expectedRevision:'12',favorite:false,nameOverride:null,shortcut:{hotkey:null}})
   expect(host.textContent).toContain('未设置命令快捷键')
 })
+
+it('describes read-only history consent as collecting text and PNG', async () => {
+  const client = fixture()
+  client.list.mockResolvedValue({ ...snapshot, plugins: [{ ...row, permissions: [
+    { permission: 'ui.panel', granted: true },
+    { permission: 'clipboard.history.read', granted: true },
+  ] }] })
+  await render(client)
+  await select()
+  expect(host.textContent).toContain('显示插件面板')
+  expect(host.textContent).toContain('收集并读取最近的文本和 PNG 图片')
+  expect(host.textContent).not.toContain('允许写入剪贴板')
+})

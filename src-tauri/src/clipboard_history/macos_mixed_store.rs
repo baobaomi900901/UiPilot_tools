@@ -1,14 +1,17 @@
-//! QA-only V2. A single publication commits metadata and normalized PNG bytes together.
+#[cfg(test)]
+use super::{
+    macos_file_list::{FileProof, FileScope},
+    macos_store::FailurePoint,
+};
+// One atomic v2 publication commits summaries and normalized PNG bytes. File receipts are QA-only.
 use super::{
     document,
-    macos_file_list::{FileProof, FileScope},
     macos_history::{AccessToken, HistoryError, MacHistory},
+    macos_history_image::{candidate, HistoryImage},
+    macos_history_image::{panel_thumbnail, MAX_PNG},
     macos_observer::Content,
-    macos_png_candidate::{candidate, HistoryImage},
-    macos_png_store::{panel_thumbnail, MAX_PNG},
     macos_store::{
-        validate_rows, validate_text_row, FailurePoint, MacTextStore, StoreError, MAX_INDEX,
-        MAX_TEXT,
+        validate_rows, validate_text_row, MacTextStore, StoreError, MAX_INDEX, MAX_TEXT,
     },
     model::{HistoryDocument, HistoryEntryPayload},
     CaptureOutcome, ClipboardHistoryEntrySummary, ClipboardHistorySnapshot,
@@ -27,23 +30,28 @@ struct MixedDocument {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     images: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg(test)]
     files: BTreeMap<String, FileProof>,
 }
 
 pub(super) struct MixedStore {
     file: MacTextStore,
+    #[cfg(test)]
     scope: Option<Arc<FileScope>>,
+    #[cfg(test)]
     scope_lease: crate::panel_effects::EffectLease,
     doc: MixedDocument,
     copy_leases: BTreeMap<String, crate::panel_effects::EffectLease>,
 }
 
 /// The same active plugin read epoch owns migration, mutation and snapshot access.
+#[cfg(test)]
 pub(crate) struct MixedHistory {
     service: Arc<MacHistory>,
     token: AccessToken,
     store: std::sync::Mutex<Option<MixedStore>>,
 }
+#[cfg(test)]
 impl MixedHistory {
     pub(crate) fn open_qa_owner(
         service: &Arc<MacHistory>,
@@ -147,7 +155,7 @@ impl MixedHistory {
         let (result, changed) = self.service.with_token(&self.token, |_| {
             let mut guard = self.store.lock().map_err(|_| StoreError::Storage)?;
             let store = guard.as_mut().ok_or(StoreError::Storage)?;
-            store.file.qa_document()?;
+            store.file.raw_document()?;
             let before = store.doc.history.revision.clone();
             let result = work(store)?;
             Ok((result, before != store.doc.history.revision))
@@ -160,6 +168,7 @@ impl MixedHistory {
 }
 
 // The copy dispatcher holds the same read and copy gates for both calls. Do not enter with_token again.
+#[cfg(test)]
 impl super::macos_png_copy::CopyRecords for MixedHistory {
     fn body(
         &self,
@@ -172,7 +181,10 @@ impl super::macos_png_copy::CopyRecords for MixedHistory {
         };
         let guard = self.store.lock().map_err(|_| E::RecordUnavailable)?;
         let store = guard.as_ref().ok_or(E::RecordUnavailable)?;
-        store.file.qa_document().map_err(|_| E::RecordUnavailable)?;
+        store
+            .file
+            .raw_document()
+            .map_err(|_| E::RecordUnavailable)?;
         let entry = store
             .doc
             .history
@@ -213,7 +225,10 @@ impl super::macos_png_copy::CopyRecords for MixedHistory {
         use super::macos_copy::CopyError as E;
         let mut guard = self.store.lock().map_err(|_| E::RecordUnavailable)?;
         let store = guard.as_mut().ok_or(E::RecordUnavailable)?;
-        store.file.qa_document().map_err(|_| E::RecordUnavailable)?;
+        store
+            .file
+            .raw_document()
+            .map_err(|_| E::RecordUnavailable)?;
         let entry = store
             .doc
             .history
@@ -257,9 +272,14 @@ fn image_payload(image: &HistoryImage, id: &str) -> Result<HistoryEntryPayload> 
 }
 
 impl MixedStore {
+    #[cfg(test)]
     fn open(legacy: &MacTextStore, fault: Option<FailurePoint>) -> Result<Self> {
         let mut file = legacy.mixed_qa_file()?;
-        let doc = if let Some(raw) = file.qa_document()? {
+        file.fail_next = fault;
+        Self::open_file(legacy, file)
+    }
+    pub(super) fn open_file(legacy: &MacTextStore, mut file: MacTextStore) -> Result<Self> {
+        let doc = if let Some(raw) = file.raw_document()? {
             let doc: MixedDocument =
                 serde_json::from_slice(raw).map_err(|_| StoreError::Corrupt)?;
             Self::validate(&doc)?;
@@ -270,18 +290,21 @@ impl MixedStore {
             let doc = MixedDocument {
                 history,
                 images: BTreeMap::new(),
+                #[cfg(test)]
                 files: BTreeMap::new(),
             };
-            file.fail_next = fault;
+
             // Migration never evicts legacy rows to fit. The empty images field is omitted.
-            file.publish_qa_document(serde_json::to_vec(&doc).map_err(|_| StoreError::Storage)?)?;
+            file.publish_raw(serde_json::to_vec(&doc).map_err(|_| StoreError::Storage)?)?;
             doc
         };
         Ok(Self {
             file,
             doc,
             copy_leases: BTreeMap::new(),
+            #[cfg(test)]
             scope: None,
+            #[cfg(test)]
             scope_lease: crate::panel_effects::EffectLease::new(),
         })
     }
@@ -291,9 +314,11 @@ impl MixedStore {
             return Err(StoreError::Corrupt);
         }
         let mut pictures = 0;
+        #[cfg(test)]
         let mut lists = 0;
         validate_rows(&doc.history, |entry| match &entry.payload {
             HistoryEntryPayload::Text { .. } => validate_text_row(entry),
+            #[cfg(test)]
             HistoryEntryPayload::Files { paths } => {
                 let proof = doc.files.get(&entry.id).ok_or(StoreError::Corrupt)?;
                 proof.validate(paths)?;
@@ -303,6 +328,8 @@ impl MixedStore {
                 lists += 1;
                 Ok(())
             }
+            #[cfg(not(test))]
+            HistoryEntryPayload::Files { .. } => Err(StoreError::Corrupt),
             HistoryEntryPayload::Image { .. } => {
                 let encoded = doc.images.get(&entry.id).ok_or(StoreError::Corrupt)?;
                 if encoded.len() > MAX_PNG.div_ceil(3) * 4 {
@@ -325,12 +352,39 @@ impl MixedStore {
                 Ok(())
             }
         })?;
-        if pictures != doc.images.len() || lists != doc.files.len() {
+        #[cfg(test)]
+        if lists != doc.files.len() {
+            return Err(StoreError::Corrupt);
+        }
+        if pictures != doc.images.len() {
             return Err(StoreError::Corrupt);
         }
         Ok(())
     }
 
+    pub(super) fn check(&self) -> Result<()> {
+        self.file.raw_document().map(|_| ())
+    }
+    pub(super) fn text_record(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .doc
+            .history
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| match &e.payload {
+                HistoryEntryPayload::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            }))
+    }
+    pub(super) fn promote(&mut self, id: &str) -> Result<bool> {
+        let mut next = self.doc.clone();
+        if !document::promote(&mut next.history, id).map_err(|_| StoreError::Corrupt)? {
+            return Ok(false);
+        }
+        self.publish(next)?;
+        Ok(true)
+    }
     pub(super) fn capture_text(&mut self, text: String, at: &str) -> Result<CaptureOutcome> {
         if text.len() > MAX_TEXT || at.len() > 64 {
             return Err(StoreError::InvalidInput);
@@ -370,6 +424,7 @@ impl MixedStore {
         Ok(outcome)
     }
     fn publish(&mut self, mut next: MixedDocument) -> Result<()> {
+        #[cfg(test)]
         next.files
             .retain(|id, _| next.history.entries.iter().any(|e| &e.id == id));
         next.images
@@ -383,11 +438,12 @@ impl MixedStore {
                 return Err(StoreError::InvalidInput);
             }
             if let Some(entry) = next.history.entries.pop() {
+                #[cfg(test)]
                 next.files.remove(&entry.id);
                 next.images.remove(&entry.id);
             }
         };
-        if let Err(error) = self.file.publish_qa_document(raw) {
+        if let Err(error) = self.file.publish_raw(raw) {
             if error == StoreError::CommitUncertain {
                 for lease in self.copy_leases.values() {
                     lease.revoke()
@@ -434,6 +490,7 @@ impl MixedStore {
                 {
                     document::text_summary(e)
                 }
+                #[cfg(test)]
                 HistoryEntryPayload::Files { paths } => {
                     let mut names = paths.iter().filter_map(|p| p.file_name()?.to_str());
                     if !query.is_empty() && !names.any(|n| n.to_lowercase().contains(&query)) {
@@ -617,6 +674,42 @@ mod tests {
         assert!(!mixed.capture_files_qa(&board, board.count(), "late"));
     }
 
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    #[test]
+    fn signed_history_migrates_locked_legacy_then_reopens_one_mixed_revision() {
+        let root = Temp::new();
+        seed(&root);
+        let legacy = fs::read(legacy_path(&root)).unwrap();
+        let candidate = root.0.join("clipboard-history-candidate-v2").join(ID).join("index.json");
+        let service = MacHistory::open_profile(&root.0,true).unwrap();
+        assert!(!candidate.exists());
+        let token = service.authorize(ID).unwrap();
+        service.with_token(&token, |s| {
+            let old=s.snapshot(None)?;
+            assert_eq!(old.entries.len(),2);
+            s.capture_image(&small_image(),"new png")?;
+            s.capture("signed new text".into(),"new text".into())?;
+            let now=s.snapshot(None)?;
+            assert_eq!(now.entries.len(),4);
+            assert_eq!(now.entries[2].id(),old.entries[0].id());
+            assert_eq!(now.entries[3].id(),old.entries[1].id());
+            Ok(())
+        }).unwrap();
+        let before=service.snapshot(&token,None).unwrap();
+        service.shutdown();
+        drop(service);
+        assert_eq!(fs::read(legacy_path(&root)).unwrap(),legacy);
+        let again=MacHistory::open_profile(&root.0,true).unwrap();
+        let read=again.authorize(ID).unwrap();
+        assert_eq!(again.snapshot(&read,None).unwrap(),before);
+        fs::write(&candidate,b"corrupt").unwrap();
+        assert!(again.with_token(&read,|s|s.capture_image(&small_image(),"duplicate")).is_err());
+        again.shutdown();
+        super::super::macos_store::purge_plugin_history(&root.0,ID).unwrap();
+        assert!(!candidate.exists());
+        assert!(!legacy_path(&root).exists());
+    }
+
     #[test]
     fn simultaneous_opens_share_one_owner_and_retained_old_handles_cannot_block_regrant() {
         let root = Temp::new();
@@ -743,7 +836,7 @@ mod tests {
                     .entries
                     .iter()
                     .any(|e| matches!(e, ClipboardHistoryEntrySummary::Image { .. })));
-                assert!(s.file.qa_document()?.unwrap().len() <= MAX_INDEX);
+                assert!(s.file.raw_document()?.unwrap().len() <= MAX_INDEX);
                 Ok(())
             })
             .unwrap();

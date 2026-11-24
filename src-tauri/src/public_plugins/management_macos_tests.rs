@@ -1348,3 +1348,172 @@ fn management_mixed_purge_drains_admitted_named_png_before_removal() {
         .join(ID)
         .exists());
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+#[ignore = "real AppKit on a unique pasteboard with a temporary installed package"]
+fn signed_history_readonly_management_and_panel_share_native_png() {
+    use super::super::{
+        request_contract::PluginRequestContext,
+        webview_audio_guard::{
+            complete_bootstrap, NativeNavigation, WebViewGuardAuthority, WebViewGuardError,
+            WebViewGuardOwner,
+        },
+    };
+    use crate::clipboard_history::{macos_owner::HistoryOwner, PrivatePngBoard};
+    struct Navigation;
+    impl NativeNavigation for Navigation {
+        fn navigate(&mut self) -> std::result::Result<(), WebViewGuardError> {
+            Ok(())
+        }
+    }
+    let temp = Temp::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../examples/public-plugins/com.uipilot.clipboard-history/package");
+    let package = temp.0.join("readonly-history");
+    fs::create_dir_all(package.join("dist")).unwrap();
+    for item in fs::read_dir(src.join("dist")).unwrap() {
+        let item = item.unwrap();
+        fs::copy(item.path(), package.join("dist").join(item.file_name())).unwrap();
+    }
+    fs::copy(src.join("icon.png"), package.join("icon.png")).unwrap();
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(src.join("plugin.json")).unwrap()).unwrap();
+    let id = "com.test.readonly-history";
+    manifest["pluginId"] = json!(id);
+    manifest["supportedPlatforms"] = json!(["windows", "macos"]);
+    manifest["permissions"] = json!(["ui.panel", "clipboard.history.read"]);
+    fs::write(
+        package.join("plugin.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let host = Arc::new(ManagementState::default());
+    let board = PrivatePngBoard::new();
+    let (owner, report) = HistoryOwner::candidate_on_private_board(&board);
+    assert!(host.history_owner.set(owner).is_ok());
+    let prepare = |m: &mut Management| {
+        let rev = m.list()?.revision;
+        let token = m.reserve(SourceKind::Directory, &rev)?;
+        m.selected(token, Some(&package))?.ok_or(Error::Stale)
+    };
+    assert!(host.with(&temp.0, prepare).is_err());
+    host.enable_signed_network_candidate();
+    let p = host.with(&temp.0, prepare).unwrap();
+    assert_eq!(p.required_permissions.len(), 2);
+    let namespace = temp.0.join("clipboard-history-candidate-v2");
+    assert!(!namespace.exists());
+    let snapshot = host
+        .commit_install(
+            &temp.0,
+            host.epoch().unwrap(),
+            &p.token,
+            &p.expected_revision,
+            p.required_permissions,
+        )
+        .unwrap();
+    let snapshot = host
+        .with(&temp.0, |m| m.enabled(id, true, &snapshot.revision))
+        .unwrap();
+    let owner = host.history_owner.get().unwrap();
+    assert!(owner.drained());
+    assert!(namespace.join(id).join("index.json").is_file());
+    let authority = Arc::new(WebViewGuardAuthority::default());
+    let context = PluginRequestContext {
+        plugin_id: id.into(),
+        plugin_generation: 1,
+        request_id: "public-request-000000000000000a".into(),
+    };
+    let guard = authority
+        .issue(WebViewGuardOwner::Content {
+            label: "fixture".into(),
+            plugin_id: id.into(),
+            session_generation: 1,
+        })
+        .unwrap();
+    complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
+    let doc = host
+        .attach_guarded_panel(
+            &temp.0,
+            &host.epoch().unwrap(),
+            &context,
+            snapshot.revision.parse().unwrap(),
+            1,
+            authority,
+            guard,
+            None,
+            None,
+        )
+        .unwrap();
+    {
+        let mut panels = host.panels.lock().unwrap();
+        assert!(panels.key_receiver(&doc));
+        assert!(panels.ready(&doc));
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([80, 123, 255, 64]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    assert!(board.replace_fixture_text("candidate first text"));
+    assert_eq!(
+        report
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        1
+    );
+    assert!(board.replace_fixture_image_formats(Some(png.get_ref()), true, false));
+    assert_eq!(
+        report
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        1
+    );
+    let snapshot = serde_json::to_value(host.panel_history(&doc, "").unwrap()).unwrap();
+    assert_eq!(snapshot["entries"][0]["kind"], "image");
+    assert_eq!(snapshot["entries"][0]["width"], 3);
+    assert_eq!(snapshot["entries"][0]["height"], 2);
+    assert!(snapshot["entries"][0]["previewDataUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/png;base64,"));
+    assert!(host.panel_history(&doc, "png").unwrap().entries.is_empty());
+    assert_eq!(snapshot["entries"][1]["kind"], "text");
+    assert_eq!(snapshot["entries"][1]["id"], "1");
+    assert_eq!(snapshot["entries"][0]["id"], "2");
+    assert_eq!(
+        host.history_scope(&doc).unwrap().copy("2", &|| true),
+        Err(crate::clipboard_history::ClipboardHistoryPasteError::PermissionDenied)
+    );
+    assert!(board.replace_fixture_image_formats(None, true, false));
+    assert_eq!(
+        report
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        0
+    );
+    assert!(board.replace_fixture_image_formats(Some(png.get_ref()), true, true));
+    assert_eq!(
+        report
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        host.panel_history(&doc, "").unwrap().revision,
+        snapshot["revision"].as_str().unwrap()
+    );
+    let mutation = crate::panel_effects::EffectLease::new();
+    host.history_scope(&doc)
+        .unwrap()
+        .mutate(&mutation, Some("1"))
+        .unwrap();
+    assert_eq!(host.panel_history(&doc, "").unwrap().entries.len(), 1);
+    let rev = host.with(&temp.0, |m| Ok(m.list()?.revision)).unwrap();
+    host.with(&temp.0, |m| {
+        m.permission(id, PublicPermission::UiPanel, false, &rev)
+    })
+    .unwrap();
+    assert!(owner.drained());
+    assert!(owner.current(&temp.0).is_none());
+    assert!(host.panel_history(&doc, "").is_err());
+}

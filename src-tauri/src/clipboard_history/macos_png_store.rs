@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
 type Result<T> = std::result::Result<T, StoreError>;
-pub(super) const MAX_PNG: usize = 4 * 1024 * 1024;
+pub(super) use super::macos_history_image::{panel_thumbnail, MAX_PNG};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -27,36 +27,6 @@ struct Record {
     id: u64,
     captured_at: String,
     png: String,
-}
-
-// 50 * (32 KiB base64 + bounded metadata) fits the existing 2 MiB WK reply.
-const PANEL_PNG: usize = 24 * 1024;
-pub(super) fn panel_thumbnail(image: &HistoryImage) -> Result<String> {
-    let source = &image.prepared.thumbnail_data_url;
-    let payload = source
-        .strip_prefix("data:image/png;base64,")
-        .ok_or(StoreError::Corrupt)?;
-    if payload.len() <= PANEL_PNG / 3 * 4 {
-        return Ok(source.clone());
-    }
-    let bytes = STANDARD.decode(payload).map_err(|_| StoreError::Corrupt)?;
-    let mut pixels = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-        .map_err(|_| StoreError::Corrupt)?
-        .into_rgba8();
-    loop {
-        pixels = image::imageops::resize(
-            &pixels,
-            pixels.width().div_ceil(2),
-            pixels.height().div_ceil(2),
-            image::imageops::FilterType::Nearest,
-        );
-        let mut bytes = Vec::new();
-        super::preview::encode_rgba_png_to(&mut bytes, pixels.width(), pixels.height(), &pixels)
-            .map_err(|_| StoreError::Corrupt)?;
-        if bytes.len() <= PANEL_PNG {
-            return Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
-        }
-    }
 }
 
 struct Entry {
@@ -95,7 +65,7 @@ pub(super) struct PngStore {
 impl PngStore {
     pub(super) fn open(location: &Path, id: &str) -> Result<Self> {
         let file = MacTextStore::open_png_qa(location, id)?;
-        let doc: Document<Record> = match file.qa_document()? {
+        let doc: Document<Record> = match file.raw_document()? {
             Some(raw) => serde_json::from_slice(raw).map_err(|_| StoreError::Corrupt)?,
             None => Document {
                 revision: 0,
@@ -172,7 +142,7 @@ impl PngStore {
     }
 
     pub(super) fn save(&mut self, image: &HistoryImage, at: &str) -> Result<bool> {
-        self.file.qa_document()?;
+        self.file.raw_document()?;
         if image.prepared.png.len() > MAX_PNG || !valid_time(at) {
             return Err(StoreError::InvalidInput);
         }
@@ -217,7 +187,7 @@ impl PngStore {
             }
             entries.pop();
         };
-        if let Err(error) = self.file.publish_qa_document(raw) {
+        if let Err(error) = self.file.publish_raw(raw) {
             if error == StoreError::CommitUncertain {
                 for entry in &self.entries {
                     entry.copy_lease.revoke()
@@ -241,7 +211,7 @@ impl PngStore {
     }
 
     pub(super) fn snapshot_query(&self, query: &str) -> Result<ClipboardHistorySnapshot> {
-        self.file.qa_document()?;
+        self.file.raw_document()?;
         Ok(ClipboardHistorySnapshot {
             revision: self.revision.to_string(),
             entries: if query.trim().is_empty() {
@@ -255,7 +225,7 @@ impl PngStore {
     fn copy_entry(&self, id: &str) -> std::result::Result<&Entry, super::macos_copy::CopyError> {
         use super::macos_copy::CopyError;
         self.file
-            .qa_document()
+            .raw_document()
             .map_err(|_| CopyError::RecordUnavailable)?;
         self.entries
             .iter()
@@ -287,7 +257,7 @@ impl PngStore {
         Ok((entry.fingerprint.clone(), png))
     }
     pub(super) fn remove(&mut self, id: &str) -> Result<bool> {
-        self.file.qa_document()?;
+        self.file.raw_document()?;
         let Some(index) = self
             .entries
             .iter()
