@@ -49,7 +49,7 @@ def build_marker(exe):
                     name,segment,_,cap,off=struct.unpack_from('<16s16sQQI',data,72+80*i)
                     if name.rstrip(b'\0')==b'__uiprqa' and segment.rstrip(b'\0')==b'__TEXT' and cap==16:
                         f.seek(off)
-                        return f.read(16)==b'UIPILOT-CEF-QA04'
+                        return f.read(16)==b'UIPILOT-CEF-QA05'
             data=data[length:]
     return False
 
@@ -130,7 +130,9 @@ def stage(source, destination, archive, cmake, identity):
         import sys
         sys.path.insert(0,str(ROOT/'spikes/macos-media-probe/cef'))
         from templates_material import generate
-        generate(work)
+        resources=app/'Contents/Resources'
+        require(resources.is_dir() and not resources.is_symlink(),'invalid app resources')
+        generate(work,resources/'UiPilotTemplatesAcceptance.bin')
         cxx.extend(['-I',work,'-DUIPILOT_SIGNED_TEMPLATES','-DUIPILOT_CEF_SDK','-DUIPILOT_CEF_ASSETS'])
         browser=manifest(component,name,identifier)
         run(*cxx,COMPONENT/'browser.mm',wrapper,'-framework','Cocoa','-framework','Security','-o',browser)

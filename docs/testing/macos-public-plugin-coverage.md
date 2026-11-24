@@ -200,8 +200,9 @@ python3 scripts/stage-macos-plugin-renderer.py "$source_app" "$new_app" "$offici
 
 独立运行 `python3 spikes/macos-media-probe/cef/run.py --templates-endpoint "$official_cef_archive" "$cmake"` 会将上述 TemplatesClient 的四个首更操作交给真实 Rust Panel Endpoint。LauncherRuntime 通过本地服务 ABI 执行冻结的 QuickJS onCommand，临时私有存储初始为空；浅色空查询和深色「晨间 QA」查询的 Runtime filter、原版页面文字和最终帧分别验证。缺首更、错误 sessionEpoch 或错误 requestId 均应在交给页面前拒绝，Rust 端不能收到 ACK。此程序使用测试专用的 Windows 样例装入与导航替身；签名验收命令继续只发布固定快照。
 
-签名端到端验收仍需完成以下三项。
+QA05 打包时将 Windows 原包的九个文件写入候选 App 的 `Contents/Resources/UiPilotTemplatesAcceptance.bin`。打包核对冻结 Git 树的完整路径集合、类型、长度和 SHA-256。宿主用目录句柄读取固定资源，逐项核对长度和 SHA-256。资源被截断、附加字节、替换或经链接提供时，预检返回 `invalidTemplatesMaterial` 和 `rendererStarts:0`。页面的资源范围是原包的七个页面文件。运行 `cargo test --manifest-path src-tauri/Cargo.toml --features macos-plugin-renderer-acceptance --bin uipilot frozen_templates_snapshot` 可复验读入快照与文件替换的处理。
 
-- staging 固定整份样例的 manifest、Runtime 图和页面资源摘要，只允许在独立临时验收库存中取用这一个冻结 Windows 样例。普通安装仍按原清单的平台声明验证。
+签名端到端验收仍需完成以下两项。
+
 - 宿主在通过当前 renderer 和 XPC 两套签名预检后，将本次已验签进程、随机 challenge、特定 CEF 主文档和媒体准入绑定成仅用于这次固定首更的凭据。页面退休、进程退出或超时即撤销。
-- 宿主持有 PanelDocument、请求 ID 和私有存储，在凭据有效时允许签名 CEF 会话按序执行四个首更操作。首个 onCommand 通过 SignedAcceptance 验证 XPC 对端并取得结果后才交给页面。收到相符的确认和渲染回执、CEF 正常退出后，宿主才能报告成功。
+- 宿主持有 PanelDocument、请求 ID 和私有验收库存，仅向本轮提供已核验的固定九文件。凭据有效时，签名 CEF 会话可按序执行四个首更操作。首个 onCommand 通过 SignedAcceptance 验证 XPC 对端并取得结果后才交给页面。收到相符的确认和渲染回执、CEF 正常退出后，宿主才能报告成功。

@@ -10,29 +10,41 @@ from assets import bootstrap_sources
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 TREE = 'bccecb134ed06e9692a8322be9d8a9b39e03c4a3:examples/public-plugins/com.uipilot.demo-templates/package/'
-FILES = {
-    'panel.html': '7a6a1fd7e659a18bbe60dcb3a3f637cb052d4c967b660611f2835ad4af7d2c7f',
-    'panel.css': 'f7f4c8cc6ced17cfbdcfc1a50ad89851497a731e6b9f170d11aceb5475003bb8',
-    'panel.js': '328674ee2d4636d1825b50c076eafdc650324922831e03c3025daea8551e5635',
-    'ui/action-panel.js': '21c3fa8214690efa00f140b27d9066485d029976c94b2e486a8123464d5a67a0',
-    'ui/form.js': 'fa081c8e5101d7c563edbaae9fa2b28840ceb7488ee8ceb162ab5442a9ec89fe',
-    'ui/ui.css': 'e30af29508eabb6efb9b2e3f6acf1fd53cad334a78522116cdb51f065f2a296a',
-    'ui/ui.js': '45b3d3fb743ef128b16b6fe0612a64114506b99fdc09ad08baac2fde458097b2',
-}
+MATERIAL = json.loads((ROOT/'src-tauri/macos-plugin-renderer/templates-material.json').read_text())
+MAGIC = b'UiPilotTemplates1\n'
 
 
-def generate(out):
+def read_material():
+    tree=TREE.rstrip('/')
+    listing=subprocess.check_output(['git','--no-replace-objects','ls-tree','-r','-z',tree],cwd=ROOT)
+    rows=[item.split(b'\t',1) for item in listing.split(b'\0') if item]
+    if any(not meta.startswith(b'100644 blob ') for meta,_ in rows) or [p.decode() for _,p in rows]!=[f['path'] for f in MATERIAL]:
+        raise ValueError('unexpected Templates tree')
+    result={}
+    for item in MATERIAL:
+        name=item['path']
+        contents=subprocess.check_output(['git','--no-replace-objects','show',TREE+name],cwd=ROOT)
+        if len(contents)!=item['bytes'] or hashlib.sha256(contents).hexdigest()!=item['sha256']:
+            raise ValueError('unexpected Templates material')
+        result[name]=contents
+    return result
+
+
+def generate(out, package=None):
+    material=read_material()
+    if package is not None:
+        # A single fixed-order, fixed-size blob. Names never come from the resource at runtime.
+        with package.open('xb') as f:
+            f.write(MAGIC)
+            for body in material.values(): f.write(body)
     native = ROOT/'src-tauri/macos-plugin-panel'
     policy = re.search(r'const CSP: &str = "([^"]+)"', (ROOT/'src-tauri/src/public_plugins/panel_document_macos.rs').read_text())[1]
     if f'policy = @"{policy}"' not in (native/'port.m').read_text():
         raise ValueError('inconsistent Panel CSP')
     data = ['constexpr char kPolicy[]='+json.dumps(policy)+';', 'const Assets kPanel={']
-    for short in FILES:
-        path='dist/'+short
-        body=subprocess.check_output(['git','--no-replace-objects','show',TREE+path],cwd=ROOT)
-        if hashlib.sha256(body).hexdigest()!=FILES[short]:
-            raise ValueError('unexpected frozen Templates asset: '+path)
-        mime={'.css':'text/css','.html':'text/html','.js':'text/javascript'}[Path(short).suffix]
+    for path,body in material.items():
+        if path in ('plugin.json','dist/runtime.js'): continue
+        mime={'.css':'text/css','.html':'text/html','.js':'text/javascript'}[Path(path).suffix]
         escaped=''.join('\\x%02x'%c for c in body)
         data.append('{"%s",{"%s",std::string("%s",%d)}},'%(path,mime,escaped,len(body)))
     data.append('};')

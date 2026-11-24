@@ -5,6 +5,9 @@
 mod renderer_preflight;
 
 #[cfg(all(target_os = "macos", feature = "macos-plugin-renderer-acceptance"))]
+mod renderer_material;
+
+#[cfg(all(target_os = "macos", feature = "macos-plugin-renderer-acceptance"))]
 mod renderer_smoke;
 
 fn main() {

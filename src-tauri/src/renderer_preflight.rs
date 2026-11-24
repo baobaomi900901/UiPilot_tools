@@ -10,7 +10,7 @@ use std::{
 
 #[used]
 #[link_section = "__TEXT,__uiprqa"]
-static BUILD_MARKER: [u8; 16] = *b"UIPILOT-CEF-QA04";
+static BUILD_MARKER: [u8; 16] = *b"UIPILOT-CEF-QA05";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -214,6 +214,7 @@ pub(super) struct Verified {
     pub browser: PathBuf,
     pub team: String,
     pub hash: String,
+    pub material: super::renderer_material::TemplatesMaterial,
 }
 
 pub(super) fn verified() -> Result<Verified, &'static str> {
@@ -233,6 +234,7 @@ pub(super) fn verified() -> Result<Verified, &'static str> {
     {
         return Err("invalidRendererBundle");
     }
+    let material = super::renderer_material::load(app).ok_or("invalidTemplatesMaterial")?;
     let team = codesign(app, &["-dvvv"])
         .and_then(|out| String::from_utf8(out.stderr).ok())
         .and_then(|text| {
@@ -266,6 +268,7 @@ pub(super) fn verified() -> Result<Verified, &'static str> {
         browser: bundle.join("Contents/MacOS").join(&policy.name),
         team: team.unwrap(),
         hash,
+        material,
     })
 }
 
