@@ -125,30 +125,43 @@ impl HistoryOwner {
         use super::macos_observer::{ChangeCount, Content, NativeSource, Source};
         struct FixtureSource {
             native: NativeSource,
-            baseline:Arc<(Mutex<u64>,std::sync::Condvar)>,
+            lifetime: crate::panel_effects::EffectLease,
+            baseline: Arc<(Mutex<u64>, std::sync::Condvar)>,
             publication: Arc<Mutex<()>>,
             sampled: Arc<Mutex<Option<(isize, Vec<String>)>>>,
         }
         impl Source for FixtureSource {
-            fn baseline_changed(&self){*self.baseline.0.lock().unwrap()+=1;self.baseline.1.notify_all();}
-            fn change_count(&self) -> Result<ChangeCount, ()> {
-                let _publication = self.publication.lock().unwrap();
-                self.native.change_count()
+            fn baseline_changed(&self) {
+                *self.baseline.0.lock().unwrap() += 1;
+                self.baseline.1.notify_all();
             }
-            fn read_content(&mut self)->Content{self.native.read_content()}
-            fn read_bound_content(&mut self, expected:ChangeCount,leases:&[crate::panel_effects::EffectLease]) -> Content {
-                let _publication = self.publication.lock().unwrap();
-                let board = &self.native.0;
-                let mut types = Vec::new();
-                if let Some(items) = board.pasteboardItems() {
-                    for item in items.iter() {
-                        types.extend(item.types().iter().map(|kind| kind.to_string()));
+            fn change_count(&self) -> Result<ChangeCount, ()> {
+                self.lifetime.with_current(|| {
+                    let _publication = self.publication.lock().unwrap();
+                    self.native.change_count()
+                }).unwrap_or(Err(()))
+            }
+            fn read_content(&mut self) -> Content {
+                self.lifetime.with_current(|| self.native.read_content())
+                    .unwrap_or(Content::Unavailable)
+            }
+            fn read_bound_content(&mut self, expected: ChangeCount, leases: &[crate::panel_effects::EffectLease]) -> Content {
+                self.lifetime.with_current(|| {
+                    {
+                        let _publication = self.publication.lock().unwrap();
+                        let board = &self.native.0;
+                        let mut types = Vec::new();
+                        if let Some(items) = board.pasteboardItems() {
+                            for item in items.iter() {
+                                types.extend(item.types().iter().map(|kind| kind.to_string()));
+                            }
+                        }
+                        types.sort();
+                        *self.sampled.lock().unwrap() = Some((board.changeCount(), types));
                     }
-                }
-                types.sort();
-                *self.sampled.lock().unwrap() = Some((board.changeCount(), types));
-                drop(_publication);
-                self.native.read_bound_content(expected,leases)
+                    // File reads may acquire their scope lock. Writers take it before publication.
+                    self.native.read_bound_content(expected, leases)
+                }).unwrap_or(Content::Unavailable)
             }
         }
         let baseline=board.baseline.clone();
@@ -178,7 +191,9 @@ impl HistoryOwner {
                             })
                             .ok_or(super::macos_observer::StartError::Unavailable)?;
                         Ok(FixtureSource {
-                            native: NativeSource(board),baseline,
+                            native: NativeSource(board),
+                            baseline,
+                            lifetime,
                             sampled,
                             publication,
                         })
