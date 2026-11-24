@@ -353,10 +353,10 @@ impl Endpoint {
                             .is_ok_and(|h| Arc::ptr_eq(&h, &history))
                     };
                     #[cfg(test)]
-                    let copied = if history.is_png_qa() {
+                    let copied = if history.is_qa() {
                         let bound = self.host.panels.lock().ok()?.mutable_history(&self.doc);
                         match bound {
-                            Ok((scope,doc)) if Arc::ptr_eq(&scope,&history) => history.copy_png_qa(id,&doc),
+                            Ok((scope,doc)) if Arc::ptr_eq(&scope,&history) => history.copy_qa(id,&doc),
                             _ => Err(crate::clipboard_history::ClipboardHistoryPasteError::ExpiredPanelSession),
                         }
                     } else {history.copy(id,&current)};
@@ -1191,6 +1191,102 @@ mod tests {
             assert!(!admit());
             Err(crate::clipboard_history::HostCopyError::PermissionDenied)
         }),Err("ExpiredPanelSession"));
+    }
+
+    #[test]
+    #[ignore = "synthetic mixed history and unique named AppKit pasteboard only"]
+    fn reference_panel_mixed_history_lists_copies_and_mutates_one_authorized_store() {
+        use crate::clipboard_history::{grant_qa_history_copy,with_sample_panel_history,MixedHistory,PanelHistory,PrivatePngBoard};
+        use serde_json::{json,Value};
+        let plugin="com.uipilot.clipboard-history";
+        let package=Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins")
+            .join(plugin).join("package").canonicalize().unwrap();
+        let host=Arc::new(ManagementState::default());
+        let authority=Arc::new(WebViewGuardAuthority::default());
+        with_sample_panel_history(plugin,|root,service|{
+            let board=PrivatePngBoard::new();
+            let owner=MixedHistory::open_qa_owner(service,root,plugin).unwrap();
+            let neighbor=MixedHistory::open_qa_owner(service,root,"com.test.unrelated").unwrap();
+            assert!(PanelHistory::bind_mixed_qa(service,root,"com.test.unrelated",&owner,&board).is_none());
+            let revoke_copy=grant_qa_history_copy(service,root,plugin);
+            let attach=|epoch,id:&str,selected:&Arc<MixedHistory>|{
+                let mut content=PanelContent::read(&package,false,&PublicPluginHost::current(PublicPlatform::Windows)).unwrap();
+                content.plugin_id=id.to_owned();
+                content.history=PanelHistory::bind_mixed_qa(service,root,id,selected,&board).map(Arc::new);
+                let guard=authority.issue(WebViewGuardOwner::Content{label:"test".into(),plugin_id:id.into(),session_generation:epoch}).unwrap();
+                complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+                let mut panels=host.panels.lock().unwrap();
+                let doc=panels.attach(content,epoch,1,1,authority.clone(),guard).unwrap();
+                panels.key_receiver(&doc);
+                assert!(panels.ready(&doc));
+                Endpoint{share:None,host:host.clone(),doc}
+            };
+            let invoke=|end:&Endpoint,op,q:&str|->Value{serde_json::from_slice(&end.message(op,q.as_bytes()).unwrap().1).unwrap()};
+            let current=attach(1,plugin,&owner);
+            let scope=host.history_scope(&current.doc).unwrap();
+            let revisions=Arc::new(std::sync::Mutex::new(Vec::new()));
+            let log=revisions.clone();
+            let weak=Arc::downgrade(&scope);
+            let watch:Arc<dyn Fn()+Send+Sync>=Arc::new(move||{
+                // A synchronous list here also checks callbacks release the store and admission locks.
+                log.lock().unwrap().push(weak.upgrade().unwrap().list("").unwrap().revision);
+            });
+            scope.watch(&watch);
+            assert_eq!(invoke(&current,6,"")["snapshot"]["revision"],"1");
+            let mut small=Vec::new();
+            for seed in 1..=49u32 {
+                let mut n=seed;
+                let rgba=image::RgbaImage::from_fn(150,150,|_,_|{
+                    n^=n<<13;n^=n>>17;n^=n<<5;image::Rgba(n.to_le_bytes())
+                });
+                let mut encoded=std::io::Cursor::new(Vec::new());
+                rgba.write_to(&mut encoded,image::ImageFormat::Png).unwrap();
+                if seed==1 {small=encoded.get_ref().clone()}
+                assert!(owner.capture_png_qa(encoded.get_ref(),"2026-11-24T00:00:00Z"));
+            }
+            let reply=current.message(6,b"").unwrap().1;
+            assert!(reply.len()<2*1024*1024);
+            let page:Value=serde_json::from_slice(&reply).unwrap();
+            let rows=page["snapshot"]["entries"].as_array().unwrap();
+            assert_eq!(rows.len(),50);
+            assert_eq!(rows.iter().filter(|r|r["kind"]=="image").count(),49);
+            assert_eq!(rows.last().unwrap()["id"],"1");
+            let found=invoke(&current,6,"DISTINGUISHABLE");
+            assert_eq!(found["snapshot"]["entries"].as_array().unwrap().len(),1);
+            assert_eq!(found["snapshot"]["entries"][0]["kind"],"text");
+            assert_eq!(invoke(&current,12,"1"),json!({"outcome":"copied"}));
+            assert_eq!(board.copied_text().unwrap(),format!("{} distinguishable match","sample ".repeat(100)));
+            assert!(board.copied_png().is_none());
+            assert_eq!(invoke(&current,12,"2"),json!({"outcome":"copied"}));
+            assert_eq!(image::load_from_memory(&board.copied_png().unwrap()).unwrap().into_rgba8(),
+                image::load_from_memory(&small).unwrap().into_rgba8());
+            assert!(board.has_single_copy_item());
+            let count=board.count();
+            revoke_copy();
+            assert_eq!(invoke(&current,12,"1")["error"],"PermissionDenied");
+            assert_eq!(board.count(),count);
+            assert_eq!(invoke(&current,37,"2"),json!({}));
+            assert_eq!(invoke(&current,37,"2"),json!({}));
+            assert_eq!(invoke(&current,6,"")["snapshot"]["entries"].as_array().unwrap().len(),49);
+            assert_eq!(invoke(&current,38,""),json!({}));
+            assert_eq!(invoke(&current,6,"")["snapshot"],json!({"entries":[],"revision":"52"}));
+            assert_eq!(*revisions.lock().unwrap(),(2..=52).map(|n|n.to_string()).collect::<Vec<_>>());
+            drop(scope);
+            host.panels.lock().unwrap().close_document(&current.doc);
+            let other=attach(2,"com.test.unrelated",&neighbor);
+            assert_eq!(invoke(&current,37,"1")["error"],"ExpiredPanelSession");
+            assert_eq!(invoke(&other,6,"private other")["snapshot"]["entries"][0]["id"],"1");
+            assert_eq!(invoke(&other,12,"1")["error"],"PermissionDenied");
+            host.panels.lock().unwrap().close_document(&other.doc);
+            drop(owner);
+            let reopened_owner=MixedHistory::open_qa_owner(service,root,plugin).unwrap();
+            let reopened=attach(3,plugin,&reopened_owner);
+            assert_eq!(invoke(&reopened,6,"")["snapshot"],json!({"entries":[],"revision":"52"}));
+            crate::clipboard_history::revoke_qa_history_read(service, plugin);
+            for (op,arg) in [(6,""),(12,"1"),(37,"1"),(38,"")] {
+                assert_eq!(invoke(&reopened,op,arg)["error"],"PermissionDenied");
+            }
+        });
     }
 
     #[test]

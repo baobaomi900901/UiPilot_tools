@@ -50,10 +50,14 @@ pub(super) struct CaptureReadPermit(Vec<ReadPermit>);
 #[derive(Clone)]
 pub(super) struct AccessToken { owner: Weak<Inner>, id: String, epoch: Arc<Epoch> }
 impl AccessToken {
+    #[cfg(test)]
+    pub(super) fn same_epoch(&self, other:&Self) -> bool {
+        Weak::ptr_eq(&self.owner,&other.owner) && self.id == other.id && Arc::ptr_eq(&self.epoch,&other.epoch)
+    }
     pub(super) fn watch_panel(&self, handler: &Arc<dyn Fn() + Send + Sync>) {
         *lock(&self.epoch.panel) = Some(Arc::downgrade(handler));
     }
-    fn changed(&self) {
+    pub(super) fn changed(&self) {
         let handler = lock(&self.epoch.panel).as_ref().and_then(Weak::upgrade);
         if self.current() { if let Some(handler) = handler { handler(); } }
     }

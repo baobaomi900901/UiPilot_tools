@@ -10,6 +10,28 @@ use objc2_app_kit::{NSBitmapImageRep, NSPasteboard, NSPasteboardItem, NSPasteboa
 use objc2_foundation::{NSArray, NSData, NSString};
 use std::{panic::AssertUnwindSafe, sync::Mutex};
 
+pub(super) enum CopyBody {
+    Text(String),
+    Png(Vec<u8>),
+}
+pub(super) trait CopyRecords {
+    fn body(&self, id: &str) -> Result<(String, CopyBody), CopyError>;
+    fn lease(&self, id: &str, fingerprint: &str) -> Result<EffectLease, CopyError>;
+}
+impl CopyRecords for Mutex<PngStore> {
+    fn body(&self, id: &str) -> Result<(String, CopyBody), CopyError> {
+        let (fingerprint, png) = self
+            .lock()
+            .map_err(|_| CopyError::RecordUnavailable)?
+            .copy_record(id)?;
+        Ok((fingerprint, CopyBody::Png(png)))
+    }
+    fn lease(&self, id: &str, fingerprint: &str) -> Result<EffectLease, CopyError> {
+        self.lock()
+            .map_err(|_| CopyError::RecordUnavailable)?
+            .copy_lease(id, fingerprint)
+    }
+}
 #[derive(Clone)]
 pub(crate) struct Destination {
     name: String,
@@ -25,7 +47,7 @@ impl Destination {
         &self,
         history: &MacHistory,
         token: &CopyToken,
-        store: &Mutex<PngStore>,
+        store: &dyn CopyRecords,
         id: &str,
         document: &EffectLease,
     ) -> Result<(), CopyError> {
@@ -36,21 +58,15 @@ impl Destination {
         &self,
         history: &MacHistory,
         token: &CopyToken,
-        store: &Mutex<PngStore>,
+        store: &dyn CopyRecords,
         id: &str,
         document: &EffectLease,
         after_prepare: impl FnOnce(),
     ) -> Result<(), CopyError> {
-        let record = || {
-            store
-                .lock()
-                .map_err(|_| CopyError::RecordUnavailable)?
-                .copy_record(id)
-        };
         if !document.valid() || !self.lifetime.valid() {
             return Err(CopyError::PermissionDenied);
         }
-        let (fingerprint, png) = history.with_copy_access(token, |_| record())?;
+        let (fingerprint, body) = history.with_copy_access(token, |_| store.body(id))?;
         autoreleasepool(|_| {
             objc2::exception::catch(AssertUnwindSafe(|| {
                 let board = self
@@ -60,30 +76,36 @@ impl Destination {
                     })
                     .ok_or(CopyError::PermissionDenied)?;
                 let baseline = board.changeCount();
-                let data = NSData::with_bytes(&png);
-                let tiff = NSBitmapImageRep::imageRepWithData(&data)
-                    .and_then(|rep| rep.TIFFRepresentation())
-                    .filter(|data| data.len() <= 65 * 1024 * 1024)
-                    .ok_or(CopyError::RecordUnavailable)?;
                 let item = NSPasteboardItem::new();
-                if !item.setData_forType(&data, &NSString::from_str("public.png"))
-                    || !item.setData_forType(&tiff, &NSString::from_str("public.tiff"))
-                    || !item.setData_forType(
-                        &NSData::with_bytes(b"1"),
-                        &NSString::from_str("com.uipilot.history-copy"),
-                    )
-                {
-                    return Err(CopyError::Unavailable);
+                let put = |name: &str, data: &NSData| {
+                    if item.setData_forType(data, &NSString::from_str(name)) {
+                        Ok(())
+                    } else {
+                        Err(CopyError::Unavailable)
+                    }
+                };
+                match body {
+                    CopyBody::Text(text) => put(
+                        "public.utf8-plain-text",
+                        &NSData::with_bytes(text.as_bytes()),
+                    )?,
+                    CopyBody::Png(png) => {
+                        let data = NSData::with_bytes(&png);
+                        let tiff = NSBitmapImageRep::imageRepWithData(&data)
+                            .and_then(|rep| rep.TIFFRepresentation())
+                            .filter(|data| data.len() <= 65 * 1024 * 1024)
+                            .ok_or(CopyError::RecordUnavailable)?;
+                        put("public.png", &data)?;
+                        put("public.tiff", &tiff)?;
+                    }
                 }
+                put("com.uipilot.history-copy", &NSData::with_bytes(b"1"))?;
                 let writer: &ProtocolObject<dyn NSPasteboardWriting> =
                     ProtocolObject::from_ref(&*item);
                 let objects = NSArray::from_slice(&[writer]);
                 after_prepare();
                 history.with_copy_access(token, |_| {
-                    let entry = store
-                        .lock()
-                        .map_err(|_| CopyError::RecordUnavailable)?
-                        .copy_lease(id, &fingerprint)?;
+                    let entry = store.lease(id, &fingerprint)?;
                     let publish = || {
                         if board.changeCount() != baseline {
                             return Err(CopyError::ClipboardChanged);

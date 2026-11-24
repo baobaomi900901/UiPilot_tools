@@ -32,7 +32,7 @@ PNG 测试仓在独立的 `clipboard-history-png-qa-v1/<pluginId>` 命名空间�
 
 另有仅供测试的混合仓 `clipboard-history-mixed-qa-v2/<pluginId>`。首次导入借用已授权、已持锁的 schema 1 文本仓，保留所有原 ID、首次时间（含旧版允许的非 RFC3339 值）、排序、revision 与两个分配计数，一次原子提交到独立位置。迁移不淘汰记录。已有有效 v2 时直接复用；无法验证任一必要索引时报告失败。新捕获共用 Windows 历史去重、排序和 ID 分配逻辑，图文合计 50 项、整个索引含编码原图最多 8 MiB。新捕获超预算时优先淘汰最旧项；原图单条 4 MiB，文本单条 1 MiB。宿主按记录类型查找原文或 PNG，SDK 图片摘要只携带展示缩略图。撤销并重新授予后旧访问令牌失效。回归入口为 `cargo test --manifest-path src-tauri/Cargo.toml --lib macos_mixed_store`。
 
-该混合仓尚待连接真实 Panel 的列表、复制、变更通知和产品生命周期；上面的命名板复制与 50 张缩略图回复验收使用独立 PNG 仓。普通宿主尚未执行混合迁移。
+测试构建中的真实 Panel Endpoint 可从同一已授权混合仓列出、复制、删除及清空记录。已有文本与新 PNG 共用 ID 空间；按 ID 复制时由宿主决定写入文本或 PNG/TIFF，原文与原图均不经过 JavaScript。删除生效后或清空时发布新的 revision 并通知同一权限会话，重复删除缺失 ID 保持 revision。绑定复核文档、读取和独立复制授权。验收用例 `reference_panel_mixed_history_lists_copies_and_mutates_one_authorized_store` 经过真实 op6/12/37/38，以一条迁移文本和 49 张高熵图片核对完整 JSON、过滤、命名板内容和变更回调。运行时加 `--features macos-plugin-runtime-acceptance` 和 `-- --ignored`。系统通用板、原应用粘贴与普通宿主混合迁移、完整卸载仍待验收。
 
 若扩充图片历史，需先决定可接收的原生类型、混合格式的选择规则、尺寸与解码预算、缩略图上限及原图的私有存储与清理策略。文件历史还需决定哪些文件 URL 可接受、如何保持用户授予的访问范围、文件移动或删除后的行为，以及向插件公开的摘要字段。完整路径只能在批准的宿主访问范围内处理。两者都需定义旧索引迁移、撤权、保留卸载与完全卸载的行为。
 

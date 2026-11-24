@@ -18,6 +18,8 @@ mod macos_png_store;
 #[cfg(all(target_os = "macos", test))]
 mod macos_mixed_store;
 #[cfg(all(target_os = "macos", test))]
+pub(crate) use macos_mixed_store::MixedHistory;
+#[cfg(all(target_os = "macos", test))]
 pub(crate) use macos_png_store::seed_panel_png_qa;
 #[cfg(target_os = "macos")]
 mod macos_store;
@@ -28,7 +30,7 @@ mod macos_panel;
 #[cfg(target_os = "macos")]
 pub(crate) use {macos_panel::PanelHistory, macos_history::MacHistory};
 #[cfg(all(target_os = "macos", test))]
-pub(crate) use macos_panel::{with_sample_panel_history, grant_qa_history_copy};
+pub(crate) use macos_panel::{with_sample_panel_history, grant_qa_history_copy, revoke_qa_history_read};
 #[cfg(target_os = "macos")]
 mod macos_history;
 #[cfg(target_os = "macos")]

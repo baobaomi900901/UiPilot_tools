@@ -6,12 +6,18 @@ use super::{
 };
 use std::{path::Path, sync::Arc};
 
+#[cfg(test)]
+enum QaHistory {
+    Png(std::sync::Mutex<super::macos_png_store::PngStore>),
+    Mixed(Arc<super::macos_mixed_store::MixedHistory>),
+}
+
 pub(crate) struct PanelHistory {
     history: Arc<MacHistory>,
     token: AccessToken,
     copy: Option<CopyToken>,
-    #[cfg(test)] png_destination: Option<super::macos_png_copy::Destination>,
-    #[cfg(test)] png: Option<std::sync::Mutex<super::macos_png_store::PngStore>>,
+    #[cfg(test)] qa_destination: Option<super::macos_png_copy::Destination>,
+    #[cfg(test)] qa: Option<QaHistory>,
 }
 impl PanelHistory {
     pub(crate) fn bind(
@@ -29,14 +35,14 @@ impl PanelHistory {
                 None
             },
             token,
-            #[cfg(test)] png_destination: None,
-            #[cfg(test)] png: None,
+            #[cfg(test)] qa_destination: None,
+            #[cfg(test)] qa: None,
         })
     }
     #[cfg(test)]
     pub(crate) fn bind_png_qa(history: &Arc<MacHistory>, root: &Path, plugin: &str) -> Option<Self> {
         let mut scope = Self::bind(history, root, plugin, false)?;
-        scope.png = Some(std::sync::Mutex::new(super::macos_png_store::PngStore::open(root, plugin).ok()?));
+        scope.qa = Some(QaHistory::Png(std::sync::Mutex::new(super::macos_png_store::PngStore::open(root, plugin).ok()?)));
         Some(scope)
     }
     #[cfg(test)]
@@ -44,19 +50,31 @@ impl PanelHistory {
         board: &super::PrivatePngBoard) -> Option<Self> {
         let mut scope = Self::bind_png_qa(history, root, plugin)?;
         scope.copy = history.existing_panel_copy(&scope.token);
-        scope.png_destination = Some(board.destination());
+        scope.qa_destination = Some(board.destination());
         Some(scope)
     }
     #[cfg(test)]
-    pub(crate) fn is_png_qa(&self) -> bool {self.png.is_some()}
+    pub(crate) fn bind_mixed_qa(history: &Arc<MacHistory>, root: &Path, plugin: &str,
+        owner: &Arc<super::macos_mixed_store::MixedHistory>, board: &super::PrivatePngBoard) -> Option<Self> {
+        let mut scope=Self::bind(history,root,plugin,true)?;
+        if !owner.belongs_to(&scope.token) {return None}
+        scope.qa=Some(QaHistory::Mixed(owner.clone()));
+        scope.qa_destination=Some(board.destination());
+        Some(scope)
+    }
     #[cfg(test)]
-    pub(crate) fn copy_png_qa(&self, id: &str, doc: &crate::panel_effects::EffectLease)
+    pub(crate) fn is_qa(&self) -> bool {self.qa.is_some()}
+    #[cfg(test)]
+    pub(crate) fn copy_qa(&self, id: &str, doc: &crate::panel_effects::EffectLease)
         -> Result<(), super::ClipboardHistoryPasteError> {
         use super::{macos_copy::CopyError, ClipboardHistoryPasteError as E};
         if !doc.valid() {return Err(E::ExpiredPanelSession)}
         let token = self.copy.as_ref().ok_or(E::PermissionDenied)?;
-        let destination = self.png_destination.as_ref().ok_or(E::PermissionDenied)?;
-        destination.copy(&self.history, token, self.png.as_ref().ok_or(E::RecordUnavailable)?,id,doc)
+        let destination = self.qa_destination.as_ref().ok_or(E::PermissionDenied)?;
+        let records: &dyn super::macos_png_copy::CopyRecords = match &self.qa {
+            Some(QaHistory::Png(store))=>store,Some(QaHistory::Mixed(store))=>store.as_ref(),None=>return Err(E::RecordUnavailable),
+        };
+        destination.copy(&self.history, token, records,id,doc)
             .map_err(|e|match e {
                 _ if !doc.valid() => E::ExpiredPanelSession,
                 CopyError::PermissionDenied => E::PermissionDenied,
@@ -66,11 +84,11 @@ impl PanelHistory {
             })
     }
     pub(crate) fn paste_sent(&self, id: &str) {
-        #[cfg(test)] if self.png.is_some() {return}
+        #[cfg(test)] if self.qa.is_some() {return}
         let _ = self.history.complete_paste(&self.token,id);
     }
     pub(crate) fn paste_record(&self, id: &str) -> Result<String, super::ClipboardHistoryPasteError> {
-        #[cfg(test)] if self.png.is_some() {return Err(super::ClipboardHistoryPasteError::PermissionDenied)}
+        #[cfg(test)] if self.qa.is_some() {return Err(super::ClipboardHistoryPasteError::PermissionDenied)}
         self.history.paste_record(&self.token, id)
     }
     pub(crate) fn copy(
@@ -82,7 +100,7 @@ impl PanelHistory {
             macos_copy::{copy_panel_record, prepare_request, CopyError, CopyPurpose},
             ClipboardHistoryPasteError as E,
         };
-        #[cfg(test)] if self.png.is_some() {return Err(E::PermissionDenied)}
+        #[cfg(test)] if self.qa.is_some() {return Err(E::PermissionDenied)}
         if !current() {
             return Err(E::ExpiredPanelSession);
         }
@@ -105,7 +123,14 @@ impl PanelHistory {
         self.token.current()
     }
     pub(crate) fn mutate(&self, doc: &crate::panel_effects::EffectLease, remove: Option<&str>) -> Result<(), Error> {
-        #[cfg(test)] if self.png.is_some() {return Err(Error::PermissionDenied)}
+        #[cfg(test)]
+        match &self.qa {
+            Some(QaHistory::Png(_))=>return Err(Error::PermissionDenied),
+            Some(QaHistory::Mixed(store))=>return store.with(|s|doc.with_current(|| match remove {
+                Some(id)=>s.remove(id).map(|_|()),None=>s.clear(),
+            }).transpose()).map_err(qa_error)?.ok_or(Error::ExpiredPanelSession),
+            None=>{}
+        }
         self.history.mutate_panel(&self.token, doc, remove)
             .map_err(|error| match error {
                 HistoryError::PermissionDenied | HistoryError::Stopped => Error::PermissionDenied,
@@ -114,10 +139,13 @@ impl PanelHistory {
     }
     pub(crate) fn list(&self, query: &str) -> Result<ClipboardHistorySnapshot, Error> {
         #[cfg(test)]
-        if let Some(png) = &self.png {
+        if let Some(qa) = &self.qa {
             if !self.current() {return Err(Error::PermissionDenied)}
             if query.chars().count() > 512 {return Err(Error::InvalidQuery)}
-            let snapshot = png.lock().map_err(|_|Error::Unavailable)?.snapshot_query(query).map_err(|_|Error::Unavailable)?;
+            let snapshot = match qa {
+                QaHistory::Png(png)=>png.lock().map_err(|_|Error::Unavailable)?.snapshot_query(query).map_err(|_|Error::Unavailable)?,
+                QaHistory::Mixed(store)=>store.with(|s|s.snapshot(query)).map_err(qa_error)?,
+            };
             if !self.current() {return Err(Error::PermissionDenied)}
             return Ok(snapshot);
         }
@@ -131,6 +159,11 @@ impl PanelHistory {
     }
 }
 
+#[cfg(test)]
+fn qa_error(error:HistoryError)->Error {
+    match error {HistoryError::PermissionDenied|HistoryError::Stopped=>Error::PermissionDenied,
+        HistoryError::InvalidQuery=>Error::InvalidQuery,HistoryError::Storage=>Error::Unavailable}
+}
 #[cfg(test)]
 pub(crate) fn with_sample_panel_history<T>(
     plugin: &str,
@@ -154,6 +187,9 @@ pub(crate) fn with_sample_panel_history<T>(
         .unwrap();
     run(&temp.0, &history)
 }
+
+#[cfg(test)]
+pub(crate) fn revoke_qa_history_read(history: &MacHistory, id: &str) { history.revoke(id).unwrap(); }
 
 #[cfg(test)]
 pub(crate) fn grant_qa_history_copy(history: &Arc<MacHistory>, root: &Path, id: &str) -> impl FnOnce() {

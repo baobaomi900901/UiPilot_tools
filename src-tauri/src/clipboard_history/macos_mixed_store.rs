@@ -30,15 +30,36 @@ struct MixedDocument {
 pub(super) struct MixedStore {
     file: MacTextStore,
     doc: MixedDocument,
+    copy_leases: BTreeMap<String, crate::panel_effects::EffectLease>,
 }
 
 /// The same active plugin read epoch owns migration, mutation and snapshot access.
-pub(super) struct MixedHistory {
+pub(crate) struct MixedHistory {
     service: Arc<MacHistory>,
     token: AccessToken,
-    store: MixedStore,
+    store: std::sync::Mutex<MixedStore>,
 }
 impl MixedHistory {
+    pub(crate) fn open_qa_owner(
+        service: &Arc<MacHistory>,
+        root: &std::path::Path,
+        id: &str,
+    ) -> Option<Arc<Self>> {
+        let token = service.existing_panel_access(root, id)?;
+        Some(Arc::new(Self::open(service, &token).ok()?))
+    }
+    pub(super) fn belongs_to(&self, token: &AccessToken) -> bool {
+        self.token.same_epoch(token)
+    }
+    pub(crate) fn capture_png_qa(&self, bytes: &[u8], at: &str) -> bool {
+        self.with(|s| {
+            let Content::Png(image) = candidate(bytes) else {
+                return Err(StoreError::InvalidInput);
+            };
+            s.capture_image(&image, at).map(|_| ())
+        })
+        .is_ok()
+    }
     pub(super) fn open(
         service: &Arc<MacHistory>,
         token: &AccessToken,
@@ -54,17 +75,81 @@ impl MixedHistory {
         Ok(Self {
             service: service.clone(),
             token: token.clone(),
-            store,
+            store: std::sync::Mutex::new(store),
         })
     }
     pub(super) fn with<T>(
-        &mut self,
+        &self,
         work: impl FnOnce(&mut MixedStore) -> Result<T>,
     ) -> std::result::Result<T, HistoryError> {
-        self.service.with_token(&self.token, |_| {
-            self.store.file.qa_document()?;
-            work(&mut self.store)
-        })
+        let (result, changed) = self.service.with_token(&self.token, |_| {
+            let mut store = self.store.lock().map_err(|_| StoreError::Storage)?;
+            store.file.qa_document()?;
+            let before = store.doc.history.revision.clone();
+            let result = work(&mut store)?;
+            Ok((result, before != store.doc.history.revision))
+        })?;
+        if changed {
+            self.token.changed()
+        }
+        Ok(result)
+    }
+}
+
+// The copy dispatcher holds the same read and copy gates for both calls. Do not enter with_token again.
+impl super::macos_png_copy::CopyRecords for MixedHistory {
+    fn body(
+        &self,
+        id: &str,
+    ) -> std::result::Result<(String, super::macos_png_copy::CopyBody), super::macos_copy::CopyError>
+    {
+        use super::{
+            macos_copy::CopyError as E, macos_png_copy::CopyBody,
+            ClipboardHistoryRecordPayload as Payload,
+        };
+        let store = self.store.lock().map_err(|_| E::RecordUnavailable)?;
+        store.file.qa_document().map_err(|_| E::RecordUnavailable)?;
+        let entry = store
+            .doc
+            .history
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or(E::RecordNotFound)?;
+        let body = match store
+            .record(id)
+            .map_err(|_| E::RecordUnavailable)?
+            .ok_or(E::RecordNotFound)?
+        {
+            Payload::Text { text } => CopyBody::Text(text),
+            Payload::Image { png, .. } => CopyBody::Png(png),
+            _ => return Err(E::RecordUnavailable),
+        };
+        Ok((entry.fingerprint.clone(), body))
+    }
+    fn lease(
+        &self,
+        id: &str,
+        expected: &str,
+    ) -> std::result::Result<crate::panel_effects::EffectLease, super::macos_copy::CopyError> {
+        use super::macos_copy::CopyError as E;
+        let mut store = self.store.lock().map_err(|_| E::RecordUnavailable)?;
+        store.file.qa_document().map_err(|_| E::RecordUnavailable)?;
+        let entry = store
+            .doc
+            .history
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or(E::RecordNotFound)?;
+        if entry.fingerprint != expected {
+            return Err(E::RecordUnavailable);
+        }
+        Ok(store
+            .copy_leases
+            .entry(id.to_owned())
+            .or_insert_with(crate::panel_effects::EffectLease::new)
+            .clone())
     }
 }
 
@@ -112,7 +197,11 @@ impl MixedStore {
             file.publish_qa_document(serde_json::to_vec(&doc).map_err(|_| StoreError::Storage)?)?;
             doc
         };
-        Ok(Self { file, doc })
+        Ok(Self {
+            file,
+            doc,
+            copy_leases: BTreeMap::new(),
+        })
     }
 
     fn validate(doc: &MixedDocument) -> Result<()> {
@@ -204,9 +293,28 @@ impl MixedStore {
                 next.images.remove(&entry.id);
             }
         };
-        self.file.publish_qa_document(raw)?;
+        if let Err(error) = self.file.publish_qa_document(raw) {
+            if error == StoreError::CommitUncertain {
+                for lease in self.copy_leases.values() {
+                    lease.revoke()
+                }
+            }
+            return Err(error);
+        }
+        self.copy_leases.retain(|id, lease| {
+            let retained = next.history.entries.iter().any(|e| &e.id == id);
+            if !retained {
+                lease.revoke()
+            }
+            retained
+        });
         self.doc = next;
         Ok(())
+    }
+    pub(super) fn clear(&mut self) -> Result<()> {
+        let mut next = self.doc.clone();
+        document::clear(&mut next.history).map_err(|_| StoreError::Corrupt)?;
+        self.publish(next)
     }
     pub(super) fn remove(&mut self, id: &str) -> Result<bool> {
         let mut next = self.doc.clone();
@@ -322,7 +430,7 @@ mod tests {
         let source: HistoryDocument = serde_json::from_slice(&old).unwrap();
         let service = Arc::new(MacHistory::open(&root.0).unwrap());
         let grant = service.authorize(ID).unwrap();
-        let mut mixed = MixedHistory::open(&service, &grant).unwrap();
+        let mixed = MixedHistory::open(&service, &grant).unwrap();
         mixed.with(|s| {
             let mut initial=s.doc.history.clone();initial.schema=1;
             assert_eq!(initial,source);
@@ -353,11 +461,11 @@ mod tests {
             Err(HistoryError::PermissionDenied)
         );
         drop(mixed);
-        let mut fresh = MixedHistory::open(&service, &next_grant).unwrap();
+        let fresh = MixedHistory::open(&service, &next_grant).unwrap();
         assert_eq!(fresh.with(|s| s.snapshot("")).unwrap(), before);
         assert_eq!(fs::read(legacy_path(&root)).unwrap(), old);
         let other = service.authorize("com.test.other").unwrap();
-        let mut other = MixedHistory::open(&service, &other).unwrap();
+        let other = MixedHistory::open(&service, &other).unwrap();
         assert!(other.with(|s| s.record("100")).unwrap().is_none());
     }
 
@@ -388,7 +496,7 @@ mod tests {
         let token = service.authorize(ID).unwrap();
         let pending = legacy_path(&root).with_file_name("index.pending");
         fs::write(&pending, b"unrelated legacy staging fixture").unwrap();
-        let mut mixed = MixedHistory::open(&service, &token).unwrap();
+        let mixed = MixedHistory::open(&service, &token).unwrap();
         assert_eq!(mixed.with(|s| s.snapshot("")).unwrap().entries.len(), 8);
         assert_eq!(fs::read(mixed_path(&root)).unwrap().len(), MAX_INDEX);
         assert_eq!(fs::read(legacy_path(&root)).unwrap(), raw);
@@ -410,7 +518,7 @@ mod tests {
                 mixed_path(&root).exists(),
                 point == FailurePoint::AfterRename
             );
-            let mut mixed = MixedHistory::open(&service, &grant).unwrap();
+            let mixed = MixedHistory::open(&service, &grant).unwrap();
             assert_eq!(mixed.with(|s| s.snapshot("")).unwrap().entries.len(), 2);
             assert!(mixed
                 .with(|s| {
@@ -419,7 +527,7 @@ mod tests {
                 })
                 .is_err());
             drop(mixed);
-            let mut mixed = MixedHistory::open(&service, &grant).unwrap();
+            let mixed = MixedHistory::open(&service, &grant).unwrap();
             assert_eq!(
                 mixed.with(|s| s.snapshot("")).unwrap().entries.len(),
                 if point == FailurePoint::AfterRename {
@@ -441,7 +549,7 @@ mod tests {
         let root = Temp::new();
         let service = Arc::new(MacHistory::open(&root.0).unwrap());
         let token = service.authorize(ID).unwrap();
-        let mut mixed = MixedHistory::open(&service, &token).unwrap();
+        let mixed = MixedHistory::open(&service, &token).unwrap();
         mixed
             .with(|s| {
                 let img = small_image();

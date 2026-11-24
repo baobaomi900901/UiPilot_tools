@@ -114,6 +114,11 @@ impl PrivatePngBoard {
         let mut source = NamedSource(NSPasteboard::pasteboardWithName(&self.board.name()));
         matches!(source.read_content(), Content::Unsupported)
     }
+    pub(crate) fn copied_text(&self) -> Option<String> {
+        self.board
+            .stringForType(&NSString::from_str("public.utf8-plain-text"))
+            .map(|v| v.to_string())
+    }
     pub(crate) fn copied_png(&self) -> Option<Vec<u8>> {
         self.board
             .dataForType(&NSString::from_str("public.png"))
