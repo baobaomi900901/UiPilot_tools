@@ -151,6 +151,16 @@ impl MacHistory {
     pub(super) fn with_copy_record<T>(&self, token: &CopyToken, id: &str,
         effect: impl FnOnce(&str) -> std::result::Result<T, super::macos_copy::CopyError>,
     ) -> std::result::Result<T, super::macos_copy::CopyError> {
+        self.with_copy_access(token, |store| {
+            use super::macos_copy::CopyError;
+            let text = store.lock().map_err(|_| CopyError::RecordUnavailable)?
+                .text_record(id).map_err(|_| CopyError::RecordUnavailable)?.ok_or(CopyError::RecordNotFound)?;
+            effect(&text)
+        })
+    }
+    pub(super) fn with_copy_access<T>(&self, token: &CopyToken,
+        effect: impl FnOnce(Arc<Mutex<MacTextStore>>) -> std::result::Result<T, super::macos_copy::CopyError>,
+    ) -> std::result::Result<T, super::macos_copy::CopyError> {
         use super::macos_copy::CopyError;
         if !Weak::ptr_eq(&token.read.owner, &Arc::downgrade(&self.inner))
             || !token.read.epoch.active.load(Ordering::Acquire) || !token.epoch.active.load(Ordering::Acquire) {
@@ -169,12 +179,7 @@ impl MacHistory {
             }
             state.stores.get(&token.read.id).cloned().ok_or(CopyError::RecordUnavailable)?
         };
-        let text = {
-            let store = store.lock().map_err(|_| CopyError::RecordUnavailable)?;
-            store.text_record(id).map_err(|_| CopyError::RecordUnavailable)?.ok_or(CopyError::RecordNotFound)?
-        };
-        drop(store);
-        effect(&text)
+        effect(store)
     }
 
     pub(super) fn prepare_read(&self) -> Result<ReadBinding<CaptureBatch, CaptureReadPermit>> {

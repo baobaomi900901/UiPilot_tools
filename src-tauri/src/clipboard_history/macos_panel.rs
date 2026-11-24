@@ -10,6 +10,7 @@ pub(crate) struct PanelHistory {
     history: Arc<MacHistory>,
     token: AccessToken,
     copy: Option<CopyToken>,
+    #[cfg(test)] png_destination: Option<super::macos_png_copy::Destination>,
     #[cfg(test)] png: Option<std::sync::Mutex<super::macos_png_store::PngStore>>,
 }
 impl PanelHistory {
@@ -28,6 +29,7 @@ impl PanelHistory {
                 None
             },
             token,
+            #[cfg(test)] png_destination: None,
             #[cfg(test)] png: None,
         })
     }
@@ -36,6 +38,32 @@ impl PanelHistory {
         let mut scope = Self::bind(history, root, plugin, false)?;
         scope.png = Some(std::sync::Mutex::new(super::macos_png_store::PngStore::open(root, plugin).ok()?));
         Some(scope)
+    }
+    #[cfg(test)]
+    pub(crate) fn bind_png_copy_qa(history: &Arc<MacHistory>, root: &Path, plugin: &str,
+        board: &super::PrivatePngBoard) -> Option<Self> {
+        let mut scope = Self::bind_png_qa(history, root, plugin)?;
+        scope.copy = history.existing_panel_copy(&scope.token);
+        scope.png_destination = Some(board.destination());
+        Some(scope)
+    }
+    #[cfg(test)]
+    pub(crate) fn is_png_qa(&self) -> bool {self.png.is_some()}
+    #[cfg(test)]
+    pub(crate) fn copy_png_qa(&self, id: &str, doc: &crate::panel_effects::EffectLease)
+        -> Result<(), super::ClipboardHistoryPasteError> {
+        use super::{macos_copy::CopyError, ClipboardHistoryPasteError as E};
+        if !doc.valid() {return Err(E::ExpiredPanelSession)}
+        let token = self.copy.as_ref().ok_or(E::PermissionDenied)?;
+        let destination = self.png_destination.as_ref().ok_or(E::PermissionDenied)?;
+        destination.copy(&self.history, token, self.png.as_ref().ok_or(E::RecordUnavailable)?,id,doc)
+            .map_err(|e|match e {
+                _ if !doc.valid() => E::ExpiredPanelSession,
+                CopyError::PermissionDenied => E::PermissionDenied,
+                CopyError::RecordNotFound => E::RecordNotFound,
+                CopyError::RecordUnavailable => E::RecordUnavailable,
+                _ => E::ClipboardWriteFailed,
+            })
     }
     pub(crate) fn paste_sent(&self, id: &str) {
         #[cfg(test)] if self.png.is_some() {return}
@@ -54,6 +82,7 @@ impl PanelHistory {
             macos_copy::{copy_panel_record, prepare_request, CopyError, CopyPurpose},
             ClipboardHistoryPasteError as E,
         };
+        #[cfg(test)] if self.png.is_some() {return Err(E::PermissionDenied)}
         if !current() {
             return Err(E::ExpiredPanelSession);
         }
@@ -124,6 +153,14 @@ pub(crate) fn with_sample_panel_history<T>(
         .ingest_unbound_for_test(&event, history.bind_capture().unwrap())
         .unwrap();
     run(&temp.0, &history)
+}
+
+#[cfg(test)]
+pub(crate) fn grant_qa_history_copy(history: &Arc<MacHistory>, root: &Path, id: &str) -> impl FnOnce() {
+    let read = history.existing_panel_access(root,id).unwrap();
+    let token = history.authorize_copy(&read).unwrap();
+    let history = history.clone();
+    move || history.revoke_copy(&token).unwrap()
 }
 
 #[cfg(test)]

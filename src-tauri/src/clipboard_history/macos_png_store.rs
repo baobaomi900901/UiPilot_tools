@@ -60,6 +60,7 @@ fn panel_thumbnail(image: &HistoryImage) -> Result<String> {
 }
 
 struct Entry {
+    copy_lease: crate::panel_effects::EffectLease,
     record: Record,
     fingerprint: String,
     summary: ClipboardHistoryEntrySummary,
@@ -74,6 +75,7 @@ impl Entry {
             height: image.height,
         };
         Ok(Self {
+            copy_lease: crate::panel_effects::EffectLease::new(),
             record,
             fingerprint: image.fingerprint.clone(),
             summary,
@@ -215,7 +217,19 @@ impl PngStore {
             }
             entries.pop();
         };
-        self.file.publish_qa_document(raw)?;
+        if let Err(error) = self.file.publish_qa_document(raw) {
+            if error == StoreError::CommitUncertain {
+                for entry in &self.entries {
+                    entry.copy_lease.revoke()
+                }
+            }
+            return Err(error);
+        }
+        for old in &self.entries {
+            if !entries.iter().any(|entry| Arc::ptr_eq(old, entry)) {
+                old.copy_lease.revoke()
+            }
+        }
         self.revision = revision;
         self.next_id = next_id;
         self.entries = entries;
@@ -238,6 +252,40 @@ impl PngStore {
         })
     }
 
+    fn copy_entry(&self, id: &str) -> std::result::Result<&Entry, super::macos_copy::CopyError> {
+        use super::macos_copy::CopyError;
+        self.file
+            .qa_document()
+            .map_err(|_| CopyError::RecordUnavailable)?;
+        self.entries
+            .iter()
+            .find(|e| e.record.id.to_string() == id)
+            .map(Arc::as_ref)
+            .ok_or(CopyError::RecordNotFound)
+    }
+
+    pub(super) fn copy_lease(
+        &self,
+        id: &str,
+        fingerprint: &str,
+    ) -> std::result::Result<crate::panel_effects::EffectLease, super::macos_copy::CopyError> {
+        let entry = self.copy_entry(id)?;
+        if entry.fingerprint != fingerprint {
+            return Err(super::macos_copy::CopyError::RecordUnavailable);
+        }
+        Ok(entry.copy_lease.clone())
+    }
+    pub(super) fn copy_record(
+        &self,
+        id: &str,
+    ) -> std::result::Result<(String, Vec<u8>), super::macos_copy::CopyError> {
+        use super::macos_copy::CopyError;
+        let entry = self.copy_entry(id)?;
+        let png = STANDARD
+            .decode(&entry.record.png)
+            .map_err(|_| CopyError::RecordUnavailable)?;
+        Ok((entry.fingerprint.clone(), png))
+    }
     pub(super) fn remove(&mut self, id: &str) -> Result<bool> {
         self.file.qa_document()?;
         let Some(index) = self

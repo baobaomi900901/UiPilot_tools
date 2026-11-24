@@ -10,6 +10,10 @@ mod macos_observer;
 #[cfg(all(target_os = "macos", test))]
 mod macos_png_candidate;
 #[cfg(all(target_os = "macos", test))]
+mod macos_png_copy;
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use macos_png_candidate::PrivatePngBoard;
+#[cfg(all(target_os = "macos", test))]
 mod macos_png_store;
 #[cfg(all(target_os = "macos", test))]
 pub(crate) use macos_png_store::seed_panel_png_qa;
@@ -22,7 +26,7 @@ mod macos_panel;
 #[cfg(target_os = "macos")]
 pub(crate) use {macos_panel::PanelHistory, macos_history::MacHistory};
 #[cfg(all(target_os = "macos", test))]
-pub(crate) use macos_panel::with_sample_panel_history;
+pub(crate) use macos_panel::{with_sample_panel_history, grant_qa_history_copy};
 #[cfg(target_os = "macos")]
 mod macos_history;
 #[cfg(target_os = "macos")]

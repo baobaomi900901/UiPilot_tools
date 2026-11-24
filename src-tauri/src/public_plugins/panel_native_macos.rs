@@ -352,7 +352,17 @@ impl Endpoint {
                             .history_scope(&self.doc)
                             .is_ok_and(|h| Arc::ptr_eq(&h, &history))
                     };
-                    match history.copy(id, &current) {
+                    #[cfg(test)]
+                    let copied = if history.is_png_qa() {
+                        let bound = self.host.panels.lock().ok()?.mutable_history(&self.doc);
+                        match bound {
+                            Ok((scope,doc)) if Arc::ptr_eq(&scope,&history) => history.copy_png_qa(id,&doc),
+                            _ => Err(crate::clipboard_history::ClipboardHistoryPasteError::ExpiredPanelSession),
+                        }
+                    } else {history.copy(id,&current)};
+                    #[cfg(not(test))]
+                    let copied = history.copy(id,&current);
+                    match copied {
                         Ok(()) => serde_json::json!({"outcome":"copied"}),
                         Err(error) => serde_json::json!({"error":error.code()}),
                     }
@@ -1181,6 +1191,71 @@ mod tests {
             assert!(!admit());
             Err(crate::clipboard_history::HostCopyError::PermissionDenied)
         }),Err("ExpiredPanelSession"));
+    }
+
+    #[test]
+    #[ignore = "explicit QA: unique named pasteboard and synthetic image records only"]
+    fn reference_clipboard_panel_copies_reopened_png_to_private_board() {
+        use crate::clipboard_history::{
+            grant_qa_history_copy, seed_panel_png_qa, with_sample_panel_history, PanelHistory, PrivatePngBoard,
+        };
+        let plugin = "com.uipilot.clipboard-history";
+        let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins")
+            .join(plugin).join("package").canonicalize().unwrap();
+        let host = Arc::new(ManagementState::default());
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        with_sample_panel_history(plugin, |root, service| {
+            seed_panel_png_qa(root,plugin,2);
+            let board = PrivatePngBoard::new();
+            let attach = |epoch, id: &str| {
+                let mut content = PanelContent::read(&package,false,&PublicPluginHost::current(PublicPlatform::Windows)).unwrap();
+                content.plugin_id = id.to_owned();
+                content.history = PanelHistory::bind_png_copy_qa(service,root,id,&board).map(Arc::new);
+                let guard=authority.issue(WebViewGuardOwner::Content { label:"test".into(),plugin_id:id.into(),session_generation:epoch }).unwrap();
+                complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+                let mut panels=host.panels.lock().unwrap();
+                let doc=panels.attach(content,epoch,1,1,authority.clone(),guard).unwrap();
+                panels.key_receiver(&doc);
+                assert!(panels.ready(&doc));
+                Endpoint {share:None,host:host.clone(),doc}
+            };
+            let invoke=|end:&Endpoint,id:&str|->serde_json::Value {
+                serde_json::from_slice(&end.message(12,id.as_bytes()).unwrap().1).unwrap()
+            };
+            let sentinel = b"synthetic prior pasteboard content";
+            assert!(board.replace_fixture_png(sentinel));
+            let before = board.count();
+            let readonly = attach(1,plugin);
+            assert_eq!(invoke(&readonly,"1")["error"],"PermissionDenied");
+            let revoke = grant_qa_history_copy(service,root,plugin);
+            assert_eq!(invoke(&readonly,"1")["error"],"PermissionDenied");
+            host.panels.lock().unwrap().close_document(&readonly.doc);
+            let current = attach(2,plugin);
+            assert_eq!(invoke(&readonly,"1")["error"],"ExpiredPanelSession");
+            assert_eq!(invoke(&current,"99")["error"],"RecordNotFound");
+            assert_eq!(board.count(),before);
+            assert_eq!(board.copied_png().unwrap(),sentinel);
+            assert_eq!(invoke(&current,"1"),serde_json::json!({"outcome":"copied"}));
+            let first=board.copied_png().unwrap();
+            let rgba=image::load_from_memory(&first).unwrap().into_rgba8();
+            assert_eq!(rgba.dimensions(),(257,2));
+            assert!(rgba.pixels().all(|pixel|pixel.0 == [34,68,17,127]));
+            assert!(board.has_single_copy_item());
+            assert!(board.appkit_reads_image());
+            assert!(board.suppressed_as_feedback());
+            assert_eq!(invoke(&current,"2")["outcome"],"copied");
+            let second=board.copied_png().unwrap();
+            assert_ne!(second,first);
+            let after=board.count();
+            revoke();
+            assert_eq!(invoke(&current,"1")["error"],"PermissionDenied");
+            let _retire_other=grant_qa_history_copy(service,root,"com.test.unrelated");
+            host.panels.lock().unwrap().close_document(&current.doc);
+            let other=attach(3,"com.test.unrelated");
+            assert_eq!(invoke(&other,"1")["error"],"RecordNotFound");
+            assert_eq!(board.count(),after);
+            assert_eq!(board.copied_png().unwrap(),second);
+        });
     }
 
     #[test]

@@ -28,7 +28,12 @@ it('starts the unchanged clipboard reference Panel and updates its actual rows t
   await vi.waitFor(() => expect(ops).toContain(JSON.stringify({sessionEpoch:'1',requestId:update.requestId})))
   const thumbnail = document.querySelector<HTMLImageElement>('img.entry-image')!
   expect(thumbnail.getAttribute('src')).toBe(imageRow.previewDataUrl)
-  expect(thumbnail.closest('.entry-select')?.getAttribute('aria-label')).toContain('图片')
+  const imageButton = thumbnail.closest<HTMLButtonElement>('.entry-select')!
+  expect(imageButton.getAttribute('aria-label')).toContain('图片')
+  imageButton.click()
+  document.querySelector('img.entry-image')!.closest('button')!.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))
+  await vi.waitFor(() => expect(ops).toContain('history.copy\n900'))
+  expect(ops.filter(op => op === 'history.copy\n900')).toHaveLength(1)
   expect(ops.some(op => op.startsWith('status\n'))).toBe(true)
   expect(ops.indexOf('keys.ready')).toBeLessThan(ops.indexOf('ready'))
   revision='2'
@@ -38,7 +43,7 @@ it('starts the unchanged clipboard reference Panel and updates its actual rows t
   row.click()
   document.querySelector('.entry-select')!.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))
   await vi.waitFor(() => expect(ops).toContain('history.copy\n2'))
-  expect(ops.filter(op => op.startsWith('history.copy\n'))).toHaveLength(1)
+  expect(ops.filter(op => op === 'history.copy\n2')).toHaveLength(1)
   await vi.waitFor(() => expect(ops.some(op => op.includes('已复制到剪贴板'))).toBe(true))
   document.querySelector<HTMLButtonElement>('.entry-remove')!.click()
   await vi.waitFor(() => expect(ops).toContain('history.remove\n2'))

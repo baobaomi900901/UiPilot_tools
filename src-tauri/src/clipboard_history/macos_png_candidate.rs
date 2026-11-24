@@ -78,19 +78,57 @@ impl Source for NamedSource {
     }
 }
 
-pub(super) struct PrivatePngBoard {
+pub(crate) struct PrivatePngBoard {
     board: Retained<NSPasteboard>,
     lease: Option<ObservationLease>,
+    lifetime: crate::panel_effects::EffectLease,
 }
 impl PrivatePngBoard {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             board: NSPasteboard::pasteboardWithUniqueName(),
             lease: None,
+            lifetime: crate::panel_effects::EffectLease::new(),
         }
     }
 
-    pub(super) fn replace_fixture_png(&self, bytes: &[u8]) -> bool {
+    pub(crate) fn destination(&self) -> super::macos_png_copy::Destination {
+        super::macos_png_copy::Destination::from_owner(self)
+    }
+    pub(super) fn destination_parts(&self) -> (String, crate::panel_effects::EffectLease) {
+        (self.board.name().to_string(), self.lifetime.clone())
+    }
+    pub(crate) fn has_single_copy_item(&self) -> bool {
+        let Some(items) = self.board.pasteboardItems() else {
+            return false;
+        };
+        if items.len() != 1 {
+            return false;
+        }
+        let item = items.objectAtIndex(0);
+        let mut types: Vec<_> = item.types().iter().map(|kind| kind.to_string()).collect();
+        types.sort();
+        types == ["com.uipilot.history-copy", "public.png", "public.tiff"]
+    }
+    pub(crate) fn suppressed_as_feedback(&self) -> bool {
+        let mut source = NamedSource(NSPasteboard::pasteboardWithName(&self.board.name()));
+        matches!(source.read_content(), Content::Unsupported)
+    }
+    pub(crate) fn copied_png(&self) -> Option<Vec<u8>> {
+        self.board
+            .dataForType(&NSString::from_str("public.png"))
+            .map(|data| data.to_vec())
+    }
+    pub(crate) fn appkit_reads_image(&self) -> bool {
+        use objc2::AnyThread;
+        objc2_app_kit::NSImage::initWithPasteboard(objc2_app_kit::NSImage::alloc(), &self.board)
+            .is_some()
+    }
+    pub(crate) fn count(&self) -> isize {
+        self.board.changeCount()
+    }
+
+    pub(crate) fn replace_fixture_png(&self, bytes: &[u8]) -> bool {
         if bytes.len() > INPUT {
             return false;
         }
@@ -148,6 +186,7 @@ impl PrivatePngBoard {
 }
 impl Drop for PrivatePngBoard {
     fn drop(&mut self) {
+        self.lifetime.revoke();
         if let Some(lease) = self.lease.take() {
             lease.request_stop()
         }
