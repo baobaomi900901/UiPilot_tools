@@ -51,6 +51,7 @@ pub(crate) struct CompletionOrigin {
 pub(crate) enum Route {
     NotHandled,
     Published(SearchResponse),
+    Window(panel::WindowLaunch),
     Stale,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -184,6 +185,13 @@ struct Lane {
     admission: Arc<()>,
     admission_epoch: Option<ManagementEpoch>,
     active: Option<Arc<ActiveRun>>,
+    window: Option<std::sync::Weak<panel::Permit>>,
+}
+impl Lane {
+    fn replace_admission(&mut self) {
+        if let Some(permit) = self.window.take().and_then(|weak| weak.upgrade()) { permit.cancel(); }
+        self.admission = Arc::new(());
+    }
 }
 impl Default for Lane {
     fn default() -> Self {
@@ -194,6 +202,7 @@ impl Default for Lane {
             admission: Arc::new(()),
             admission_epoch: None,
             active: None,
+            window: None,
         }
     }
 }
@@ -310,7 +319,7 @@ impl LauncherRuntime {
             lane.last_invocation = Some(id);
             lane.invocation = Some(id);
             lane.sequence = 0;
-            lane.admission = Arc::new(());
+            lane.replace_admission();
             lane.admission_epoch = None;
             lane.active.take()
         };
@@ -328,7 +337,7 @@ impl LauncherRuntime {
             if hide {
                 lane.invocation = None;
             }
-            lane.admission = Arc::new(());
+            lane.replace_admission();
             lane.admission_epoch = None;
             lane.active.take()
         };
@@ -360,7 +369,7 @@ impl LauncherRuntime {
                 return None;
             }
             lane.sequence = sequence;
-            lane.admission = Arc::new(());
+            lane.replace_admission();
             self.expire_selection();
             lane.admission_epoch = Some(epoch.clone());
             (lane.admission.clone(), lane.active.take())
@@ -494,6 +503,17 @@ impl LauncherRuntime {
         };
         // Discovery must be published with Quicklinks and other launcher entries.
         let Some(command) = command else {
+            if submit && target.is_none() {
+                if let Some((plugin, id, revision, required)) = self.management
+                    .launcher_window_command(appdata, &epoch, name).map_err(|_| Error::Storage)? {
+                    if required && input.is_empty() || origin.as_ref().is_some_and(|o|
+                        o.phase != CompletionPhase::Commit || o.plugin_id != plugin ||
+                        o.command_id.as_deref().unwrap_or("default") != id) || !self.current(&admission, &epoch) {
+                        return Ok(Route::Stale);
+                    }
+                    return Ok(Route::Window(panel::WindowLaunch::new(epoch, admission, plugin, id, revision, input, theme)));
+                }
+            }
             return Ok(if origin.is_some() || target.is_some() {
                 Route::Stale
             } else {
@@ -825,7 +845,7 @@ impl RuntimeInvalidation for LauncherRuntime {
                 .as_ref()
                 .is_some_and(|e| e.matches(retired))
             {
-                lane.admission = Arc::new(());
+                lane.replace_admission();
                 lane.admission_epoch = None;
             }
             if lane

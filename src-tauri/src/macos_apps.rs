@@ -199,6 +199,9 @@ pub(crate) async fn search_apps(
         match route {
             Route::Published(response) => return Ok(Some(response)),
             Route::Stale => return Ok(None),
+            // No native view can currently reserve a media-attested destination.
+            // Refuse the owned submission before onCommand can issue notifications or other effects.
+            Route::Window(_) => return Err(Error { code: "pluginQueryFailed", message: "此 Mac 版本暂不能打开插件窗口" }),
             Route::NotHandled => {},
         }
     }

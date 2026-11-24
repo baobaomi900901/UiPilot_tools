@@ -111,10 +111,46 @@ impl Drop for TargetInitialization {
 }
 pub(super) enum CommandDocument<'a> {
     Selection(&'a Arc<()>,u64),
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    LauncherWindow(&'a WindowLaunch, &'a super::super::panel_native_macos::window::WindowDestination),
     #[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]
     TemplatesFixture,
     Share(&'a super::super::share_macos::Opening),
     Window { plugin: &'a str, command: &'a str, revision: u64 },
+}
+/// One explicit Window submission. The browser cannot construct or serialize this ticket.
+pub(crate) struct WindowLaunch {
+    epoch: ManagementEpoch,
+    admission: Arc<()>,
+    plugin: String,
+    command: String,
+    revision: u64,
+    input: String,
+    theme: InvocationTheme,
+}
+impl std::fmt::Debug for WindowLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("WindowLaunch") }
+}
+impl WindowLaunch {
+    pub(super) fn new(epoch: ManagementEpoch, admission: Arc<()>, plugin: String, command: String,
+        revision: u64, input: &str, theme: InvocationTheme) -> Self {
+        Self { epoch, admission, plugin, command, revision, input: input.into(), theme }
+    }
+
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(in crate::public_plugins) fn initialize(self, runtime: &Arc<LauncherRuntime>, root: &Path,
+        destination: &super::super::panel_native_macos::window::WindowDestination) -> Option<WindowInitialization> {
+        if !destination.current(&self.plugin) || !runtime.current(&self.admission, &self.epoch) { return None; }
+        let (context, revision, invoked_at, data) = runtime.run_content_command(root, &self.epoch,
+            CommandDocument::LauncherWindow(&self, destination), &self.input, self.theme)?;
+        if !destination.current(&self.plugin) || !runtime.current(&self.admission, &self.epoch) { return None; }
+        let update = super::super::window_document_macos::WindowUpdate {
+            request_id: context.request_id.clone(), input: self.input, platform:"macos",
+            theme:self.theme, invoked_at, instance_number:1, data,
+        };
+        Some(WindowInitialization { host:runtime.management.clone(), root:root.into(),
+            epoch:self.epoch, context, revision, update, origin: Some((Arc::downgrade(runtime),self.admission,destination.clone())) })
+    }
 }
 pub(in crate::public_plugins) struct WindowInitialization {
     host: Arc<ManagementState>,
@@ -123,11 +159,24 @@ pub(in crate::public_plugins) struct WindowInitialization {
     context: super::super::PluginRequestContext,
     revision: u64,
     update: super::super::window_document_macos::WindowUpdate,
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    origin: Option<(std::sync::Weak<LauncherRuntime>,Arc<()>,super::super::panel_native_macos::window::WindowDestination)>,
 }
 impl WindowInitialization {
     pub(in crate::public_plugins) fn attach(self, session:u64, authority:Arc<super::super::webview_audio_guard::WebViewGuardAuthority>,
         guard:super::super::webview_audio_guard::WebViewGuardHandle) -> Option<Arc<super::super::window_document_macos::WindowDocument>> {
-        self.host.attach_guarded_window(&self.root,&self.epoch,&self.context,self.revision,session,authority,guard,self.update).ok()
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        let current = || self.origin.as_ref().is_none_or(|(runtime,owner,destination)| {
+            runtime.upgrade().is_some_and(|runtime| runtime.current(owner,&self.epoch)) &&
+                destination.current(&self.context.plugin_id) && destination.matches(session,&authority,&guard)
+        });
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        if !current() { return None; }
+        let doc = self.host.attach_guarded_window(&self.root,&self.epoch,&self.context,self.revision,
+            session,authority.clone(),guard.clone(),self.update).ok()?;
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        if !current() { doc.close(); return None; }
+        Some(doc)
     }
 }
 #[derive(Clone, Copy)]
@@ -183,6 +232,12 @@ impl LauncherRuntime {
                         .binding
                         .set(installed.binding().clone())
                         .map_err(|_| LifecycleError::Runtime)?;
+                    #[cfg(feature="macos-plugin-runtime-acceptance")]
+                    if let CommandDocument::LauncherWindow(ticket, destination) = target {
+                        let mut lane = self.lane.lock().map_err(|_| LifecycleError::Runtime)?;
+                        if !Arc::ptr_eq(&lane.admission,&ticket.admission) || !destination.current(&ticket.plugin) { return Err(LifecycleError::Stale); }
+                        lane.window = Some(Arc::downgrade(&permit));
+                    }
                     let weak = Arc::downgrade(&permit);
                     if !installed
                         .binding()
@@ -212,12 +267,19 @@ impl LauncherRuntime {
                         deadline, || self.management.runtime_epoch_current(epoch), binding)
                         .map(|installed| (installed, 1, deadline))
                 }
+                #[cfg(feature="macos-plugin-runtime-acceptance")]
+                CommandDocument::LauncherWindow(ticket, _) => self.management.open_window_command(root,epoch,
+                    &ticket.plugin,&ticket.command,ticket.revision,&id,owner.clone(),binding),
                 CommandDocument::Window {plugin, command, revision} => self.management.open_window_command(root,epoch,plugin,command,revision,&id,owner.clone(),binding),
             }.ok()?;
             let invoked_at =
                 crate::public_plugins::invoked_at_rfc3339();
             let fault = std::cell::Cell::new(None);
             let execute = || {
+                #[cfg(feature="macos-plugin-runtime-acceptance")]
+                if let CommandDocument::LauncherWindow(ticket, destination) = target {
+                    if !self.current(&ticket.admission, epoch) || !destination.current(&ticket.plugin) { return None; }
+                }
                 {
                     let mut state = permit.control.state.lock().ok()?;
                     if permit.control.cancelled.load(Ordering::Acquire)
@@ -238,7 +300,7 @@ impl LauncherRuntime {
                         .manifest()
                         .legacy_command()
                         .is_none()
-                        .then(|| match target { CommandDocument::Selection(..)=>"default".into(), CommandDocument::Share(o) => o.command_id.clone(), CommandDocument::Window {command,..} => command.to_owned(), #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))] CommandDocument::TemplatesFixture => "default".into() }),
+                        .then(|| match target { #[cfg(feature="macos-plugin-runtime-acceptance")] CommandDocument::LauncherWindow(ticket, _)=>ticket.command.clone(), CommandDocument::Selection(..)=>"default".into(), CommandDocument::Share(o) => o.command_id.clone(), CommandDocument::Window {command,..} => command.to_owned(), #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))] CommandDocument::TemplatesFixture => "default".into() }),
                     context: PluginInvocationEnvironment {
                         platform: PluginInvocationPlatform::Macos,
                         theme,
@@ -302,7 +364,7 @@ impl LauncherRuntime {
         let update = super::super::window_document_macos::WindowUpdate {
             request_id:context.request_id.clone(), input:input.to_owned(), platform:"macos", theme, invoked_at, instance_number, data,
         };
-        Some(WindowInitialization {host:self.management.clone(),root:root.to_owned(),epoch:epoch.clone(),context,revision,update})
+        Some(WindowInitialization {host:self.management.clone(),root:root.to_owned(),epoch:epoch.clone(),context,revision,update, #[cfg(feature="macos-plugin-runtime-acceptance")] origin:None})
     }
     pub(in crate::public_plugins) fn panel_action(
         &self,

@@ -1502,6 +1502,26 @@ impl ManagementState {
             Ok(manager.runtime_catalog.iter().find(|command| command.name == name).cloned())
         })
     }
+    pub(super) fn launcher_window_command(
+        &self, root: &Path, epoch: &ManagementEpoch, name: &str,
+    ) -> Result<Option<(String, String, u64, bool)>> {
+        self.with_epoch(root, epoch.clone(), |manager| {
+            let (revision, rows) = manager.host.management_snapshot()?;
+            for row in rows {
+                if !row.enabled || row.fault.is_some() || row.cleanup_pending || row.manifest.window.is_none()
+                    || !row.grants.contains(&PublicPermission::UiWindow) { continue; }
+                for (id, command) in row.manifest.normalized_commands() {
+                    let effective = row.commands.get(id).map_or(command.default_name.as_str(),
+                        |preference| preference.name(&command.default_name));
+                    if effective == name && command.output_mode == PublicOutputMode::Window
+                        && command.activation_mode == PublicActivationMode::Submit {
+                        return Ok(Some((row.manifest.plugin_id.clone(), id.into(), revision, command.input_required)));
+                    }
+                }
+            }
+            Ok(None)
+        })
+    }
     /// Installed metadata only. Never selects a Runtime adapter or opens a request.
     /// An empty launcher must not create an installation store on first launch.
     pub(crate) fn launcher_entries(

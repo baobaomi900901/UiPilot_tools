@@ -151,6 +151,24 @@ pub(in crate::public_plugins) struct PrivateWindow {
     port: NonNull<c_void>,
     endpoint: Option<Arc<WindowEndpoint>>,
     instance: Rc<()>,
+    lifetime: Arc<()>,
+}
+/// Worker-safe reservation derived from the native view's own media proof.
+#[derive(Clone)]
+pub(in crate::public_plugins) struct WindowDestination {
+    authority: Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>,
+    guard: crate::public_plugins::webview_audio_guard::WebViewGuardHandle,
+    session: u64,
+    alive: std::sync::Weak<()>,
+}
+impl WindowDestination {
+    pub(in crate::public_plugins) fn current(&self, plugin: &str) -> bool {
+        self.alive.upgrade().is_some() && self.authority.guarded_content(&self.guard, plugin, self.session)
+    }
+    pub(in crate::public_plugins) fn matches(&self, session:u64, authority:&Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>,
+        guard:&crate::public_plugins::webview_audio_guard::WebViewGuardHandle) -> bool {
+        self.session == session && Arc::ptr_eq(&self.authority,authority) && self.guard == *guard && Arc::ptr_eq(&self.guard.instance(),&guard.instance())
+    }
 }
 impl PrivateWindow {
     pub(in crate::public_plugins) fn inert(_: MainThreadMarker) -> Option<Self> {
@@ -161,7 +179,26 @@ impl PrivateWindow {
             port,
             endpoint: None,
             instance: Rc::new(()),
+            lifetime: Arc::new(()),
         })
+    }
+    pub(in crate::public_plugins) fn destination(&self, session:u64,
+        authority:Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>,
+        proof:&NativeMediaProof) -> Option<WindowDestination> {
+        if self.endpoint.is_some() || !proof.instance.ptr_eq(&Rc::downgrade(&self.instance))
+            || unsafe { uipilot_panel_view(self.port.as_ptr()) } != proof.view.as_ptr() { return None; }
+        Some(WindowDestination { authority, guard: proof.guard.clone(), session,
+            alive: Arc::downgrade(&self.lifetime) })
+    }
+    /// Reserve on the main thread; only the returned job may initialize this submitted command.
+    pub(in crate::public_plugins) fn prepare_submission(
+        &self, ticket:crate::public_plugins::launcher_runtime_macos::panel::WindowLaunch,
+        runtime:Arc<crate::public_plugins::launcher_runtime_macos::LauncherRuntime>, root:PathBuf,
+        session:u64, authority:Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>,
+        proof:&NativeMediaProof,
+    ) -> Option<impl FnOnce() -> Option<crate::public_plugins::launcher_runtime_macos::panel::WindowInitialization> + Send + 'static> {
+        let destination = self.destination(session,authority,proof)?;
+        Some(move || ticket.initialize(&runtime,&root,&destination))
     }
     pub(in crate::public_plugins) fn open_initialized(&mut self, host:Arc<ManagementState>, initialization:crate::public_plugins::launcher_runtime_macos::panel::WindowInitialization,
         session:u64, authority:Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>, proof:&NativeMediaProof) -> bool {
@@ -386,7 +423,10 @@ mod tests {
         let id = "com.uipilot.json-workbench";
         let host = Arc::new(ManagementState::default());
         host.enable_signed_network_candidate();
-        let runtime = LauncherRuntime::local_service(host.clone());
+        let registry = crate::result_registry::ResultRegistries::default().main().clone();
+        registry.on_show("1".into());
+        let runtime = LauncherRuntime::local_service_with_registry(host.clone(), registry, std::time::Duration::from_secs(30));
+        runtime.begin_invocation(1);
         let rows = host
             .launcher_entries(root, "/json-workbench", true)
             .unwrap();
@@ -397,25 +437,15 @@ mod tests {
         assert!(host
             .exact_runtime_command(root, &host.epoch().unwrap(), "json-workbench")
             .unwrap().is_none());
+        let sequence = std::cell::Cell::new(0);
+        let ticket = || {
+            sequence.set(sequence.get()+1);
+            match runtime.route(root,1,sequence.get(),"/json-workbench",PluginInvocationTheme::Light,true,None).unwrap() {
+                crate::public_plugins::launcher_runtime_macos::Route::Window(ticket) => ticket,
+                _ => panic!("expected installed Window command"),
+            }
+        };
         let session = |n: u64| {
-            let rev = host
-                .with(root, |m| m.list())
-                .unwrap()
-                .revision
-                .parse()
-                .unwrap();
-            let init = runtime
-                .initialize_window(
-                    root,
-                    &host.epoch().unwrap(),
-                    id,
-                    "default",
-                    rev,
-                    "",
-                    PluginInvocationTheme::Light,
-                    1,
-                )
-                .unwrap();
             let authority = Arc::new(WebViewGuardAuthority::default());
             let guard = authority
                 .issue(WebViewGuardOwner::Content {
@@ -425,6 +455,18 @@ mod tests {
                 })
                 .unwrap();
             complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
+            let live = Arc::new(());
+            let destination = WindowDestination { guard:guard.clone(), authority:authority.clone(), session:n, alive:Arc::downgrade(&live) };
+            let old = ticket();
+            let active = ticket();
+            assert!(old.initialize(&runtime,root,&destination).is_none());
+            let init = active.initialize(&runtime,root,&destination).unwrap();
+            let other_authority = Arc::new(WebViewGuardAuthority::default());
+            let other_guard = other_authority.issue(WebViewGuardOwner::Content {
+                label:format!("fixture-{n}"),plugin_id:id.into(),session_generation:n,
+            }).unwrap();
+            complete_bootstrap(&other_authority,&other_guard,&mut Navigation).unwrap();
+            assert!(!destination.matches(n,&other_authority,&other_guard));
             let doc = init.attach(n, authority, guard).unwrap();
             let update = doc.take().unwrap();
             assert!(doc.acknowledge(&update.request_id));
