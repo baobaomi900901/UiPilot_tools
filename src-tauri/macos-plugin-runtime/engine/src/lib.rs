@@ -64,6 +64,8 @@ struct Request {
     graph: Graph,
     remaining_ms: u32,
     #[serde(default)]
+    deadline_uptime_ns: Option<u64>,
+    #[serde(default)]
     network_enabled: bool,
     #[serde(default)]
     window_action: bool,
@@ -158,7 +160,24 @@ fn run_body(
         Invocation::Panel(i) => serde_json::to_value(i),
         Invocation::ResultAction(i) => serde_json::to_value(i),
     }.ok()?;
-    let deadline = start + Duration::from_millis(u64::from(request.remaining_ms));
+    let mut deadline = start + Duration::from_millis(u64::from(request.remaining_ms));
+    let reached_absolute_deadline = || {
+        #[cfg(target_os = "macos")]
+        { request.deadline_uptime_ns.is_some_and(|end| request_contract::uptime_ns() >= end) }
+        #[cfg(not(target_os = "macos"))]
+        { false }
+    };
+    if let Some(end) = request.deadline_uptime_ns {
+        #[cfg(target_os = "macos")]
+        {
+            let sampled = Instant::now();
+            let left = end.checked_sub(request_contract::uptime_ns())?;
+            if left == 0 || left > u64::from(request.remaining_ms) * 1_000_000 { return None; }
+            deadline = deadline.min(sampled + Duration::from_nanos(left));
+        }
+        #[cfg(not(target_os = "macos"))]
+        { let _ = end; return None; }
+    }
     let next = Cell::new(1_u64);
     let result = uipilot_plugin_runtime_engine::evaluate_cancellable(
         graph,
@@ -197,6 +216,7 @@ fn run_body(
     );
     let result = match result {
         Ok(result) => result,
+        Err(EngineError::PluginTimeout) if report_plugin_fault && reached_absolute_deadline() => return Some(request_contract::PLUGIN_TIMEOUT.into()),
         Err(EngineError::PluginExecution) if report_plugin_fault => return Some(request_contract::PLUGIN_EXECUTION_FAULT.into()),
         Err(_) => return None,
     };
@@ -348,6 +368,29 @@ mod service_tests {
         let raw = evaluate(forged, Value::Null, false).unwrap();
         assert_ne!(raw, marker);
         assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["data"], marker);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn timeout_proof_requires_an_on_cpu_interrupt_inside_the_absolute_budget() {
+        let run = |script: &str, absolute: Option<u64>, cancel: bool, stall: bool| {
+            let mut frame = request();
+            frame["remainingMs"] = json!(100);
+            frame["graph"]["modules"]["runtime.js"] = json!(script);
+            if let Some(ns) = absolute { frame["deadlineUptimeNs"] = json!(ns); }
+            run_body(true, &serde_json::to_vec(&frame).unwrap(), move || cancel, move |_,_,_| {
+                if stall { std::thread::sleep(Duration::from_millis(150)); }
+                Ok(json!({"ok":true,"value":null}))
+            })
+        };
+        let end = || Some(request_contract::uptime_ns() + 100_000_000);
+        let cpu = "export async function onCommand() { while(true){} }";
+        assert_eq!(run(cpu, end(), false, false).as_deref(), Some(request_contract::PLUGIN_TIMEOUT));
+        assert!(run(cpu, None, false, false).is_none());
+        assert!(run(cpu, end(), true, false).is_none());
+        assert!(run(cpu, Some(request_contract::uptime_ns()-1), false, false).is_none());
+        let stalled = "export async function onCommand(i,api){ await api.storage.get('k'); while(true){} }";
+        assert!(run(stalled, end(), false, true).is_none());
     }
 
     #[test]

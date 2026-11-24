@@ -64,7 +64,7 @@ pub enum DataOperation {
 }
 
 #[derive(Debug)]
-pub enum EngineError { Unavailable, PluginExecution }
+pub enum EngineError { Unavailable, PluginExecution, PluginTimeout }
 
 const API_FACTORY: &str = r#"(call, extensions, notificationsEnabled) => {
     const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze;
@@ -166,12 +166,18 @@ pub fn evaluate_cancellable<G: PackageModules>(
     let interrupt = cancelled.clone();
     let host_failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let host_failure = host_failed.clone();
-    let executing = std::cell::Cell::new(false);
+    let executing = std::rc::Rc::new(std::cell::Cell::new(false));
+    let in_plugin = executing.clone();
+    let interrupted = std::rc::Rc::new(std::cell::Cell::new(false));
+    let timeout = interrupted.clone();
     let runtime = Runtime::new().map_err(|_| EngineError::Unavailable)?;
     runtime.set_memory_limit(heap_bytes);
     runtime.set_max_stack_size(1024 * 1024);
     runtime.set_interrupt_handler(Some(Box::new(move || {
-        interrupt() || Instant::now() >= deadline
+        if interrupt() { return true; }
+        if Instant::now() < deadline { return false; }
+        timeout.set(in_plugin.get());
+        true
     })));
     runtime.set_loader(SnapshotLoader(graph.clone()), SnapshotLoader(graph.clone()));
     let engine = Context::full(&runtime).map_err(|_| EngineError::Unavailable)?;
@@ -202,7 +208,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
                         return Err(bridge_error());
                     }
                     let reply = call(operation);
-                    if reply.as_ref().map_or(true, |v| v.get("ok") != Some(&Value::Bool(true))) {
+                    if Instant::now() >= deadline || reply.as_ref().map_or(true, |v| v.get("ok") != Some(&Value::Bool(true))) {
                         host_failure.set(true);
                     }
                     reply
@@ -225,6 +231,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 "(input) => { const freeze = value => { if (value && typeof value === 'object') { for (const child of Object.values(value)) freeze(child); Object.freeze(value); } }; freeze(input); return input; }",
             )?;
             let input: rquickjs::Value = freeze.call((input,))?;
+            if Instant::now() >= deadline { return Err(bridge_error()); }
             executing.set(true);
             let entry = graph.entry();
             let module = Module::declare(
@@ -242,7 +249,9 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 .to_string()
         })
         .map_err(|_| {
-            if executing.get() && !host_failed.get() && !cancelled() && Instant::now() < deadline {
+            if cancelled() || host_failed.get() { return EngineError::Unavailable; }
+            if interrupted.get() { return EngineError::PluginTimeout; }
+            if executing.get() && Instant::now() < deadline {
                 EngineError::PluginExecution
             } else {
                 EngineError::Unavailable

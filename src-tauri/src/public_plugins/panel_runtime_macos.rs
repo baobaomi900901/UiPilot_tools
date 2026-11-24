@@ -9,6 +9,14 @@ use crate::public_plugins::{
 use serde::Deserialize;
 use serde_json::Value;
 
+fn outcome_current(fault: Option<Error>, deadline: Instant) -> bool {
+    match fault {
+        None | Some(Error::PluginExecution) => Instant::now() < deadline,
+        Some(Error::PluginTimeout) => timeout_proof_current(deadline),
+        Some(_) => false,
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::public_plugins) struct Action {
@@ -199,7 +207,7 @@ impl LauncherRuntime {
             }.ok()?;
             let invoked_at =
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let plugin_fault = std::cell::Cell::new(false);
+            let fault = std::cell::Cell::new(None);
             let execute = || {
                 {
                     let mut state = permit.control.state.lock().ok()?;
@@ -240,11 +248,11 @@ impl LauncherRuntime {
                         },
                         Cancellation(permit.control.clone()),
                     )
-                    .inspect_err(|error| plugin_fault.set(*error == Error::PluginExecution))
+                    .inspect_err(|error| fault.set(Some(*error)))
                     .ok()?;
                 // A proved terminal reply is now the plugin's output. Every
                 // remaining rejection here is a response-contract violation.
-                plugin_fault.set(true);
+                fault.set(Some(Error::PluginExecution));
                 let response: Value = serde_json::from_slice(&reply.raw).ok()?;
                 if !content_json::valid_json(&response)
                     || response.as_object()?.len() != 2
@@ -253,15 +261,15 @@ impl LauncherRuntime {
                     return None;
                 }
                 let data = response.get("data")?.clone();
-                plugin_fault.set(false);
+                fault.set(None);
                 Some(data)
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(execute))
                 .ok()
                 .flatten();
             let current = || !permit.control.cancelled.load(Ordering::Acquire)
-                && Instant::now() < deadline && self.management.runtime_epoch_current(epoch);
-            let recorded = current() && (result.is_some() || plugin_fault.get())
+                && self.management.runtime_epoch_current(epoch) && outcome_current(fault.get(), deadline);
+            let recorded = current() && (result.is_some() || fault.get().is_some())
                 && self.management.record_execution(&owner, &installed, result.is_some(), current).is_ok();
             let valid = recorded && current();
             self.management.close_runtime(&owner).ok()?;
@@ -393,7 +401,7 @@ impl LauncherRuntime {
                 },
             )
             .map_err(|error| if matches!(error, super::super::management_macos::Error::Busy) { "WindowRequestBusyError" } else { "ExpiredPanelSession" })?;
-        let plugin_fault = std::cell::Cell::new(false);
+        let fault = std::cell::Cell::new(None);
         let run = || {
             let binding = receipt.binding();
             let image = if let Some(id) = input.image_id.as_ref() {
@@ -446,10 +454,10 @@ impl LauncherRuntime {
             if permit.control.cancelled.load(Ordering::Acquire) {
                 return Err("PanelRequestCancelledError");
             }
+            if let Err(error) = &result { fault.set(Some(*error)); }
             if Instant::now() >= deadline {
                 return Err("PanelRequestTimeoutError");
             }
-            if matches!(result, Err(Error::PluginExecution)) { plugin_fault.set(true); }
             let envelope: Value =
                 serde_json::from_slice(&result.map_err(|_| "InvalidPanelResponseError")?.raw)
                     .map_err(|_| "InvalidPanelResponseError")?;
@@ -474,8 +482,8 @@ impl LauncherRuntime {
                 ActionDocument::Window(doc) => doc.active() && doc.context.request_id == input.request_id,
             };
         let mut valid = current();
-        if valid && (result.is_ok() || plugin_fault.get()) {
-            let recorded = self.management.record_execution(&owner, &receipt, result.is_ok(), || current() && Instant::now() < deadline);
+        if valid && (result.is_ok() || fault.get().is_some()) {
+            let recorded = self.management.record_execution(&owner, &receipt, result.is_ok(), || current() && outcome_current(fault.get(), deadline));
             if result.is_ok() { valid = recorded.is_ok() && current(); }
         }
         self.management

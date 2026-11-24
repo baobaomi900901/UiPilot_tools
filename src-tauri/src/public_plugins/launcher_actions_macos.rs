@@ -337,6 +337,10 @@ impl LauncherRuntime {
         if cancel.is_cancelled() {
             return Err(Code::ActionCancelled);
         }
+        if matches!(reply, Err(Error::PluginTimeout)) {
+            let _ = self.management.record_execution(&owner, &installed, false, ||
+                !cancel.is_cancelled() && self.management.runtime_epoch_current(&source.management_epoch) && timeout_proof_current(deadline));
+        }
         if Instant::now() >= deadline {
             return Err(Code::ActionTimedOut);
         }

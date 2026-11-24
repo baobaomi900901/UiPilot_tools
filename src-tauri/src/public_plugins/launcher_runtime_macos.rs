@@ -56,6 +56,7 @@ pub(crate) enum Route {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Error {
     PluginExecution,
+    PluginTimeout,
     Unavailable,
     Storage,
     InvalidResult,
@@ -65,7 +66,7 @@ pub(crate) enum Error {
 impl Error {
     pub(crate) fn code(self) -> &'static str {
         match self {
-            Self::Unavailable | Self::PluginExecution => "pluginRuntimeUnavailable",
+            Self::Unavailable | Self::PluginExecution | Self::PluginTimeout => "pluginRuntimeUnavailable",
             Self::Storage => "pluginRuntimeStorage",
             Self::InvalidResult => "pluginRuntimeInvalidResult",
             Self::UnsupportedAction => "pluginRuntimeUnsupportedAction",
@@ -88,6 +89,7 @@ struct RuntimeInput<I = PluginInvocation> {
     deadline: Instant,
 }
 trait RuntimeTransport: Send + Sync {
+    fn timeout_proof(&self) -> bool { false }
     fn readiness(&self, _: &[u8], _: &AtomicBool) -> Option<Vec<u8>> { None }
     fn action(&self, _:RuntimeInput<super::request_contract::PluginResultActionInvocation>,_:Cancellation)->Result<TerminalResult,Error>{Err(Error::Unavailable)}
     fn window(&self, _: RuntimeInput<super::request_contract::PluginPanelActionInvocation>, _: Cancellation) -> Result<TerminalResult, Error> { Err(Error::Unavailable) }
@@ -260,8 +262,13 @@ impl LauncherRuntime {
     }
     #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
     pub(super) fn local_service(management:Arc<ManagementState>) -> Arc<Self> {
+        Self::local_service_with_budget(management, Duration::from_secs(30))
+    }
+    #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
+    fn local_service_with_budget(management:Arc<ManagementState>, budget: Duration) -> Arc<Self> {
         struct Local;
         impl RuntimeTransport for Local {
+            fn timeout_proof(&self) -> bool { true }
             fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> { xpc::readiness_local(frame, active) }
             fn run(&self,i:RuntimeInput,c:Cancellation)->Result<TerminalResult,Error>{xpc::test_engine_port(i,c)}
             fn action(&self,i:RuntimeInput<super::request_contract::PluginResultActionInvocation>,c:Cancellation)->Result<TerminalResult,Error>{
@@ -274,7 +281,7 @@ impl LauncherRuntime {
                 xpc::test_engine_port_measured(i,c).map(|(response,_)|response)
             }
         }
-        Self::with_transport(management,crate::result_registry::ResultRegistries::default().main().clone(),Arc::new(Local),Duration::from_secs(30))
+        Self::with_transport(management,crate::result_registry::ResultRegistries::default().main().clone(),Arc::new(Local),budget)
     }
     pub(super) fn check_staged(&self, token: &str, graph: &super::runtime_modules::RuntimeModuleGraph, profile: (bool,bool,bool), active: &AtomicBool) -> bool {
         let Some(transport) = self.transport.as_ref().filter(|_| self.available() && active.load(Ordering::Acquire)) else { return false };
@@ -663,7 +670,7 @@ impl LauncherRuntime {
             return Ok(Route::Stale);
         }
         let running = Running(run.clone());
-        if !watch_deadline(run.clone(), self.management.clone(), deadline) {
+        if !watch_deadline(run.clone(), self.management.clone(), deadline, self.transport.as_ref().is_some_and(|t| t.timeout_proof())) {
             drop(running);
             run.signal();
             close_later(self.management.clone(), identity);
@@ -725,6 +732,19 @@ impl LauncherRuntime {
         // requiring this worker to reacquire the management IO mutex.
         drop(running);
         if !self.current(&admission, &epoch) || run.control.cancelled.load(Ordering::Acquire) {
+            return Ok(Route::Stale);
+        }
+        if matches!(result, Err(Error::PluginTimeout)) {
+            let _ = self.management.record_execution(&identity, &installed, false, || {
+                !run.control.cancelled.load(Ordering::Acquire) && self.current(&admission, epoch) && timeout_proof_current(deadline)
+            });
+            run.signal();
+            close_later(self.management.clone(), identity);
+            return Err(Error::PluginTimeout);
+        }
+        if Instant::now() >= deadline {
+            run.signal();
+            close_later(self.management.clone(), identity);
             return Ok(Route::Stale);
         }
         let record = |success| self.management.record_execution(&identity, &installed, success, || {
@@ -873,10 +893,16 @@ fn close_later(management: Arc<ManagementState>, owner: Arc<()>) {
             let _ = management.close_runtime(&owner);
         });
 }
+fn timeout_proof_current(deadline: Instant) -> bool {
+    let now = Instant::now();
+    now >= deadline && now < deadline + super::request_contract::TIMEOUT_PROOF_GRACE
+}
+
 fn watch_deadline(
     run: Arc<ActiveRun>,
     management: Arc<ManagementState>,
     deadline: Instant,
+    proof: bool,
 ) -> bool {
     std::thread::Builder::new()
         .name("plugin-runtime-deadline".into())
@@ -896,6 +922,15 @@ fn watch_deadline(
                 }
             }
             drop(state);
+            if proof {
+                run.binding.revoke_admission();
+                run.publisher.retire(&run.publication_owner);
+                let end = deadline + super::request_contract::TIMEOUT_PROOF_GRACE;
+                let state = run.control.state.lock().unwrap();
+                let (state, _) = run.control.changed.wait_timeout_while(state,
+                    end.saturating_duration_since(Instant::now()), |s| !s.finished && !run.control.cancelled.load(Ordering::Acquire)).unwrap();
+                if state.finished || run.control.cancelled.load(Ordering::Acquire) { return; }
+            }
             run.signal();
             close_later(management, run.identity.clone());
         })

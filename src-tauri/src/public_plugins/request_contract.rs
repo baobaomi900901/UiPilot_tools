@@ -4,6 +4,14 @@ use serde::{Deserialize, Serialize};
 
 // Successful terminal payloads are request-bound JSON objects. This non-JSON
 // status is produced only by the evaluator after classifying a plugin fault.
+pub(crate) const PLUGIN_TIMEOUT: &str = "!plugin-timeout-v1";
+pub(crate) const TIMEOUT_PROOF_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+#[cfg(target_os = "macos")]
+pub(crate) fn uptime_ns() -> u64 {
+    unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
+    // Darwin CLOCK_UPTIME_RAW, the system-wide monotonic awake-time clock.
+    unsafe { clock_gettime_nsec_np(8) }
+}
 pub(crate) const PLUGIN_EXECUTION_FAULT: &str = "!plugin-execution-v1";
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]

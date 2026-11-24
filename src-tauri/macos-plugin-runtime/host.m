@@ -12,6 +12,8 @@ bool uipilot_runtime_host_preflight(void) {
 #ifdef UIPILOT_RUNTIME_ACCEPTANCE
 #import "exit_watch.h"
 #include <unistd.h>
+#include <time.h>
+#include <string.h>
 #import <xpc/connection.h>
 #import <xpc/xpc.h>
 
@@ -39,17 +41,26 @@ static bool sendBody(const void *raw, const uint8_t *bytes, size_t count) {
     return send(bytes, count);
 }
 
+static bool isTimeoutStatus(const void *bytes, size_t length) {
+    static const char status[] = "!plugin-timeout-v1";
+    return bytes && length == sizeof(status) - 1 && !memcmp(bytes, status, length);
+}
+
 // This worker owns one connection and a single outstanding reply. XPC blocks
 // retain only Objective-C state. Only the synchronously waiting worker reads
 // Rust-owned cancellation state or copies bytes to Rust-owned output.
-size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budgetMs,
+size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t budgetMs, uint64_t absoluteEnd,
                               Cancelled cancelled, const void *owner, const void *rustPort,
                               uint8_t *out, size_t capacity) {
     @autoreleasepool {
-        double end = NSProcessInfo.processInfo.systemUptime + budgetMs / 1000.0;
+        const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        const uint64_t end = absoluteEnd ? absoluteEnd : now + budgetMs * (uint64_t)NSEC_PER_MSEC;
+        if (end <= now || end - now > 30ULL * NSEC_PER_SEC || (absoluteEnd && !rustPort)) return 0;
+        // A logical deadline never restarts at receipt, acknowledgement, or exit.
+        const uint64_t proofEnd = end + (absoluteEnd ? 250ULL * NSEC_PER_MSEC : 0);
         if (!bytes || !count || count > 24*1024*1024 || !out || capacity != 65536 ||
             !cancelled || !budgetMs || budgetMs > 30000 || cancelled(owner) ||
-            !uipilot_runtime_host_preflight() || NSProcessInfo.processInfo.systemUptime >= end)
+            !uipilot_runtime_host_preflight() || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= end)
             return 0;
         dispatch_queue_t queue = dispatch_queue_create("com.uipilot.launcher.plugin-runtime.request", DISPATCH_QUEUE_SERIAL);
         xpc_connection_t connection = xpc_connection_create(UIPILOT_RUNTIME_SERVICE, queue);
@@ -63,7 +74,7 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
         lease->port = rustPort;
         __weak xpc_connection_t weakPeer = connection;
         xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
-            if (terminal) return;
+            if (terminal || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= end) return;
             xpc_connection_t peer = weakPeer;
             size_t length = 0;
             const void *data = NULL;
@@ -82,7 +93,7 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
                     SendBody send = ^bool(const uint8_t *body, size_t size) {
                         __block bool sent = false;
                         dispatch_sync(queue, ^{
-                            if (!terminal && dataPending && NSProcessInfo.processInfo.systemUptime < end) {
+                            if (!terminal && dataPending && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < end) {
                                 xpc_dictionary_set_data(response, "dataReply", body, size);
                                 xpc_connection_send_message(peer, response);
                                 dataPending = NO;
@@ -107,7 +118,7 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
             xpc_connection_activate(connection); // Dispose the owned inactive connection.
             return 0;
         }
-        if (cancelled(owner) || NSProcessInfo.processInfo.systemUptime >= end) {
+        if (cancelled(owner) || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= end) {
             xpc_connection_cancel(connection);
             xpc_connection_activate(connection);
             return 0;
@@ -123,17 +134,24 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
                 xpc_dictionary_get_uint64(reply, "version") == 1) {
                 size_t length = 0;
                 const void *result = xpc_dictionary_get_data(reply, "result", &length);
-                if (result && length && length <= capacity)
+                if (result && length && length <= capacity &&
+                    (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < end || (absoluteEnd && isTimeoutStatus(result, length))))
                     completed = [NSData dataWithBytes:result length:length];
             }
             dispatch_semaphore_signal(done);
         });
-        while (!cancelled(owner) && NSProcessInfo.processInfo.systemUptime < end) {
+        while (!cancelled(owner) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < proofEnd) {
             if (!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_MSEC))) {
                 break;
             }
         }
-        if (cancelled(owner) || NSProcessInfo.processInfo.systemUptime >= end || !completed) {
+        if (cancelled(owner) || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= proofEnd || !completed) {
+            xpc_connection_cancel(connection);
+            return 0;
+        }
+        const BOOL timeoutProof = absoluteEnd && isTimeoutStatus(completed.bytes, completed.length);
+        const uint64_t finishEnd = timeoutProof ? proofEnd : end;
+        if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= finishEnd) {
             xpc_connection_cancel(connection);
             return 0;
         }
@@ -156,10 +174,10 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
             dispatch_semaphore_signal(ending);
         });
         BOOL valid = NO;
-        while (!cancelled(owner) && NSProcessInfo.processInfo.systemUptime < end) {
+        while (!cancelled(owner) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < finishEnd) {
             if (!dispatch_semaphore_wait(ending, dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_MSEC))) {
                 if (!acknowledged) break;
-                while (!cancelled(owner) && NSProcessInfo.processInfo.systemUptime < end) {
+                while (!cancelled(owner) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < finishEnd) {
                     int result = uipilot_poll_exit(watcher, pid);
                     if (result == 0) continue;
                     valid = result == 1;
@@ -170,9 +188,16 @@ size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budge
         }
         close(watcher);
         xpc_connection_cancel(connection);
-        if (!valid || cancelled(owner) || NSProcessInfo.processInfo.systemUptime >= end) return 0;
+        if (!valid || cancelled(owner) || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= finishEnd) return 0;
         memcpy(out, completed.bytes, completed.length);
         return completed.length;
     }
+}
+
+// Keep the original strict-budget entry for existing diagnostics/readiness.
+size_t uipilot_runtime_submit(const uint8_t *bytes, size_t count, uint32_t budgetMs,
+                              Cancelled cancelled, const void *owner, const void *rustPort,
+                              uint8_t *out, size_t capacity) {
+    return uipilot_runtime_submit_until(bytes, count, budgetMs, 0, cancelled, owner, rustPort, out, capacity);
 }
 #endif

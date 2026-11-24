@@ -1721,3 +1721,67 @@ fn signed_enable_rechecks_disabled_legacy_install_without_fault() {
         Ok(())
     }).unwrap();
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn current_cpu_deadline_counts_after_exit_and_success_resets_timeouts() {
+    let temp = Temp::new();
+    fs::write(temp.0.join("package/runtime.js"), r#"export async function onCommand(i) {
+        if (i.input === 'loop') { while (true) {} }
+        return {requestId:i.requestId,results:[{id:'ok',title:'OK'}]};
+    }"#).unwrap();
+    let host = Arc::new(ManagementState::default());
+    temp.install(&host);
+    let runtime = LauncherRuntime::local_service_with_budget(host.clone(), Duration::from_millis(180));
+    start(&runtime, &runtime.registry);
+    for (i, arg) in ["loop","loop","ok","loop","loop","loop"].into_iter().enumerate() {
+        let response = launch(&runtime, &temp.0, i as u64+1, &format!("/settings-demo {arg}"), true);
+        if arg == "ok" { assert!(matches!(response, Ok(Route::Published(_)))); }
+        else { assert!(matches!(response, Err(Error::PluginTimeout)), "{:?}",response.err()); }
+        assert_eq!(host.with(&temp.0, |m| Ok(m.list()?.plugins[0].enabled)).unwrap(), i < 5);
+    }
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn timeout_receipt_after_hide_does_not_fault_the_reopened_plugin() {
+    struct Held {
+        presented: mpsc::SyncSender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl RuntimeTransport for Held {
+        fn timeout_proof(&self) -> bool { true }
+        fn run(&self, input: RuntimeInput, _: Cancellation) -> Result<TerminalResult, Error> {
+            if input.invocation.input == "held" {
+                thread::sleep(input.deadline.saturating_duration_since(Instant::now()));
+                self.presented.send(()).unwrap();
+                self.release.lock().unwrap().recv_timeout(Duration::from_secs(2)).unwrap();
+                return Err(Error::PluginTimeout);
+            }
+            Err(Error::PluginExecution)
+        }
+    }
+    let temp = Temp::new();
+    let host = Arc::new(ManagementState::default());
+    temp.install(&host);
+    let (posted, received) = mpsc::sync_channel(1);
+    let (release, wait) = mpsc::channel();
+    let registry = ResultRegistries::default().main().clone();
+    let runtime = LauncherRuntime::with_transport(host.clone(), registry.clone(),
+        Arc::new(Held { presented: posted, release: Mutex::new(wait) }), Duration::from_millis(150));
+    start(&runtime, &registry);
+    thread::scope(|scope| {
+        let old = scope.spawn(|| launch(&runtime, &temp.0, 1, "/settings-demo held", true));
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
+        runtime.invalidate_current();
+        release.send(()).unwrap();
+        assert!(matches!(old.join().unwrap(), Ok(Route::Stale)));
+    });
+    registry.on_show("2".into());
+    runtime.begin_invocation(2);
+    for sequence in 1..=2 {
+        assert!(matches!(runtime.route(&temp.0, 2, sequence, "/settings-demo fail",
+            InvocationTheme::Dark, true, None), Err(Error::PluginExecution)));
+    }
+    assert!(host.with(&temp.0, |m| Ok(m.list()?.plugins[0].enabled)).unwrap());
+}

@@ -99,10 +99,11 @@ unsafe extern "C" fn uipilot_port_call(
 }
 
 unsafe extern "C" {
-    fn uipilot_runtime_submit(
+    fn uipilot_runtime_submit_until(
         bytes: *const u8,
         count: usize,
         budget_ms: u32,
+        deadline_uptime_ns: u64,
         cancelled: extern "C" fn(*const c_void) -> bool,
         owner: *const c_void,
         port: *const c_void,
@@ -111,11 +112,11 @@ unsafe extern "C" {
     ) -> usize;
 }
 
-fn request_frame<I: serde::Serialize>(input: &RuntimeInput<I>, remaining_ms: u32, window_action: bool,result_action:bool) -> Result<Vec<u8>, Error> {
+fn request_frame<I: serde::Serialize>(input: &RuntimeInput<I>, remaining_ms: u32, deadline_uptime_ns: u64, window_action: bool,result_action:bool) -> Result<Vec<u8>, Error> {
     let owner = input.binding.context();
     let frame = serde_json::to_vec(&json!({
         "version":1, "owner":owner, "invocation":input.invocation, "graph":input.modules,
-        "remainingMs":remaining_ms, "windowAction":window_action,"resultAction":result_action, "networkEnabled":input.binding.network_enabled(),
+        "remainingMs":remaining_ms, "deadlineUptimeNs":deadline_uptime_ns, "windowAction":window_action,"resultAction":result_action, "networkEnabled":input.binding.network_enabled(),
     }))
     .map_err(|_| Error::Unavailable)?;
     if frame.len() > super::super::runtime_modules::MAX_MODULE_INIT_BYTES {
@@ -136,9 +137,10 @@ pub(super) fn readiness_local(frame: &[u8], active: &AtomicBool) -> Option<Vec<u
     out.truncate(n); Some(out)
 }
 impl RuntimeTransport for SignedAcceptance {
+    fn timeout_proof(&self) -> bool { true }
     fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> {
         let mut out = vec![0;65536];
-        let n = unsafe { uipilot_runtime_submit(frame.as_ptr(),frame.len(),5000,readiness_cancelled,(active as *const AtomicBool).cast(),
+        let n = unsafe { uipilot_runtime_submit_until(frame.as_ptr(),frame.len(),5000,0,readiness_cancelled,(active as *const AtomicBool).cast(),
             std::ptr::null(),out.as_mut_ptr(),out.len()) };
         if n == 0 || n > out.len() { return None; }
         out.truncate(n); Some(out)
@@ -156,19 +158,29 @@ impl RuntimeTransport for SignedAcceptance {
         self.submit(input, cancel, false,false)
     }
 }
+fn request_budget(deadline: Instant) -> Result<(u32,u64), Error> {
+    let uptime = super::super::request_contract::uptime_ns();
+    let nanos = u64::try_from(deadline.saturating_duration_since(Instant::now()).as_nanos()).map_err(|_| Error::Unavailable)?;
+    if nanos == 0 || nanos > 30_000_000_000 { return Err(Error::Unavailable); }
+    Ok((nanos.div_ceil(1_000_000) as u32, uptime.checked_add(nanos).ok_or(Error::Unavailable)?))
+}
+
+fn terminal(output: &[u8], deadline: Instant, cancel: &Cancellation) -> Result<TerminalResult, Error> {
+    use super::super::request_contract::{PLUGIN_EXECUTION_FAULT, PLUGIN_TIMEOUT, TIMEOUT_PROOF_GRACE};
+    if cancel.is_cancelled() || output.is_empty() { return Err(Error::Unavailable); }
+    let now = Instant::now();
+    if output == PLUGIN_TIMEOUT.as_bytes() && now >= deadline && now < deadline + TIMEOUT_PROOF_GRACE {
+        return Err(Error::PluginTimeout);
+    }
+    if now >= deadline || output == PLUGIN_TIMEOUT.as_bytes() { return Err(Error::Unavailable); }
+    if output == PLUGIN_EXECUTION_FAULT.as_bytes() { return Err(Error::PluginExecution); }
+    Ok(TerminalResult { raw: output.to_owned() })
+}
 impl SignedAcceptance {
     fn submit<I: serde::Serialize>(&self, input: RuntimeInput<I>, cancel: Cancellation, window_action: bool,result_action:bool) -> Result<TerminalResult, Error> {
-        let remaining = || {
-            input
-                .deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(30_000) as u32
-        };
-        if cancel.is_cancelled() || remaining() == 0 {
-            return Err(Error::Unavailable);
-        }
-        let frame = request_frame(&input, remaining(), window_action,result_action)?;
+        let (remaining, end) = request_budget(input.deadline)?;
+        if cancel.is_cancelled() { return Err(Error::Unavailable); }
+        let frame = request_frame(&input, remaining, end, window_action, result_action)?;
         let port = Arc::new(Port {
             binding: input.binding.clone(),
             cancel: cancel.clone(),
@@ -176,10 +188,10 @@ impl SignedAcceptance {
         });
         let mut output = vec![0; 65536];
         let count = unsafe {
-            uipilot_runtime_submit(
+            uipilot_runtime_submit_until(
                 frame.as_ptr(),
                 frame.len(),
-                remaining(),
+                remaining, end,
                 cancelled,
                 (&cancel as *const Cancellation).cast(),
                 Arc::as_ptr(&port).cast(),
@@ -187,12 +199,7 @@ impl SignedAcceptance {
                 output.len(),
             )
         };
-        if count == 0 || count > output.len() || cancel.is_cancelled() || remaining() == 0 {
-            return Err(Error::Unavailable);
-        }
-        if output.get(..count) == Some(super::super::request_contract::PLUGIN_EXECUTION_FAULT.as_bytes()) { return Err(Error::PluginExecution); }
-        output.truncate(count);
-        Ok(TerminalResult { raw: output })
+        terminal(output.get(..count).ok_or(Error::Unavailable)?, input.deadline, &cancel)
     }
 }
 
@@ -255,12 +262,8 @@ fn test_engine_mode<I:serde::Serialize>(input:RuntimeInput<I>,cancel:Cancellatio
             })
             .map_or(0, |_| count)
     }
-    let remaining = input
-        .deadline
-        .saturating_duration_since(Instant::now())
-        .as_millis()
-        .min(30_000) as u32;
-    let frame = request_frame(&input, remaining, window_action,result_action)?;
+    let (remaining, end) = request_budget(input.deadline)?;
+    let frame = request_frame(&input, remaining, end, window_action,result_action)?;
     let local = Local {
         replies: Default::default(),
         port: Port {
@@ -282,10 +285,22 @@ fn test_engine_mode<I:serde::Serialize>(input:RuntimeInput<I>,cancel:Cancellatio
             (&local as *const Local).cast(),
         )
     };
-    if count == 0 {
-        return Err(Error::Unavailable);
+    let response = terminal(output.get(..count).ok_or(Error::Unavailable)?, input.deadline, &local.cancel)?;
+    Ok((response, local.replies.get()))
+}
+
+#[cfg(test)]
+#[test]
+fn grace_accepts_only_the_current_timeout_terminal() {
+    use super::super::request_contract::{PLUGIN_TIMEOUT,TIMEOUT_PROOF_GRACE};
+    let stop = Cancellation(Arc::default());
+    let deadline = Instant::now() - Duration::from_millis(10);
+    assert!(matches!(terminal(PLUGIN_TIMEOUT.as_bytes(), deadline, &stop), Err(Error::PluginTimeout)));
+    for raw in [&b"{\"requestId\":\"x\"}"[..], super::super::request_contract::PLUGIN_EXECUTION_FAULT.as_bytes(), &[]] {
+        assert!(matches!(terminal(raw, deadline, &stop), Err(Error::Unavailable)));
     }
-    if output.get(..count) == Some(super::super::request_contract::PLUGIN_EXECUTION_FAULT.as_bytes()) { return Err(Error::PluginExecution); }
-    output.truncate(count);
-    Ok((TerminalResult { raw: output }, local.replies.get()))
+    assert!(matches!(terminal(PLUGIN_TIMEOUT.as_bytes(), deadline - TIMEOUT_PROOF_GRACE, &stop), Err(Error::Unavailable)));
+    assert!(matches!(terminal(PLUGIN_TIMEOUT.as_bytes(), Instant::now() + Duration::from_secs(1), &stop), Err(Error::Unavailable)));
+    stop.0.cancelled.store(true, Ordering::Release);
+    assert!(matches!(terminal(PLUGIN_TIMEOUT.as_bytes(), deadline, &stop), Err(Error::Unavailable)));
 }
