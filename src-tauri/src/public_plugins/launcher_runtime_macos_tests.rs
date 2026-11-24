@@ -958,6 +958,14 @@ fn favorite_during_a_running_command_preserves_the_admitted_data_port_and_public
     let root = temp.0.clone();
     let editor = host.clone();
     let transport = Arc::new(Fake(move |input: RuntimeInput, cancel: Cancellation| {
+        let stage = root.join("plugin-management-v1/inventory/com.uipilot.inventory/plugins.pending");
+        fs::write(&stage, b"occupied fixture").unwrap();
+        let error = editor.with(&root, |manager| manager.favorite(ID, "default", true)).unwrap_err();
+        assert_eq!(error, super::super::management_macos::Error::FavoriteNotSaved);
+        assert_eq!(error.code(), "pluginManagementStorage");
+        assert_eq!(editor.with(&root, |m| m.list()).unwrap().revision, "1");
+        assert!(!cancel.is_cancelled());
+        fs::remove_file(stage).unwrap();
         editor.with(&root, |manager| manager.favorite(ID, "default", true)).unwrap();
         assert!(!cancel.is_cancelled());
         assert_eq!(call(&input.binding, 1, DataOperation::SettingGet {key:"greeting".into()}), Ok(json!("你好")));
@@ -1569,6 +1577,11 @@ fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
     let row=&before.items[0];
     let actions=&row.result_actions.as_ref().unwrap().actions;
     assert_eq!(actions.len(),2);
+    let stage = temp.0.join("plugin-management-v1/inventory/com.uipilot.inventory/plugins.pending");
+    fs::write(&stage, b"occupied fixture").unwrap();
+    assert_eq!(host.with(&temp.0, |m| m.favorite("com.uipilot.text-snippet", "transform", true)),
+        Err(super::super::management_macos::Error::FavoriteNotSaved));
+    fs::remove_file(stage).unwrap();
     host.with(&temp.0, |manager| manager.favorite("com.uipilot.text-snippet", "transform", true)).unwrap();
     let save=super::super::result_action::ExecuteResultActionRequest {
         request_id:before.request_id.clone(),result_id:row.result_id.clone(),action_id:actions[1].action_id.clone()

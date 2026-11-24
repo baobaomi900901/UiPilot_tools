@@ -33,6 +33,7 @@ pub(crate) enum LifecycleError {
     CommandConflict,
     Capacity,
     Storage,
+    FavoriteNotSaved,
     CommitUncertain,
     Runtime,
     Busy,
@@ -794,6 +795,12 @@ impl MacPluginLifecycle {
             self.close()?;
         }
         if let Err(error) = self.file.commit(&self.root, self.raw.as_deref(), &bytes) {
+            // A failed favorite write may retain its owners only when the same
+            // pinned private file still contains the entire previous inventory.
+            if changed_authority.is_none() && error != FileError::CommitUncertain
+                && self.file.read(&self.root).is_ok_and(|bytes| bytes == self.raw) {
+                return Err(LifecycleError::FavoriteNotSaved);
+            }
             if error == FileError::CommitUncertain || changed_authority.is_none() {
                 if let Some(host)=self.runtime.as_ref().and_then(|r|r.notifications.as_ref()){
                     for plugin in self.packages.keys(){host.revoke(plugin);}

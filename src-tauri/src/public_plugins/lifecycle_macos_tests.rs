@@ -627,7 +627,7 @@ fn old_inventory_without_preferences_loads_and_upgrade_removes_orphaned_command_
 }
 
 #[test]
-fn favorite_commit_failure_retires_the_active_port_and_reopen_reads_the_actual_disk() {
+fn favorite_commit_failure_preserves_the_active_port_only_when_original_storage_is_verified() {
     for (failure, committed) in [(Failure::BeforeRename, false), (Failure::AfterRename, true)] {
         let temp = Temp::new();
         let mut host = temp.host();
@@ -636,8 +636,8 @@ fn favorite_commit_failure_retires_the_active_port_and_reopen_reads_the_actual_d
         host.inject_commit_failure(failure);
         let preference = CommandPreference {favorite:true, ..Default::default()};
         let error = host.set_command_preference(ID, "default", preference).unwrap_err();
-        assert_eq!(error, if committed {LifecycleError::CommitUncertain} else {LifecycleError::Storage});
-        assert_eq!(get(&active, 1, "greeting"), Err(DataRuntimeError::InvalidContext));
+        assert_eq!(error, if committed {LifecycleError::CommitUncertain} else {LifecycleError::FavoriteNotSaved});
+        assert_eq!(get(&active, 1, "greeting"), if committed {Err(DataRuntimeError::InvalidContext)} else {Ok(json!("你好"))});
         drop(active);
         drop(host);
         let mut reopened = temp.host();
@@ -647,6 +647,24 @@ fn favorite_commit_failure_retires_the_active_port_and_reopen_reads_the_actual_d
         assert_eq!(rows[0].commands.get("default").is_some_and(|p| p.favorite), committed);
         assert_eq!(open(&mut reopened).binding.context().plugin_generation, 1);
     }
+}
+
+#[test]
+fn identical_bytes_in_a_replaced_inventory_cannot_preserve_favorite_authority() {
+    let temp = Temp::new();
+    let mut host = temp.host();
+    install(&mut host, temp.package("1.0.0", false));
+    let active = open(&mut host);
+    let path = temp.root().join("inventory").join(OWNER).join("plugins.json");
+    host.file.before_publish = Some(Box::new(move || {
+        let other = path.with_extension("replacement");
+        fs::copy(&path, &other).unwrap();
+        fs::rename(&other, &path).unwrap();
+    }));
+    assert_eq!(host.set_command_preference(ID, "default", CommandPreference {
+        favorite: true, ..Default::default()
+    }), Err(LifecycleError::Storage));
+    assert_eq!(get(&active, 1, "greeting"), Err(DataRuntimeError::InvalidContext));
 }
 
 #[test]

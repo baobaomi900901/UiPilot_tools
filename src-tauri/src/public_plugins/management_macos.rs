@@ -29,6 +29,7 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Error {
     Storage,
+    FavoriteNotSaved,
     Stale,
     InvalidPackage,
     Unsupported,
@@ -66,7 +67,7 @@ impl Error {
             Self::SecretWriteInteractionRequired => "pluginSecretWriteInteractionRequired",
             Self::SecretWriteUncertain => "pluginSecretWriteUncertain",
             Self::SecretStatusUnavailable => "pluginSecretStatusUnavailable",
-            Self::Storage => "pluginManagementStorage",
+            Self::Storage | Self::FavoriteNotSaved => "pluginManagementStorage",
             Self::Stale => "pluginManagementStale",
             Self::InvalidPackage => "pluginManagementInvalidPackage",
             Self::IncompatiblePlatform => "incompatiblePlatform",
@@ -97,6 +98,7 @@ impl From<LifecycleError> for Error {
             LifecycleError::CommandConflict => Self::Conflict,
             LifecycleError::Capacity => Self::Capacity,
             LifecycleError::Busy => Self::Busy,
+            LifecycleError::FavoriteNotSaved => Self::FavoriteNotSaved,
             LifecycleError::CommitUncertain => Self::CommitUncertain,
             _ => Self::Storage,
         }
