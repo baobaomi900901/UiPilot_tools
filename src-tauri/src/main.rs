@@ -3,6 +3,22 @@
 
 fn main() {
     #[cfg(target_os = "macos")]
+    if std::env::args_os().skip(1).any(|arg| arg == "--plugin-runtime-signed-smoke") {
+        if std::env::args_os().count() != 2 { std::process::exit(2); }
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        {
+            let (code, report) = uipilot_lib::plugin_runtime_signed_smoke();
+            println!("{report}");
+            std::process::exit(code);
+        }
+        #[cfg(not(feature = "macos-plugin-runtime-acceptance"))]
+        {
+            println!(r#"{{"status":"acceptanceBuildRequired","connectionsCreated":0}}"#);
+            std::process::exit(2);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-runtime-preflight")) {
         if std::env::args_os().count() != 2 { std::process::exit(2); }
         let eligible = uipilot_lib::plugin_runtime_preflight();

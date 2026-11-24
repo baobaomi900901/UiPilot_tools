@@ -117,3 +117,18 @@ pub fn plugin_runtime_preflight() -> bool {
     unsafe extern "C" { fn uipilot_runtime_host_preflight() -> bool; }
     unsafe { uipilot_runtime_host_preflight() }
 }
+
+#[cfg(all(target_os = "macos", feature = "macos-plugin-runtime-acceptance"))]
+pub fn plugin_runtime_signed_smoke() -> (i32, &'static str) {
+    if !std::env::args_os().skip(1).eq([std::ffi::OsString::from("--plugin-runtime-signed-smoke")]) {
+        return (2, r#"{"status":"invalidArguments","connectionsCreated":0}"#);
+    }
+    if !plugin_runtime_preflight() {
+        return (3, r#"{"status":"blockedSigningIdentity","connectionsCreated":0}"#);
+    }
+    if public_plugins::launcher_runtime_macos::signed_smoke::run() {
+        (0, r#"{"status":"signedSmokePassed","commandsPublished":2}"#)
+    } else {
+        (4, r#"{"status":"signedSmokeFailed"}"#)
+    }
+}

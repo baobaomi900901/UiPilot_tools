@@ -99,6 +99,9 @@ trait RuntimeTransport: Send + Sync {
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[path = "xpc_runtime_macos.rs"]
 mod xpc;
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[path = "signed_smoke_macos.rs"]
+pub(crate) mod signed_smoke;
 #[derive(Clone)]
 struct Cancellation(Arc<Control>);
 impl Cancellation {
