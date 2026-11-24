@@ -42,6 +42,13 @@ class Policy(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.check({**profile(), **change})
 
+    def test_rejects_malformed_profile_types(self):
+        for value, reason in [([], "profile dictionary"), ({**profile(), "Entitlements": []}, "entitlement dictionary"),
+                              ({**profile(), "DeveloperCertificates": cert}, "array of DER"),
+                              ({**profile(), "DeveloperCertificates": [cert, 0]}, "array of DER")]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.check(value)
+
     def test_refuses_any_expanded_source_permissions(self):
         for original in [{"keychain-access-groups": [team + ".*"]}, {bookmark: 1}, {"get-task-allow": True}]:
             with self.subTest(original=original), self.assertRaises(ValueError):
@@ -78,8 +85,11 @@ class Policy(unittest.TestCase):
                             signed = plistlib.loads(args[args.index("--entitlements") + 1].read_bytes())
                             if tamper:
                                 signed["unexpected"] = True
-                        if "--extract-certificates" in args:
-                            Path(str(args[-2]) + "0").write_bytes(cert)
+                        if args[0] == "-d" and "--xml" not in args:
+                            self.assertEqual(len(args), 3)
+                            option, separator, prefix = args[1].partition("=")
+                            self.assertEqual((option, separator), ("--extract-certificates", "="))
+                            Path(prefix + "0").write_bytes(cert)
                     return b""
 
                 with patch.dict(stage["stage"].__globals__, run=mock_run):

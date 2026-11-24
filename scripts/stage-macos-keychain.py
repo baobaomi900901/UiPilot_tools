@@ -24,6 +24,7 @@ def require(condition, reason):
 def entitlements(profile, identity, original, now):
     require(original == {} or (set(original) == {BOOKMARK} and original[BOOKMARK] is True),
             "unsupported source host entitlements")
+    require(isinstance(profile, dict), "expected a profile dictionary")
     teams = profile.get("TeamIdentifier")
     require(isinstance(teams, list) and len(teams) == 1 and isinstance(teams[0], str)
             and re.fullmatch(r"[A-Z0-9]{10}", teams[0]), "expected one team")
@@ -34,11 +35,14 @@ def entitlements(profile, identity, original, now):
         require(isinstance(profile.get(key), datetime.datetime), "missing profile validity dates")
     require(profile["CreationDate"] <= now < profile["ExpirationDate"], "profile outside validity period")
     granted = profile.get("Entitlements", {})
+    require(isinstance(granted, dict), "expected a profile entitlement dictionary")
     expected = {APP_ID: team + "." + BUNDLE, TEAM: team}
     require(all(granted.get(k) == v for k, v in expected.items()), "profile must authorize exact host and team")
     require(re.fullmatch(r"[0-9A-F]{40}", identity), "expected a signing certificate SHA-1 fingerprint")
-    require(any(isinstance(cert, bytes) and hashlib.sha1(cert).hexdigest().upper() == identity
-                for cert in profile.get("DeveloperCertificates", [])), "identity not authorized by profile")
+    certificates = profile.get("DeveloperCertificates")
+    require(isinstance(certificates, list) and all(isinstance(cert, bytes) and cert for cert in certificates),
+            "expected an array of DER certificate data")
+    require(any(hashlib.sha1(cert).hexdigest().upper() == identity for cert in certificates), "identity not authorized by profile")
     return {**original, **expected}
 
 
@@ -85,7 +89,7 @@ def stage(source, profile, identity, output):
         run("/usr/bin/codesign", "--verify", "--strict", "-R", requirement, app)
         require(host_entitlements(app) == expected, "signed entitlements differ")
         prefix = tmp / "cert"
-        run("/usr/bin/codesign", "-d", "--extract-certificates", prefix, app)
+        run("/usr/bin/codesign", "-d", f"--extract-certificates={prefix}", app)
         require(hashlib.sha1((tmp / "cert0").read_bytes()).hexdigest().upper() == identity,
                 "unexpected signed leaf certificate")
         # Darwin RENAME_EXCL publishes the verified app only if the destination is still absent.
