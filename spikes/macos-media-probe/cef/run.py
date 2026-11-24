@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 SHA256 = 'eb4877f894615c0f1b806b699c74d19c476696f7716daee22811b883a9e8441f'
@@ -50,22 +51,35 @@ def assemble(cef, wrapper, root):
     return host
 
 
-def exercise(host, root, diagnostic=False):
-    home = root / ('diagnostic-home' if diagnostic else 'strict-home')
+def exercise(host, root, diagnostic=False, sound_block=False):
+    mode = 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict'
+    home = root / (mode + '-home')
     home.mkdir(mode=0o700)
     tmp = home/'tmp'
     tmp.mkdir(mode=0o700)
     proc = subprocess.Popen([host],start_new_session=True,env={'HOME':str(home),'CFFIXED_USER_HOME':str(home),
-        'CEF_PROBE_DIAGNOSTIC':'1' if diagnostic else '0','TMPDIR':str(tmp),'PATH':'/usr/bin:/bin'},stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        'CEF_PROBE_DIAGNOSTIC':'1' if diagnostic else '0','CEF_PROBE_SOUND_BLOCK':'1' if sound_block else '0','TMPDIR':str(tmp),'PATH':'/usr/bin:/bin'},stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     try:
         output,_ = proc.communicate(timeout=40)
-        print(('diagnostic' if diagnostic else 'strict') + ':', flush=True)
+        print(mode + ':', flush=True)
         print(output.decode(),end='')
-        if proc.returncode and not (proc.returncode == 7 and not diagnostic): raise SystemExit('CEF exited '+str(proc.returncode))
+        if proc.returncode and not (proc.returncode == 7 and mode == 'strict'):
+            raise SystemExit('CEF exited '+str(proc.returncode))
+        if sound_block:
+            playback = ['blankMutedBeforeLoad','targetMutedBeforeFixedPlayback','mediaActiveMuted',
+                        'mediaClocksAdvancedSpeechAbsentMuted']
+            expected = ['isolatedContextDefaultSoundBlocked','browserCreatedMuted',*playback,
+                        'rendererCrashedMuted',*playback]
+            if output.decode().splitlines() != expected:
+                raise SystemExit('unexpected context-block receipt sequence')
     finally:
         try: os.killpg(proc.pid,signal.SIGKILL)
         except ProcessLookupError: pass
         proc.wait()
+        # Cocoa may flush private HOME metadata after Chromium helpers exit.
+        # Keep the parent alive while that completes, then remove only this run's home.
+        time.sleep(1)
+        shutil.rmtree(home)
 
 
 def main():
@@ -88,6 +102,7 @@ def main():
         host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root)
         exercise(host,root)
         exercise(host,root,True)
+        exercise(host,root,sound_block=True)
 
 
 if __name__=='__main__': main()

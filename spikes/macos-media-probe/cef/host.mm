@@ -20,14 +20,14 @@
 
 static void receipt(const char* state) { puts(state); fflush(stdout); }
 static bool passed = false, strictRefusal = false;
-static bool diagnostic = false;
+static bool diagnostic = false, contextBlock = false;
 static void closeLater(CefRefPtr<CefBrowser> browser) {
   dispatch_async(dispatch_get_main_queue(), ^{ browser->GetHost()->CloseBrowser(true); });
 }
 
 class Probe final : public CefApp, public CefBrowserProcessHandler, public CefClient,
                     public CefLifeSpanHandler, public CefRequestHandler, public CefLoadHandler,
-                    public CefDisplayHandler, public CefRenderHandler {
+                    public CefRequestContextHandler, public CefDisplayHandler, public CefRenderHandler {
  public:
   CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
@@ -54,12 +54,39 @@ class Probe final : public CefApp, public CefBrowserProcessHandler, public CefCl
         line->GetSwitchValue("disable-blink-features") != "ScriptedSpeechSynthesis") {
       CefQuitMessageLoop(); return;
     }
+    if (!contextBlock) { createBrowser(nullptr); return; }
+    CefRequestContextSettings settings;
+    CefString(&settings.cache_path) = std::string(getenv("HOME")) + "/cache/media-only";
+    context_ = CefRequestContext::CreateContext(settings, this);
+    if (!context_) CefQuitMessageLoop();
+  }
+  void OnRequestContextInitialized(CefRefPtr<CefRequestContext> context) override {
+    auto global = CefRequestContext::GetGlobalContext();
+    if (!contextBlock || context->IsSharingWith(global) || context->GetCachePath().empty()) {
+      CefQuitMessageLoop(); return;
+    }
+    const auto sound = CEF_CONTENT_SETTING_TYPE_SOUND;
+    auto original = global->GetContentSetting("", "", sound);
+    context->SetContentSetting("", "", sound, CEF_CONTENT_SETTING_VALUE_BLOCK);
+    if (original == CEF_CONTENT_SETTING_VALUE_BLOCK ||
+        global->GetContentSetting("", "", sound) != original ||
+        context->GetContentSetting("", "", sound) != CEF_CONTENT_SETTING_VALUE_BLOCK) {
+      receipt("contextDefaultNotIsolatedBlock");
+      CefQuitMessageLoop(); return;
+    }
+    receipt("isolatedContextDefaultSoundBlocked");
+    createBrowser(context);
+  }
+  void createBrowser(CefRefPtr<CefRequestContext> context) {
     CefWindowInfo window;
     window.SetAsWindowless(nullptr);
-    if (!CefBrowserHost::CreateBrowser(window, this, "about:blank", CefBrowserSettings(), nullptr, nullptr))
+    if (!CefBrowserHost::CreateBrowser(window, this, "about:blank", CefBrowserSettings(), nullptr, context))
       CefQuitMessageLoop();
   }
   void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
+    if (contextBlock && !browser->GetHost()->GetRequestContext()->IsSame(context_)) {
+      closeLater(browser); return;
+    }
     browser->GetHost()->SetAudioMuted(true);
     if (!browser->GetHost()->IsAudioMuted()) { closeLater(browser); return; }
     receipt("browserCreatedMuted");
@@ -123,8 +150,9 @@ class Probe final : public CefApp, public CefBrowserProcessHandler, public CefCl
     receipt(browser->GetHost()->IsAudioMuted() ? "rendererCrashedMuted" : "rendererCrashedUnmuted");
     browser->GetMainFrame()->LoadURL("about:blank");
   }
-  void OnBeforeClose(CefRefPtr<CefBrowser>) override { CefQuitMessageLoop(); }
+  void OnBeforeClose(CefRefPtr<CefBrowser>) override { context_ = nullptr; CefQuitMessageLoop(); }
  private:
+  CefRefPtr<CefRequestContext> context_;
   bool admitted_ = false, expecting_crash_ = false, replaced_ = false;
   IMPLEMENT_REFCOUNTING(Probe);
 };
@@ -132,6 +160,8 @@ class Probe final : public CefApp, public CefBrowserProcessHandler, public CefCl
 int main(int argc, char** argv) {
   if (argc != 1) return 2;
   diagnostic = getenv("CEF_PROBE_DIAGNOSTIC") && !strcmp(getenv("CEF_PROBE_DIAGNOSTIC"),"1");
+  contextBlock = getenv("CEF_PROBE_SOUND_BLOCK") && !strcmp(getenv("CEF_PROBE_SOUND_BLOCK"),"1");
+  if (contextBlock && diagnostic) return 2;
   CefScopedLibraryLoader loader;
   if (!loader.LoadInMain()) return 3;
   @autoreleasepool {

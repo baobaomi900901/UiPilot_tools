@@ -87,12 +87,22 @@ macOS 15.7.4、Chrome 158.0.8127.37 的两组结果：
 python3 spikes/macos-media-probe/cef/run.py /path/to/cef_binary_158.0.3+g8c29be2+chromium-158.0.8127.18_macosarm64_minimal.tar.bz2 /path/to/cmake
 ```
 
-脚本在新的私有临时目录中编译官方 C++ wrapper、离屏宿主和五种 Helper。每种 Helper 都在加载 framework 前执行 CEF 的 macOS 沙箱初始化。签名和深度严格校验只作用于测试副本。两个运行使用不同的临时 HOME 和缓存；无可见窗口、调试端口或远程页面。宿主核对启动级假音频输出、禁用网页语音、无 `no-sandbox` 和无单进程开关。夹具使用零样本 PCM 和零增益振荡器。
+脚本在新的私有临时目录中编译官方 C++ wrapper、离屏宿主和五种 Helper。每种 Helper 都在加载 framework 前执行 CEF 的 macOS 沙箱初始化。签名和深度严格校验只作用于测试副本。三个进程各自使用新建的临时 HOME 和缓存；无可见窗口、调试端口或远程页面。宿主核对启动级假音频输出、禁用网页语音、无 `no-sandbox` 和无单进程开关。夹具使用零样本 PCM 和零增益振荡器。
 
-**macOS 15.7.4 实测：首次静音读回成功，随后网页导航会清除该状态。** 同一份宿主分两次执行：
+**macOS 15.7.4 实测，在默认 SOUND 设置下，首次静音读回成功，随后网页导航会清除该状态。** 前两个进程验证了这一行为：
 
 - 严格分支在 `OnAfterCreated` 设置并读回静音。初始 `about:blank` 到达 `OnLoadEnd` 时读回 false，记录 `blankLostBrowserMute`，关闭 browser 并以专用状态 7 返回。此分支没有装载媒体夹具。外层脚本将这个真实拒绝作为有效的实验结果。
 - 诊断分支在空白文档重设并读回静音后，才允许导航至固定 data URL。目标文档的 `OnLoadEnd` 再次读回 false。该文档只定义实验函数；宿主再次确认静音后才显式启动它。`mediaActiveMuted` 表示两个媒体对象已开始播放且宿主当时读回静音，随后约 1.2 秒内 HTMLMedia 和 WebAudio 的时钟均前进，两个语音接口均缺失。
 - 宿主只对这个 browser 调用 `Page.crash`。CEF 报告 `TS_PROCESS_CRASHED`，回调中静音读回 true；同一 browser 重新加载空白文档后静音再次丢失。第二次目标导航、重设和播放完整复现第一次结果。
 
 目标页面的脚本可以早于宿主的 `OnLoadEnd` 执行。诊断中可行的重设依赖于受控惰性文档，也有进程级假输出保护，不能当作任意插件脚本的首次执行屏障。此实验没有证明硬件输出隔离、嵌入 CEF 对所有媒体出口的控制或生产发布条件；UiPilot 的 WebKit 媒体门禁保持原状。
+
+### 独立 request context 的 SOUND 默认策略
+
+同一命令还会启动第三个全新的测试进程。它在该进程的临时缓存根目录下为单个 browser 创建带专用磁盘缓存的 `CefRequestContext`。在 UI 线程的 `OnRequestContextInitialized` 中，宿主确认该 context 未与全局对象共享存储，用两个空 URL 将默认 SOUND 设置为 BLOCK，并读回确认。创建 browser 前后还分别复核了全局默认设置未改变，以及 browser 实际持有的 context 身份。
+
+在同一 arm64 CEF 158.0.3 上，这项实验改变了导航结果。宿主仍只在 `OnAfterCreated` 调用一次 `SetAudioMuted(true)`。初始空白文档、固定目标文档、renderer 崩溃回调以及替换 renderer 的空白和目标文档，在每个检查点读回的静音状态均为 true。两次媒体时钟都前进，语音接口均不可见。此分支禁止诊断分支的事后重设，读回 false 即停止。完整回执顺序由运行脚本核对。
+
+这与 Chromium 在主页面变更时根据请求上下文 SOUND 设置重新决定 tab 静音一致。[Chromium 158.0.8127.18 源码](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.18/chrome/browser/content_settings/sound_content_setting_observer.cc)
+
+实验覆盖了该版本、临时独立 context、受控 data URL 和一次 renderer 替换。两种音频仍强制使用进程级假输出。所有原生读回都是离散采样，尚不能证明任意插件首条脚本、所有导航/媒体通道或物理输出的生产隔离。
