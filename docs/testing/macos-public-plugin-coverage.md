@@ -28,6 +28,8 @@
 
 文件列表限 64 项、URL 数据合计 64 KiB。每项必须提供本地文件 URL；同一项可附带其他表示，宿主仅读取 URL。整组路径须在所选目录内，逐层核对身份并拒绝符号链接，不读取文件正文。索引保留顺序及重复项，与图文共用 50 条和 8 MiB 上限。Panel 可按任一文件名筛选、移除或清空，摘要仅含 kind、id、capturedAt、firstFileName、fileCount、available。原对象移出后不可用，原样移回可恢复；采集时缺失的文件须重新采集。显式复制须另有复制权限，发布前复核当前文档、记录、目录及每个对象，再向剪贴板写入有序的文件 URL。命名板已验证 AppKit 可识别目录、保留重复项并抑制宿主回写。签名 App 的真实 Finder 选择、通用板和跨应用粘贴仍待独立验收。
 
+签名候选可为显式声明 macOS、单个 submit + Panel 命令的文件历史插件单独授予 `clipboard.history.paste`。仅有复制或读取权限时不能粘贴；从已安装的读取版升级时需同意新增权限。只有宿主交付的 Enter 可以领取一次粘贴请求。插件先收到 `admitted`，待桥接观察该结果后，宿主才可写入文本、规范化 PNG/TIFF 或已授权的有序文件引用。宿主在写入和交付原窗口前分别核对授权、记录及目录；按项随机标记和剪贴板版本用来拒绝中途换板。仅在原窗口交付得到确认后才将原记录置顶。Windows 验收插件的原始页面资源已用双平台测试清单、唯一命名板和模拟目标覆盖上述流程。签名、系统辅助功能授权、真实按键交付和跨应用粘贴尚待人工验收。
+
 普通版文本观察器只读取单个、仅声明 `public.utf8-plain-text` 的 item。文件、图片、多 item 和混合类型返回 Unsupported。每条历史文本最多 1 MiB，每个插件的私有索引最多 8 MiB。Launcher 已经支持用户明确粘贴图片作为命令输入，图片历史采集仍待设计。[观察器规格](../superpowers/specs/2026-11-07-macos-clipboard-observer-design.md) · [存储规格](../superpowers/specs/2026-11-07-macos-clipboard-storage-design.md)
 
 宿主测试构建另有独立的 PNG 入站验收候选。它只观察自己创建的唯一命名测试板，需要显式启动；停止会使排队事件失效。只接受单 item、唯一 `public.png`，输入最多 8 MiB，最长边 4096、总计最多 1600 万像素，拒绝动画。解码后用 Windows 历史算法生成 RGBA 指纹、宿主私有 PNG（最多 10 MiB）与最长边 256 的缩略图。原始编码元数据不参与输出。结果仅在内存中供宿主验收；普通收集器和插件历史列表仍只处理文本。独立测试入口为 `cargo test --manifest-path src-tauri/Cargo.toml --lib macos_png_candidate`。有 pasteboard 服务时可另加 `-- --ignored` 验证命名板。

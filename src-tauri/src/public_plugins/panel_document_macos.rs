@@ -19,10 +19,15 @@ enum UpdateState {
     Acknowledged(String),
 }
 
+pub(crate) enum PastePayload{
+    Text(String),
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    Mixed(crate::clipboard_history::PreparedPaste),
+}
 pub(crate) struct HistoryPaste {
     pub(crate) record_id: String,
     pub(crate) show: u64,
-    pub(crate) text: String,
+    pub(crate) payload: PastePayload,
     pub(crate) lease: crate::panel_effects::EffectLease,
     pub(crate) history: Arc<crate::clipboard_history::PanelHistory>,
 }
@@ -279,13 +284,13 @@ impl PanelDocuments {
         Some(serde_json::json!({"requestId":request,"event":{"key":input.key,"ctrlKey":input.ctrl_key,"metaKey":input.meta_key,"shiftKey":input.shift_key,
             "altKey":input.alt_key,"sessionEpoch":doc.epoch.to_string(),"routeSequence":seq.to_string()}}))
     }
-    pub(super) fn claim_paste(&mut self, caller: &Document, sequence: u64) -> Result<(Arc<crate::clipboard_history::PanelHistory>, crate::panel_effects::EffectLease), &'static str> {
+    pub(super) fn claim_paste(&mut self, caller: &Document, sequence: u64) -> Result<(Arc<crate::clipboard_history::PanelHistory>, crate::panel_effects::EffectLease,Option<crate::panel_effects::EffectLease>), &'static str> {
         let history = self.history(caller).map_err(|e|e.code())?;
         let doc = self.active.as_mut().ok_or("ExpiredPanelSession")?;
         if !doc.content.history_paste {return Err("PermissionDenied");}
         if doc.paste_key != Some(sequence) {return Err("ExpiredPanelSession");}
         doc.paste_key = None;
-        Ok((history, doc.paste_lease.clone()))
+        Ok((history, doc.paste_lease.clone(),doc.content.paste_authority.clone()))
     }
     pub(super) fn cancel_paste(&mut self, caller:&Document, sequence:u64, lease:&crate::panel_effects::EffectLease) {
         if !self.current(caller) || !lease.valid() { return; }

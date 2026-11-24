@@ -111,6 +111,24 @@ impl PanelHistory {
             Err(E::PermissionDenied)
         }
     }
+    pub(crate) fn prepare_paste(
+        &self,
+        id: &str,
+        authority: Option<crate::panel_effects::EffectLease>,
+    ) -> Result<
+        crate::public_plugins::panel_document_macos::PastePayload,
+        super::ClipboardHistoryPasteError,
+    > {
+        use crate::public_plugins::panel_document_macos::PastePayload;
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        if self.history.candidate_copy() {
+            let authority = authority.ok_or(super::ClipboardHistoryPasteError::PermissionDenied)?;
+            return super::PreparedPaste::new(self.history.clone(), self.token.clone(), authority, id)
+                .map(PastePayload::Mixed);
+        }
+        let _ = authority;
+        self.paste_record(id).map(PastePayload::Text)
+    }
     pub(crate) fn paste_sent(&self, id: &str) {
         #[cfg(test)] if self.qa.is_some() {return}
         let _ = self.history.complete_paste(&self.token,id);

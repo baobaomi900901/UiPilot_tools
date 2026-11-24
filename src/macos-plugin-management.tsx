@@ -64,6 +64,7 @@ function ConfigurationSwitch({ busy, disabled, onChange, ...props }: SwitchProps
 }
 function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
   if (permission === 'url.open') return '允许通过默认浏览器打开 HTTP 或 HTTPS 链接'
+  if (permission === 'clipboard.history.paste') return '在插件面板按回车时，将选中的历史记录粘贴到原窗口'
   if (permission === 'clipboard.history.copy') return '将选中的历史文本或图片复制到系统剪贴板；文件引用另需目录授权'
   if (permission === 'ui.panel') return '显示插件面板'
   if (permission === 'clipboard.history.read') return '收集并读取最近的文本、PNG 和 TIFF 图片；文件引用另需目录授权'

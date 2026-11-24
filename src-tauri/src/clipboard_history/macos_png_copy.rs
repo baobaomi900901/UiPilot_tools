@@ -35,17 +35,96 @@ impl CopyRecords for Mutex<PngStore> {
             .copy_lease(id, fingerprint)
     }
 }
+pub(super) type Formats = Vec<Vec<(&'static str, Vec<u8>)>>;
+pub(super) fn encode(
+    body: CopyBody,
+) -> Result<(Formats, Option<super::macos_file_list::FileCopy>), CopyError> {
+    match body {
+        CopyBody::Files(files) => Ok((
+            files
+                .urls()
+                .map_err(|_| CopyError::RecordUnavailable)?
+                .into_iter()
+                .map(|url| vec![("public.file-url", url.into_bytes())])
+                .collect(),
+            Some(files),
+        )),
+        CopyBody::Text(text) => Ok((
+            vec![vec![("public.utf8-plain-text", text.into_bytes())]],
+            None,
+        )),
+        CopyBody::Png(png) => {
+            let data = NSData::with_bytes(&png);
+            let tiff = NSBitmapImageRep::imageRepWithData(&data)
+                .and_then(|rep| rep.TIFFRepresentation())
+                .filter(|d| d.len() <= 65 * 1024 * 1024)
+                .ok_or(CopyError::RecordUnavailable)?;
+            Ok((
+                vec![vec![("public.png", png), ("public.tiff", tiff.to_vec())]],
+                None,
+            ))
+        }
+    }
+}
+fn owned_bytes(bytes: Vec<u8>) -> objc2::rc::Retained<NSData> {
+    use objc2::AnyThread;
+    use std::{ffi::c_void, ptr::NonNull};
+    if bytes.is_empty() {
+        return NSData::with_bytes(&[]);
+    }
+    let address =
+        NonNull::new(bytes.as_ptr().cast_mut().cast::<c_void>()).expect("nonempty byte buffer");
+    let len = bytes.len();
+    // Foundation copies this deallocator block. Its captured Vec owns the immutable buffer
+    // until NSData has finished with it. Rust performs the only deallocation on block drop.
+    let owner = block2::RcBlock::new(move |_: NonNull<c_void>, _: usize| {
+        let _keep = &bytes;
+    });
+    unsafe {
+        NSData::initWithBytesNoCopy_length_deallocator(NSData::alloc(), address, len, Some(&owner))
+    }
+}
+pub(super) fn native_items(
+    formats: Formats,
+    receipt: Option<&NSData>,
+) -> Result<Vec<objc2::rc::Retained<NSPasteboardItem>>, CopyError> {
+    let marker = NSData::with_bytes(b"1");
+    formats
+        .into_iter()
+        .map(|item| {
+            let native = NSPasteboardItem::new();
+            let put = |kind: &str, data: &NSData| {
+                native
+                    .setData_forType(data, &NSString::from_str(kind))
+                    .then_some(())
+                    .ok_or(CopyError::Unavailable)
+            };
+            for (name, data) in item {
+                put(name, &owned_bytes(data))?;
+            }
+            put("com.uipilot.history-copy", &marker)?;
+            if let Some(nonce) = receipt {
+                put("org.uipilot.explicit-paste-receipt", nonce)?;
+            }
+            Ok(native)
+        })
+        .collect()
+}
 #[derive(Clone)]
 pub(crate) struct Destination {
     #[cfg(test)]
     name: String,
     #[cfg(test)]
-    publication: std::sync::Arc<Mutex<()>>,
+    pub(super) publication: std::sync::Arc<Mutex<()>>,
     #[cfg(test)]
     hook: std::sync::Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
-    lifetime: EffectLease,
+    pub(super) lifetime: EffectLease,
 }
 impl Destination {
+    pub(super) fn board(&self)->objc2::rc::Retained<NSPasteboard>{
+        #[cfg(not(test))] {NSPasteboard::generalPasteboard()}
+        #[cfg(test)] {NSPasteboard::pasteboardWithName(&NSString::from_str(&self.name))}
+    }
     #[cfg(not(test))]
     pub(super) fn signed_host() -> Self {
         Self {
@@ -124,60 +203,11 @@ impl Destination {
             objc2::exception::catch(AssertUnwindSafe(|| {
                 let board = self
                     .lifetime
-                    .with_current(|| {
-                        #[cfg(not(test))]
-                        {
-                            NSPasteboard::generalPasteboard()
-                        }
-                        #[cfg(test)]
-                        NSPasteboard::pasteboardWithName(&NSString::from_str(&self.name))
-                    })
+                    .with_current(|| self.board())
                     .ok_or(CopyError::PermissionDenied)?;
                 let baseline = board.changeCount();
-                let put = |item: &NSPasteboardItem, name: &str, data: &NSData| {
-                    if item.setData_forType(data, &NSString::from_str(name)) {
-                        Ok(())
-                    } else {
-                        Err(CopyError::Unavailable)
-                    }
-                };
-                let mut items = Vec::new();
-                match &body {
-                    CopyBody::Files(files) => {
-                        for url in files.urls().map_err(|_| CopyError::RecordUnavailable)? {
-                            let item = NSPasteboardItem::new();
-                            put(
-                                &item,
-                                "public.file-url",
-                                &NSData::with_bytes(url.as_bytes()),
-                            )?;
-                            items.push(item);
-                        }
-                    }
-                    CopyBody::Text(text) => {
-                        let item = NSPasteboardItem::new();
-                        put(
-                            &item,
-                            "public.utf8-plain-text",
-                            &NSData::with_bytes(text.as_bytes()),
-                        )?;
-                        items.push(item);
-                    }
-                    CopyBody::Png(png) => {
-                        let item = NSPasteboardItem::new();
-                        let data = NSData::with_bytes(png);
-                        let tiff = NSBitmapImageRep::imageRepWithData(&data)
-                            .and_then(|rep| rep.TIFFRepresentation())
-                            .filter(|data| data.len() <= 65 * 1024 * 1024)
-                            .ok_or(CopyError::RecordUnavailable)?;
-                        put(&item, "public.png", &data)?;
-                        put(&item, "public.tiff", &tiff)?;
-                        items.push(item);
-                    }
-                }
-                for item in &items {
-                    put(item, "com.uipilot.history-copy", &NSData::with_bytes(b"1"))?;
-                }
+                let (formats,files)=encode(body)?;
+                let items=native_items(formats,None)?;
                 let writers: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = items
                     .iter()
                     .map(|item| ProtocolObject::from_ref(&**item))
@@ -211,7 +241,7 @@ impl Destination {
                         .map_err(|_| CopyError::WriteUnconfirmed)?
                     };
                     let validate_files = || {
-                        if let CopyBody::Files(files) = &body {
+                        if let Some(files)=&files {
                             return files
                                 .binding
                                 .with_current(|| {

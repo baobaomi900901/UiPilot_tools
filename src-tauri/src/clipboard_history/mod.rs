@@ -17,6 +17,10 @@ pub(crate) use macos_history_tiff::appkit_icc_fixture;
 mod macos_png_candidate;
 #[cfg(all(target_os = "macos", any(test, feature = "macos-plugin-runtime-acceptance")))]
 mod macos_png_copy;
+#[cfg(all(target_os="macos",feature="macos-plugin-runtime-acceptance"))]
+mod macos_history_paste;
+#[cfg(all(target_os="macos",feature="macos-plugin-runtime-acceptance"))]
+pub(crate) use macos_history_paste::{PreparedPaste,PublishedPaste};
 #[cfg(all(target_os = "macos", test))]
 pub(crate) use macos_png_candidate::PrivatePngBoard;
 #[cfg(all(target_os = "macos", test))]

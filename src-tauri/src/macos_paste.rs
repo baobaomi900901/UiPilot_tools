@@ -10,6 +10,12 @@ extern "C" {
     fn uipilot_paste_end();
     fn uipilot_paste_keys_released()->bool;
     fn uipilot_paste_ready(show:u64,main:*mut c_void)->bool;
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    fn uipilot_history_adopt_paste(show:u64,main:*mut c_void,sequence:isize)->*mut c_void;
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    fn uipilot_history_finish_paste(receipt:*mut c_void,context:*mut c_void,
+        authorize:unsafe extern "C" fn(*mut c_void,unsafe extern "C" fn(*mut c_void)->bool,*mut c_void)->bool,
+        complete:unsafe extern "C" fn(*mut c_void,bool));
     fn uipilot_history_paste_write(show:u64,main:*mut c_void,bytes:*const u8,len:usize)->*mut c_void;
     fn uipilot_paste_write(show:u64,main:*mut c_void,bytes:*const u8,len:usize)->*mut c_void;
     fn uipilot_paste_finish_async(receipt:*mut c_void,context:*mut c_void,complete:unsafe extern "C" fn(*mut c_void,bool));
@@ -93,28 +99,106 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
         tauri::async_runtime::spawn(async move {
             let deadline = Instant::now() + Duration::from_millis(500);
             while !unsafe { uipilot_paste_keys_released() } {
-                if !paste.lease.valid() || Instant::now() >= deadline { return; }
+                if !paste.lease.valid() || Instant::now() >= deadline {
+                    return;
+                }
                 tokio::time::sleep(Duration::from_millis(8)).await;
             }
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
-                if !crate::macos_host::main_invocation_current(&app,paste.show) {return;}
-                let Some(window) = app.get_webview_window("main").and_then(|w|w.ns_window().ok()) else {return};
-                let receipt = paste.lease.with_current(|| {
-                    if !paste.history.current() {return None;}
-                    std::ptr::NonNull::new(unsafe {
-                        uipilot_history_paste_write(paste.show, window, paste.text.as_ptr(), paste.text.len())
-                    }).map(|ptr|Receipt(ptr.as_ptr()))
-                }).flatten();
-                let Some(receipt) = receipt else {return;};
-                if crate::macos_host::hide_if_current(&app,paste.show).is_ok() {
-                    type Completion = (Arc<crate::clipboard_history::PanelHistory>, String);
-                    unsafe extern "C" fn finished(context: *mut c_void, sent: bool) {
-                        let (history, id) = *unsafe {Box::from_raw(context.cast::<Completion>())};
-                        if sent { tauri::async_runtime::spawn_blocking(move || history.paste_sent(&id)); }
+                if !crate::macos_host::main_invocation_current(&app, paste.show) {
+                    return;
+                }
+                let Some(window) = app
+                    .get_webview_window("main")
+                    .and_then(|w| w.ns_window().ok())
+                else {
+                    return;
+                };
+                use crate::public_plugins::panel_document_macos::PastePayload;
+                match paste.payload {
+                    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+                    PastePayload::Mixed(prepared) => {
+                        let ready = || unsafe {
+                            uipilot_paste_ready(paste.show, window) && uipilot_paste_keys_released()
+                        };
+                        let Ok(published) = prepared.publish(&paste.lease, ready) else {
+                            return;
+                        };
+                        let Some(receipt) = std::ptr::NonNull::new(unsafe {
+                            uipilot_history_adopt_paste(paste.show, window, published.sequence())
+                        })
+                        .map(|p| Receipt(p.as_ptr())) else {
+                            return;
+                        };
+                        if !paste.lease.valid()
+                            || !published.with_current(|| true)
+                            || crate::macos_host::hide_if_current(&app, paste.show).is_err()
+                        {
+                            return;
+                        }
+                        type Completion = (
+                            crate::clipboard_history::PublishedPaste,
+                            Arc<crate::clipboard_history::PanelHistory>,
+                            String,
+                        );
+                        unsafe extern "C" fn authorize(
+                            ctx: *mut c_void,
+                            effect: unsafe extern "C" fn(*mut c_void) -> bool,
+                            arg: *mut c_void,
+                        ) -> bool {
+                            let context = unsafe { &*ctx.cast::<Completion>() };
+                            context.0.with_current(|| unsafe { effect(arg) })
+                        }
+                        unsafe extern "C" fn finished(ctx: *mut c_void, sent: bool) {
+                            let (_, history, id) = *unsafe { Box::from_raw(ctx.cast::<Completion>()) };
+                            if sent {
+                                tauri::async_runtime::spawn_blocking(move || history.paste_sent(&id));
+                            }
+                        }
+                        let ctx =
+                            Box::into_raw(Box::new((published, paste.history, paste.record_id))).cast();
+                        unsafe { uipilot_history_finish_paste(receipt.0, ctx, authorize, finished) };
                     }
-                    let context = Box::into_raw(Box::new((paste.history,paste.record_id))).cast();
-                    unsafe {uipilot_paste_finish_async(receipt.0,context,finished);}
+                    PastePayload::Text(text) => {
+                        let receipt = paste
+                            .lease
+                            .with_current(|| {
+                                if !paste.history.current() {
+                                    return None;
+                                }
+                                std::ptr::NonNull::new(unsafe {
+                                    uipilot_history_paste_write(
+                                        paste.show,
+                                        window,
+                                        text.as_ptr(),
+                                        text.len(),
+                                    )
+                                })
+                                .map(|ptr| Receipt(ptr.as_ptr()))
+                            })
+                            .flatten();
+                        let Some(receipt) = receipt else {
+                            return;
+                        };
+                        if crate::macos_host::hide_if_current(&app, paste.show).is_ok() {
+                            type Completion = (Arc<crate::clipboard_history::PanelHistory>, String);
+                            unsafe extern "C" fn finished(context: *mut c_void, sent: bool) {
+                                let (history, id) =
+                                    *unsafe { Box::from_raw(context.cast::<Completion>()) };
+                                if sent {
+                                    tauri::async_runtime::spawn_blocking(move || {
+                                        history.paste_sent(&id)
+                                    });
+                                }
+                            }
+                            let context =
+                                Box::into_raw(Box::new((paste.history, paste.record_id))).cast();
+                            unsafe {
+                                uipilot_paste_finish_async(receipt.0, context, finished);
+                            }
+                        }
+                    }
                 }
             });
         });

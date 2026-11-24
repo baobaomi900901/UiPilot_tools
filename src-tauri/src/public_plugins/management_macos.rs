@@ -780,6 +780,8 @@ impl Drop for PendingSecretWrite {
 pub(crate) struct ManagementState {
     #[cfg(feature="macos-plugin-runtime-acceptance")]
     pub(crate) folder_receipt: crate::macos_plugin_management::folder::Receipts,
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    paste_inventory:Mutex<Option<(u64, crate::panel_effects::EffectLease)>>,
     pub(crate) history_paste:std::sync::OnceLock<Arc<dyn super::panel_document_macos::HistoryPastePort>>,
     pub(crate) history_owner: std::sync::OnceLock<crate::clipboard_history::macos_owner::HistoryOwner>,
     pub(crate) registered_shortcut: std::sync::OnceLock<RegisteredShortcut>,
@@ -1028,6 +1030,10 @@ impl ManagementState {
         // finishes. It never waits on this IO lock and never claims disk rollback.
         let previous_revision = manager.host.revision();
         let result = operation(manager);
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        if manager.host.revision()!=previous_revision || matches!(&result,Err(Error::Storage|Error::CommitUncertain)){
+            self.retire_history_paste();
+        }
         if let Some(owner) = self.history_owner.get() {
             let grants = if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
                 Default::default()
@@ -1096,6 +1102,27 @@ impl ManagementState {
             Ok((!held).then(apply))
         })
     }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    fn retire_history_paste(&self) {
+        let previous = self
+            .paste_inventory
+            .lock()
+            .ok()
+            .and_then(|mut current| current.take());
+        if let Some((_, lease)) = previous {
+            lease.revoke();
+        }
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    fn history_paste_at(&self, revision: u64) -> Result<crate::panel_effects::EffectLease> {
+        let mut current = self.paste_inventory.lock().map_err(|_| Error::Storage)?;
+        let (stored, lease) =
+            current.get_or_insert_with(|| (revision, crate::panel_effects::EffectLease::new()));
+        if *stored != revision {
+            return Err(Error::Stale);
+        }
+        Ok(lease.clone())
+    }
     pub(crate) fn paste_capture_needed(&self) -> bool {
         self.inner.try_lock().is_ok_and(|state| state.as_ref().is_some_and(|m| m.host.paste_capture_needed()))
     }
@@ -1104,6 +1131,7 @@ impl ManagementState {
         if let Ok(mut shares) = self.shares.lock() { shares.reset(); }
     }
     pub(crate) fn reset(&self) {
+        #[cfg(feature="macos-plugin-runtime-acceptance")] self.retire_history_paste();
         if let Ok(mut windows)=self.windows.lock(){windows.close();}
         self.reset_page();
     }
@@ -1166,6 +1194,8 @@ impl ManagementState {
             if let Some(owner) = self.history_owner.get() { owner.update(root, m.host.history_grants()); }
             let owned_history = self.history_owner.get().and_then(|owner| owner.current(root));
             let mut content = m.host.panel_content(root, history.or(owned_history.as_ref()), &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
+            #[cfg(feature="macos-plugin-runtime-acceptance")]
+            if content.history_paste {content.paste_authority=Some(self.history_paste_at(revision)?);}
             if content.history.is_none() {
                 content.pending_history = self.history_owner.get().and_then(|owner| owner.panel(root, &context.plugin_id));
             }

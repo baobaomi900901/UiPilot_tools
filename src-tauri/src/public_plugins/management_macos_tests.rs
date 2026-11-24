@@ -1353,32 +1353,39 @@ fn management_mixed_purge_drains_admitted_named_png_before_removal() {
 #[test]
 #[ignore = "real AppKit on a unique pasteboard with a temporary installed package"]
 fn signed_history_readonly_management_and_panel_share_native_png() {
-    exercise_signed_history_panel(false, false, false)
+    exercise_signed_history_panel(false, false, false, false)
 }
 
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[test]
 #[ignore = "unique named AppKit board, synthetic signed candidate and test authorization"]
 fn signed_history_copy_upgrade_panel_publishes_and_rechecks_consent() {
-    exercise_signed_history_panel(true, false, false)
+    exercise_signed_history_panel(true, false, false, false)
 }
 
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[test]
 #[ignore = "actual AppKit TIFF-only fixtures, private pasteboard, installed signed-profile Panel"]
 fn signed_history_tiff_only_panel_and_explicit_copy() {
-    exercise_signed_history_panel(true, true, false)
+    exercise_signed_history_panel(true, true, false, false)
 }
 
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[test]
 #[ignore = "uses a uniquely named pasteboard and an isolated host-authorized directory"]
 fn signed_history_folder_scope_panel_capture_and_copy() {
-    exercise_signed_history_panel(true,false,true)
+    exercise_signed_history_panel(true,false,true,false)
 }
 
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
-fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files_roundtrip: bool) {
+#[test]
+#[ignore="private named AppKit board, simulated target and temporary installed reference Panel"]
+fn signed_history_routed_paste_typed_and_retired_authority(){
+    exercise_signed_history_panel(false,false,false,true)
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files_roundtrip: bool,paste_mode:bool) {
     use super::super::{
         request_contract::PluginRequestContext,
         webview_audio_guard::{
@@ -1394,15 +1401,14 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
         }
     }
     let temp = Temp::new();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../examples/public-plugins/com.uipilot.clipboard-history/package");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join(if paste_mode {"../tests/fixtures/public-plugins/clipboard-history-host-fixture"} else {"../examples/public-plugins/com.uipilot.clipboard-history/package"});
     let package = temp.0.join("readonly-history");
     fs::create_dir_all(package.join("dist")).unwrap();
     for item in fs::read_dir(src.join("dist")).unwrap() {
         let item = item.unwrap();
         fs::copy(item.path(), package.join("dist").join(item.file_name())).unwrap();
     }
-    fs::copy(src.join("icon.png"), package.join("icon.png")).unwrap();
+    if !paste_mode {fs::copy(src.join("icon.png"), package.join("icon.png")).unwrap();}
     let mut manifest: Value =
         serde_json::from_slice(&fs::read(src.join("plugin.json")).unwrap()).unwrap();
     let id = "com.test.readonly-history";
@@ -1438,13 +1444,9 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             p.required_permissions,
         )
         .unwrap();
-    let snapshot = if upgrade_copy {
+    let snapshot = if upgrade_copy || paste_mode {
         manifest["version"] = json!("1.2.2");
-        manifest["permissions"] = json!([
-            "ui.panel",
-            "clipboard.history.read",
-            "clipboard.history.copy"
-        ]);
+        manifest["permissions"] = json!(["ui.panel","clipboard.history.read",if paste_mode {"clipboard.history.paste"}else{"clipboard.history.copy"}]);
         fs::write(
             package.join("plugin.json"),
             serde_json::to_vec(&manifest).unwrap(),
@@ -1459,7 +1461,7 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
         let preview = host.with(&temp.0, prepare).unwrap();
         assert_eq!(
             preview.required_permissions,
-            [PublicPermission::ClipboardHistoryCopy]
+            [if paste_mode {PublicPermission::ClipboardHistoryPaste}else{PublicPermission::ClipboardHistoryCopy}]
         );
         assert!(host
             .commit_install(
@@ -1568,6 +1570,227 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
     assert_eq!(snapshot["entries"][1]["kind"], "text");
     assert_eq!(snapshot["entries"][1]["id"], "1");
     assert_eq!(snapshot["entries"][0]["id"], "2");
+    if paste_mode {
+        use super::super::panel_document_macos::{HistoryPaste, HistoryPastePort, PastePayload};
+        use super::super::panel_native_macos::{history_copy_reply, history_paste_reply};
+        use crate::clipboard_history::FileScope;
+        struct SimulatedTarget(std::sync::Mutex<Option<HistoryPaste>>);
+        impl HistoryPastePort for SimulatedTarget {
+            fn target(&self) -> Option<u64> {
+                Some(81)
+            }
+            fn deliver(&self, request: HistoryPaste) {
+                assert!(self.0.lock().unwrap().replace(request).is_none());
+            }
+        }
+        let target = Arc::new(SimulatedTarget(Default::default()));
+        assert!(host.history_paste.set(target.clone()).is_ok());
+        assert_eq!(
+            history_copy_reply(&host, &doc, "1")["error"],
+            "PermissionDenied"
+        );
+        let session = std::cell::Cell::new(2_u64);
+        let routed = |record: &str| {
+            assert!(owner.drained());
+            let n = session.get();
+            session.set(n + 1);
+            let rev = host.with(&temp.0, |m| Ok(m.host.revision())).unwrap();
+            let doc = attach(n, rev);
+            let ctx = PluginRequestContext {
+                plugin_id: id.into(),
+                plugin_generation: host
+                    .with(&temp.0, |m| Ok(m.host.history_grants()[id].0))
+                    .unwrap(),
+                request_id: "public-request-000000000000000a".into(),
+            };
+            let mut panels = host.panels.lock().unwrap();
+            assert!(panels.queue_update(
+                &doc,
+                &ctx,
+                String::new(),
+                super::super::request_contract::PluginInvocationTheme::Dark,
+                "2026-11-25T00:00:00Z".into(),
+                Value::Null
+            ));
+            assert!(panels.take_update(&doc).is_some());
+            assert!(panels.acknowledge(&doc, &n.to_string(), &ctx.request_id));
+            drop(panels);
+            let payload = serde_json::to_vec(&json!({"routeSequence":"1","id":record})).unwrap();
+            assert_eq!(
+                history_paste_reply(&host, &doc, 42, &payload)["error"],
+                "ExpiredPanelSession"
+            );
+            let enter=serde_json::from_value(json!({"clientSequence":1,"declaration":"Enter","key":"Enter","ctrlKey":false,"metaKey":false,"shiftKey":false,"altKey":false})).unwrap();
+            let mut panels = host.panels.lock().unwrap();
+            assert!(panels.queue_key(&doc, enter).is_some());
+            assert!(panels.take_key(&doc).is_some());
+            drop(panels);
+            let baseline = board.count();
+            assert_eq!(
+                history_paste_reply(&host, &doc, 42, &payload),
+                json!({"outcome":"admitted"})
+            );
+            assert!(target.0.lock().unwrap().is_none());
+            assert_eq!(board.count(), baseline);
+            assert!(history_paste_reply(&host, &doc, 43, b"1").is_null());
+            assert_eq!(
+                history_paste_reply(&host, &doc, 43, b"1")["error"],
+                "ExpiredPanelSession"
+            );
+            let request = target.0.lock().unwrap().take().unwrap();
+            assert_eq!(request.show, 81);
+            let PastePayload::Mixed(prepared) = request.payload else {
+                panic!("signed candidate requires typed preparation")
+            };
+            (prepared, request.lease, request.history)
+        };
+        let (text, doc_lease, history) = routed("1");
+        let published = text.publish(&doc_lease, || true).unwrap();
+        assert_eq!(board.copied_text().as_deref(), Some("candidate first text"));
+        observed(
+            &[
+                "com.uipilot.history-copy",
+                "org.uipilot.explicit-paste-receipt",
+                "public.utf8-plain-text",
+            ],
+            0,
+        );
+        host.reset_page();
+        assert!(!doc_lease.valid());
+        assert!(published.with_current(|| true));
+        history.paste_sent("1");
+        let promoted = serde_json::to_value(history.list("").unwrap()).unwrap();
+        assert_eq!(promoted["entries"][0]["id"], "1");
+
+        let (picture, lease, _) = routed("2");
+        let published = picture.publish(&lease, || true).unwrap();
+        assert!(board.appkit_reads_image());
+        assert_eq!(
+            image::load_from_memory(&board.copied_png().unwrap())
+                .unwrap()
+                .into_rgba8()
+                .get_pixel(0, 0)
+                .0,
+            [80, 123, 255, 64]
+        );
+        observed(
+            &[
+                "com.uipilot.history-copy",
+                "org.uipilot.explicit-paste-receipt",
+                "public.png",
+                "public.tiff",
+            ],
+            0,
+        );
+        assert!(published.with_current(|| true));
+        assert!(board.replace_fixture_text("external"));
+        assert!(!published.with_current(|| panic!("changed board cannot submit")));
+        observed(&["public.utf8-plain-text"], 1);
+        let external=serde_json::to_value(history.list("external").unwrap()).unwrap();
+        let external_id=external["entries"][0]["id"].as_str().unwrap();
+        let (removed,lease,scope)=routed(external_id);
+        scope.mutate(&lease,Some(external_id)).unwrap();
+        let baseline=board.count();
+        assert!(removed.publish(&lease,||true).is_err());
+        assert_eq!(board.count(),baseline);
+
+        let (obsolete,lease,_)=routed("1");
+        let tiff=include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-sample.tiff");
+        assert!(board.replace_fixture_tiff(tiff,None));
+        observed(&["public.tiff"],1);
+        let baseline=board.count();
+        assert!(obsolete.publish(&lease,||true).is_err());
+        assert_eq!(board.count(),baseline);
+        let images=serde_json::to_value(history.list("").unwrap()).unwrap();
+        let image_id=images["entries"][0]["id"].as_str().unwrap();
+        let (normalized,lease,_)=routed(image_id);
+        normalized.publish(&lease,||true).unwrap();
+        let image=image::load_from_memory(&board.copied_png().unwrap()).unwrap().into_rgba8();
+        assert_eq!(image.get_pixel(0,0).0,[27,58,99,127]);
+        observed(&["com.uipilot.history-copy","org.uipilot.explicit-paste-receipt","public.png","public.tiff"],0);
+        let scope = FileScope::new();
+        let file = scope.root().join("first file");
+        let directory = scope.root().join("second");
+        fs::write(&file, b"fixture").unwrap();
+        fs::create_dir(&directory).unwrap();
+        let before = *board.baseline.0.lock().unwrap();
+        assert!(owner
+            .folder_request(&temp.0, id)
+            .unwrap()
+            .complete(Some(scope.clone())));
+        let (now, _) = board
+            .baseline
+            .1
+            .wait_timeout_while(
+                board.baseline.0.lock().unwrap(),
+                std::time::Duration::from_secs(5),
+                |r| *r == before,
+            )
+            .unwrap();
+        assert!(*now > before);
+        drop(now);
+        assert!(board.replace_fixture_files(&[&file, &directory, &file]));
+        let count = board.count();
+        loop {
+            let (seen, _, accepted) = report
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            if seen == count {
+                assert_eq!(accepted, 1);
+                break;
+            }
+        }
+        let d = attach(
+            session.get(),
+            host.with(&temp.0, |m| Ok(m.host.revision())).unwrap(),
+        );
+        session.set(session.get() + 1);
+        let rows = serde_json::to_value(host.panel_history(&d, "second").unwrap()).unwrap();
+        let file_id = rows["entries"][0]["id"].as_str().unwrap();
+        let (moved,lease,_)=routed(file_id);
+        let missing=scope.root().join("moved");
+        fs::rename(&file,&missing).unwrap();
+        let baseline=board.count();
+        assert!(moved.publish(&lease,||true).is_err());
+        assert_eq!(board.count(),baseline);
+        fs::rename(&missing,&file).unwrap();
+        let (files, lease, _) = routed(file_id);
+        let published = files.publish(&lease, || true).unwrap();
+        assert!(board.pasted_files_match(&[(&file, false), (&directory, true), (&file, false)]));
+        let mut types = vec!["com.uipilot.history-copy"; 3];
+        types.extend(["org.uipilot.explicit-paste-receipt"; 3]);
+        types.extend(["public.file-url"; 3]);
+        observed(&types, 0);
+
+        assert!(owner.folder_request(&temp.0, id).unwrap().complete(None));
+        assert!(!published.with_current(|| panic!("revoked folder cannot submit")));
+        let (blocked, lease, _) = routed("1");
+        let count = board.count();
+        assert!(blocked.publish(&lease, || false).is_err());
+        assert_eq!(board.count(), count);
+        let (text, lease, _) = routed("1");
+        let published = text.publish(&lease, || true).unwrap();
+        host.with(&temp.0, |m| {
+            let r = m.list()?.revision;
+            m.permission(id, PublicPermission::ClipboardHistoryPaste, false, &r)
+        })
+        .unwrap();
+        assert!(!published.with_current(|| panic!("revoked paste cannot submit")));
+        host.with(&temp.0, |m| {
+            let r = m.list()?.revision;
+            m.permission(id, PublicPermission::ClipboardHistoryPaste, true, &r)
+        })
+        .unwrap();
+        let (before_replacement, lease, _) = routed("1");
+        let index = namespace.join(id).join("index.json");
+        let substitute = index.with_file_name("replacement");
+        fs::copy(&index, &substitute).unwrap();
+        fs::rename(&substitute, &index).unwrap();
+        let baseline = board.count();
+        assert!(before_replacement.publish(&lease, || true).is_err());
+        assert_eq!(board.count(), baseline);
+        return;
+    }
     let copy = |id| super::super::panel_native_macos::history_copy_reply(&host, &doc, id);
     if upgrade_copy {
         let text_copy_reply = copy("1");

@@ -150,6 +150,12 @@ impl MacHistory {
     pub(super) fn candidate_copy(&self) -> bool {
         self.inner.candidate
     }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn destination(&self)->Option<&super::macos_png_copy::Destination>{
+        if !self.inner.candidate{return None;}
+        #[cfg(test)] {self.inner.destination.get()}
+        #[cfg(not(test))] {Some(self.inner.destination.get_or_init(super::macos_png_copy::Destination::signed_host))}
+    }
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
     pub(super) fn copy_mixed(
         &self,
@@ -161,13 +167,7 @@ impl MacHistory {
         if !self.inner.candidate || !doc.valid() {
             return Err(CopyError::PermissionDenied);
         }
-        #[cfg(not(test))]
-        let destination = self
-            .inner
-            .destination
-            .get_or_init(super::macos_png_copy::Destination::signed_host);
-        #[cfg(test)]
-        let destination = self.inner.destination.get().ok_or(CopyError::Unavailable)?;
+        let destination=self.destination().ok_or(CopyError::Unavailable)?;
         destination.publish_record(self, token, None, id, doc, || {})
     }
     pub(super) fn existing_panel_access(&self, root: &Path, id: &str) -> Option<AccessToken> {
@@ -262,30 +262,58 @@ impl MacHistory {
             effect(&text)
         })
     }
-    pub(super) fn with_copy_access<T>(&self, token: &CopyToken,
-        effect: impl FnOnce(Arc<Mutex<MacTextStore>>) -> std::result::Result<T, super::macos_copy::CopyError>,
+    pub(super) fn with_copy_access<T>(
+        &self,
+        token: &CopyToken,
+        effect: impl FnOnce(
+            Arc<Mutex<MacTextStore>>,
+        ) -> std::result::Result<T, super::macos_copy::CopyError>,
     ) -> std::result::Result<T, super::macos_copy::CopyError> {
         use super::macos_copy::CopyError;
-        if !Weak::ptr_eq(&token.read.owner, &Arc::downgrade(&self.inner))
-            || !token.read.epoch.active.load(Ordering::Acquire) || !token.epoch.active.load(Ordering::Acquire) {
-            return Err(CopyError::PermissionDenied);
-        }
-        let _read = lock(&token.read.epoch.gate);
-        let _copy = lock(&token.epoch.gate);
-        if !token.read.epoch.active.load(Ordering::Acquire) || !token.epoch.active.load(Ordering::Acquire) {
-            return Err(CopyError::PermissionDenied);
-        }
-        let store = {
-            let state = lock(&self.inner.state);
-            if state.stopped || !state.active.get(&token.read.id).is_some_and(|epoch| Arc::ptr_eq(epoch, &token.read.epoch))
-                || !state.copies.get(&token.read.id).is_some_and(|epoch| Arc::ptr_eq(epoch, &token.epoch)) {
+        self.with_read_access(&token.read, |store| {
+            let _copy = lock(&token.epoch.gate);
+            if !token.epoch.active.load(Ordering::Acquire)
+                || !lock(&self.inner.state)
+                    .copies
+                    .get(&token.read.id)
+                    .is_some_and(|epoch| Arc::ptr_eq(epoch, &token.epoch))
+            {
                 return Err(CopyError::PermissionDenied);
             }
-            state.stores.get(&token.read.id).cloned().ok_or(CopyError::RecordUnavailable)?
+            effect(store)
+        })
+    }
+    pub(super) fn with_read_access<T>(
+        &self,
+        token: &AccessToken,
+        effect: impl FnOnce(
+            Arc<Mutex<MacTextStore>>,
+        ) -> std::result::Result<T, super::macos_copy::CopyError>,
+    ) -> std::result::Result<T, super::macos_copy::CopyError> {
+        use super::macos_copy::CopyError;
+        if !Weak::ptr_eq(&token.owner, &Arc::downgrade(&self.inner)) || !token.current() {
+            return Err(CopyError::PermissionDenied);
+        }
+        let _read = lock(&token.epoch.gate);
+        let store = {
+            let state = lock(&self.inner.state);
+            if state.stopped
+                || !token.current()
+                || !state
+                    .active
+                    .get(&token.id)
+                    .is_some_and(|e| Arc::ptr_eq(e, &token.epoch))
+            {
+                return Err(CopyError::PermissionDenied);
+            }
+            state
+                .stores
+                .get(&token.id)
+                .cloned()
+                .ok_or(CopyError::RecordUnavailable)?
         };
         effect(store)
     }
-
     #[cfg(feature="macos-plugin-runtime-acceptance")]
     pub(super) fn selected_folder(&self, token: &AccessToken) -> Result<Option<Arc<super::FileScope>>> {
         self.with_token(token, |_| {

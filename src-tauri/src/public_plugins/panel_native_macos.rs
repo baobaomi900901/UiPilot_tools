@@ -83,6 +83,11 @@ pub(super) fn history_copy_reply(
     };
     serde_json::from_slice(&endpoint.message(12, id.as_bytes()).unwrap().1).unwrap()
 }
+#[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
+pub(super) fn history_paste_reply(host:&Arc<ManagementState>,doc:&Document,op:u32,body:&[u8])->serde_json::Value {
+    let endpoint=Endpoint{share:None,host:host.clone(),doc:doc.clone()};
+    serde_json::from_slice(&endpoint.message(op,body).unwrap().1).unwrap()
+}
 struct Endpoint {
     share: Option<ShareRoute>,
     host: Arc<ManagementState>,
@@ -295,17 +300,17 @@ impl Endpoint {
                 let input: Input = serde_json::from_slice(bytes).map_err(|_|"PermissionDenied")?;
                 let key = input.route_sequence.parse::<u64>().map_err(|_|"PermissionDenied")?;
                 if key == 0 || key.to_string() != input.route_sequence { return Err("PermissionDenied"); }
-                let (history, lease) = self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.claim_paste(&self.doc,key)?;
-                let prepared = history.paste_record(&input.id).map_err(|e|e.code())
+                let (history, lease, authority) = self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.claim_paste(&self.doc,key)?;
+                let prepared = history.prepare_paste(&input.id,authority).map_err(|e|e.code())
                     .and_then(|text| Ok((text, port.target().ok_or("PasteTargetUnavailable")?)));
-                let (text, show) = match prepared {
+                let (payload, show) = match prepared {
                     Ok(ready) => ready,
                     Err(error) => {
                         self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.cancel_paste(&self.doc,key,&lease);
                         return Err(error);
                     }
                 };
-                let paste = HistoryPaste {show,text,lease,history,record_id:input.id};
+                let paste = HistoryPaste {show,payload,lease,history,record_id:input.id};
                 if !self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.stage_paste(&self.doc,key,paste) {return Err("ExpiredPanelSession");}
                 Ok(serde_json::json!({"outcome":"admitted"}))
             };
@@ -1572,7 +1577,7 @@ mod tests {
             fn deliver(&self, paste:super::super::panel_document_macos::HistoryPaste){
                 assert_eq!(paste.show,17);
                 assert!(paste.lease.valid() && paste.history.current());
-                self.0.lock().unwrap().push(paste.text);
+                match paste.payload {super::super::panel_document_macos::PastePayload::Text(text)=>self.0.lock().unwrap().push(text),#[cfg(feature="macos-plugin-runtime-acceptance")] _=>panic!("legacy text fixture")}
             }
         }
         let plugin = "com.uipilot.clipboard-history";

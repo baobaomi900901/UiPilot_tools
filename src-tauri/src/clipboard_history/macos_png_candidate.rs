@@ -100,7 +100,9 @@ impl PrivatePngBoard {
         objc2_app_kit::NSImage::initWithPasteboard(objc2_app_kit::NSImage::alloc(), &self.board)
             .is_some()
     }
-    pub(crate) fn copied_files_match(&self, expected: &[(&std::path::Path, bool)]) -> bool {
+    pub(crate) fn copied_files_match(&self,expected:&[(&std::path::Path,bool)])->bool {self.files_match(expected,false)}
+    pub(crate) fn pasted_files_match(&self,expected:&[(&std::path::Path,bool)])->bool {self.files_match(expected,true)}
+    fn files_match(&self, expected: &[(&std::path::Path, bool)], paste:bool) -> bool {
         use objc2::{runtime::AnyObject, ClassType};
         use objc2_app_kit::NSPasteboardURLReadingFileURLsOnlyKey;
         use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSURL};
@@ -111,7 +113,7 @@ impl PrivatePngBoard {
             || !items.iter().all(|i| {
                 let mut types: Vec<_> = i.types().iter().map(|t| t.to_string()).collect();
                 types.sort();
-                types == ["com.uipilot.history-copy", "public.file-url"]
+                (if paste {types == ["com.uipilot.history-copy","org.uipilot.explicit-paste-receipt","public.file-url"]}else{types == ["com.uipilot.history-copy", "public.file-url"]})
                     && i.dataForType(&NSString::from_str("com.uipilot.history-copy"))
                         .is_some_and(|d| d.to_vec() == b"1")
             })

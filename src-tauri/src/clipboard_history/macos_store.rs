@@ -88,8 +88,29 @@ fn identity(fd: &OwnedFd) -> Result<(u64, u64)> {
     Ok((stat.st_dev as u64, stat.st_ino as u64))
 }
 
+// Compare a validated atomic publication without re-reading its entire index on the UI thread.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct IndexStamp {
+    device: u64,
+    inode: u64,
+    bytes: i64,
+    changed: (i64, i64),
+    modified: (i64, i64),
+}
+impl IndexStamp {
+    fn from_stat(stat: &fs::Stat) -> Self {
+        Self {
+            device: stat.st_dev as u64,
+            inode: stat.st_ino as u64,
+            bytes: stat.st_size,
+            changed: (stat.st_ctime, stat.st_ctime_nsec),
+            modified: (stat.st_mtime, stat.st_mtime_nsec),
+        }
+    }
+}
 pub(super) struct MacTextStore {
     location: PathBuf, namespace: &'static str, id: String, parent: OwnedFd, root: OwnedFd, directory: OwnedFd,
+    committed:Option<IndexStamp>,
     document: HistoryDocument, raw: Option<Vec<u8>>, poisoned: bool,
     #[cfg(feature = "macos-plugin-runtime-acceptance")] mixed: Option<Box<super::macos_mixed_store::MixedStore>>,
     #[cfg(test)] pub(super) fail_next: Option<FailurePoint>,
@@ -223,12 +244,14 @@ impl MacTextStore {
         let directory = child(&root, id)?;
         storage(fs::flock(&directory, FlockOperation::NonBlockingLockExclusive))?;
         let mut store = Self { location: location.to_owned(), namespace, id: id.to_owned(), parent, root, directory,
-            document: HistoryDocument::default(), raw: None, poisoned: false,
+            committed:None, document: HistoryDocument::default(), raw: None, poisoned: false,
             #[cfg(feature = "macos-plugin-runtime-acceptance")] mixed: None, #[cfg(test)] fail_next: None, #[cfg(test)] before_publish: None };
         store.validate_location()?;
         store.discard_orphan_stage()?;
-        let raw = store.read_current()?;
-        store.raw = raw;
+        if let Some((raw,stamp))=store.read_current_with_stamp()? {
+            store.raw=Some(raw);
+            store.committed=Some(stamp);
+        }
         Ok(store)
     }
     fn validate_location(&self) -> Result<()> {
@@ -262,7 +285,10 @@ impl MacTextStore {
         storage(fs::fsync(&self.directory))?;
         self.validate_location()
     }
-    fn read_current(&self) -> Result<Option<Vec<u8>>> {
+    fn read_current(&self)->Result<Option<Vec<u8>>> {
+        Ok(self.read_current_with_stamp()?.map(|(raw,_)| raw))
+    }
+    fn read_current_with_stamp(&self) -> Result<Option<(Vec<u8>,IndexStamp)>> {
         self.validate_location()?;
         let fd = match fs::openat(&self.directory, CURRENT,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
@@ -270,6 +296,7 @@ impl MacTextStore {
         };
         let file = File::from(fd);
         check_file(&file)?;
+        let before=IndexStamp::from_stat(&storage(fs::fstat(&file))?);
         if storage(file.metadata())?.len() > MAX_INDEX as u64 { return Err(StoreError::Corrupt); }
         let mut bytes = Vec::new();
         storage((&file).take((MAX_INDEX + 1) as u64).read_to_end(&mut bytes))?;
@@ -279,7 +306,29 @@ impl MacTextStore {
         let named = storage(fs::statat(&self.directory, CURRENT, AtFlags::SYMLINK_NOFOLLOW))?;
         if (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino) { return Err(StoreError::Storage); }
         self.validate_location()?;
-        Ok(Some(bytes))
+        let stamp=IndexStamp::from_stat(&held);
+        if before!=stamp || IndexStamp::from_stat(&named)!=stamp{return Err(StoreError::Storage);}
+        Ok(Some((bytes,stamp)))
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn check_committed_stamp(&self) -> Result<()> {
+        self.validate_location()?;
+        let named = storage(fs::statat(
+            &self.directory,
+            CURRENT,
+            AtFlags::SYMLINK_NOFOLLOW,
+        ))?;
+        if self.committed != Some(IndexStamp::from_stat(&named)) {
+            return Err(StoreError::Storage);
+        }
+        Ok(())
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(super) fn check_paste_index(&self) -> Result<()> {
+        self.mixed
+            .as_ref()
+            .ok_or(StoreError::InvalidInput)?
+            .check_paste_index()
     }
     fn check_current(&self) -> Result<()> {
         if self.read_current()? != self.raw { return Err(StoreError::Storage); }
@@ -384,10 +433,12 @@ impl MacTextStore {
             }
             storage(fs::fsync(&self.directory))?;
             self.validate_location()?;
-            if self.read_current()?.as_deref() != Some(&raw) { return Err(StoreError::Storage); }
-            Ok(())
+            let (actual,stamp)=self.read_current_with_stamp()?.ok_or(StoreError::Storage)?;
+            if actual!=raw {return Err(StoreError::Storage);}
+            Ok(stamp)
         })();
-        if after.is_err() { self.poisoned = true; return Err(StoreError::CommitUncertain); }
+        let Ok(stamp)=after else {self.poisoned=true;return Err(StoreError::CommitUncertain);};
+        self.committed=Some(stamp);
         self.raw = Some(raw);
         Ok(())
     }

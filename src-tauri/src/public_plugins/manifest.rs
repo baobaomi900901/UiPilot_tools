@@ -796,6 +796,7 @@ pub(super) fn is_mac_history_panel(manifest: &PublicManifestV1) -> bool {
                 PublicPermission::UiPanel
                     | PublicPermission::ClipboardHistoryRead
                     | PublicPermission::ClipboardHistoryCopy
+                    | PublicPermission::ClipboardHistoryPaste
             )
         })
         && manifest
@@ -1170,7 +1171,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy)) && !(scoped_actions && *permission==PublicPermission::UrlOpen) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
+        .any(|permission| !permission.is_available(host.platform) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && *permission==PublicPermission::UrlOpen) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }

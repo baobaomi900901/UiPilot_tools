@@ -115,7 +115,7 @@ it('round-trips the signed read-only history consent without granting copy or pa
   expect(parseMacPluginPreview({ token: 'history', expectedRevision: '1', plugin: history, requiredPermissions })?.requiredPermissions).toEqual(requiredPermissions)
   const copy = { permission: 'clipboard.history.copy', granted: false }
   expect(parseMacPluginPreview({ token: 'upgrade', expectedRevision: '2', plugin: { ...history, permissions: [...permissions, copy] }, requiredPermissions: [copy.permission] })?.requiredPermissions).toEqual([copy.permission])
-  expect(parseMacPluginSnapshot({ revision: '1', plugins: [{ ...history, permissions: [...permissions, { permission: 'clipboard.history.paste', granted: true }] }] })).toBeNull()
+  expect(parseMacPluginSnapshot({ revision: '1', plugins: [history] })?.plugins[0].permissions).toEqual(permissions)
 })
 
 it('validates folder receipts and rejects sensitive or out-of-order replies', async () => {
@@ -130,4 +130,14 @@ it('validates folder receipts and rejects sensitive or out-of-order replies', as
     invoke.mockResolvedValueOnce(reply)
     await expect(folder({...input,effect:{action:'status'}})).rejects.toBe('pluginManagementUnavailable')
   }
+})
+
+it('accepts independent routed paste consent and the four-permission history Panel', () => {
+  const permissions = ['ui.panel','clipboard.history.read','clipboard.history.copy','clipboard.history.paste']
+    .map(permission => ({permission,granted:false}))
+  const full = {...plugin,permissions}
+  expect(parseMacPluginSnapshot({...snapshot,plugins:[full]})?.plugins[0].permissions).toEqual(permissions)
+  expect(parseMacPluginPreview({token:'t',expectedRevision:'2',plugin:full,requiredPermissions:['clipboard.history.paste']})?.requiredPermissions).toEqual(['clipboard.history.paste'])
+  expect(parseMacPluginSnapshot({...snapshot,plugins:[{...full,permissions:permissions.slice(2)}]})).toBeNull()
+  expect(parseMacPluginSnapshot({...snapshot,plugins:[{...full,permissions:[...permissions.slice(0,3),{permission:'url.open',granted:true}]}]})).toBeNull()
 })

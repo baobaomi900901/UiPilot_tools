@@ -420,6 +420,8 @@ impl MixedStore {
         }
         self.finish(next, change.outcome)
     }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn check_paste_index(&self)->Result<()>{self.file.check_committed_stamp()}
     pub(super) fn check(&self) -> Result<()> {
         self.file.raw_document().map(|_| ())
     }
