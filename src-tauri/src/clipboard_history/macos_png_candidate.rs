@@ -44,6 +44,8 @@ impl Source for NamedSource {
 
 pub(crate) struct PrivatePngBoard {
     board: Retained<NSPasteboard>,
+    pub(crate) before_copy_commit:
+        std::sync::Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>>,
     pub(super) publication: std::sync::Arc<std::sync::Mutex<()>>,
     lease: Option<ObservationLease>,
     lifetime: crate::panel_effects::EffectLease,
@@ -53,6 +55,7 @@ impl PrivatePngBoard {
         Self {
             board: NSPasteboard::pasteboardWithUniqueName(),
             publication: Default::default(),
+            before_copy_commit: Default::default(),
             lease: None,
             lifetime: crate::panel_effects::EffectLease::new(),
         }

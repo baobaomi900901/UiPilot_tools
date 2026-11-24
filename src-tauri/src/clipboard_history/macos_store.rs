@@ -96,6 +96,35 @@ pub(super) struct MacTextStore {
     #[cfg(test)] pub(super) before_publish: Option<Box<dyn FnOnce() + Send>>,
 }
 
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+impl super::macos_png_copy::CopyRecords for std::sync::Mutex<MacTextStore> {
+    fn body(
+        &self,
+        id: &str,
+    ) -> std::result::Result<(String, super::macos_png_copy::CopyBody), super::macos_copy::CopyError> {
+        use super::macos_copy::CopyError as E;
+        self.lock()
+            .map_err(|_| E::RecordUnavailable)?
+            .mixed
+            .as_ref()
+            .ok_or(E::RecordUnavailable)?
+            .copy_body(id)
+    }
+    fn lease(
+        &self,
+        id: &str,
+        fingerprint: &str,
+    ) -> std::result::Result<crate::panel_effects::EffectLease, super::macos_copy::CopyError> {
+        use super::macos_copy::CopyError as E;
+        self.lock()
+            .map_err(|_| E::RecordUnavailable)?
+            .mixed
+            .as_mut()
+            .ok_or(E::RecordUnavailable)?
+            .copy_lease(id, fingerprint)
+    }
+}
+
 impl MacTextStore {
     pub(super) fn prepare_root(location: &Path) -> Result<RootIdentity> {
         let parent = storage(crate::atomic_file::open_data_directory(location, false))?;

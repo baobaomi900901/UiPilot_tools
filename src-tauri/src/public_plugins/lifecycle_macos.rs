@@ -874,8 +874,8 @@ fn declarations(package: &VerifiedPackage) -> BTreeSet<PublicPermission> {
 }
 fn management_permission(package: &VerifiedPackage, permission: PublicPermission) -> bool {
     match permission {
-        PublicPermission::UiPanel | PublicPermission::ClipboardHistoryRead => {
-            super::manifest::is_mac_readonly_history(package.manifest())
+        PublicPermission::UiPanel | PublicPermission::ClipboardHistoryRead | PublicPermission::ClipboardHistoryCopy => {
+            super::manifest::is_mac_history_panel(package.manifest())
         }
         PublicPermission::ClipboardWrite | PublicPermission::UrlOpen | PublicPermission::NetworkHttps
         | PublicPermission::CredentialsYoudaoTranslation => true,

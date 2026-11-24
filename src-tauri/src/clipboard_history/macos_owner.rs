@@ -96,12 +96,14 @@ impl HistoryOwner {
                 self.native.read_content()
             }
         }
+        let destination=board.destination();
         let publication = board.publication.clone();
         let (name, lease) = board.destination_parts();
         let (send, receive) = mpsc::channel();
         let owner = Self::with_profile(
             true,
             Box::new(move |history| {
+                history.inject_copy_destination(destination.clone());
                 let name = name.clone();
                 let lifetime = lease.clone();
                 let report = send.clone();

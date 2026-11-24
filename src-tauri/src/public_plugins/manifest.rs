@@ -777,7 +777,7 @@ fn valid_command(command: &PublicCommandV1) -> bool {
                 )))
 }
 
-pub(super) fn is_mac_readonly_history(manifest: &PublicManifestV1) -> bool {
+pub(super) fn is_mac_history_panel(manifest: &PublicManifestV1) -> bool {
     manifest
         .supported_platforms
         .contains(&PublicPlatform::Macos)
@@ -790,7 +790,14 @@ pub(super) fn is_mac_readonly_history(manifest: &PublicManifestV1) -> bool {
         && manifest.share.is_none()
         && manifest.network.is_none()
         && !manifest.runtime.result_actions
-        && manifest.permissions.len() == 2
+        && manifest.permissions.iter().all(|p| {
+            matches!(
+                p,
+                PublicPermission::UiPanel
+                    | PublicPermission::ClipboardHistoryRead
+                    | PublicPermission::ClipboardHistoryCopy
+            )
+        })
         && manifest
             .permissions
             .contains(&PublicPermission::ClipboardHistoryRead)
@@ -1000,7 +1007,7 @@ fn validate_manifest(
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
-    let scoped_history=mac_https_candidate && host.platform==PublicPlatform::Macos && is_mac_readonly_history(manifest);
+    let scoped_history=mac_https_candidate && host.platform==PublicPlatform::Macos && is_mac_history_panel(manifest);
     let scoped_actions=mac_https_candidate && host.platform==PublicPlatform::Macos && manifest.supported_platforms.contains(&PublicPlatform::Macos)
         && manifest.runtime.result_actions && manifest.window.is_none() && manifest.panel.is_none()
         && manifest.permissions.iter().all(|p|matches!(p,PublicPermission::ClipboardWrite|PublicPermission::UrlOpen))
@@ -1032,7 +1039,7 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     if has_clipboard_history_copy
-        && (minimum_host < [0, 17, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+        && (minimum_host < [0, 17, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_history))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1163,7 +1170,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform) && !(scoped_history && *permission==PublicPermission::ClipboardHistoryRead) && !(scoped_actions && *permission==PublicPermission::UrlOpen) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
+        .any(|permission| !permission.is_available(host.platform) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy)) && !(scoped_actions && *permission==PublicPermission::UrlOpen) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }

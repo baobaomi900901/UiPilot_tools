@@ -173,49 +173,14 @@ impl super::macos_png_copy::CopyRecords for MixedHistory {
     fn body(
         &self,
         id: &str,
-    ) -> std::result::Result<(String, super::macos_png_copy::CopyBody), super::macos_copy::CopyError>
-    {
-        use super::{
-            macos_copy::CopyError as E, macos_png_copy::CopyBody,
-            ClipboardHistoryRecordPayload as Payload,
-        };
-        let guard = self.store.lock().map_err(|_| E::RecordUnavailable)?;
-        let store = guard.as_ref().ok_or(E::RecordUnavailable)?;
-        store
-            .file
-            .raw_document()
-            .map_err(|_| E::RecordUnavailable)?;
-        let entry = store
-            .doc
-            .history
-            .entries
-            .iter()
-            .find(|e| e.id == id)
-            .ok_or(E::RecordNotFound)?;
-        if let HistoryEntryPayload::Files { paths } = &entry.payload {
-            let files = super::macos_file_list::FileCopy {
-                scope: store.scope.clone().ok_or(E::RecordUnavailable)?,
-                proof: store
-                    .doc
-                    .files
-                    .get(id)
-                    .cloned()
-                    .ok_or(E::RecordUnavailable)?,
-                paths: paths.clone(),
-                binding: store.scope_lease.clone(),
-            };
-            return Ok((entry.fingerprint.clone(), CopyBody::Files(files)));
-        }
-        let body = match store
-            .record(id)
+    ) -> std::result::Result<(String, super::macos_png_copy::CopyBody), super::macos_copy::CopyError> {
+        use super::macos_copy::CopyError as E;
+        self.store
+            .lock()
             .map_err(|_| E::RecordUnavailable)?
-            .ok_or(E::RecordNotFound)?
-        {
-            Payload::Text { text } => CopyBody::Text(text),
-            Payload::Image { png, .. } => CopyBody::Png(png),
-            _ => return Err(E::RecordUnavailable),
-        };
-        Ok((entry.fingerprint.clone(), body))
+            .as_ref()
+            .ok_or(E::RecordUnavailable)?
+            .copy_body(id)
     }
     fn lease(
         &self,
@@ -223,28 +188,14 @@ impl super::macos_png_copy::CopyRecords for MixedHistory {
         expected: &str,
     ) -> std::result::Result<crate::panel_effects::EffectLease, super::macos_copy::CopyError> {
         use super::macos_copy::CopyError as E;
-        let mut guard = self.store.lock().map_err(|_| E::RecordUnavailable)?;
-        let store = guard.as_mut().ok_or(E::RecordUnavailable)?;
-        store
-            .file
-            .raw_document()
-            .map_err(|_| E::RecordUnavailable)?;
-        let entry = store
-            .doc
-            .history
-            .entries
-            .iter()
-            .find(|e| e.id == id)
-            .ok_or(E::RecordNotFound)?;
-        if entry.fingerprint != expected {
-            return Err(E::RecordUnavailable);
-        }
-        Ok(store
-            .copy_leases
-            .entry(id.to_owned())
-            .or_insert_with(crate::panel_effects::EffectLease::new)
-            .clone())
+        self.store
+            .lock()
+            .map_err(|_| E::RecordUnavailable)?
+            .as_mut()
+            .ok_or(E::RecordUnavailable)?
+            .copy_lease(id, expected)
     }
+
 }
 
 fn image_payload(image: &HistoryImage, id: &str) -> Result<HistoryEntryPayload> {
@@ -272,6 +223,79 @@ fn image_payload(image: &HistoryImage, id: &str) -> Result<HistoryEntryPayload> 
 }
 
 impl MixedStore {
+    pub(super) fn copy_body(
+        &self,
+        id: &str,
+    ) -> std::result::Result<(String, super::macos_png_copy::CopyBody), super::macos_copy::CopyError> {
+        use super::{
+            macos_copy::CopyError as E, macos_png_copy::CopyBody,
+            ClipboardHistoryRecordPayload as Payload,
+        };
+        let store = self;
+        store
+            .file
+            .raw_document()
+            .map_err(|_| E::RecordUnavailable)?;
+        let entry = store
+            .doc
+            .history
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or(E::RecordNotFound)?;
+        #[cfg(test)]
+        if let HistoryEntryPayload::Files { paths } = &entry.payload {
+            let files = super::macos_file_list::FileCopy {
+                scope: store.scope.clone().ok_or(E::RecordUnavailable)?,
+                proof: store
+                    .doc
+                    .files
+                    .get(id)
+                    .cloned()
+                    .ok_or(E::RecordUnavailable)?,
+                paths: paths.clone(),
+                binding: store.scope_lease.clone(),
+            };
+            return Ok((entry.fingerprint.clone(), CopyBody::Files(files)));
+        }
+        let body = match store
+            .record(id)
+            .map_err(|_| E::RecordUnavailable)?
+            .ok_or(E::RecordNotFound)?
+        {
+            Payload::Text { text } => CopyBody::Text(text),
+            Payload::Image { png, .. } => CopyBody::Png(png),
+            _ => return Err(E::RecordUnavailable),
+        };
+        Ok((entry.fingerprint.clone(), body))
+    }
+    pub(super) fn copy_lease(
+        &mut self,
+        id: &str,
+        expected: &str,
+    ) -> std::result::Result<crate::panel_effects::EffectLease, super::macos_copy::CopyError> {
+        use super::macos_copy::CopyError as E;
+        let store = self;
+        store
+            .file
+            .raw_document()
+            .map_err(|_| E::RecordUnavailable)?;
+        let entry = store
+            .doc
+            .history
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or(E::RecordNotFound)?;
+        if entry.fingerprint != expected {
+            return Err(E::RecordUnavailable);
+        }
+        Ok(store
+            .copy_leases
+            .entry(id.to_owned())
+            .or_insert_with(crate::panel_effects::EffectLease::new)
+            .clone())
+    }
     #[cfg(test)]
     fn open(legacy: &MacTextStore, fault: Option<FailurePoint>) -> Result<Self> {
         let mut file = legacy.mixed_qa_file()?;

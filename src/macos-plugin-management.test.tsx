@@ -612,3 +612,15 @@ it('describes read-only history consent as collecting text and PNG', async () =>
   expect(host.textContent).toContain('收集并读取最近的文本和 PNG 图片')
   expect(host.textContent).not.toContain('允许写入剪贴板')
 })
+
+it('labels history copy as an explicit clipboard write independent from capture', async () => {
+  const client = fixture()
+  client.list.mockResolvedValue({ ...snapshot, plugins: [{ ...row, permissions: [
+    { permission: 'clipboard.history.read', granted: true },
+    { permission: 'clipboard.history.copy', granted: false },
+  ] }] })
+  await render(client)
+  await select()
+  expect(host.textContent).toContain('收集并读取最近的文本和 PNG 图片')
+  expect(host.textContent).toContain('将选中的历史文本或图片复制到系统剪贴板')
+})

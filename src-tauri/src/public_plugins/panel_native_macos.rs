@@ -70,6 +70,19 @@ struct ShareRoute {
     ui: Box<dyn ShareUi>,
     open: OpenTarget,
 }
+#[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
+pub(super) fn history_copy_reply(
+    host: &Arc<ManagementState>,
+    doc: &Document,
+    id: &str,
+) -> serde_json::Value {
+    let endpoint = Endpoint {
+        share: None,
+        host: host.clone(),
+        doc: doc.clone(),
+    };
+    serde_json::from_slice(&endpoint.message(12, id.as_bytes()).unwrap().1).unwrap()
+}
 struct Endpoint {
     share: Option<ShareRoute>,
     host: Arc<ManagementState>,
@@ -352,16 +365,13 @@ impl Endpoint {
                             .history_scope(&self.doc)
                             .is_ok_and(|h| Arc::ptr_eq(&h, &history))
                     };
-                    #[cfg(test)]
-                    let copied = if history.is_qa() {
+                    let copied = if history.needs_bound_copy() {
                         let bound = self.host.panels.lock().ok()?.mutable_history(&self.doc);
                         match bound {
-                            Ok((scope,doc)) if Arc::ptr_eq(&scope,&history) => history.copy_qa(id,&doc),
+                            Ok((scope,doc)) if Arc::ptr_eq(&scope,&history) => history.copy_bound(id,&doc),
                             _ => Err(crate::clipboard_history::ClipboardHistoryPasteError::ExpiredPanelSession),
                         }
                     } else {history.copy(id,&current)};
-                    #[cfg(not(test))]
-                    let copied = history.copy(id,&current);
                     match copied {
                         Ok(()) => serde_json::json!({"outcome":"copied"}),
                         Err(error) => serde_json::json!({"error":error.code()}),

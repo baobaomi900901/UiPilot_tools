@@ -104,6 +104,8 @@ struct State {
 }
 struct Inner {
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    destination: std::sync::OnceLock<super::macos_png_copy::Destination>,
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
     candidate_root: std::sync::OnceLock<super::macos_store::CandidateRoot>,
     candidate:bool, location: PathBuf, root_identity: RootIdentity, lifecycle: Mutex<()>, state: Mutex<State> }
 pub(crate) struct MacHistory { inner: Arc<Inner> }
@@ -116,6 +118,8 @@ impl MacHistory {
         let root_identity = MacTextStore::prepare_root(location)?;
         Ok(Self {
             inner: Arc::new(Inner {
+                #[cfg(feature = "macos-plugin-runtime-acceptance")]
+                destination: Default::default(),
                 #[cfg(feature = "macos-plugin-runtime-acceptance")]
                 candidate_root: Default::default(),
                 candidate,
@@ -131,6 +135,34 @@ impl MacHistory {
                 }),
             }),
         })
+    }
+    #[cfg(all(feature = "macos-plugin-runtime-acceptance",test))]
+    pub(super) fn inject_copy_destination(&self, destination: super::macos_png_copy::Destination) {
+        assert!(self.inner.candidate && self.inner.destination.set(destination).is_ok());
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(super) fn candidate_copy(&self) -> bool {
+        self.inner.candidate
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(super) fn copy_mixed(
+        &self,
+        token: &CopyToken,
+        id: &str,
+        doc: &crate::panel_effects::EffectLease,
+    ) -> std::result::Result<(), super::macos_copy::CopyError> {
+        use super::macos_copy::CopyError;
+        if !self.inner.candidate || !doc.valid() {
+            return Err(CopyError::PermissionDenied);
+        }
+        #[cfg(not(test))]
+        let destination = self
+            .inner
+            .destination
+            .get_or_init(super::macos_png_copy::Destination::signed_host);
+        #[cfg(test)]
+        let destination = self.inner.destination.get().ok_or(CopyError::Unavailable)?;
+        destination.publish_record(self, token, None, id, doc, || {})
     }
     pub(super) fn existing_panel_access(&self, root: &Path, id: &str) -> Option<AccessToken> {
         if root != self.inner.location { return None; }

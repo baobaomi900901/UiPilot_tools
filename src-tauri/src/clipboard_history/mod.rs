@@ -11,7 +11,7 @@ mod macos_observer;
 mod macos_history_image;
 #[cfg(all(target_os = "macos", test))]
 mod macos_png_candidate;
-#[cfg(all(target_os = "macos", test))]
+#[cfg(all(target_os = "macos", any(test, feature = "macos-plugin-runtime-acceptance")))]
 mod macos_png_copy;
 #[cfg(all(target_os = "macos", test))]
 pub(crate) use macos_png_candidate::PrivatePngBoard;

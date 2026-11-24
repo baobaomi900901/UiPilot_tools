@@ -143,7 +143,7 @@ impl Tree {
             .ok_or(PublicPackageError::InvalidPackage)?;
         validate_mac_json(manifest_bytes).ok_or(PublicPackageError::InvalidPackage)?;
         let manifest = parse_manifest_profile(manifest_bytes, host, mac_https_candidate)?;
-        let history=mac_https_candidate && super::manifest::is_mac_readonly_history(&manifest);
+        let history=mac_https_candidate && super::manifest::is_mac_history_panel(&manifest);
         if !history && ((manifest.runtime.result_actions && !mac_https_candidate)
             || manifest.window.is_some()
             || manifest.panel.is_some()

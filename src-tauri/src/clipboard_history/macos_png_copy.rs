@@ -1,8 +1,9 @@
-//! A worker may open only the private board minted by its owning QA fixture.
+#[cfg(test)]
+use super::macos_png_store::PngStore;
+// The signed host and the private QA board share final authorization and publication.
 use super::{
     macos_copy::CopyError,
     macos_history::{CopyToken, MacHistory},
-    macos_png_store::PngStore,
 };
 use crate::panel_effects::EffectLease;
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
@@ -13,12 +14,14 @@ use std::{panic::AssertUnwindSafe, sync::Mutex};
 pub(super) enum CopyBody {
     Text(String),
     Png(Vec<u8>),
+    #[cfg(test)]
     Files(super::macos_file_list::FileCopy),
 }
 pub(super) trait CopyRecords {
     fn body(&self, id: &str) -> Result<(String, CopyBody), CopyError>;
     fn lease(&self, id: &str, fingerprint: &str) -> Result<EffectLease, CopyError>;
 }
+#[cfg(test)]
 impl CopyRecords for Mutex<PngStore> {
     fn body(&self, id: &str) -> Result<(String, CopyBody), CopyError> {
         let (fingerprint, png) = self
@@ -35,15 +38,34 @@ impl CopyRecords for Mutex<PngStore> {
 }
 #[derive(Clone)]
 pub(crate) struct Destination {
+    #[cfg(test)]
     name: String,
+    #[cfg(test)]
+    publication: std::sync::Arc<Mutex<()>>,
+    #[cfg(test)]
+    hook: std::sync::Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
     lifetime: EffectLease,
 }
 impl Destination {
-    pub(super) fn from_owner(owner: &super::PrivatePngBoard) -> Self {
-        let (name, lifetime) = owner.destination_parts();
-        Self { name, lifetime }
+    #[cfg(not(test))]
+    pub(super) fn signed_host() -> Self {
+        Self {
+            lifetime: EffectLease::new(),
+        }
     }
 
+    #[cfg(test)]
+    pub(super) fn from_owner(owner: &super::PrivatePngBoard) -> Self {
+        let (name, lifetime) = owner.destination_parts();
+        Self {
+            name,
+            lifetime,
+            publication: owner.publication.clone(),
+            hook: owner.before_copy_commit.clone(),
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn copy(
         &self,
         history: &MacHistory,
@@ -55,6 +77,7 @@ impl Destination {
         self.copy_after_prepare(history, token, store, id, document, || {})
     }
 
+    #[cfg(test)]
     fn copy_after_prepare(
         &self,
         history: &MacHistory,
@@ -64,15 +87,50 @@ impl Destination {
         document: &EffectLease,
         after_prepare: impl FnOnce(),
     ) -> Result<(), CopyError> {
+        self.publish_record(history, token, Some(store), id, document, after_prepare)
+    }
+
+    pub(super) fn publish_record(
+        &self,
+        history: &MacHistory,
+        token: &CopyToken,
+        fixture: Option<&dyn CopyRecords>,
+        id: &str,
+        document: &EffectLease,
+        after_prepare: impl FnOnce(),
+    ) -> Result<(), CopyError> {
+        fn records<'a>(
+            fixture: Option<&'a dyn CopyRecords>,
+            admitted: &'a Mutex<super::macos_store::MacTextStore>,
+        ) -> Result<&'a dyn CopyRecords, CopyError> {
+            if let Some(fixture) = fixture {
+                return Ok(fixture);
+            }
+            #[cfg(feature = "macos-plugin-runtime-acceptance")]
+            {
+                Ok(admitted)
+            }
+            #[cfg(not(feature = "macos-plugin-runtime-acceptance"))]
+            {
+                let _ = admitted;
+                Err(CopyError::PermissionDenied)
+            }
+        }
         if !document.valid() || !self.lifetime.valid() {
             return Err(CopyError::PermissionDenied);
         }
-        let (fingerprint, body) = history.with_copy_access(token, |_| store.body(id))?;
+        let (fingerprint, body) =
+            history.with_copy_access(token, |store| records(fixture, &store)?.body(id))?;
         autoreleasepool(|_| {
             objc2::exception::catch(AssertUnwindSafe(|| {
                 let board = self
                     .lifetime
                     .with_current(|| {
+                        #[cfg(not(test))]
+                        {
+                            NSPasteboard::generalPasteboard()
+                        }
+                        #[cfg(test)]
                         NSPasteboard::pasteboardWithName(&NSString::from_str(&self.name))
                     })
                     .ok_or(CopyError::PermissionDenied)?;
@@ -86,6 +144,7 @@ impl Destination {
                 };
                 let mut items = Vec::new();
                 match &body {
+                    #[cfg(test)]
                     CopyBody::Files(files) => {
                         for url in files.urls().map_err(|_| CopyError::RecordUnavailable)? {
                             let item = NSPasteboardItem::new();
@@ -127,9 +186,18 @@ impl Destination {
                     .collect();
                 let objects = NSArray::from_slice(&writers);
                 after_prepare();
-                history.with_copy_access(token, |_| {
-                    let entry = store.lease(id, &fingerprint)?;
+                #[cfg(test)]
+                {
+                    let hook = self.hook.lock().unwrap().take();
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                }
+                history.with_copy_access(token, |store| {
+                    let entry = records(fixture, &store)?.lease(id, &fingerprint)?;
                     let publish = || {
+                        #[cfg(test)]
+                        let _publication = self.publication.lock().unwrap();
                         if board.changeCount() != baseline {
                             return Err(CopyError::ClipboardChanged);
                         }
@@ -145,6 +213,7 @@ impl Destination {
                         .map_err(|_| CopyError::WriteUnconfirmed)?
                     };
                     let validate_files = || {
+                        #[cfg(test)]
                         if let CopyBody::Files(files) = &body {
                             return files
                                 .binding

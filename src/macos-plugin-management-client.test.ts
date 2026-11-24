@@ -113,7 +113,7 @@ it('round-trips the signed read-only history consent without granting copy or pa
   const history = { ...plugin, permissions }
   const requiredPermissions = permissions.map(p => p.permission)
   expect(parseMacPluginPreview({ token: 'history', expectedRevision: '1', plugin: history, requiredPermissions })?.requiredPermissions).toEqual(requiredPermissions)
-  for (const permission of ['clipboard.history.copy', 'clipboard.history.paste']) {
-    expect(parseMacPluginSnapshot({ revision: '1', plugins: [{ ...history, permissions: [...permissions, { permission, granted: true }] }] })).toBeNull()
-  }
+  const copy = { permission: 'clipboard.history.copy', granted: false }
+  expect(parseMacPluginPreview({ token: 'upgrade', expectedRevision: '2', plugin: { ...history, permissions: [...permissions, copy] }, requiredPermissions: [copy.permission] })?.requiredPermissions).toEqual([copy.permission])
+  expect(parseMacPluginSnapshot({ revision: '1', plugins: [{ ...history, permissions: [...permissions, { permission: 'clipboard.history.paste', granted: true }] }] })).toBeNull()
 })

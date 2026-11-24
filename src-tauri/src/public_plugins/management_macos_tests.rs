@@ -1353,6 +1353,18 @@ fn management_mixed_purge_drains_admitted_named_png_before_removal() {
 #[test]
 #[ignore = "real AppKit on a unique pasteboard with a temporary installed package"]
 fn signed_history_readonly_management_and_panel_share_native_png() {
+    exercise_signed_history_panel(false)
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+#[ignore = "unique named AppKit board, synthetic signed candidate and test authorization"]
+fn signed_history_copy_upgrade_panel_publishes_and_rechecks_consent() {
+    exercise_signed_history_panel(true)
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+fn exercise_signed_history_panel(upgrade_copy: bool) {
     use super::super::{
         request_contract::PluginRequestContext,
         webview_audio_guard::{
@@ -1412,44 +1424,102 @@ fn signed_history_readonly_management_and_panel_share_native_png() {
             p.required_permissions,
         )
         .unwrap();
+    let snapshot = if upgrade_copy {
+        manifest["version"] = json!("1.2.2");
+        manifest["permissions"] = json!([
+            "ui.panel",
+            "clipboard.history.read",
+            "clipboard.history.copy"
+        ]);
+        fs::write(
+            package.join("plugin.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let ordinary = ManagementState::default();
+        let unsigned_root = Temp::new();
+        assert!(matches!(
+            ordinary.with(&unsigned_root.0, prepare),
+            Err(Error::IncompatibleApi | Error::UnsupportedPermission)
+        ));
+        let preview = host.with(&temp.0, prepare).unwrap();
+        assert_eq!(
+            preview.required_permissions,
+            [PublicPermission::ClipboardHistoryCopy]
+        );
+        assert!(host
+            .commit_install(
+                &temp.0,
+                host.epoch().unwrap(),
+                &preview.token,
+                &preview.expected_revision,
+                vec![]
+            )
+            .is_err());
+        let preview = host.with(&temp.0, prepare).unwrap();
+        let saved = host
+            .commit_install(
+                &temp.0,
+                host.epoch().unwrap(),
+                &preview.token,
+                &preview.expected_revision,
+                preview.required_permissions,
+            )
+            .unwrap();
+        saved
+    } else {
+        snapshot
+    };
     let snapshot = host
         .with(&temp.0, |m| m.enabled(id, true, &snapshot.revision))
         .unwrap();
     let owner = host.history_owner.get().unwrap();
     assert!(owner.drained());
     assert!(namespace.join(id).join("index.json").is_file());
-    let authority = Arc::new(WebViewGuardAuthority::default());
-    let context = PluginRequestContext {
-        plugin_id: id.into(),
-        plugin_generation: 1,
-        request_id: "public-request-000000000000000a".into(),
-    };
-    let guard = authority
-        .issue(WebViewGuardOwner::Content {
-            label: "fixture".into(),
+    let attach = |session, revision| {
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        let context = PluginRequestContext {
             plugin_id: id.into(),
-            session_generation: 1,
-        })
-        .unwrap();
-    complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
-    let doc = host
-        .attach_guarded_panel(
-            &temp.0,
-            &host.epoch().unwrap(),
-            &context,
-            snapshot.revision.parse().unwrap(),
-            1,
-            authority,
-            guard,
-            None,
-            None,
-        )
-        .unwrap();
-    {
-        let mut panels = host.panels.lock().unwrap();
-        assert!(panels.key_receiver(&doc));
-        assert!(panels.ready(&doc));
-    }
+            plugin_generation: host
+                .with(&temp.0, |m| {
+                    m.host
+                        .history_grants()
+                        .get(id)
+                        .map(|(generation, _)| *generation)
+                        .ok_or(Error::Stale)
+                })
+                .unwrap(),
+            request_id: "public-request-000000000000000a".into(),
+        };
+        let guard = authority
+            .issue(WebViewGuardOwner::Content {
+                label: "fixture".into(),
+                plugin_id: id.into(),
+                session_generation: session,
+            })
+            .unwrap();
+        complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
+        let doc = host
+            .attach_guarded_panel(
+                &temp.0,
+                &host.epoch().unwrap(),
+                &context,
+                revision,
+                session,
+                authority,
+                guard,
+                None,
+                None,
+            )
+            .unwrap();
+        {
+            let mut panels = host.panels.lock().unwrap();
+            assert!(panels.key_receiver(&doc));
+            assert!(panels.ready(&doc));
+        }
+        doc
+    };
+    let doc = attach(1, snapshot.revision.parse().unwrap());
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(3, 2, image::Rgba([80, 123, 255, 64]))
         .write_to(&mut png, image::ImageFormat::Png)
@@ -1484,10 +1554,26 @@ fn signed_history_readonly_management_and_panel_share_native_png() {
     assert_eq!(snapshot["entries"][1]["kind"], "text");
     assert_eq!(snapshot["entries"][1]["id"], "1");
     assert_eq!(snapshot["entries"][0]["id"], "2");
-    assert_eq!(
-        host.history_scope(&doc).unwrap().copy("2", &|| true),
-        Err(crate::clipboard_history::ClipboardHistoryPasteError::PermissionDenied)
-    );
+    let copy = |id| super::super::panel_native_macos::history_copy_reply(&host, &doc, id);
+    if upgrade_copy {
+        let text_copy_reply = copy("1");
+        assert_eq!(text_copy_reply, json!({"outcome":"copied"}));
+        assert_eq!(board.copied_text().as_deref(), Some("candidate first text"));
+        observed(&["com.uipilot.history-copy", "public.utf8-plain-text"], 0);
+        let image_copy_reply = copy("2");
+        assert_eq!(image_copy_reply, json!({"outcome":"copied"}));
+        assert!(board.appkit_reads_image());
+        let rgba = image::load_from_memory(&board.copied_png().unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(rgba.get_pixel(1, 1).0, [80, 123, 255, 64]);
+        observed(
+            &["com.uipilot.history-copy", "public.png", "public.tiff"],
+            0,
+        );
+    } else {
+        assert_eq!(copy("2"), json!({"error":"PermissionDenied"}));
+    }
     assert!(board.replace_fixture_image_formats(None, true, false));
     observed(&["public.tiff"], 0);
     assert!(board.replace_fixture_image_formats(Some(png.get_ref()), true, true));
@@ -1505,6 +1591,40 @@ fn signed_history_readonly_management_and_panel_share_native_png() {
         .mutate(&mutation, Some("1"))
         .unwrap();
     assert_eq!(host.panel_history(&doc, "").unwrap().entries.len(), 1);
+    if upgrade_copy {
+        let current = host.clone();
+        let root = temp.0.clone();
+        *board.before_copy_commit.lock().unwrap() = Some(Box::new(move || {
+            current
+                .with(&root, |m| {
+                    let revision = m.list()?.revision;
+                    m.permission(id, PublicPermission::ClipboardHistoryCopy, false, &revision)
+                })
+                .unwrap();
+        }));
+        let baseline = board.count();
+        let refused = copy("2");
+        assert!(["PermissionDenied", "ExpiredPanelSession"]
+            .contains(&refused["error"].as_str().unwrap()));
+        assert_eq!(board.count(), baseline);
+        let regranted = host
+            .with(&temp.0, |m| {
+                let rev = m.list()?.revision;
+                m.permission(id, PublicPermission::ClipboardHistoryCopy, true, &rev)
+            })
+            .unwrap();
+        assert!(owner.drained());
+        assert_eq!(copy("2")["error"], "ExpiredPanelSession");
+        let replacement = attach(2, regranted.revision.parse().unwrap());
+        assert_eq!(
+            super::super::panel_native_macos::history_copy_reply(&host, &replacement, "2"),
+            json!({"outcome":"copied"})
+        );
+        observed(
+            &["com.uipilot.history-copy", "public.png", "public.tiff"],
+            0,
+        );
+    }
     let rev = host.with(&temp.0, |m| Ok(m.list()?.revision)).unwrap();
     host.with(&temp.0, |m| {
         m.permission(id, PublicPermission::UiPanel, false, &rev)
@@ -1513,4 +1633,14 @@ fn signed_history_readonly_management_and_panel_share_native_png() {
     assert!(owner.drained());
     assert!(owner.current(&temp.0).is_none());
     assert!(host.panel_history(&doc, "").is_err());
+    drop(host);
+    if upgrade_copy {
+        let reopened = ManagementState::default()
+            .with(&temp.0, |m| m.list())
+            .unwrap();
+        assert!(reopened
+            .plugins
+            .iter()
+            .any(|p| p.plugin_id == id && p.version == "1.2.2"));
+    }
 }

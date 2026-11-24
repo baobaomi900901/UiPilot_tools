@@ -62,26 +62,54 @@ impl PanelHistory {
         scope.qa_destination=Some(board.destination());
         Some(scope)
     }
-    #[cfg(test)]
-    pub(crate) fn is_qa(&self) -> bool {self.qa.is_some()}
-    #[cfg(test)]
-    pub(crate) fn copy_qa(&self, id: &str, doc: &crate::panel_effects::EffectLease)
-        -> Result<(), super::ClipboardHistoryPasteError> {
+    pub(crate) fn needs_bound_copy(&self) -> bool {
+        #[cfg(test)]
+        if self.qa.is_some() {
+            return true;
+        }
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        if self.history.candidate_copy() {
+            return true;
+        }
+        false
+    }
+    pub(crate) fn copy_bound(
+        &self,
+        id: &str,
+        doc: &crate::panel_effects::EffectLease,
+    ) -> Result<(), super::ClipboardHistoryPasteError> {
         use super::{macos_copy::CopyError, ClipboardHistoryPasteError as E};
-        if !doc.valid() {return Err(E::ExpiredPanelSession)}
+        if !doc.valid() {
+            return Err(E::ExpiredPanelSession);
+        }
         let token = self.copy.as_ref().ok_or(E::PermissionDenied)?;
-        let destination = self.qa_destination.as_ref().ok_or(E::PermissionDenied)?;
-        let records: &dyn super::macos_png_copy::CopyRecords = match &self.qa {
-            Some(QaHistory::Png(store))=>store,Some(QaHistory::Mixed(store))=>store.as_ref(),None=>return Err(E::RecordUnavailable),
+        let map_error = |error| match error {
+            _ if !doc.valid() => E::ExpiredPanelSession,
+            CopyError::PermissionDenied => E::PermissionDenied,
+            CopyError::RecordNotFound => E::RecordNotFound,
+            CopyError::RecordUnavailable => E::RecordUnavailable,
+            _ => E::ClipboardWriteFailed,
         };
-        destination.copy(&self.history, token, records,id,doc)
-            .map_err(|e|match e {
-                _ if !doc.valid() => E::ExpiredPanelSession,
-                CopyError::PermissionDenied => E::PermissionDenied,
-                CopyError::RecordNotFound => E::RecordNotFound,
-                CopyError::RecordUnavailable => E::RecordUnavailable,
-                _ => E::ClipboardWriteFailed,
-            })
+        #[cfg(test)]
+        if let Some(fixture) = &self.qa {
+            let records: &dyn super::macos_png_copy::CopyRecords = match fixture {
+                QaHistory::Png(store) => store,
+                QaHistory::Mixed(store) => store.as_ref(),
+            };
+            let destination = self.qa_destination.as_ref().ok_or(E::PermissionDenied)?;
+            return destination
+                .copy(&self.history, token, records, id, doc)
+                .map_err(map_error);
+        }
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        {
+            self.history.copy_mixed(token, id, doc).map_err(map_error)
+        }
+        #[cfg(not(feature = "macos-plugin-runtime-acceptance"))]
+        {
+            let _ = (token, id, map_error);
+            Err(E::PermissionDenied)
+        }
     }
     pub(crate) fn paste_sent(&self, id: &str) {
         #[cfg(test)] if self.qa.is_some() {return}
