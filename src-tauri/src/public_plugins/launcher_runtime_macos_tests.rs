@@ -1011,6 +1011,10 @@ fn service_abi_and_real_installed_port_share_only_owned_settings_and_storage() {
         export async function onCommand(i, api) {
             const greeting = await api.settings.get('greeting');
             const has = await api.settings.isSecretConfigured('token');
+            try { await api.settings.get('token'); throw Error('secret was exposed'); }
+            catch (error) {
+                if (error.code !== 'invalidOperation' || error.message !== 'public plugin runtime operation failed') throw error;
+            }
             let before = await api.storage.get('count') ?? 0;
             await api.storage.set('count', before + 1);
             await api.storage.set('scratch', 'ok');

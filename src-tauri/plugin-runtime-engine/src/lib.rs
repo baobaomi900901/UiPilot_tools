@@ -68,9 +68,12 @@ pub enum EngineError { Unavailable, PluginExecution, PluginTimeout }
 
 const API_FACTORY: &str = r#"(call, extensions, notificationsEnabled) => {
     const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze;
+    const failure = code => ({code, message: 'public plugin runtime operation failed'});
     const invoke = async (op, key, value) => {
-        const reply = parse(call(op, key, value));
-        if (!reply.ok) throw new Error(reply.error);
+        let reply;
+        try { reply = parse(call(op, key, value)); }
+        catch (_) { throw failure('runtimeUnavailable'); }
+        if (!reply.ok) throw failure(reply.error);
         return reply.value;
     };
     return freeze({
@@ -81,11 +84,7 @@ const API_FACTORY: &str = r#"(call, extensions, notificationsEnabled) => {
         })} : {}),
         settings: freeze({
             get: key => invoke('settingGet', key, ''),
-            isSecretConfigured: async key => {
-                const configured = await invoke('secretConfigured', key, '');
-                if (typeof configured !== 'boolean') throw new Error('invalidOperation');
-                return configured;
-            },
+            isSecretConfigured: key => invoke('secretConfigured', key, ''),
         }),
         storage: freeze({
             get: key => invoke('storageGet', key, ''),
@@ -207,7 +206,10 @@ pub fn evaluate_cancellable<G: PackageModules>(
                     if Instant::now() >= deadline {
                         return Err(bridge_error());
                     }
-                    let reply = call(operation);
+                    let core = matches!(&operation, DataOperation::SettingGet(_) | DataOperation::SecretConfigured(_)
+                        | DataOperation::StorageGet(_) | DataOperation::StorageSet(..) | DataOperation::StorageRemove(_)
+                        | DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_));
+                    let reply = call(operation).map(|value| if core { core_reply(&op, value) } else { value });
                     if Instant::now() >= deadline || reply.as_ref().map_or(true, |v| v.get("ok") != Some(&Value::Bool(true))) {
                         host_failure.set(true);
                     }
@@ -267,6 +269,137 @@ pub fn evaluate_cancellable<G: PackageModules>(
     Ok(response)
 }
 
+// Only the fixed CommandError codes from the Windows plugin_api_call cross the SDK.
+fn core_reply(operation: &str, reply: Value) -> Value {
+    let unavailable = || serde_json::json!({"ok": false, "error": "runtimeUnavailable"});
+    let Some(frame) = reply.as_object().filter(|o| o.len() == 2) else {
+        return unavailable();
+    };
+    match frame.get("ok").and_then(Value::as_bool) {
+        Some(true)
+            if frame.get("value").is_some_and(|value| match operation {
+                "secretConfigured" => value.is_boolean(),
+                "storageSet" | "storageRemove" | "notificationPublish" | "notificationSchedule" => {
+                    value.is_null()
+                }
+                _ => true,
+            }) =>
+        {
+            reply
+        }
+        Some(false) => {
+            let code = match frame.get("error").and_then(Value::as_str) {
+                Some("storage") => "storageFailed",
+                Some(
+                    code @ ("invalidContext"
+                    | "expiredRequest"
+                    | "invalidCaller"
+                    | "invalidOperation"
+                    | "permissionDenied"
+                    | "invalidNotification"
+                    | "invalidDelay"
+                    | "scheduleLimitExceeded"
+                    | "alreadyPublished"
+                    | "messageStoreUnavailable"
+                    | "storageFailed"
+                    | "runtimeUnavailable"),
+                ) => code,
+                _ => "runtimeUnavailable",
+            };
+            serde_json::json!({"ok":false,"error":code})
+        }
+        _ => unavailable(),
+    }
+}
+
 fn bridge_error() -> Error {
     Error::new_from_js_message("plugin request", "host bridge", "operation unavailable")
+}
+
+#[cfg(test)]
+mod core_error_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[derive(Clone)]
+    struct ErrorProbe;
+
+    impl PackageModules for ErrorProbe {
+        fn entry(&self) -> &str {
+            "runtime.js"
+        }
+        fn resolve(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+        fn source(&self, name: &str) -> Option<&str> {
+            (name == self.entry()).then_some(
+                r#"
+                export async function onCommand(input, api) {
+                    const errors = [];
+                    for (const run of [
+                        () => api.settings.get('absent'),
+                        () => api.settings.isSecretConfigured('malformed'),
+                        () => api.storage.set('key', 1),
+                        () => api.storage.remove('key'),
+                        () => api.storage.get('key'),
+                        () => api.notifications.publish({}),
+                        () => api.notifications.schedule({}),
+                    ]) {
+                        try { await run(); } catch (e) { errors.push(e); }
+                    }
+                    return {requestId: input.requestId, errors};
+                }"#,
+            )
+        }
+    }
+
+    #[test]
+    fn core_command_errors_are_fixed_objects_in_the_real_engine() {
+        let result = evaluate_cancellable(
+            ErrorProbe,
+            &json!({"requestId":"probe"}),
+            Instant::now() + std::time::Duration::from_secs(2),
+            |op| {
+                Ok(match op {
+                    DataOperation::SettingGet(_) => json!({"ok":false,"error":"invalidOperation"}),
+                    DataOperation::SecretConfigured(_) => {
+                        json!({"ok":true,"value":"private fixture"})
+                    }
+                    DataOperation::StorageSet(..) => json!({"ok":false,"error":"storage"}),
+                    DataOperation::StorageRemove(_) => {
+                        json!({"ok":false,"error":"private fixture"})
+                    }
+                    DataOperation::StorageGet(_) => return Err(EngineError::Unavailable),
+                    DataOperation::NotificationPublish(_) => {
+                        json!({"ok":false,"error":"alreadyPublished"})
+                    }
+                    DataOperation::NotificationSchedule(_) => {
+                        json!({"ok":false,"error":"invalidDelay"})
+                    }
+                    _ => panic!("unexpected operation"),
+                })
+            },
+            || false,
+            false,
+            16 * 1024 * 1024,
+            true,
+            EntryPoint::Command,
+        )
+        .unwrap();
+        let errors: Value = serde_json::from_str(&result).unwrap();
+        let expected: Vec<_> = [
+            "invalidOperation",
+            "runtimeUnavailable",
+            "storageFailed",
+            "runtimeUnavailable",
+            "runtimeUnavailable",
+            "alreadyPublished",
+            "invalidDelay",
+        ]
+        .into_iter()
+        .map(|code| json!({"code":code,"message":"public plugin runtime operation failed"}))
+        .collect();
+        assert_eq!(errors["errors"], json!(expected));
+        assert!(!result.contains("private fixture"));
+    }
 }
