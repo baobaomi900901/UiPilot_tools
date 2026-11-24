@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
 type Result<T> = std::result::Result<T, StoreError>;
-const MAX_PNG: usize = 4 * 1024 * 1024;
+pub(super) const MAX_PNG: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -31,7 +31,7 @@ struct Record {
 
 // 50 * (32 KiB base64 + bounded metadata) fits the existing 2 MiB WK reply.
 const PANEL_PNG: usize = 24 * 1024;
-fn panel_thumbnail(image: &HistoryImage) -> Result<String> {
+pub(super) fn panel_thumbnail(image: &HistoryImage) -> Result<String> {
     let source = &image.prepared.thumbnail_data_url;
     let payload = source
         .strip_prefix("data:image/png;base64,")

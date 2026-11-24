@@ -115,6 +115,21 @@ impl MacTextStore {
     pub(super) fn open_png_qa(location: &Path, id: &str) -> Result<Self> {
         Self::open_namespace(location, id, None, PNG_QA_ROOT)
     }
+    #[cfg(test)]
+    pub(super) fn mixed_qa_file(&self) -> Result<Self> {
+        if self.namespace != ROOT {return Err(StoreError::InvalidInput)}
+        self.check_current()?;
+        let file = Self::open_namespace(&self.location, &self.id, None, "clipboard-history-mixed-qa-v2")?;
+        if identity(&file.parent)? != identity(&self.parent)? {return Err(StoreError::Storage)}
+        Ok(file)
+    }
+    #[cfg(test)]
+    pub(super) fn locked_legacy_document(&self) -> Result<HistoryDocument> {
+        self.check_current()?;
+        if self.namespace != ROOT {return Err(StoreError::InvalidInput)}
+        validate_document(&self.document)?;
+        Ok(self.document.clone())
+    }
     fn open_namespace(location: &Path, id: &str, expected: Option<RootIdentity>, namespace: &'static str) -> Result<Self> {
         if !valid_id(id) { return Err(StoreError::InvalidInput); }
         let parent = storage(crate::atomic_file::open_data_directory(location, false))?;
@@ -312,7 +327,18 @@ fn decimal(value: &str) -> Result<u64> {
     value.parse().map_err(|_| StoreError::Corrupt)
 }
 fn validate_document(document: &HistoryDocument) -> Result<()> {
-    if document.schema != INDEX_SCHEMA || document.entries.len() > MAX_ENTRIES { return Err(StoreError::Corrupt); }
+    if document.schema != INDEX_SCHEMA {return Err(StoreError::Corrupt)}
+    validate_rows(document, validate_text_row)
+}
+pub(super) fn validate_text_row(entry: &super::model::HistoryEntry) -> Result<()> {
+    let HistoryEntryPayload::Text { text, text_preview: preview } = &entry.payload else { return Err(StoreError::Corrupt); };
+    if text.len() > MAX_TEXT || entry.fingerprint != text_fingerprint(text) || *preview != text_preview(text) {
+        return Err(StoreError::Corrupt);
+    }
+    Ok(())
+}
+pub(super) fn validate_rows(document: &HistoryDocument, mut payload: impl FnMut(&super::model::HistoryEntry) -> Result<()>) -> Result<()> {
+    if document.entries.len() > MAX_ENTRIES { return Err(StoreError::Corrupt); }
     decimal(&document.revision)?;
     let next_id = decimal(&document.next_id)?;
     let next_rank = decimal(&document.next_recency_rank)?;
@@ -326,10 +352,7 @@ fn validate_document(document: &HistoryDocument) -> Result<()> {
             return Err(StoreError::Corrupt);
         }
         previous_rank = rank;
-        let HistoryEntryPayload::Text { text, text_preview: preview } = &entry.payload else { return Err(StoreError::Corrupt); };
-        if text.len() > MAX_TEXT || entry.fingerprint != text_fingerprint(text) || *preview != text_preview(text) {
-            return Err(StoreError::Corrupt);
-        }
+        payload(entry)?;
     }
     Ok(())
 }

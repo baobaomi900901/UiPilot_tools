@@ -203,7 +203,7 @@ impl MacHistory {
         Ok(CaptureBatch { owner: Arc::downgrade(&self.inner), targets: state.active.iter().map(|(id, epoch)|
             AccessToken { owner: Arc::downgrade(&self.inner), id: id.clone(), epoch: Arc::clone(epoch) }).collect() })
     }
-    fn with_token<T>(&self, token: &AccessToken, action: impl FnOnce(&mut MacTextStore) -> std::result::Result<T, StoreError>) -> Result<T> {
+    pub(super) fn with_token<T>(&self, token: &AccessToken, action: impl FnOnce(&mut MacTextStore) -> std::result::Result<T, StoreError>) -> Result<T> {
         if !Weak::ptr_eq(&token.owner, &Arc::downgrade(&self.inner)) || !token.epoch.active.load(Ordering::Acquire) {
             return Err(HistoryError::PermissionDenied);
         }

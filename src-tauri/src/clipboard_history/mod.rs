@@ -16,6 +16,8 @@ pub(crate) use macos_png_candidate::PrivatePngBoard;
 #[cfg(all(target_os = "macos", test))]
 mod macos_png_store;
 #[cfg(all(target_os = "macos", test))]
+mod macos_mixed_store;
+#[cfg(all(target_os = "macos", test))]
 pub(crate) use macos_png_store::seed_panel_png_qa;
 #[cfg(target_os = "macos")]
 mod macos_store;
