@@ -173,6 +173,12 @@ impl MacTextStore {
         )?));
         Ok(())
     }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn mixed_files(&mut self) -> Result<&mut super::macos_mixed_store::MixedStore> {
+        let store = self.mixed.as_mut().ok_or(StoreError::InvalidInput)?;
+        store.check()?;
+        Ok(store)
+    }
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
     pub(super) fn capture_image(
         &mut self,

@@ -1353,25 +1353,32 @@ fn management_mixed_purge_drains_admitted_named_png_before_removal() {
 #[test]
 #[ignore = "real AppKit on a unique pasteboard with a temporary installed package"]
 fn signed_history_readonly_management_and_panel_share_native_png() {
-    exercise_signed_history_panel(false, false)
+    exercise_signed_history_panel(false, false, false)
 }
 
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[test]
 #[ignore = "unique named AppKit board, synthetic signed candidate and test authorization"]
 fn signed_history_copy_upgrade_panel_publishes_and_rechecks_consent() {
-    exercise_signed_history_panel(true, false)
+    exercise_signed_history_panel(true, false, false)
 }
 
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[test]
 #[ignore = "actual AppKit TIFF-only fixtures, private pasteboard, installed signed-profile Panel"]
 fn signed_history_tiff_only_panel_and_explicit_copy() {
-    exercise_signed_history_panel(true, true)
+    exercise_signed_history_panel(true, true, false)
 }
 
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
-fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool) {
+#[test]
+#[ignore = "uses a uniquely named pasteboard and an isolated host-authorized directory"]
+fn signed_history_folder_scope_panel_capture_and_copy() {
+    exercise_signed_history_panel(true,false,true)
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files_roundtrip: bool) {
     use super::super::{
         request_contract::PluginRequestContext,
         webview_audio_guard::{
@@ -1631,6 +1638,81 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool) {
             &["com.uipilot.history-copy", "public.png", "public.tiff"],
             0,
         );
+        if files_roundtrip {
+            use crate::clipboard_history::FileScope;
+            let scope = FileScope::new();
+            let file = scope.root().join("first %.txt");
+            let dir = scope.root().join("nested folder");
+            fs::write(&file, b"fixture").unwrap();
+            fs::create_dir(&dir).unwrap();
+            let files = [file.as_path(), dir.as_path(), file.as_path()];
+            let catalog =
+                |query| serde_json::to_value(host.panel_history(&replacement, query).unwrap()).unwrap();
+            let observe_files = |expected| {
+                let count = board.count();
+                loop {
+                    let (seen, types, accepted) = report
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    if seen == count {
+                        assert_eq!(accepted, expected);
+                        assert_eq!(
+                            types
+                                .iter()
+                                .filter(|t| t.as_str() == "public.file-url")
+                                .count(),
+                            files.len()
+                        );
+                        break;
+                    }
+                }
+            };
+            assert!(board.replace_fixture_files(&files));
+            observe_files(0);
+            let initial = *board.baseline.0.lock().unwrap();
+            let stale = owner.folder_request(&temp.0, id).unwrap();
+            let chosen = owner.folder_request(&temp.0, id).unwrap();
+            assert!(!stale.complete(Some(scope.clone())));
+            assert!(chosen.complete(Some(scope.clone())));
+            let (reset, _) = board
+                .baseline
+                .1
+                .wait_timeout_while(
+                    board.baseline.0.lock().unwrap(),
+                    std::time::Duration::from_secs(5),
+                    |r| *r == initial,
+                )
+                .unwrap();
+            assert!(*reset > initial);
+            drop(reset);
+            assert!(catalog("nested")["entries"].as_array().unwrap().is_empty());
+            assert!(board.replace_fixture_files(&files));
+            observe_files(1);
+            let listed = catalog("NESTED");
+            let row = &listed["entries"][0];
+            assert_eq!(row["kind"], "files");
+            assert_eq!(row["fileCount"], 3);
+            assert_eq!(row["firstFileName"], "first %.txt");
+            assert_eq!(row["available"], true);
+            assert_eq!(row.as_object().unwrap().len(), 6);
+            let rec = row["id"].as_str().unwrap();
+            let copy =
+                || super::super::panel_native_macos::history_copy_reply(&host, &replacement, rec);
+            assert_eq!(copy(), json!({"outcome":"copied"}));
+            assert!(board.copied_files_match(&[(&file, false), (&dir, true), (&file, false)]));
+            observe_files(0);
+            let pending = owner.folder_request(&temp.0, id).unwrap();
+            let same = scope.clone();
+            *board.before_copy_commit.lock().unwrap() =
+                Some(Box::new(move || assert!(pending.complete(Some(same)))));
+            let prior = board.count();
+            assert_eq!(copy()["error"], "RecordUnavailable");
+            assert_eq!(board.count(), prior);
+            assert!(owner.folder_request(&temp.0, id).unwrap().complete(None));
+            let changed = catalog("nested");
+            assert_ne!(changed["revision"], listed["revision"]);
+            assert_eq!(changed["entries"][0]["available"], false);
+        }
         if tiff_roundtrip {
             let straight =
                 include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-sample.tiff");

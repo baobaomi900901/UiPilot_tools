@@ -54,12 +54,41 @@ impl PendingPanel {
         if let Some(scope) = self.scope() { scope.watch(callback); }
     }
 }
+/// A trusted host selection can only change the original plugin's still-active read epoch.
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+pub(crate) struct FolderRequest {
+    service: Weak<MacHistory>,
+    token: super::macos_history::AccessToken,
+    ticket: Arc<()>,
+}
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+impl FolderRequest {
+    /// Pass None only for explicit revocation. Dropping a cancelled selection preserves the grant.
+    pub(crate) fn complete(self, selection: Option<Arc<super::FileScope>>) -> bool {
+        self.service.upgrade().is_some_and(|service| {
+            service
+                .bind_selected_folder(&self.token, &self.ticket, selection)
+                .is_ok()
+        })
+    }
+}
 pub(crate) struct HistoryOwner {
     state: Arc<Mutex<State>>,
     wake: mpsc::Sender<Change>,
 }
 
 impl HistoryOwner {
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(crate) fn folder_request(&self, root: &Path, plugin: &str) -> Option<FolderRequest> {
+        let service = self.current(root)?;
+        let token = service.existing_panel_access(root, plugin)?;
+        let ticket = service.folder_ticket(&token).ok()?;
+        Some(FolderRequest {
+            service: Arc::downgrade(&service),
+            token,
+            ticket,
+        })
+    }
     pub(crate) fn native() -> Option<Self> {
         Self::with_profile(
             cfg!(feature = "macos-plugin-runtime-acceptance"),
@@ -74,15 +103,18 @@ impl HistoryOwner {
         use super::macos_observer::{ChangeCount, Content, NativeSource, Source};
         struct FixtureSource {
             native: NativeSource,
+            baseline:Arc<(Mutex<u64>,std::sync::Condvar)>,
             publication: Arc<Mutex<()>>,
             sampled: Arc<Mutex<Option<(isize, Vec<String>)>>>,
         }
         impl Source for FixtureSource {
+            fn baseline_changed(&self){*self.baseline.0.lock().unwrap()+=1;self.baseline.1.notify_all();}
             fn change_count(&self) -> Result<ChangeCount, ()> {
                 let _publication = self.publication.lock().unwrap();
                 self.native.change_count()
             }
-            fn read_content(&mut self) -> Content {
+            fn read_content(&mut self)->Content{self.native.read_content()}
+            fn read_bound_content(&mut self, expected:ChangeCount,leases:&[crate::panel_effects::EffectLease]) -> Content {
                 let _publication = self.publication.lock().unwrap();
                 let board = &self.native.0;
                 let mut types = Vec::new();
@@ -93,9 +125,11 @@ impl HistoryOwner {
                 }
                 types.sort();
                 *self.sampled.lock().unwrap() = Some((board.changeCount(), types));
-                self.native.read_content()
+                drop(_publication);
+                self.native.read_bound_content(expected,leases)
             }
         }
+        let baseline=board.baseline.clone();
         let destination=board.destination();
         let publication = board.publication.clone();
         let (name, lease) = board.destination_parts();
@@ -110,6 +144,7 @@ impl HistoryOwner {
                 let sampled = Arc::new(Mutex::new(None));
                 let captured = sampled.clone();
                 let publication = publication.clone();
+                let baseline=baseline.clone();
                 MacHistoryCollector::start_with(
                     history,
                     move || {
@@ -121,7 +156,7 @@ impl HistoryOwner {
                             })
                             .ok_or(super::macos_observer::StartError::Unavailable)?;
                         Ok(FixtureSource {
-                            native: NativeSource(board),
+                            native: NativeSource(board),baseline,
                             sampled,
                             publication,
                         })

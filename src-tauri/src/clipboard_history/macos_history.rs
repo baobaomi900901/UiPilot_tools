@@ -19,13 +19,19 @@ impl CopyToken {
     }
 }
 
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[derive(Clone)]
+struct FileGrant {scope:Arc<super::macos_file_list::FileScope>, lease:crate::panel_effects::EffectLease}
 struct Epoch {
+    #[cfg(feature="macos-plugin-runtime-acceptance")] files:Mutex<Option<FileGrant>>,
+    #[cfg(feature="macos-plugin-runtime-acceptance")] folder_intent:Mutex<Arc<()>>,
     #[cfg(test)] mixed: Mutex<Weak<super::macos_mixed_store::MixedHistory>>,
     active: AtomicBool, gate: Mutex<()>, read: Arc<ReadGate>, panel: Mutex<Option<Weak<dyn Fn() + Send + Sync>>> }
 impl Epoch {
     fn drain(&self) {
         self.read.drain();
         let _gate = lock(&self.gate);
+        #[cfg(feature="macos-plugin-runtime-acceptance")] if let Some(old)=lock(&self.files).take(){old.lease.revoke();}
         #[cfg(test)]
         if let Some(owner) = std::mem::take(&mut *lock(&self.mixed)).upgrade() {
             owner.retire()
@@ -92,7 +98,7 @@ impl AccessToken {
     pub(super) fn current(&self) -> bool { self.epoch.active.load(Ordering::Acquire) && self.owner.strong_count() > 0 }
 }
 /// Single-use by ownership. Obtain before reading, never in the post-read callback.
-pub(super) struct CaptureBatch { owner: Weak<Inner>, targets: Vec<AccessToken> }
+pub(super) struct CaptureBatch { owner: Weak<Inner>, targets: Vec<AccessToken>, #[cfg(feature="macos-plugin-runtime-acceptance")] files:BTreeMap<String,FileGrant> }
 #[derive(Default, Debug, Eq, PartialEq)]
 pub(super) struct IngestReport { pub(super) accepted: usize, pub(super) denied: usize, pub(super) failed: usize }
 struct State {
@@ -199,7 +205,7 @@ impl MacHistory {
             };
             lock(&self.inner.state).stores.insert(id.into(), Arc::new(Mutex::new(store)));
         }
-        let epoch = Arc::new(Epoch { #[cfg(test)] mixed: Default::default(), active: AtomicBool::new(true), gate: Mutex::new(()), read: Arc::new(ReadGate::new()), panel: Default::default() });
+        let epoch = Arc::new(Epoch { #[cfg(feature="macos-plugin-runtime-acceptance")] files:Default::default(), #[cfg(feature="macos-plugin-runtime-acceptance")] folder_intent:Default::default(), #[cfg(test)] mixed: Default::default(), active: AtomicBool::new(true), gate: Mutex::new(()), read: Arc::new(ReadGate::new()), panel: Default::default() });
         {
             let mut state = lock(&self.inner.state);
             state.active.insert(id.into(), Arc::clone(&epoch));
@@ -280,25 +286,108 @@ impl MacHistory {
         effect(store)
     }
 
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn folder_ticket(&self, token: &AccessToken) -> Result<Arc<()>> {
+        if !self.inner.candidate {
+            return Err(HistoryError::PermissionDenied);
+        }
+        let ticket = Arc::new(());
+        self.with_token(token, |_| {
+            *lock(&token.epoch.folder_intent) = ticket.clone();
+            Ok(())
+        })?;
+        Ok(ticket)
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(super) fn bind_selected_folder(
+        &self,
+        token: &AccessToken,
+        ticket: &Arc<()>,
+        scope: Option<Arc<super::macos_file_list::FileScope>>,
+    ) -> Result<()> {
+        if !self.inner.candidate {
+            return Err(HistoryError::PermissionDenied);
+        }
+        let change = self.with_token(token, |store| {
+            if !Arc::ptr_eq(&lock(&token.epoch.folder_intent), ticket) {
+                return Err(StoreError::InvalidInput);
+            }
+            let next = scope.map(|scope| FileGrant {
+                scope,
+                lease: crate::panel_effects::EffectLease::new(),
+            });
+            let old = lock(&token.epoch.files).take();
+            if let Some(old) = old {
+                old.lease.revoke();
+            }
+            let change = store.mixed_files().and_then(|store| {
+                store.bind_files(
+                    next.as_ref().map(|g| g.scope.clone()),
+                    next.as_ref()
+                        .map_or_else(crate::panel_effects::EffectLease::new, |g| g.lease.clone()),
+                )
+            });
+            let mut state = lock(&self.inner.state);
+            state.revision = AuthorizationRevision::new();
+            if change.is_ok() && token.current() {
+                *lock(&token.epoch.files) = next;
+            }
+            change
+        });
+        token.changed();
+        change
+    }
     pub(super) fn prepare_read(&self) -> Result<ReadBinding<CaptureBatch, CaptureReadPermit>> {
         let state = lock(&self.inner.state);
-        if state.stopped { return Err(HistoryError::Stopped); }
+        if state.stopped {
+            return Err(HistoryError::Stopped);
+        }
         let revision = state.revision.clone();
-        if state.active.is_empty() { return Ok(ReadBinding::new(revision, None)); }
+        if state.active.is_empty() {
+            return Ok(ReadBinding::new(revision, None));
+        }
         let mut targets = Vec::with_capacity(state.active.len());
         let mut permits = Vec::with_capacity(state.active.len());
         for (id, epoch) in &state.active {
             permits.push(epoch.read.admit().ok_or(HistoryError::PermissionDenied)?);
-            targets.push(AccessToken { owner: Arc::downgrade(&self.inner), id: id.clone(), epoch: Arc::clone(epoch) });
+            targets.push(AccessToken {
+                owner: Arc::downgrade(&self.inner),
+                id: id.clone(),
+                epoch: Arc::clone(epoch),
+            });
         }
-        Ok(ReadBinding::new(revision, Some((CaptureBatch { owner: Arc::downgrade(&self.inner), targets }, CaptureReadPermit(permits)))))
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        let files: BTreeMap<_, _> = targets
+            .iter()
+            .filter_map(|token| {
+                lock(&token.epoch.files)
+                    .clone()
+                    .map(|grant| (token.id.clone(), grant))
+            })
+            .collect();
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        let leases = files.values().map(|g| g.lease.clone()).collect();
+        let batch = CaptureBatch {
+            owner: Arc::downgrade(&self.inner),
+            targets,
+            #[cfg(feature = "macos-plugin-runtime-acceptance")]
+            files,
+        };
+        let binding = ReadBinding::new(revision, Some((batch, CaptureReadPermit(permits))));
+        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        let binding = {
+            let mut binding = binding;
+            binding.file_leases = leases;
+            binding
+        };
+        Ok(binding)
     }
     #[cfg(test)]
     pub(super) fn bind_capture(&self) -> Result<CaptureBatch> {
         let state = lock(&self.inner.state);
         if state.stopped { return Err(HistoryError::Stopped); }
         if state.active.is_empty() { return Err(HistoryError::PermissionDenied); }
-        Ok(CaptureBatch { owner: Arc::downgrade(&self.inner), targets: state.active.iter().map(|(id, epoch)|
+        Ok(CaptureBatch { #[cfg(feature="macos-plugin-runtime-acceptance")] files:Default::default(), owner: Arc::downgrade(&self.inner), targets: state.active.iter().map(|(id, epoch)|
             AccessToken { owner: Arc::downgrade(&self.inner), id: id.clone(), epoch: Arc::clone(epoch) }).collect() })
     }
     pub(super) fn with_token<T>(&self, token: &AccessToken, action: impl FnOnce(&mut MacTextStore) -> std::result::Result<T, StoreError>) -> Result<T> {
@@ -390,15 +479,22 @@ impl MacHistory {
             }
             ReadOutcome::Text { .. } => {}
             #[cfg(feature = "macos-plugin-runtime-acceptance")]
-            ReadOutcome::Png(_) if self.inner.candidate => {}
+            ReadOutcome::Png(_) | ReadOutcome::Files(_) if self.inner.candidate => {}
             _ => return Ok(IngestReport::default()),
         }
         let mut report = IngestReport::default();
         for token in batch.targets {
+            #[cfg(feature="macos-plugin-runtime-acceptance")]
+            if matches!(outcome,ReadOutcome::Files(_)) && !batch.files.contains_key(&token.id){continue;}
             match self.with_token(&token, |store| match outcome {
                 ReadOutcome::Text { text, .. } => store.capture(text.clone(), captured_at.into()),
                 #[cfg(feature = "macos-plugin-runtime-acceptance")]
                 ReadOutcome::Png(image) => store.capture_image(image, captured_at),
+                #[cfg(feature="macos-plugin-runtime-acceptance")]
+                ReadOutcome::Files(urls)=>{
+                    let grant=batch.files.get(&token.id).ok_or(StoreError::InvalidInput)?;
+                    grant.lease.with_current(|| store.mixed_files()?.capture_bound_files(&grant.scope,urls,captured_at)).ok_or(StoreError::InvalidInput)?
+                }
                 _ => Err(StoreError::InvalidInput),
             }) {
                 Ok(result) => {

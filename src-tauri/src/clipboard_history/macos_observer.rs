@@ -1,4 +1,4 @@
-//! Native text-only observer, intentionally not installed by the production host.
+//! Host-owned pasteboard observation. Additional types require the signed candidate profile.
 //! No NSPasteboard object crosses threads. Consumers must act inside with_current.
 use std::{
     cell::RefCell,
@@ -26,6 +26,7 @@ pub(super) enum ReadOutcome {
     Text { change_count: ChangeCount, text: String },
     #[cfg(any(test, feature = "macos-plugin-runtime-acceptance"))]
     Png(super::macos_history_image::HistoryImage),
+    #[cfg(feature="macos-plugin-runtime-acceptance")] Files(Vec<String>),
     Unsupported,
     Unavailable,
     TooLarge,
@@ -77,11 +78,14 @@ impl AuthorizationRevision {
 
 pub(super) struct ReadBinding<C, P> {
     revision: AuthorizationRevision,
+    #[cfg(feature="macos-plugin-runtime-acceptance")] pub(super) file_leases:Vec<crate::panel_effects::EffectLease>,
     context: Option<(C, P)>,
 }
 impl<C, P> ReadBinding<C, P> {
+    #[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]
+    pub(super) fn test_context(self)->Option<C>{self.context.map(|(ctx,_)|ctx)}
     pub(super) fn new(revision: AuthorizationRevision, context: Option<(C, P)>) -> Self {
-        Self { revision, context }
+        Self { revision, context, #[cfg(feature="macos-plugin-runtime-acceptance")] file_leases:Vec::new() }
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -247,6 +251,7 @@ impl MacClipboardObserver {
                     if !last_revision.same(&binding.revision) {
                         last_revision = binding.revision.clone();
                         last_count = count;
+                        #[cfg(test)] source.baseline_changed();
                         return; // Never backfill content across an authorization change.
                     }
                     if count == last_count { return; }
@@ -264,7 +269,10 @@ impl MacClipboardObserver {
                             return;
                         }
                     };
-                    let outcome = sample(&mut source, count);
+                    #[cfg(feature="macos-plugin-runtime-acceptance")]
+                    let outcome = sample_with(&mut source,count,|s|s.read_bound_content(count,&binding.file_leases));
+                    #[cfg(not(feature="macos-plugin-runtime-acceptance"))]
+                    let outcome = sample(&mut source,count);
                     drop(permit); // Revoke may drain read permissions before ingest.
                     drop(reading);
                     if let Some(_admission) = worker_session.admit() {
@@ -321,26 +329,33 @@ impl Drop for MacClipboardObserver {
 }
 
 pub(super) trait Source {
+    #[cfg(test)] fn baseline_changed(&self){}
     fn change_count(&self) -> Result<ChangeCount, ()>;
     fn read_content(&mut self) -> Content;
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    fn read_bound_content(&mut self,_expected:ChangeCount,_leases:&[crate::panel_effects::EffectLease])->Content{self.read_content()}
 }
 #[derive(Eq, PartialEq)]
 pub(super) enum Content {
     Text(String),
     #[cfg(any(test, feature = "macos-plugin-runtime-acceptance"))]
     Png(super::macos_history_image::HistoryImage),
+    #[cfg(feature="macos-plugin-runtime-acceptance")] Files(Vec<String>),
     Unsupported,
     Unavailable,
     TooLarge,
 }
 
 pub(super) fn sample(source: &mut impl Source, expected: ChangeCount) -> ReadOutcome {
+    sample_with(source,expected,|s|s.read_content())
+}
+fn sample_with<S:Source>(source:&mut S,expected:ChangeCount,read:impl FnOnce(&mut S)->Content)->ReadOutcome{
     match source.change_count() {
         Ok(count) if count == expected => {},
         Ok(_) => return ReadOutcome::ChangedDuringRead,
         Err(()) => return ReadOutcome::Unavailable,
     }
-    let content = source.read_content();
+    let content = read(source);
     match source.change_count() {
         Ok(count) if count == expected => {},
         Ok(_) => return ReadOutcome::ChangedDuringRead,
@@ -350,6 +365,7 @@ pub(super) fn sample(source: &mut impl Source, expected: ChangeCount) -> ReadOut
         Content::Text(text) => ReadOutcome::Text { change_count: expected, text },
         #[cfg(any(test, feature = "macos-plugin-runtime-acceptance"))]
         Content::Png(image) => ReadOutcome::Png(image),
+        #[cfg(feature="macos-plugin-runtime-acceptance")] Content::Files(files)=>ReadOutcome::Files(files),
         Content::Unsupported => ReadOutcome::Unsupported,
         Content::Unavailable => ReadOutcome::Unavailable,
         Content::TooLarge => ReadOutcome::TooLarge,
@@ -360,6 +376,26 @@ pub(super) fn sample(source: &mut impl Source, expected: ChangeCount) -> ReadOut
 pub(super) struct NativeSource(pub(super) Retained<NSPasteboard>);
 impl Source for NativeSource {
     fn change_count(&self) -> Result<ChangeCount, ()> { Ok(ChangeCount(self.0.changeCount())) }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    fn read_bound_content(&mut self,expected:ChangeCount,leases:&[crate::panel_effects::EffectLease])->Content{
+        if leases.is_empty() {
+            return self.read_content();
+        }
+        let file_url = NSString::from_str("public.file-url");
+        let file_offer = self.0.pasteboardItems().is_some_and(|items| {
+            !items.is_empty() && items.len() <= super::macos_file_list::MAX_FILES
+                && items.objectAtIndex(0).types().iter().take(MAX_TYPES).any(|kind| kind == file_url)
+        });
+        if file_offer {
+            for lease in leases {
+                if let Some(result)=lease.with_current(||super::macos_file_list::read_offer(&self.0,expected.0)) {
+                    return result.map(Content::Files).unwrap_or(Content::Unsupported);
+                }
+            }
+            return Content::Unsupported;
+        }
+        self.read_content()
+    }
     fn read_content(&mut self) -> Content {
         let Some(items) = self.0.pasteboardItems() else { return Content::Unavailable; };
         #[cfg(feature = "macos-plugin-runtime-acceptance")]

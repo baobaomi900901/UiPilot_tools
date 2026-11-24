@@ -14,7 +14,6 @@ use std::{panic::AssertUnwindSafe, sync::Mutex};
 pub(super) enum CopyBody {
     Text(String),
     Png(Vec<u8>),
-    #[cfg(test)]
     Files(super::macos_file_list::FileCopy),
 }
 pub(super) trait CopyRecords {
@@ -144,7 +143,6 @@ impl Destination {
                 };
                 let mut items = Vec::new();
                 match &body {
-                    #[cfg(test)]
                     CopyBody::Files(files) => {
                         for url in files.urls().map_err(|_| CopyError::RecordUnavailable)? {
                             let item = NSPasteboardItem::new();
@@ -213,7 +211,6 @@ impl Destination {
                         .map_err(|_| CopyError::WriteUnconfirmed)?
                     };
                     let validate_files = || {
-                        #[cfg(test)]
                         if let CopyBody::Files(files) = &body {
                             return files
                                 .binding

@@ -23,9 +23,9 @@ pub(crate) use macos_png_candidate::PrivatePngBoard;
 mod macos_png_store;
 #[cfg(all(target_os = "macos", any(test, feature = "macos-plugin-runtime-acceptance")))]
 mod macos_mixed_store;
-#[cfg(all(target_os = "macos", test))]
+#[cfg(all(target_os = "macos", any(test,feature="macos-plugin-runtime-acceptance")))]
 mod macos_file_list;
-#[cfg(all(target_os = "macos", test))]
+#[cfg(all(target_os = "macos", any(test,feature="macos-plugin-runtime-acceptance")))]
 pub(crate) use macos_file_list::FileScope;
 #[cfg(all(target_os = "macos", test))]
 pub(crate) use macos_mixed_store::MixedHistory;

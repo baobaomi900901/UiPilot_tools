@@ -46,6 +46,7 @@ pub(crate) struct PrivatePngBoard {
     board: Retained<NSPasteboard>,
     pub(crate) before_copy_commit:
         std::sync::Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>>,
+    pub(crate) baseline: std::sync::Arc<(std::sync::Mutex<u64>,std::sync::Condvar)>,
     pub(super) publication: std::sync::Arc<std::sync::Mutex<()>>,
     lease: Option<ObservationLease>,
     lifetime: crate::panel_effects::EffectLease,
@@ -54,6 +55,7 @@ impl PrivatePngBoard {
     pub(crate) fn new() -> Self {
         Self {
             board: NSPasteboard::pasteboardWithUniqueName(),
+            baseline:Default::default(),
             publication: Default::default(),
             before_copy_commit: Default::default(),
             lease: None,
@@ -158,6 +160,7 @@ impl PrivatePngBoard {
             .iter()
             .map(|u| ProtocolObject::from_ref(&**u))
             .collect();
+        let _publication = self.publication.lock().unwrap();
         self.board.clearContents();
         self.board.writeObjects(&NSArray::from_slice(&objects))
     }

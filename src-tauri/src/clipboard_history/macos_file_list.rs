@@ -1,5 +1,7 @@
-//! QA file access is rooted at an exclusively owned temporary directory. Never reads file contents.
-use super::macos_store::{tests::Temp, StoreError};
+//! A host-selected local directory pins file identity without reading file contents.
+#[cfg(test)]
+use super::macos_store::tests::Temp;
+use super::macos_store::StoreError;
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -122,27 +124,82 @@ fn url_path(url: &str) -> Result<PathBuf> {
 }
 
 pub(crate) struct FileScope {
-    fixture: Temp,
+    #[cfg(test)]
+    fixture: Option<Temp>,
+    selected: PathBuf,
+    ancestors: Vec<Identity>,
     fd: OwnedFd,
     root: Identity,
 }
+
+fn open_selected(path: &Path) -> Result<(OwnedFd, Vec<Identity>)> {
+    let relative = path
+        .strip_prefix("/")
+        .map_err(|_| StoreError::InvalidInput)?;
+    if Path::new("/").join(relative).as_os_str() != path.as_os_str() {
+        return Err(StoreError::InvalidInput);
+    }
+    let parts = checked_components(relative)?;
+    let mut fd = fs::open("/", DIRECTORY, Mode::empty()).map_err(|_| StoreError::Storage)?;
+    let mut ancestry = Vec::new();
+    for component in parts {
+        fd = fs::openat(&fd, component, DIRECTORY, Mode::empty())
+            .map_err(|_| StoreError::Storage)?;
+        ancestry.push(Identity::of(
+            fs::fstat(&fd).map_err(|_| StoreError::Storage)?,
+        )?);
+    }
+    use std::os::fd::AsRawFd;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes stat on a successful query of this live fd.
+    if unsafe { libc::fstatfs(fd.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+        return Err(StoreError::Storage);
+    }
+    let stat = unsafe { stat.assume_init() };
+    let kind = stat
+        .f_fstypename
+        .iter()
+        .copied()
+        .map(|c| c as u8)
+        .take_while(|c| *c != 0);
+    if stat.f_flags & libc::MNT_LOCAL as u32 == 0 || kind.eq(b"autofs".iter().copied()) {
+        return Err(StoreError::InvalidInput);
+    }
+    Ok((fd, ancestry))
+}
 impl FileScope {
+    /// Only a host-native selection may supply this object to an active history grant.
+    pub(crate) fn from_host_selection(selected: &Path) -> Result<Self> {
+        let (fd, ancestors) = open_selected(selected)?;
+        let root = ancestors.last().cloned().ok_or(StoreError::InvalidInput)?;
+        Ok(Self {
+            fd,
+            ancestors,
+            selected: selected.to_owned(),
+            root,
+            #[cfg(test)]
+            fixture: None,
+        })
+    }
+    #[cfg(test)]
     pub(crate) fn new() -> Arc<Self> {
-        let fixture = Temp::new();
-        let fd = crate::atomic_file::open_data_directory(&fixture.0, false).unwrap();
-        let root = Identity::of(fs::fstat(&fd).unwrap()).unwrap();
-        Arc::new(Self { fixture, fd, root })
+        let temp = Temp::new();
+        let mut result = Self::from_host_selection(&temp.0).unwrap();
+        result.fixture = Some(temp);
+        Arc::new(result)
     }
     pub(crate) fn root(&self) -> &Path {
-        &self.fixture.0
+        &self.selected
     }
 
-    fn chain(&self, path: &Path) -> Result<Vec<Option<Identity>>> {
-        let named = crate::atomic_file::open_data_directory(self.root(), false)
-            .map_err(|_| StoreError::Storage)?;
-        if Identity::of(fs::fstat(&named).map_err(|_| StoreError::Storage)?)? != self.root {
+    fn check_root(&self) -> Result<()> {
+        let (_, ancestry) = open_selected(&self.selected)?;
+        if ancestry != self.ancestors {
             return Err(StoreError::Storage);
         }
+        Ok(())
+    }
+    fn chain(&self, path: &Path) -> Result<Vec<Option<Identity>>> {
         let parts = checked_components(path)?;
         let mut dir = rustix::io::dup(&self.fd).map_err(|_| StoreError::Storage)?;
         let mut chain = Vec::new();
@@ -179,6 +236,7 @@ impl FileScope {
         {
             return Err(StoreError::InvalidInput);
         }
+        self.check_root()?;
         let mut paths = Vec::new();
         let mut chains = Vec::new();
         for url in urls {
@@ -190,6 +248,7 @@ impl FileScope {
             chains.push(self.chain(&relative)?);
             paths.push(relative);
         }
+        self.check_root()?;
         Ok((
             paths,
             FileProof {
@@ -200,11 +259,13 @@ impl FileScope {
     }
     pub(super) fn available(&self, paths: &[PathBuf], proof: &FileProof) -> bool {
         self.root == proof.root
+            && self.check_root().is_ok()
             && paths.len() == proof.chains.len()
             && paths.iter().zip(&proof.chains).all(|(p, prior)| {
                 prior.last().is_some_and(Option::is_some)
                     && self.chain(p).is_ok_and(|now| &now == prior)
             })
+            && self.check_root().is_ok()
     }
 }
 
@@ -306,14 +367,16 @@ pub(super) fn read_offer(
     }
     let kind = NSString::from_str("public.file-url");
     let marker = NSString::from_str("com.uipilot.history-copy");
-    let mut urls = Vec::new();
-    let mut total = 0usize;
     for item in items.iter() {
         let types = item.types();
         if types.len() > 32 || !types.iter().any(|t| t == kind) || types.iter().any(|t| t == marker)
         {
             return Err(StoreError::InvalidInput);
         }
+    }
+    let mut urls = Vec::new();
+    let mut total = 0;
+    for item in items.iter() {
         let data = item.dataForType(&kind).ok_or(StoreError::InvalidInput)?;
         if data.len() == 0 || data.len() > MAX_URL {
             return Err(StoreError::InvalidInput);
@@ -397,4 +460,24 @@ fn scoped_file_history_rejects_mixed_and_nonlocal_items_as_one_offer() {
     unsafe {
         let _: () = objc2::msg_send![&*board, releaseGlobally];
     }
+}
+
+#[test]
+fn signed_history_folder_rechecks_selected_ancestors() {
+    let outer = FileScope::new();
+    let ancestor = outer.root().join("outer");
+    let selected = ancestor.join("selected");
+    std::fs::create_dir_all(&selected).unwrap();
+    let scope = FileScope::from_host_selection(&selected).unwrap();
+    let leaf = selected.join("leaf");
+    std::fs::write(&leaf, b"fixture").unwrap();
+    let urls = [format!("file://{}", leaf.display())];
+    let (paths, proof) = scope.capture(&urls).unwrap();
+    assert!(scope.available(&paths, &proof));
+    let moved = outer.root().join("previous");
+    std::fs::rename(&ancestor, &moved).unwrap();
+    std::fs::create_dir(&ancestor).unwrap();
+    std::fs::rename(moved.join("selected"), &selected).unwrap();
+    assert!(!scope.available(&paths, &proof));
+    assert!(scope.capture(&urls).is_err());
 }

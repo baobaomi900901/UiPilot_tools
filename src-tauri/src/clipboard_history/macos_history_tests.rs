@@ -151,3 +151,53 @@ fn query_error_is_preserved_only_after_authorization() {
     history.revoke(A).unwrap();
     assert_eq!(history.snapshot(&token, Some(&invalid)), Err(HistoryError::PermissionDenied));
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn signed_history_folder_epochs_isolate_captures_and_restart() {
+    use super::super::FileScope;
+    let temp = Temp::new();
+    let history = MacHistory::open_profile(&temp.0, true).unwrap();
+    let a = history.authorize(A).unwrap();
+    let b = history.authorize(B).unwrap();
+    let scope = FileScope::new();
+    let file = scope.root().join("report.txt");
+    std::fs::write(&file, b"fixture").unwrap();
+    let event = ReadOutcome::Files(vec![format!("file://{}", file.display())]);
+    let batch = || history.prepare_read().unwrap().test_context().unwrap();
+    let grant = || {
+        let ticket = history.folder_ticket(&a).unwrap();
+        history
+            .bind_selected_folder(&a, &ticket, Some(scope.clone()))
+            .unwrap();
+    };
+    let ingest = |batch| {
+        history
+            .ingest_contents(&event, batch, "2026-11-25T00:00:00Z")
+            .unwrap()
+            .accepted
+    };
+    let before = batch();
+    grant();
+    assert_eq!(ingest(before), 0);
+    let old = batch();
+    grant();
+    assert_eq!(ingest(old), 0);
+    assert_eq!(ingest(batch()), 1);
+    assert!(history.snapshot(&b, None).unwrap().entries.is_empty());
+    history.shutdown();
+
+    let reopened = MacHistory::open_profile(&temp.0, true).unwrap();
+    let a = reopened.authorize(A).unwrap();
+    let list = || serde_json::to_value(reopened.snapshot(&a, None).unwrap()).unwrap();
+    let saved = list();
+    assert_eq!(saved["entries"][0]["firstFileName"], "report.txt");
+    assert_eq!(saved["entries"][0]["available"], false);
+    assert!(!saved.to_string().contains(scope.root().to_str().unwrap()));
+    let ticket = reopened.folder_ticket(&a).unwrap();
+    reopened
+        .bind_selected_folder(&a, &ticket, Some(scope))
+        .unwrap();
+    assert_eq!(list()["entries"][0]["available"], true);
+    assert_ne!(list()["revision"], saved["revision"]);
+}
