@@ -78,3 +78,21 @@ macOS 15.7.4、Chrome 158.0.8127.37 的两组结果：
 | 假音频输出并禁用 ScriptedSpeechSynthesis | 均前进 | 均不可见 | 已观察 |
 
 两轮均对当前实验的确切目标调用 `Page.crash` 并收到其 targetId 对应的崩溃事件，再新开受控目标复测。SystemInfo 同时观察到本浏览器的一项 renderer PID 退出和新 renderer PID 出现。CDP 没有将某个 PID 权威绑定到所测页面。实验从 Chrome 自己报告的命令行确认假输出开关；此版本 media-internals 未提供本探针可识别的假流分配回执，`observedFakeAllocation` 为 false。时钟和播放状态也不能独立证明物理设备的输出状态。此结果供 CEF 选型参考，实际 CEF 构建、进程级开关在嵌入宿主中的约束、所有文档与音频出口仍需验证。现有 WKWebView 的 Panel/Window 媒体门禁继续生效。
+
+## 真实 CEF 嵌入宿主的首次导航与静音
+
+在 arm64 Mac 的私有测试账户运行独立探针。需要 Apple Command Line Tools、CMake 和 CEF 官方 macosarm64 minimal 压缩包。这里固定使用 CEF 158.0.3+g8c29be2、Chromium 158.0.8127.18；官方索引的大小为 140226159 字节、SHA‑1 为 `25c8a98f652214b852f06ec943b504415d115e74`。脚本在解包前校验该归档的 SHA‑256。可从 [CEF 官方构建索引](https://cef-builds.spotifycdn.com/index.html) 选择该版本。
+
+```sh
+python3 spikes/macos-media-probe/cef/run.py /path/to/cef_binary_158.0.3+g8c29be2+chromium-158.0.8127.18_macosarm64_minimal.tar.bz2 /path/to/cmake
+```
+
+脚本在新的私有临时目录中编译官方 C++ wrapper、离屏宿主和五种 Helper。每种 Helper 都在加载 framework 前执行 CEF 的 macOS 沙箱初始化。签名和深度严格校验只作用于测试副本。两个运行使用不同的临时 HOME 和缓存；无可见窗口、调试端口或远程页面。宿主核对启动级假音频输出、禁用网页语音、无 `no-sandbox` 和无单进程开关。夹具使用零样本 PCM 和零增益振荡器。
+
+**macOS 15.7.4 实测：首次静音读回成功，随后网页导航会清除该状态。** 同一份宿主分两次执行：
+
+- 严格分支在 `OnAfterCreated` 设置并读回静音。初始 `about:blank` 到达 `OnLoadEnd` 时读回 false，记录 `blankLostBrowserMute`，关闭 browser 并以专用状态 7 返回。此分支没有装载媒体夹具。外层脚本将这个真实拒绝作为有效的实验结果。
+- 诊断分支在空白文档重设并读回静音后，才允许导航至固定 data URL。目标文档的 `OnLoadEnd` 再次读回 false。该文档只定义实验函数；宿主再次确认静音后才显式启动它。`mediaActiveMuted` 表示两个媒体对象已开始播放且宿主当时读回静音，随后约 1.2 秒内 HTMLMedia 和 WebAudio 的时钟均前进，两个语音接口均缺失。
+- 宿主只对这个 browser 调用 `Page.crash`。CEF 报告 `TS_PROCESS_CRASHED`，回调中静音读回 true；同一 browser 重新加载空白文档后静音再次丢失。第二次目标导航、重设和播放完整复现第一次结果。
+
+目标页面的脚本可以早于宿主的 `OnLoadEnd` 执行。诊断中可行的重设依赖于受控惰性文档，也有进程级假输出保护，不能当作任意插件脚本的首次执行屏障。此实验没有证明硬件输出隔离、嵌入 CEF 对所有媒体出口的控制或生产发布条件；UiPilot 的 WebKit 媒体门禁保持原状。
