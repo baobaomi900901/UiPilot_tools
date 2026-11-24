@@ -2,16 +2,20 @@
 #include "include/cef_app.h"
 #include "include/cef_scheme.h"
 
+inline void registerAssetSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {
+  constexpr int options=CEF_SCHEME_OPTION_STANDARD | CEF_SCHEME_OPTION_SECURE | CEF_SCHEME_OPTION_CORS_ENABLED;
+#ifdef UIPILOT_SIGNED_TEMPLATES
+  constexpr const char* schemes[]={"uipilot-panel"};
+#else
+  constexpr const char* schemes[]={"uipilot-panel","uipilot-window"};
+#endif
+  for(const char* scheme:schemes) if(!registrar->AddCustomScheme(scheme,options)) abort();
+}
+
 class AssetSchemes : public CefApp {
  public:
   void OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) override {
-    int options = CEF_SCHEME_OPTION_STANDARD | CEF_SCHEME_OPTION_SECURE | CEF_SCHEME_OPTION_CORS_ENABLED;
-#ifdef UIPILOT_SIGNED_TEMPLATES
-    for (const char* scheme : {"uipilot-panel"})
-#else
-    for (const char* scheme : {"uipilot-panel", "uipilot-window"})
-#endif
-      if (!registrar->AddCustomScheme(scheme, options)) abort();
+    registerAssetSchemes(registrar);
   }
 
  private:

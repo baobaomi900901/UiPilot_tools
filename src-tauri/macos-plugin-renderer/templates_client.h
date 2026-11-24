@@ -35,9 +35,6 @@ class TemplatesClient final : public SmokeClient, public CefResourceRequestHandl
   }
  public:
   explicit TemplatesClient(std::string cache):SmokeClient(std::move(cache),false){}
-  void OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) override {
-    registrar->AddCustomScheme("uipilot-panel",CEF_SCHEME_OPTION_STANDARD|CEF_SCHEME_OPTION_SECURE|CEF_SCHEME_OPTION_CORS_ENABLED);
-  }
   void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
     SmokeClient::OnAfterCreated(b);
     std::lock_guard lock(doc_->gate);

@@ -2,6 +2,9 @@
 #import <Cocoa/Cocoa.h>
 #include "include/cef_app.h"
 #include "include/cef_client.h"
+#ifdef UIPILOT_SIGNED_TEMPLATES
+#include "../../spikes/macos-media-probe/cef/asset_scheme.h"
+#endif
 #include "media-url.inc"
 #include <cmath>
 #include <cstdio>
@@ -44,6 +47,13 @@ class SmokeClient : public CefApp, public CefBrowserProcessHandler, public CefRe
   bool documentReady_=false, closed_=false;
  public:
   SmokeClient(std::string cache,bool media):cache_(std::move(cache)),media_(media){}
+#ifdef UIPILOT_SIGNED_TEMPLATES
+  // The packaged helper uses this same registrar, including for blank/media.
+  // Only TemplatesClient installs a factory in its private request context.
+  void OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) override {
+    registerAssetSchemes(registrar);
+  }
+#endif
   bool succeeded() const { return documentReady_ && closed_; }
   CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override{return this;}
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override{return this;}
