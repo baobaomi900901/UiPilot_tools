@@ -822,8 +822,24 @@ pub(crate) struct ManagementState {
     runtime_hook: Mutex<Option<Weak<dyn RuntimeInvalidation>>>,
     #[cfg(test)]
     pub(crate) before_reset_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    // Rust drops struct fields in declaration order. Keep this last so the
+    // receiver observes disconnection only after the inventory flock is released.
+    #[cfg(test)]
+    exit_notice: std::sync::OnceLock<std::sync::mpsc::Sender<()>>,
 }
 impl ManagementState {
+    #[cfg(test)]
+    pub(super) fn finish_test_host(self: Arc<Self>) {
+        let (notice, released) = std::sync::mpsc::channel();
+        self.exit_notice.set(notice).expect("one exit per test host");
+        drop(self);
+        assert_eq!(
+            released.recv_timeout(Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+            "runtime retirement still owns the previous test host"
+        );
+    }
+
     pub(crate) fn register_panel_status(&self, publish: Arc<dyn Fn(crate::panel_status::PanelStatusEvent) -> bool + Send + Sync>) -> bool {
         self.panel_status.set(publish).is_ok()
     }

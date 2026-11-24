@@ -1552,14 +1552,7 @@ fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
         Ok(())
     }).unwrap();
     drop(runtime);
-    // Simulate a completed app exit. Runtime retirement workers can still own the
-    // original inventory flock after the last test-owned Runtime handle is gone.
-    let deadline=Instant::now()+Duration::from_secs(5);
-    while Arc::strong_count(&host)>1 {
-        assert!(Instant::now()<deadline,"previous host did not finish retirement");
-        thread::yield_now();
-    }
-    drop(Arc::try_unwrap(host).ok().unwrap());
+    host.finish_test_host();
     let host=Arc::new(ManagementState::default());
     host.enable_signed_network_candidate();
     let runtime=LauncherRuntime::local_service(host.clone());
@@ -1682,7 +1675,7 @@ fn runtime_faults_from_real_handler_reset_on_success_and_survive_reopen() {
         assert_eq!(host.with(&temp.0, |m| Ok(m.list()?.plugins[0].enabled)).unwrap(), i < 5);
     }
     drop(runtime);
-    drop(host);
+    host.finish_test_host();
     let host = Arc::new(ManagementState::default());
     host.enable_signed_network_candidate();
     let revision = host.with(&temp.0, |m| {
