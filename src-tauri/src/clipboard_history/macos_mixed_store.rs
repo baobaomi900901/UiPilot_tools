@@ -710,6 +710,40 @@ mod tests {
         assert!(!legacy_path(&root).exists());
     }
 
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    #[test]
+    fn signed_history_pins_candidate_root_across_plugins_and_regrant() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let location = Temp::new();
+        let candidate = location.0.join("clipboard-history-candidate-v2");
+        let saved = location.0.join("original");
+        let service = MacHistory::open_profile(&location.0, true).unwrap();
+        assert!(!candidate.exists());
+        let first = service.authorize(ID).unwrap();
+        service
+            .with_token(&first, |store| store.capture("original".into(), "t".into()))
+            .unwrap();
+
+        fs::rename(&candidate, &saved).unwrap();
+        fs::create_dir(&candidate).unwrap();
+        fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(
+            service.authorize("com.test.other"),
+            Err(HistoryError::Storage)
+        ));
+        assert!(service.snapshot(&first, None).is_err());
+        service.revoke(ID).unwrap();
+        assert!(matches!(service.authorize(ID), Err(HistoryError::Storage)));
+        assert_eq!(fs::read_dir(&candidate).unwrap().count(), 0);
+
+        fs::remove_dir(&candidate).unwrap();
+        fs::rename(&saved, &candidate).unwrap();
+        let current = service.authorize(ID).unwrap();
+        assert_eq!(service.snapshot(&current, None).unwrap().entries.len(), 1);
+        assert!(service.authorize("com.test.other").is_ok());
+    }
+
     #[test]
     fn simultaneous_opens_share_one_owner_and_retained_old_handles_cannot_block_regrant() {
         let root = Temp::new();

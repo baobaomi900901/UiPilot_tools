@@ -102,7 +102,10 @@ struct State {
     copies: BTreeMap<String, Arc<CopyEpoch>>,
     stores: BTreeMap<String, Arc<Mutex<MacTextStore>>>,
 }
-struct Inner { candidate:bool, location: PathBuf, root_identity: RootIdentity, lifecycle: Mutex<()>, state: Mutex<State> }
+struct Inner {
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    candidate_root: std::sync::OnceLock<super::macos_store::CandidateRoot>,
+    candidate:bool, location: PathBuf, root_identity: RootIdentity, lifecycle: Mutex<()>, state: Mutex<State> }
 pub(crate) struct MacHistory { inner: Arc<Inner> }
 
 impl MacHistory {
@@ -113,6 +116,8 @@ impl MacHistory {
         let root_identity = MacTextStore::prepare_root(location)?;
         Ok(Self {
             inner: Arc::new(Inner {
+                #[cfg(feature = "macos-plugin-runtime-acceptance")]
+                candidate_root: Default::default(),
                 candidate,
                 location: location.to_owned(),
                 root_identity,
@@ -148,7 +153,18 @@ impl MacHistory {
         if needs_store {
             let store = MacTextStore::open_bound(&self.inner.location, id, self.inner.root_identity)?;
             #[cfg(feature = "macos-plugin-runtime-acceptance")]
-            let store=if self.inner.candidate {let mut store=store;store.enable_candidate()?;store} else {store};
+            let store = if self.inner.candidate {
+                // Authorization is serialized by lifecycle. Pin before opening the first candidate row.
+                let mut store = store;
+                let root = &self.inner.candidate_root;
+                if root.get().is_none() {
+                    root.set(store.pin_candidate_root()?).map_err(|_| HistoryError::Storage)?;
+                }
+                store.enable_candidate(root.get().ok_or(HistoryError::Storage)?)?;
+                store
+            } else {
+                store
+            };
             lock(&self.inner.state).stores.insert(id.into(), Arc::new(Mutex::new(store)));
         }
         let epoch = Arc::new(Epoch { #[cfg(test)] mixed: Default::default(), active: AtomicBool::new(true), gate: Mutex::new(()), read: Arc::new(ReadGate::new()), panel: Default::default() });

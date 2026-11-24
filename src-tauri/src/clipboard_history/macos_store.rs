@@ -77,6 +77,12 @@ fn same_named(parent: &OwnedFd, name: &str, held: &OwnedFd) -> Result<()> {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct RootIdentity { parent: (u64, u64), root: (u64, u64) }
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+pub(super) struct CandidateRoot {
+    // Keep the inode alive even if all plugin stores close during a revoke/regrant.
+    _directory: OwnedFd,
+    identity: RootIdentity,
+}
 fn identity(fd: &OwnedFd) -> Result<(u64, u64)> {
     let stat = storage(fs::fstat(fd))?;
     Ok((stat.st_dev as u64, stat.st_ino as u64))
@@ -120,11 +126,19 @@ impl MacTextStore {
         Self::open_namespace(location, id, None, PNG_QA_ROOT)
     }
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
-    pub(super) fn enable_candidate(&mut self) -> Result<()> {
-        let file = Self::open_namespace(&self.location, &self.id, None, SIGNED_ROOT)?;
-        if identity(&file.parent)? != identity(&self.parent)? {
-            return Err(StoreError::Storage);
-        }
+    pub(super) fn pin_candidate_root(&self) -> Result<CandidateRoot> {
+        self.validate_location()?;
+        let directory = child(&self.parent, SIGNED_ROOT)?;
+        same_named(&self.parent, SIGNED_ROOT, &directory)?;
+        let identity = RootIdentity {
+            parent: identity(&self.parent)?,
+            root: identity(&directory)?,
+        };
+        Ok(CandidateRoot { _directory: directory, identity })
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(super) fn enable_candidate(&mut self, root: &CandidateRoot) -> Result<()> {
+        let file = Self::open_namespace(&self.location, &self.id, Some(root.identity), SIGNED_ROOT)?;
         self.mixed = Some(Box::new(super::macos_mixed_store::MixedStore::open_file(
             self, file,
         )?));
