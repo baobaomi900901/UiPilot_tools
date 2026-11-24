@@ -1,5 +1,8 @@
 #include "asset_scheme.h"
 #include "probe_application.h"
+#ifdef UIPILOT_CEF_SDK
+#include "sdk_browser.h"
+#endif
 #include "include/cef_client.h"
 #include "include/wrapper/cef_library_loader.h"
 #include <algorithm>
@@ -164,9 +167,15 @@ class ContentProbe final : public AssetSchemes,
     session_ = std::make_shared<Session>(window_ ? kWindow : kPanel, scheme + "://" + host + "/",
                                          window_ ? "dist/window.html" : "dist/panel.html");
     if (!ctx->RegisterSchemeHandlerFactory(scheme, host, new Factory(session_))) abort();
+    CefRefPtr<CefDictionaryValue> extra;
+#ifdef UIPILOT_CEF_SDK
+    key_=NSUUID.UUID.UUIDString.lowercaseString.UTF8String;
+    extra=CefDictionaryValue::Create();extra->SetString("entry",session_->entry);extra->SetString("key",key_);
+    first_={}; lastId_=0; loaded_=false; verified_=false; testedReject_=false;
+#endif
     CefWindowInfo info;
     info.SetAsWindowless(nullptr);
-    if (!CefBrowserHost::CreateBrowser(info, this, "about:blank", CefBrowserSettings(), nullptr, ctx))
+    if (!CefBrowserHost::CreateBrowser(info, this, "about:blank", CefBrowserSettings(), extra, ctx))
       abort();
   }
   bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString&, const CefString&,
@@ -263,7 +272,12 @@ class ContentProbe final : public AssetSchemes,
       return;
     }
     if (frame->GetURL() != session_->entry) return;
+#ifdef UIPILOT_CEF_SDK
+    loaded_=true;
+    verifySdk(browser);
+#else
     frame->ExecuteJavaScript(kVerify, frame->GetURL(), 0);
+#endif
   }
   bool OnConsoleMessage(CefRefPtr<CefBrowser>, cef_log_severity_t, const CefString& message,
                         const CefString& source, int) override {
@@ -273,7 +287,117 @@ class ContentProbe final : public AssetSchemes,
       sdkUnavailable_ = true;
     return true;
   }
+#ifdef UIPILOT_CEF_SDK
+  void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus, int,
+                                 const CefString&) override {
+    auto current = bound(browser);
+    if (!current || current != session_) return;
+    {
+      std::lock_guard lock(current->gate);
+      current->live = false;
+    }
+    rendererLost_ = true;
+    report("sdk-renderer-terminated");
+    browser->GetHost()->CloseBrowser(true);
+  }
+  void verifySdk(CefRefPtr<CefBrowser> browser) {
+    if (!loaded_ || !first_.settled || verified_) return;
+    verified_ = true;
+    auto dto = window_ ? kWindowUpdate[epoch_ - 1] : kPanelUpdate[epoch_ - 1];
+    browser->GetMainFrame()->ExecuteJavaScript(std::string(kSdkVerify) + "(" + dto + ")", session_->entry,
+                                               0);
+  }
+  void sendReply(CefRefPtr<CefFrame> f, const std::string& entry, int id, bool ok,
+                 const std::string& body) {
+    auto reply = CefProcessMessage::Create("qa.sdk.reply");
+    auto args = reply->GetArgumentList();
+    args->SetString(0, entry);
+    args->SetInt(1, id);
+    args->SetBool(2, ok);
+    args->SetString(3, body);
+    f->SendProcessMessage(PID_RENDERER, reply);
+  }
+  bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
+                                CefProcessId source, CefRefPtr<CefProcessMessage> msg) override {
+    if (source == PID_RENDERER && msg->GetName() == "qa.sdk.rejected-late" && bound(browser) == session_ &&
+        frame->IsMain() && frame->GetURL() == session_->entry) {
+      ++lateRejected_;
+      report("late-reply-rejected");
+      return true;
+    }
+    if (source != PID_RENDERER || !frame || msg->GetName() != "qa.sdk.call") return false;
+    auto args = msg->GetArgumentList();
+    if (args->GetSize() != 2 || args->GetType(0) != VTYPE_INT || args->GetType(1) != VTYPE_STRING)
+      return true;
+    const int id = args->GetInt(0);
+    const std::string wire = args->GetString(1);
+    auto s = bound(browser);
+    if (!s || s != session_ || !frame->IsMain() ||
+        frame->GetIdentifier() != browser->GetMainFrame()->GetIdentifier() || frame->GetURL() != s->entry ||
+        browser->GetMainFrame()->GetURL() != s->entry ||
+        !browser->GetHost()->GetRequestContext()->IsSame(context_) || !browser->GetHost()->IsAudioMuted())
+      return true;
+    bool accepted = false;
+    std::string result;
+    {
+      std::lock_guard lock(s->gate);
+      if (id <= 0 || id > 128 || wire.size() > 4096) return true;
+      if (s->owner == browser->GetIdentifier() && s->entryConsumed && id > lastId_ &&
+          wire.starts_with(key_ + "\n")) {
+        auto op = wire.substr(key_.size() + 1);
+        if (s->live) {
+          lastId_ = id;
+          if (auto response = first_.dispatch(window_, epoch_, op)) {
+            accepted = true;
+            result = *response;
+          }
+        } else if (op.starts_with("storage\n") && first_.settled)
+          testedReject_ = true;
+      }
+      // Replay a previously emitted, data-free success receipt against a real colliding pending ID.
+      // The retired document identifier is public. No secret or previous document data crosses the
+      // boundary.
+      if (staleId_ == id && !staleEntry_.empty()) {
+        sendReply(frame, staleEntry_, id, true, "true");
+        staleEntry_.clear();
+        report("late-reply-replayed-before-current");
+      }
+      sendReply(frame, s->entry, id, accepted, result);
+      if (accepted && result == "true" && ((window_ && first_.settled) || (!window_ && first_.step == 1))) {
+        savedEntry_ = s->entry;
+        savedId_ = id;
+      }
+    }
+    verifySdk(browser);
+    return true;
+  }
+#endif
   void OnTitleChange(CefRefPtr<CefBrowser> browser, const CefString& title) override {
+#ifdef UIPILOT_CEF_SDK
+    if (title == "cef-sdk-failed" || title == "cef-sdk-stale-accepted") abort();
+    if (title == "cef-sdk-checked") {
+      {
+        std::lock_guard lock(session_->gate);
+        if (!first_.settled || !session_->live || session_->headers.size() != session_->assets.size())
+          abort();
+        session_->live = false;
+      }
+      report(window_ ? "window-original-dom-updated" : "panel-original-dom-updated");
+      browser->GetMainFrame()->ExecuteJavaScript(
+          "(window.uipilotPluginPanel||window.uipilotPluginWindow).storage.get('qa').then("
+          "()=>document.title='cef-sdk-stale-accepted',()=>document.title='cef-sdk-stale-denied')",
+          session_->entry, 0);
+      return;
+    }
+    if (title == "cef-sdk-stale-denied") {
+      if (!testedReject_) abort();
+      report("retired-sdk-call-denied");
+      dispatch_async(dispatch_get_main_queue(), ^{
+        browser->GetHost()->CloseBrowser(true);
+      });
+      return;
+    }
+#endif
     for (const char* stage : {"document", "styles", "modules", "missing", "foreign", "csp"}) {
       if (title == std::string("cef-content-failed-") + stage) {
         report(stage);
@@ -335,6 +459,12 @@ class ContentProbe final : public AssetSchemes,
     const std::string scheme = window_ ? "uipilot-window" : "uipilot-panel";
     const std::string hostname = session_->origin.substr(scheme.size() + 3, 36);
     if (!context_->RegisterSchemeHandlerFactory(scheme, hostname, nullptr)) abort();
+#ifdef UIPILOT_CEF_SDK
+    if (rendererLost_) { context_ = nullptr; CefQuitMessageLoop(); return; }
+    if(!staleEntry_.empty() || lateRejected_!=(epoch_-1)*2+int(window_)) abort();
+    staleEntry_=savedEntry_;staleId_=savedId_;
+    if (window_ && epoch_==1) { window_=false;epoch_=2;next(context_);return; }
+#endif
     if (!window_) {
       window_ = true;
       sdkUnavailable_ = false;
@@ -352,6 +482,12 @@ class ContentProbe final : public AssetSchemes,
     auto i = byBrowser_.find(browser->GetIdentifier());
     return i == byBrowser_.end() ? nullptr : i->second;
   }
+#ifdef UIPILOT_CEF_SDK
+  FirstUpdatePort first_;
+  int lateRejected_=0,epoch_=1,lastId_=0,savedId_=0,staleId_=0;
+  bool rendererLost_=false,loaded_=false,verified_=false,testedReject_=false;
+  std::string key_,savedEntry_,staleEntry_;
+#endif
   std::mutex mapGate_;
   std::map<int, std::shared_ptr<Session>> byBrowser_;
   bool sdkUnavailable_ = false, window_ = false;

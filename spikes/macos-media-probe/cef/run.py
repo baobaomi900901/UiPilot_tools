@@ -26,7 +26,7 @@ def info(app, name, identifier):
     return macos / name
 
 
-def assemble(cef, wrapper, root, assets=False):
+def assemble(cef, wrapper, root, assets=False, sdk=False):
     app = root / (NAME+'.app')
     host = info(app, NAME, 'org.uipilot.cef-media-probe')
     folder = app / 'Contents/Frameworks'
@@ -38,6 +38,7 @@ def assemble(cef, wrapper, root, assets=False):
     (root / 'fixture.inc').write_text('static constexpr char kFixture[] = "data:text/html;base64,'+fixture+'";\n')
     common = ['xcrun', 'clang++', '-arch','arm64','-std=c++20','-mmacosx-version-min=13.0',
               '-DCEF_API_VERSION=CEF_API_VERSION_LAST','-DCEF_USE_SANDBOX','-fno-rtti','-I',cef,'-I',root]
+    if sdk: common.append('-DUIPILOT_CEF_SDK')
     if assets: common.append('-DUIPILOT_CEF_ASSETS')
     for src, dest in [('assets.mm' if assets else 'host.mm', host), ('helper.cc', root/'Helper')]:
         subprocess.run([*common,HERE/src,wrapper,'-framework','Cocoa','-o',dest],check=True)
@@ -52,8 +53,8 @@ def assemble(cef, wrapper, root, assets=False):
     return host
 
 
-def exercise(host, root, diagnostic=False, sound_block=False, assets=False):
-    mode = 'assets' if assets else 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict'
+def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=False):
+    mode = 'sdk' if sdk else 'assets' if assets else 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict'
     home = root / (mode + '-home')
     home.mkdir(mode=0o700)
     tmp = home/'tmp'
@@ -68,6 +69,16 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False):
         print(output.decode(),end='')
         if proc.returncode and not (proc.returncode == 7 and mode == 'strict'):
             raise SystemExit('CEF exited '+str(proc.returncode))
+        if sdk:
+            lines = output.decode().splitlines()
+            ops = [line for line in lines if line.startswith('CEF_OP ')]
+            expected = [f'CEF_OP {surface} {epoch} {op}' for epoch in (1,2)
+                        for surface in ('panel','window')
+                        for op in (('keys.ready','ready','take','ack') if surface=='panel' else ('take','ack'))]
+            if (ops != expected or lines.count('late-reply-rejected') != 3 or
+                lines.count('retired-sdk-call-denied') != 4 or
+                any(lines.count(surface+'-original-dom-updated') != 2 for surface in ('panel','window'))):
+                raise SystemExit('incomplete SDK receipts')
         if sound_block:
             playback = ['blankMutedBeforeLoad','targetMutedBeforeFixedPlayback','mediaActiveMuted',
                         'mediaClocksAdvancedSpeechAbsentMuted']
@@ -87,7 +98,9 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--assets',action='store_true',help='run isolated original package asset loading instead of media probes')
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--sdk',action='store_true',help='exercise document-start SDK transport and first updates')
+    modes.add_argument('--assets',action='store_true',help='run isolated original package asset loading instead of media probes')
     parser.add_argument('archive',type=Path)
     parser.add_argument('cmake',type=Path)
     args = parser.parse_args()
@@ -103,12 +116,12 @@ def main():
         subprocess.run([args.cmake,'-S',cef,'-B',build,'-G','Unix Makefiles',
                         '-DCMAKE_BUILD_TYPE=Release','-DUSE_SANDBOX=ON'],check=True)
         subprocess.run([args.cmake,'--build',build,'--target','libcef_dll_wrapper','-j','6'],check=True)
-        if args.assets:
+        if args.assets or args.sdk:
             from assets import export
-            export(root)
-        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets)
-        if args.assets:
-            exercise(host,root,assets=True)
+            export(root,args.sdk)
+        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk,args.sdk)
+        if args.assets or args.sdk:
+            exercise(host,root,assets=True,sdk=args.sdk)
             return
         exercise(host,root)
         exercise(host,root,True)

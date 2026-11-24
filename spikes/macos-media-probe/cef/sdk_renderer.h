@@ -1,0 +1,139 @@
+#pragma once
+#include "asset_scheme.h"
+#include "include/cef_v8.h"
+#include "sdk.inc"
+#include <map>
+
+class RendererPort final : public CefV8Handler {
+ public:
+  RendererPort(std::string entry, std::string key, bool panel)
+      : entry_(std::move(entry)), key_(std::move(key)), panel_(panel) {}
+  bool install(CefRefPtr<CefV8Context> ctx) {
+    if (context_ || installed_ || !ctx->GetFrame()->IsMain() || ctx->GetFrame()->GetURL() != entry_)
+      return false;
+    installed_ = true;
+    context_ = ctx;
+    auto channel = CefV8Value::CreateObject(nullptr, nullptr),
+         handlers = CefV8Value::CreateObject(nullptr, nullptr),
+         webkit = CefV8Value::CreateObject(nullptr, nullptr);
+    const auto prop = static_cast<cef_v8_propertyattribute_t>(V8_PROPERTY_ATTRIBUTE_READONLY |
+                                                              V8_PROPERTY_ATTRIBUTE_DONTDELETE);
+    CefRefPtr<CefV8Value> make;
+    CefRefPtr<CefV8Exception> wrapError;
+    if (!ctx->Eval("(send => body => new Promise((resolve,reject) => send(body,resolve,reject)))", "", 1,
+                   make, wrapError))
+      return false;
+    auto post = make->ExecuteFunction(nullptr, {CefV8Value::CreateFunction("enqueue", this)});
+    if (!post || !channel->SetValue("postMessage", post, prop) ||
+        !handlers->SetValue(panel_ ? "uipilotPanel" : "uipilotWindow", channel, prop) ||
+        !webkit->SetValue("messageHandlers", handlers, prop) || ctx->GetGlobal()->HasValue("webkit") ||
+        !ctx->GetGlobal()->SetValue("webkit", webkit, V8_PROPERTY_ATTRIBUTE_READONLY))
+      return false;
+    // Eval only the repository bootstrap. The host UUID is never installed as a global property.
+    const std::string program =
+        "(" + std::string(panel_ ? kPanelBootstrap : kWindowBootstrap) + ")('" + key_ +
+        (panel_ ? "',true,false,false,null,true,false,false,false)" : "',false,false)");
+    CefRefPtr<CefV8Value> result;
+    CefRefPtr<CefV8Exception> error;
+    const bool success = ctx->Eval(program, "", 1, result, error);
+    if (!ctx->GetGlobal()->DeleteValue("webkit") || ctx->GetGlobal()->HasValue("webkit") || !success)
+      abort();
+    return true;
+  }
+  bool Execute(const CefString&, CefRefPtr<CefV8Value>, const CefV8ValueList& args,
+               CefRefPtr<CefV8Value>& result, CefString& exception) override {
+    auto ctx = CefV8Context::GetCurrentContext();
+    if (!context_ || !ctx || !ctx->IsSame(context_) || ctx->GetFrame()->GetURL() != entry_ ||
+        args.size() != 3 || !args[1]->IsFunction() || !args[2]->IsFunction() || !args[0]->IsString() ||
+        pending_.size() >= 8 || next_ >= 128) {
+      exception = "ExpiredDocument";
+      return true;
+    }
+    const std::string text = args[0]->GetStringValue();
+    if (text.size() > 4096) {
+      exception = "InvalidMessage";
+      return true;
+    }
+    auto msg = CefProcessMessage::Create("qa.sdk.call");
+    auto list = msg->GetArgumentList();
+    const int id = ++next_;
+    list->SetInt(0, id);
+    list->SetString(1, text);
+    result = CefV8Value::CreateUndefined();
+    pending_.emplace(id, std::make_pair(args[1], args[2]));
+    ctx->GetFrame()->SendProcessMessage(PID_BROWSER, msg);
+    return true;
+  }
+  bool released(CefRefPtr<CefV8Context> ctx) {
+    if (context_ && context_->IsSame(ctx)) {
+      pending_.clear();
+      context_ = nullptr;
+      return true;
+    }
+    return false;
+  }
+  void reply(CefRefPtr<CefFrame> frame, CefRefPtr<CefListValue> args) {
+    if (args->GetSize() == 4 && args->GetType(0) == VTYPE_STRING && args->GetString(0) != entry_) {
+      frame->SendProcessMessage(PID_BROWSER, CefProcessMessage::Create("qa.sdk.rejected-late"));
+      return;
+    }
+    if (!context_ || !context_->IsValid() || !frame->IsMain() ||
+        frame->GetIdentifier() != context_->GetFrame()->GetIdentifier() || frame->GetURL() != entry_ ||
+        args->GetSize() != 4 || args->GetType(0) != VTYPE_STRING || args->GetString(0) != entry_ ||
+        args->GetType(1) != VTYPE_INT || args->GetType(2) != VTYPE_BOOL || args->GetType(3) != VTYPE_STRING)
+      return;
+    auto it = pending_.find(args->GetInt(1));
+    if (it == pending_.end()) return;
+    const std::string value = args->GetString(3);
+    if (value.size() > 8192 || !context_->Enter()) return;
+    auto cb = args->GetBool(2) ? it->second.first : it->second.second;
+    pending_.erase(it);
+    bool settled = !!cb->ExecuteFunctionWithContext(
+        context_, nullptr, {CefV8Value::CreateString(args->GetBool(2) ? value : "ExpiredDocument")});
+    if (!settled) abort();
+    context_->Exit();
+  }
+
+ private:
+  const std::string entry_, key_;
+  const bool panel_;
+  bool installed_ = false;
+  CefRefPtr<CefV8Context> context_;
+  std::map<int, std::pair<CefRefPtr<CefV8Value>, CefRefPtr<CefV8Value>>> pending_;
+  int next_ = 0;
+  IMPLEMENT_REFCOUNTING(RendererPort);
+};
+
+class SdkRenderer final : public AssetSchemes, public CefRenderProcessHandler {
+ public:
+  CefRefPtr<CefRenderProcessHandler> GetRenderProcessHandler() override { return this; }
+  void OnBrowserCreated(CefRefPtr<CefBrowser> b, CefRefPtr<CefDictionaryValue> info) override {
+    if (!info || !info->HasKey("key") || !info->HasKey("entry")) return;
+    const std::string key = info->GetString("key"), entry = info->GetString("entry");
+    if (key.size() != 36 || key.find_first_not_of("0123456789abcdef-") != std::string::npos) return;
+    ports_.emplace(b->GetIdentifier(), new RendererPort(entry, key, entry.starts_with("uipilot-panel://")));
+  }
+  // Destruction of the initial blank browser representation can share the active identifier.
+  // Retire only on release of the exact installed V8 context.
+  void OnContextCreated(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame> frame,
+                        CefRefPtr<CefV8Context> ctx) override {
+    auto it = ports_.find(b->GetIdentifier());
+    if (it != ports_.end() && frame->IsMain()) it->second->install(ctx);
+  }
+  void OnContextReleased(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame>,
+                         CefRefPtr<CefV8Context> ctx) override {
+    auto it = ports_.find(b->GetIdentifier());
+    if (it != ports_.end() && it->second->released(ctx)) ports_.erase(it);
+  }
+  bool OnProcessMessageReceived(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame> f, CefProcessId source,
+                                CefRefPtr<CefProcessMessage> msg) override {
+    if (source != PID_BROWSER || msg->GetName() != "qa.sdk.reply") return false;
+    auto it = ports_.find(b->GetIdentifier());
+    if (it != ports_.end()) it->second->reply(f, msg->GetArgumentList());
+    return true;
+  }
+
+ private:
+  std::map<int, CefRefPtr<RendererPort>> ports_;
+  IMPLEMENT_REFCOUNTING(SdkRenderer);
+};

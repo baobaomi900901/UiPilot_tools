@@ -582,6 +582,10 @@ thread_local! {static BEFORE_VALIDATE:std::cell::RefCell<Option<Box<dyn FnOnce()
 #[path = "package_macos_tests.rs"]
 mod tests;
 
+#[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]
+#[path="cef_updates_macos_tests.rs"]
+mod cef_updates;
+
 #[cfg(test)]
 mod panel_content_tests {
     use super::*;
@@ -609,6 +613,7 @@ mod panel_content_tests {
                 std::fs::write(destination, git(&["show",&format!("{tree}/{file}")])).unwrap();
             }
             let package = PanelContent::released_fixture(&path, false, &host).unwrap();
+            cef_updates::updates(&package, surface == "panel", temp.path());
             let panel = (surface == "panel").then(|| PanelContent::from_installed(&package).unwrap());
             let window = (surface == "window").then(|| WindowContent::from_installed(&package,false,false,1).unwrap());
             let mut assets = BTreeMap::new();

@@ -7,7 +7,7 @@ from pathlib import Path
 from run import HERE
 
 
-def export(root):
+def export(root,sdk=False):
     repo = HERE.parents[2]
     test = subprocess.run(['cargo','test','--locked','--offline','--manifest-path',
         repo/'src-tauri/Cargo.toml','--features','macos-plugin-runtime-acceptance',
@@ -34,4 +34,27 @@ def export(root):
             binary=''.join('\\x%02x'%x for x in data)
             lines.append('{"%s",{"%s",std::string("%s",%d)}},'%(path,mime,binary,len(data)))
         lines.append('};')
+    if sdk: emit_sdk(root,repo,test.stdout)
     (root/'assets.inc').write_text('\n'.join(lines))
+
+def emit_sdk(root, repo, trace):
+    rust = repo/'src-tauri/src'
+    native = repo/'src-tauri/macos-plugin-panel'
+    shared = '\n'.join(p.read_text() for p in [rust/'public_plugins/panel_action_json.js',
+        rust/'panel_image_bridge.js',repo/'src/context-actions-ui.js',repo/'src/panel-context-actions.js'])
+    panel=(native/'bootstrap.js').read_text().replace('/*__PANEL_CONTEXT_ACTIONS__*/',shared.replace('export function','function'))
+    panel=panel.replace('/*__PANEL_SPEECH__*/',(rust/'panel_effects.js').read_text())
+    window=(native/'window.js').read_text().replace('/*__WINDOW_JSON__*/',(rust/'public_plugins/panel_action_json.js').read_text())
+    lines=['constexpr char kSdkVerify[]='+json.dumps((HERE/'sdk-verify.js').read_text())+';',
+           'constexpr char kPanelBootstrap[]='+json.dumps(panel)+';',
+           'constexpr char kWindowBootstrap[]='+json.dumps(window)+';']
+    items=[json.loads(line[len('CEF_UPDATE '):]) for line in trace.splitlines() if line.startswith('CEF_UPDATE ')]
+    if len(items)!=4: raise ValueError('missing native document updates')
+    for symbol, is_panel in [('Panel',True),('Window',False)]:
+        dtos=[i['update'] for i in items if i['panel']==is_panel]
+        def array(name, values):
+            lines.append('constexpr const char* '+name+'[] = {'+','.join(json.dumps(v,ensure_ascii=False) for v in values)+'};')
+        array('k'+symbol+'Update',[json.dumps(d,ensure_ascii=False,separators=(',',':')) for d in dtos])
+        array('k'+symbol+'Ack',[(json.dumps({'sessionEpoch':d['sessionEpoch'],'requestId':d['requestId']},
+              separators=(',',':')) if is_panel else 'ack\n'+d['requestId']) for d in dtos])
+    (root/'sdk.inc').write_text('\n'.join(lines))

@@ -137,3 +137,11 @@ Rust 测试 `export_cef_reference_surfaces` 从固定 Git 对象取得 demo-temp
 两张页面的真实 DOM 和已解析的 stylesheet 均通过检查。模板页的原始 ES 模块经相对导入创建了四个带原始动作 ID 的按钮。没有注入插件 SDK；模板页和窗口页分别在原始脚本首次调用 `onHostKey` 和 `onUpdate` 时报告接口缺失。SDK 注册、更新、私有 IPC 和正常业务操作均待另验。
 
 每个页面都验证了浏览器请求不存在的同源样式，以及退役后再次请求已知文件时，宿主实际收到并拒绝请求。其他 origin 的样式和同源 fetch 均被浏览器 CSP 拦截。错误 browser 标识、非主 frame、非 GET、带查询串的入口和私有 Runtime 的拒绝另在宿主资源查找函数上核对。探针打印固定的公开资源名与结果，不输出会话主机名。这些证据只覆盖两个冻结样例的资源路径和测试会话；CEF 没有进入 UiPilot 普通版或签名候选的生产门禁。
+
+### CEF document-start SDK and first update
+
+Run the same verified arm64 archive and CMake command above with `--sdk` in place of `--assets`. The runner compiles a separate offline QA host and renderer. Four independent browser documents open in order (Templates, demo-win, then both again with different input). Each receives the repository's Panel or Window bootstrap in the main frame's initial V8 context. The temporary WebKit message-handler shim is removed before package code runs. Browser and renderer exchange request/reply messages, bound to the current browser, main frame and document. The real original page verifies the rendered input, theme and card or return text.
+
+The Rust export uses the Mac document controllers to generate both take payloads per surface. The browser's fixed QA port replays those payloads and checks the first-update protocol. `CEF_TAKE` prints only the synthetic fixture. Panel registers its keys, signals ready, takes and acknowledges the update. Window takes and acknowledges it. Each retired page's storage request is rejected before any storage access. Three previously issued data-free replies are replayed against colliding pending IDs in subsequent documents and rejected by the renderer. The runner checks all four DOM results and the complete operation sequence.
+
+This exercises the real CEF process transport. Live dispatch to the product's Rust endpoint, privileged SDK operations and production media admission remain separate acceptance steps.
