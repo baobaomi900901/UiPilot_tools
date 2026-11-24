@@ -627,6 +627,29 @@ fn old_inventory_without_preferences_loads_and_upgrade_removes_orphaned_command_
 }
 
 #[test]
+fn favorite_commit_failure_retires_the_active_port_and_reopen_reads_the_actual_disk() {
+    for (failure, committed) in [(Failure::BeforeRename, false), (Failure::AfterRename, true)] {
+        let temp = Temp::new();
+        let mut host = temp.host();
+        install(&mut host, temp.package("1.0.0", false));
+        let active = open(&mut host);
+        host.inject_commit_failure(failure);
+        let preference = CommandPreference {favorite:true, ..Default::default()};
+        let error = host.set_command_preference(ID, "default", preference).unwrap_err();
+        assert_eq!(error, if committed {LifecycleError::CommitUncertain} else {LifecycleError::Storage});
+        assert_eq!(get(&active, 1, "greeting"), Err(DataRuntimeError::InvalidContext));
+        drop(active);
+        drop(host);
+        let mut reopened = temp.host();
+        let (revision, rows) = reopened.management_snapshot().unwrap();
+        assert_eq!(revision, if committed {2} else {1});
+        assert_eq!(reopened.authority_revision(), revision);
+        assert_eq!(rows[0].commands.get("default").is_some_and(|p| p.favorite), committed);
+        assert_eq!(open(&mut reopened).binding.context().plugin_generation, 1);
+    }
+}
+
+#[test]
 fn changing_command_preference_retires_old_runtime_authority() {
     let temp = Temp::new();
     let mut host = temp.host();

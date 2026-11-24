@@ -951,6 +951,32 @@ fn delayed_reset_notification_only_retires_its_captured_management_epoch() {
 }
 
 #[test]
+fn favorite_during_a_running_command_preserves_the_admitted_data_port_and_publication() {
+    let temp = Temp::new();
+    let host = Arc::new(ManagementState::default());
+    temp.install(&host);
+    let root = temp.0.clone();
+    let editor = host.clone();
+    let transport = Arc::new(Fake(move |input: RuntimeInput, cancel: Cancellation| {
+        editor.with(&root, |manager| manager.favorite(ID, "default", true)).unwrap();
+        assert!(!cancel.is_cancelled());
+        assert_eq!(call(&input.binding, 1, DataOperation::SettingGet {key:"greeting".into()}), Ok(json!("你好")));
+        Ok(completion(&input, "finished after favorite"))
+    }));
+    let registry = registry();
+    let runtime = LauncherRuntime::with_transport(host.clone(), registry.clone(), transport, Duration::from_secs(2));
+    start(&runtime, &registry);
+    let Route::Published(response) = launch(&runtime, &temp.0, 1, "/settings-demo", true).unwrap() else { panic!("lost result"); };
+    assert_eq!(response.items[0].title, "finished after favorite");
+    let saved: Value = serde_json::from_slice(&fs::read(temp.0.join(
+        "plugin-management-v1/inventory/com.uipilot.inventory/plugins.json")).unwrap()).unwrap();
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["nextGeneration"], saved["revision"]);
+    assert_eq!(saved["plugins"][ID]["generation"], 1);
+    drain(&runtime, &host);
+}
+
+#[test]
 fn renamed_favorite_catalog_and_dispatch_keep_the_original_command_identity() {
     let temp = Temp::new();
     let state = Arc::new(ManagementState::default());
@@ -1543,6 +1569,7 @@ fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
     let row=&before.items[0];
     let actions=&row.result_actions.as_ref().unwrap().actions;
     assert_eq!(actions.len(),2);
+    host.with(&temp.0, |manager| manager.favorite("com.uipilot.text-snippet", "transform", true)).unwrap();
     let save=super::super::result_action::ExecuteResultActionRequest {
         request_id:before.request_id.clone(),result_id:row.result_id.clone(),action_id:actions[1].action_id.clone()
     };

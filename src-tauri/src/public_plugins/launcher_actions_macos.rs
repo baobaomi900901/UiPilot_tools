@@ -146,7 +146,7 @@ impl LauncherRuntime {
                         |_host| {
                             #[cfg(feature="macos-plugin-runtime-acceptance")]
                             let lease = if matches!(origin.action, PublicResultAction::PasteText { .. }) {
-                                Some(self.management.paste_authority_at(_host.revision())?)
+                                Some(self.management.paste_authority_at(_host.authority_revision())?)
                             } else { None };
                             #[cfg(not(feature="macos-plugin-runtime-acceptance"))]
                             let lease = None;

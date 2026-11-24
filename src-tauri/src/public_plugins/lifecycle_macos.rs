@@ -208,6 +208,7 @@ impl IndependentRequest {
 }
 
 pub(crate) struct MacPluginLifecycle {
+    authority_revision: u64,
     #[cfg(test)]
     fixture_packages: BTreeMap<String, VerifiedPackage>,
     root: PrivateRoot,
@@ -266,6 +267,7 @@ impl MacPluginLifecycle {
             root,
             file,
             raw,
+            authority_revision: document.revision,
             document,
             packages,
             owner: Arc::new(()),
@@ -313,7 +315,7 @@ impl MacPluginLifecycle {
     pub(super) fn window_content(&mut self,id:&str,generation:u64,revision:u64,session:u64)->Result<(super::package_macos::WindowContent,Arc<super::storage::WindowStorage>)> {
         self.current()?;
         let row=self.document.plugins.get(id).ok_or(LifecycleError::NotInstalled)?;
-        if row.generation!=generation || self.revision()!=revision {return Err(LifecycleError::Stale);}
+        if row.generation!=generation || self.authority_revision()!=revision {return Err(LifecycleError::Stale);}
         if row.cleanup_pending || !row.enabled {return Err(LifecycleError::Disabled);}
         let package=self.packages.get(id).ok_or(LifecycleError::InvalidState)?;
         if package.manifest().plugin_id!=id || row.package.get("digest").and_then(Value::as_str)!=Some(package.digest()) {return Err(LifecycleError::InvalidState);}
@@ -338,7 +340,7 @@ impl MacPluginLifecycle {
     pub(super) fn panel_content(&mut self, appdata: &Path, history: Option<&Arc<crate::clipboard_history::MacHistory>>, id: &str, generation: u64, revision: u64, session: u64) -> Result<super::package_macos::PanelContent> {
         self.current()?;
         let row = self.document.plugins.get(id).ok_or(LifecycleError::NotInstalled)?;
-        if row.generation != generation || self.revision() != revision { return Err(LifecycleError::Stale); }
+        if row.generation != generation || self.authority_revision() != revision { return Err(LifecycleError::Stale); }
         if row.cleanup_pending || !row.enabled { return Err(LifecycleError::Disabled); }
         let pkg = self.packages.get(id).ok_or(LifecycleError::InvalidState)?;
         if pkg.manifest().plugin_id != id || row.package.get("digest").and_then(Value::as_str) != Some(pkg.digest()) {
@@ -367,7 +369,7 @@ impl MacPluginLifecycle {
             || ![PublicPermission::SelectionRead,PublicPermission::UiPanel].iter().all(|p|row.grants.contains(p)&&manifest.permissions.contains(p)){
             return Err(LifecycleError::ConsentRequired);
         }
-        Ok(self.revision())
+        Ok(self.authority_revision())
     }
     pub(super) fn paste_capture_needed(&self) -> bool {
         self.runtime.is_some() && self.document.plugins.iter().any(|(id,row)| {
@@ -383,7 +385,7 @@ impl MacPluginLifecycle {
         self.current()?;
         let row=self.document.plugins.get(&route.plugin_id).ok_or(LifecycleError::Stale)?;
         let manifest=self.packages.get(&route.plugin_id).ok_or(LifecycleError::Stale)?.manifest();
-        if self.revision().to_string()!=route.revision || row.generation!=route.generation || !row.enabled || row.cleanup_pending
+        if self.authority_revision().to_string()!=route.revision || row.generation!=route.generation || !row.enabled || row.cleanup_pending
             || !manifest.runtime.result_actions || manifest.command_by_id(&route.command_id).is_none_or(|c|c.output_mode!=super::manifest::PublicOutputMode::MainResult){return Err(LifecycleError::Stale);}
         let granted=|p|row.grants.contains(&p)&&manifest.permissions.contains(&p);
         if (rights.copy && !granted(PublicPermission::ClipboardWrite)) || (rights.url && !granted(PublicPermission::UrlOpen)) ||
@@ -408,6 +410,9 @@ impl MacPluginLifecycle {
     }
     /// Management reads validate the current durable file just like mutations.
     pub(crate) fn revision(&self) -> u64 { self.document.revision }
+    /// Changes to runnable packages, permissions and command routing advance this
+    /// watermark. A favorite only changes the management snapshot revision.
+    pub(super) fn authority_revision(&self) -> u64 { self.authority_revision }
     pub(super) fn diagnostic_state(&mut self, id: &str) -> Option<super::diagnostics::DiagnosticState> {
         self.current().ok()?;
         let inventory_revision = self.revision().to_string();
@@ -506,6 +511,7 @@ impl MacPluginLifecycle {
         let grants = declarations(&package);
         self.document.next_generation += 1;
         self.document.revision += 1;
+        self.authority_revision = self.document.revision;
         self.document.plugins.insert(id.clone(), InstalledDocument {
             cleanup_pending:false, fault:None, package:serde_json::from_slice(package.encode_snapshot()).unwrap(),
             enabled:true, network_credentials_grant:CredentialGrant::approved(&package,&grants), grants, generation:self.document.next_generation,
@@ -723,12 +729,16 @@ impl MacPluginLifecycle {
             .plugins
             .get_mut(id)
             .ok_or(LifecycleError::NotInstalled)?;
+        if entry.cleanup_pending { return Err(LifecycleError::CleanupPending); }
+        let previous = entry.commands.get(command_id).cloned().unwrap_or_default();
+        if previous == preference { return Ok(false); }
+        let only_favorite = previous.name_override == preference.name_override && previous.hotkey == preference.hotkey;
         if preference == CommandPreference::default() {
             entry.commands.remove(command_id);
         } else {
             entry.commands.insert(command_id.into(), preference);
         }
-        self.commit(candidate, id)
+        self.commit_document(candidate, (!only_favorite).then_some(id))
     }
     pub(super) fn begin_secret_change(&mut self, id: &str, key: &str) -> Result<()> {
         self.current()?;
@@ -747,17 +757,19 @@ impl MacPluginLifecycle {
         }
         self.commit_changed(candidate, id)
     }
-    fn commit_changed(&mut self, mut candidate: Inventory, id: &str) -> Result<bool> {
+    fn commit_changed(&mut self, candidate: Inventory, id: &str) -> Result<bool> {
+        self.commit_document(candidate, Some(id))
+    }
+    fn commit_document(&mut self, mut candidate: Inventory, changed_authority: Option<&str>) -> Result<bool> {
         candidate.revision = candidate
             .revision
             .checked_add(1)
             .ok_or(LifecycleError::Capacity)?;
-        candidate.next_generation = candidate
-            .next_generation
-            .checked_add(1)
-            .ok_or(LifecycleError::Capacity)?;
-        if let Some(entry) = candidate.plugins.get_mut(id) {
-            entry.generation = candidate.next_generation;
+        candidate.next_generation = candidate.revision;
+        if let Some(id) = changed_authority {
+            if let Some(entry) = candidate.plugins.get_mut(id) {
+                entry.generation = candidate.next_generation;
+            }
         }
         #[cfg(test)]
         let packages = validate_inventory(&candidate, Some(&self.fixture_packages))?;
@@ -767,29 +779,35 @@ impl MacPluginLifecycle {
         if bytes.len() > STORAGE_QUOTA_BYTES {
             return Err(LifecycleError::Capacity);
         }
-        // Validate everything before retiring the old epoch. The callback must
-        // retire any actual ResultRegistry owner and cancel/reap its transport.
-        if let Some(host)=self.runtime.as_ref().and_then(|r|r.notifications.as_ref()){host.revoke(id);}
-        self.retire_plugin_window(id)?;
-        // Main-result actions and unconfirmed Window initialization retain their
-        // global inventory revision. Only a confirmed Window owns an independent lane.
-        let retire: Vec<_> = self.window_lanes.values().filter_map(|(lane, _, _)| match lane {
-            IndependentRequest::Inventory(owner) => Some(owner.clone()),
-            IndependentRequest::ConfirmedWindow(..) => None,
-        }).collect();
-        for owner in retire { self.close_window_owner(&owner)?; }
-        self.close()?;
+        if let Some(id) = changed_authority {
+            // Validate everything before retiring the old epoch. The callback must
+            // retire any actual ResultRegistry owner and cancel/reap its transport.
+            if let Some(host)=self.runtime.as_ref().and_then(|r|r.notifications.as_ref()){host.revoke(id);}
+            self.retire_plugin_window(id)?;
+            // Main-result actions and unconfirmed Window initialization retain their
+            // global inventory revision. Only a confirmed Window owns an independent lane.
+            let retire: Vec<_> = self.window_lanes.values().filter_map(|(lane, _, _)| match lane {
+                IndependentRequest::Inventory(owner) => Some(owner.clone()),
+                IndependentRequest::ConfirmedWindow(..) => None,
+            }).collect();
+            for owner in retire { self.close_window_owner(&owner)?; }
+            self.close()?;
+        }
         if let Err(error) = self.file.commit(&self.root, self.raw.as_deref(), &bytes) {
-            if error == FileError::CommitUncertain {
+            if error == FileError::CommitUncertain || changed_authority.is_none() {
                 if let Some(host)=self.runtime.as_ref().and_then(|r|r.notifications.as_ref()){
                     for plugin in self.packages.keys(){host.revoke(plugin);}
                 }
                 let _ = self.close_windows();
+                let _ = self.close();
                 self.runtime.take();
             }
             return Err(file_error(error));
         }
-        self.runtime_faults.remove(id);
+        if let Some(id) = changed_authority {
+            self.runtime_faults.remove(id);
+            self.authority_revision = candidate.revision;
+        }
         self.raw = Some(bytes);
         self.document = candidate;
         self.packages = packages;

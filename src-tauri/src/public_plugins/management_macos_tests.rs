@@ -709,6 +709,11 @@ fn command_preferences_follow_ids_across_rename_reopen_upgrade_and_removal() {
     assert_eq!(saved.plugins[0].commands[0].hotkey.as_deref(),Some("Meta+K"));
     assert_eq!(saved.plugins[0].commands[0].name, "mac-upper");
     assert!(saved.plugins[0].commands[0].favorite);
+    let active_binding = m.hotkey_candidates().unwrap()[0].0.clone();
+    m.favorite(ID, "upper", false).unwrap();
+    assert_eq!(m.hotkey_candidates().unwrap()[0].0, active_binding);
+    m.favorite(ID, "upper", true).unwrap();
+    assert_eq!(m.hotkey_candidates().unwrap()[0].0, active_binding);
     assert_eq!(saved.plugins[0].commands[1].name, "demo-lower");
     assert!(!saved.plugins[0].commands[1].favorite);
     let rows = command_entries(&saved, "", &[]);

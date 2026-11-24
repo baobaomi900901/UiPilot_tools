@@ -157,6 +157,8 @@ pub(crate) struct PluginRow {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
+    #[serde(skip)]
+    pub(crate) authority_revision: String,
     pub(crate) revision: String,
     pub(crate) plugins: Vec<PluginRow>,
 }
@@ -409,6 +411,7 @@ impl Management {
             self.pending = None;
         }
         let (revision, rows) = self.host.management_snapshot()?;
+        let authority_revision = self.host.authority_revision().to_string();
         self.runtime_catalog = rows
             .iter()
             .filter(|row| row.enabled)
@@ -430,18 +433,19 @@ impl Management {
                         mode: c.activation_mode,
                         input_required: c.input_required,
                         multi: row.manifest.is_multi_command(),
-                        revision: revision.to_string(),
+                        revision: authority_revision.clone(),
                     })
                     .collect::<Vec<_>>()
             })
             .collect();
         Ok(Snapshot {
+            authority_revision: authority_revision.clone(),
             revision: revision.to_string(),
             plugins: rows.into_iter().map(view).map(|mut row| {
                 if let Some(registered) = &self.registered_shortcut {
                     for command in &mut row.commands {
                         command.hotkey_active = command.hotkey.as_ref().and_then(|key|
-                            registered(&row.plugin_id, &command.id, key, &revision.to_string()));
+                            registered(&row.plugin_id, &command.id, key, &authority_revision));
                     }
                 }
                 row
@@ -456,7 +460,7 @@ impl Management {
                 let Some(hotkey) = command.hotkey else { continue };
                 if let Some(target) = self.runtime_catalog.iter().find(|c| c.plugin_id == plugin.plugin_id && c.command_id == command.id) {
                     result.push((crate::macos_host::command_hotkeys::Entry {
-                        plugin_id: plugin.plugin_id.clone(), command_id: command.id, hotkey, binding_revision: snapshot.revision.clone(),
+                        plugin_id: plugin.plugin_id.clone(), command_id: command.id, hotkey, binding_revision: target.revision.clone(),
                     }, target.clone()));
                 }
             }
@@ -1210,9 +1214,10 @@ impl ManagementState {
         // A close can retire ownership while an already-admitted disk operation
         // finishes. It never waits on this IO lock and never claims disk rollback.
         let previous_revision = manager.host.revision();
+        let previous_authority = manager.host.authority_revision();
         let result = operation(manager);
         #[cfg(feature="macos-plugin-runtime-acceptance")]
-        if manager.host.revision()!=previous_revision || matches!(&result,Err(Error::Storage|Error::CommitUncertain)){
+        if manager.host.authority_revision()!=previous_authority || matches!(&result,Err(Error::Storage|Error::CommitUncertain)){
             self.retire_paste_authority();
         }
         if let Some(owner) = self.history_owner.get() {
@@ -1223,15 +1228,15 @@ impl ManagementState {
             };
             owner.update(appdata, grants);
         }
-        if manager.host.revision() != previous_revision || matches!(&result, Err(Error::CommitUncertain)) {
+        if manager.host.authority_revision() != previous_authority || matches!(&result, Err(Error::CommitUncertain)) {
             if let Some(refresh) = self.hotkeys_changed.get() { refresh(); }
         }
         if manager.host.revision() != previous_revision && manager.pending.as_ref().is_some_and(|p| p.readiness.is_some()) {
             manager.pending = None;
         }
-        self.panels.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
-        self.windows.lock().map_err(|_|Error::Storage)?.inventory_changed(manager.host.revision());
-        self.shares.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.revision());
+        self.panels.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.authority_revision());
+        self.windows.lock().map_err(|_|Error::Storage)?.inventory_changed(manager.host.authority_revision());
+        self.shares.lock().map_err(|_| Error::Storage)?.inventory_changed(manager.host.authority_revision());
         let retired = !self.current_epoch(&epoch.0);
         if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
             if let Ok(mut windows)=self.windows.lock(){windows.close();}
@@ -1423,7 +1428,8 @@ impl ManagementState {
         payload: super::share_macos::Payload,
     ) -> Result<super::share_macos::Choice> {
         self.with_epoch(root, epoch.clone(), |m| {
-            let (revision, rows) = m.host.management_snapshot()?;
+            let (_, rows) = m.host.management_snapshot()?;
+            let revision = m.host.authority_revision();
             let panels = self.panels.lock().map_err(|_| Error::Storage)?;
             if panels.share_request(source) != Some(request) { return Err(Error::Stale); }
             self.shares.lock().map_err(|_| Error::Storage)?
@@ -1433,7 +1439,8 @@ impl ManagementState {
     pub(crate) fn document_shares<T>(&self, root: &Path, epoch: &ManagementEpoch,
         operation: impl FnOnce(&mut super::share_macos::Shares, u64) -> Option<T>) -> Result<T> {
         self.with_epoch(root, epoch.clone(), |m| {
-            let (revision, _) = m.host.management_snapshot()?;
+            m.host.management_snapshot()?;
+            let revision = m.host.authority_revision();
             let mut shares = self.shares.lock().map_err(|_| Error::Storage)?;
             operation(&mut shares, revision).ok_or(Error::Stale)
         })
@@ -1442,7 +1449,8 @@ impl ManagementState {
         id: u64, source: &super::share_macos::Document, request: &str, plugin: &str, receiver: &str) -> Result<super::share_macos::Opening> {
         let now = std::time::Instant::now();
         let target = self.with_epoch(root, epoch.clone(), |manager| {
-            let (revision, _) = manager.host.management_snapshot()?;
+            manager.host.management_snapshot()?;
+            let revision = manager.host.authority_revision();
             let panels = self.panels.lock().map_err(|_| Error::Storage)?;
             if panels.share_request(source) != Some(request) { return Err(Error::Stale); }
             self.shares.lock().map_err(|_| Error::Storage)?.select(id, revision, source, plugin, receiver, now).ok_or(Error::Stale)
@@ -1531,7 +1539,7 @@ impl ManagementState {
         request:&str, owner:Arc<()>, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement,LifecycleError>) -> Result<(InstalledRequest,u64,Instant)> {
         self.with_epoch(root,epoch.clone(),|manager| {
             manager.available_for_change()?;
-            let revision = manager.host.revision();
+            let revision = manager.host.authority_revision();
             let deadline = self.shares.lock().map_err(|_|Error::Storage)?.opening_deadline(opening,revision,Instant::now()).ok_or(Error::Stale)?;
             let installed = manager.host.open_request(&opening.plugin_id,&opening.command_id,request,deadline,|installed| {
                 if !installed.granted(PublicPermission::UiPanel) || installed.package().manifest().panel.is_none() {return Err(LifecycleError::Stale);}
@@ -1545,8 +1553,8 @@ impl ManagementState {
         request:&str, owner:Arc<()>, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement,LifecycleError>) -> Result<(InstalledRequest,u64,Instant)> {
         self.with_epoch(root,epoch.clone(),|manager| {
             manager.available_for_change()?;
-            let revision = manager.host.revision();
-            if revision != expected_revision { return Err(Error::Stale); }
+            let revision = manager.host.authority_revision();
+            if manager.host.revision() != expected_revision { return Err(Error::Stale); }
             let deadline = Instant::now() + Duration::from_secs(30);
             let installed = manager.host.open_lane(Some(super::lifecycle_macos::IndependentRequest::Inventory(owner.clone())),plugin,command,request,deadline,|installed| {
                 let manifest = installed.package().manifest();
@@ -1564,7 +1572,7 @@ impl ManagementState {
         let epoch = self.epoch()?;
         let mut state = self.inner.lock().map_err(|_| Error::Storage)?;
         let manager = state.as_mut().ok_or(Error::Stale)?;
-        if !window && (!self.current_epoch(&epoch.0) || !Arc::ptr_eq(&manager.epoch,&epoch.0) || manager.host.revision() != revision) { return Err(Error::Stale); }
+        if !window && (!self.current_epoch(&epoch.0) || !Arc::ptr_eq(&manager.epoch,&epoch.0) || manager.host.authority_revision() != revision) { return Err(Error::Stale); }
         manager.available_for_change()?;
         if !current() { return Err(Error::Stale); }
         let installed = manager.host.open_lane(window.then(||super::lifecycle_macos::IndependentRequest::ConfirmedWindow(owner.clone(),generation)),plugin,"default",request,deadline, |installed| {

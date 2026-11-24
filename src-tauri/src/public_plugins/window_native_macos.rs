@@ -776,7 +776,8 @@ mod tests {
         let authority=Arc::new(WebViewGuardAuthority::default());
         let id="com.uipilot.pomodoro";
         let open=|session|{
-            let init=runtime.initialize_window(root,&host.epoch().unwrap(),id,"default",1,"离线计时完成",PluginInvocationTheme::Dark,1).unwrap();
+            let revision = host.with(root, |m| m.list()).unwrap().revision.parse().unwrap();
+            let init=runtime.initialize_window(root,&host.epoch().unwrap(),id,"default",revision,"离线计时完成",PluginInvocationTheme::Dark,1).unwrap();
             let guard=authority.issue(WebViewGuardOwner::Content{label:format!("pomodoro-{session}"),plugin_id:id.into(),session_generation:session}).unwrap();
             complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
             let doc=init.attach(session,authority.clone(),guard).unwrap();
@@ -796,6 +797,8 @@ mod tests {
         assert_eq!(timer(&first,&rid,start.clone())["error"],"ExpiredWindowSessionError");
         assert!(first.doc.acknowledge(&rid));
         assert_eq!(timer(&first,&rid,start)["data"]["phase"],"running");
+        host.with(root, |manager| manager.favorite(id, "default", true)).unwrap();
+        assert!(first.doc.current());
         clock.0.fetch_add(60_000,Ordering::AcqRel);
         assert_eq!(timer(&first,&rid,json!({"operation":"stop"}))["data"]["remainingMs"],540_000);
         assert_eq!(timer(&first,&rid,json!({"operation":"start"}))["data"]["phase"],"running");

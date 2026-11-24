@@ -291,7 +291,7 @@ impl Registry {
                     plugin_id: plugin.into(),
                     command_id: command.into(),
                     hotkey: key.into(),
-                    binding_revision: snapshot.revision.clone(),
+                    binding_revision: snapshot.authority_revision.clone(),
                 };
                 self.active
                     .lock()
