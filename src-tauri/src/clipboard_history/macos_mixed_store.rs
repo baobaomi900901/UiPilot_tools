@@ -33,6 +33,7 @@ struct MixedDocument {
 pub(super) struct MixedStore {
     file: MacTextStore,
     scope: Option<Arc<FileScope>>,
+    scope_lease: crate::panel_effects::EffectLease,
     doc: MixedDocument,
     copy_leases: BTreeMap<String, crate::panel_effects::EffectLease>,
 }
@@ -64,6 +65,14 @@ impl MixedHistory {
     }
     pub(crate) fn bind_files_qa(&self, scope: &Arc<FileScope>) -> bool {
         self.with(|s| {
+            if s.scope
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, scope))
+            {
+                return Ok(());
+            }
+            s.scope_lease.revoke();
+            s.scope_lease = crate::panel_effects::EffectLease::new();
             s.scope = Some(scope.clone());
             Ok(())
         })
@@ -171,6 +180,20 @@ impl super::macos_png_copy::CopyRecords for MixedHistory {
             .iter()
             .find(|e| e.id == id)
             .ok_or(E::RecordNotFound)?;
+        if let HistoryEntryPayload::Files { paths } = &entry.payload {
+            let files = super::macos_file_list::FileCopy {
+                scope: store.scope.clone().ok_or(E::RecordUnavailable)?,
+                proof: store
+                    .doc
+                    .files
+                    .get(id)
+                    .cloned()
+                    .ok_or(E::RecordUnavailable)?,
+                paths: paths.clone(),
+                binding: store.scope_lease.clone(),
+            };
+            return Ok((entry.fingerprint.clone(), CopyBody::Files(files)));
+        }
         let body = match store
             .record(id)
             .map_err(|_| E::RecordUnavailable)?
@@ -259,6 +282,7 @@ impl MixedStore {
             doc,
             copy_leases: BTreeMap::new(),
             scope: None,
+            scope_lease: crate::panel_effects::EffectLease::new(),
         })
     }
 

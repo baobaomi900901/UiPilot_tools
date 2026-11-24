@@ -1262,7 +1262,9 @@ mod tests {
             let second = folder.join("second.Md");
             fs::write(&first, []).unwrap();
             fs::write(&second, []).unwrap();
-            let paths = [first.as_path(), second.as_path(), first.as_path()];
+            let directory = folder.join("directory");
+            fs::create_dir(&directory).unwrap();
+            let paths = [first.as_path(), second.as_path(), first.as_path(), directory.as_path()];
             assert!(board.replace_fixture_files(&paths));
             assert!(!owner.capture_files_qa(&board, board.count(), "t1"));
             assert!(owner.bind_files_qa(&files));
@@ -1273,10 +1275,8 @@ mod tests {
             let row = &before["snapshot"]["entries"][0];
             assert_eq!(
                 *row,
-                json!({"id":"2","kind":"files","capturedAt":"t1","firstFileName":"first %23中文.txt","fileCount":3,"available":true})
+                json!({"id":"2","kind":"files","capturedAt":"t1","firstFileName":"first %23中文.txt","fileCount":4,"available":true})
             );
-            assert_eq!(invoke(&current, 12, "2")["error"], "RecordUnavailable");
-            assert_eq!(board.count(), now);
             let basename_reply = invoke(&current, 6, "OND.M");
             assert_eq!(basename_reply["snapshot"]["entries"], json!([row]));
             let parent_reply = invoke(&current, 6, "parent-only-token");
@@ -1285,6 +1285,8 @@ mod tests {
             let moved = folder.join("temporarily-away");
             fs::rename(&second, &moved).unwrap();
             let after_rename = invoke(&current, 6, "");
+            assert_eq!(invoke(&current, 12, "2")["error"], "RecordUnavailable");
+            assert_eq!(board.count(), now);
             assert_eq!(after_rename["snapshot"]["entries"][0]["available"], false);
             std::os::unix::fs::symlink(&first, &second).unwrap();
             assert!(!owner.capture_files_qa(&board, now, "bad"));
@@ -1304,6 +1306,10 @@ mod tests {
             );
             assert!(owner.capture_files_qa(&board, now, "duplicate"));
             assert_eq!(invoke(&current, 6, ""), before);
+            let copy_reply = invoke(&current, 12, "2");
+            assert_eq!(copy_reply, json!({"outcome":"copied"}));
+            assert!(board.copied_files_match(&[(&first, false), (&second, false), (&first, false), (&directory, true)]));
+            assert!(!owner.capture_files_qa(&board,board.count(),"own-feedback"));
             let never_seen = folder.join("missing");
             assert!(board.replace_fixture_files(&[&never_seen]));
             assert!(owner.capture_files_qa(&board, board.count(), "t2"));

@@ -129,6 +129,48 @@ impl PrivatePngBoard {
         objc2_app_kit::NSImage::initWithPasteboard(objc2_app_kit::NSImage::alloc(), &self.board)
             .is_some()
     }
+    pub(crate) fn copied_files_match(&self, expected: &[(&std::path::Path, bool)]) -> bool {
+        use objc2::{runtime::AnyObject, ClassType};
+        use objc2_app_kit::NSPasteboardURLReadingFileURLsOnlyKey;
+        use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSURL};
+        let Some(items) = self.board.pasteboardItems() else {
+            return false;
+        };
+        if items.len() != expected.len()
+            || !items.iter().all(|i| {
+                let mut types: Vec<_> = i.types().iter().map(|t| t.to_string()).collect();
+                types.sort();
+                types == ["com.uipilot.history-copy", "public.file-url"]
+                    && i.dataForType(&NSString::from_str("com.uipilot.history-copy"))
+                        .is_some_and(|d| d.to_vec() == b"1")
+            })
+        {
+            return false;
+        }
+        let yes = NSNumber::numberWithBool(true);
+        // SAFETY: request only NSURL instances with the documented NSNumber file-only option.
+        let urls = unsafe {
+            let options = NSDictionary::<NSString, AnyObject>::from_slices(
+                &[NSPasteboardURLReadingFileURLsOnlyKey],
+                &[&yes],
+            );
+            self.board.readObjectsForClasses_options(
+                &NSArray::from_slice(&[NSURL::class()]),
+                Some(&options),
+            )
+        };
+        urls.is_some_and(|urls| {
+            urls.len() == expected.len()
+                && urls.iter().zip(expected).all(|(obj, (path, dir))| {
+                    obj.downcast_ref::<NSURL>().is_some_and(|u| {
+                        u.isFileURL()
+                            && u.hasDirectoryPath() == *dir
+                            && u.path()
+                                .is_some_and(|p| std::path::Path::new(&p.to_string()) == *path)
+                    })
+                })
+        })
+    }
     pub(super) fn read_files(
         &self,
         expected: isize,

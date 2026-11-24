@@ -208,6 +208,46 @@ impl FileScope {
     }
 }
 
+/// Host-only copy receipt. Both the root grant and each object identity must survive preparation.
+pub(super) struct FileCopy {
+    pub scope: Arc<FileScope>,
+    pub paths: Vec<PathBuf>,
+    pub proof: FileProof,
+    pub binding: crate::panel_effects::EffectLease,
+}
+impl FileCopy {
+    pub fn urls(&self) -> Result<Vec<String>> {
+        use objc2_foundation::{NSString, NSURL};
+        if !self.scope.available(&self.paths, &self.proof) {
+            return Err(StoreError::InvalidInput);
+        }
+        let mut total = 0;
+        self.paths
+            .iter()
+            .zip(&self.proof.chains)
+            .map(|(path, chain)| {
+                let is_dir = chain
+                    .last()
+                    .and_then(Option::as_ref)
+                    .ok_or(StoreError::InvalidInput)?
+                    .directory;
+                let absolute = self.scope.root().join(path);
+                let path = NSString::from_str(absolute.to_str().ok_or(StoreError::InvalidInput)?);
+                let url = NSURL::fileURLWithPath_isDirectory(&path, is_dir);
+                let encoded = url
+                    .absoluteString()
+                    .ok_or(StoreError::InvalidInput)?
+                    .to_string();
+                total += encoded.len();
+                if encoded.len() > MAX_URL || total > MAX_OFFER {
+                    return Err(StoreError::InvalidInput);
+                }
+                Ok(encoded)
+            })
+            .collect()
+    }
+}
+
 impl FileProof {
     pub(super) fn validate(&self, paths: &[PathBuf]) -> Result<()> {
         if !self.root.directory

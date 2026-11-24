@@ -13,6 +13,7 @@ use std::{panic::AssertUnwindSafe, sync::Mutex};
 pub(super) enum CopyBody {
     Text(String),
     Png(Vec<u8>),
+    Files(super::macos_file_list::FileCopy),
 }
 pub(super) trait CopyRecords {
     fn body(&self, id: &str) -> Result<(String, CopyBody), CopyError>;
@@ -76,33 +77,55 @@ impl Destination {
                     })
                     .ok_or(CopyError::PermissionDenied)?;
                 let baseline = board.changeCount();
-                let item = NSPasteboardItem::new();
-                let put = |name: &str, data: &NSData| {
+                let put = |item: &NSPasteboardItem, name: &str, data: &NSData| {
                     if item.setData_forType(data, &NSString::from_str(name)) {
                         Ok(())
                     } else {
                         Err(CopyError::Unavailable)
                     }
                 };
-                match body {
-                    CopyBody::Text(text) => put(
-                        "public.utf8-plain-text",
-                        &NSData::with_bytes(text.as_bytes()),
-                    )?,
+                let mut items = Vec::new();
+                match &body {
+                    CopyBody::Files(files) => {
+                        for url in files.urls().map_err(|_| CopyError::RecordUnavailable)? {
+                            let item = NSPasteboardItem::new();
+                            put(
+                                &item,
+                                "public.file-url",
+                                &NSData::with_bytes(url.as_bytes()),
+                            )?;
+                            items.push(item);
+                        }
+                    }
+                    CopyBody::Text(text) => {
+                        let item = NSPasteboardItem::new();
+                        put(
+                            &item,
+                            "public.utf8-plain-text",
+                            &NSData::with_bytes(text.as_bytes()),
+                        )?;
+                        items.push(item);
+                    }
                     CopyBody::Png(png) => {
-                        let data = NSData::with_bytes(&png);
+                        let item = NSPasteboardItem::new();
+                        let data = NSData::with_bytes(png);
                         let tiff = NSBitmapImageRep::imageRepWithData(&data)
                             .and_then(|rep| rep.TIFFRepresentation())
                             .filter(|data| data.len() <= 65 * 1024 * 1024)
                             .ok_or(CopyError::RecordUnavailable)?;
-                        put("public.png", &data)?;
-                        put("public.tiff", &tiff)?;
+                        put(&item, "public.png", &data)?;
+                        put(&item, "public.tiff", &tiff)?;
+                        items.push(item);
                     }
                 }
-                put("com.uipilot.history-copy", &NSData::with_bytes(b"1"))?;
-                let writer: &ProtocolObject<dyn NSPasteboardWriting> =
-                    ProtocolObject::from_ref(&*item);
-                let objects = NSArray::from_slice(&[writer]);
+                for item in &items {
+                    put(item, "com.uipilot.history-copy", &NSData::with_bytes(b"1"))?;
+                }
+                let writers: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = items
+                    .iter()
+                    .map(|item| ProtocolObject::from_ref(&**item))
+                    .collect();
+                let objects = NSArray::from_slice(&writers);
                 after_prepare();
                 history.with_copy_access(token, |_| {
                     let entry = store.lease(id, &fingerprint)?;
@@ -121,9 +144,23 @@ impl Destination {
                         }))
                         .map_err(|_| CopyError::WriteUnconfirmed)?
                     };
+                    let validate_files = || {
+                        if let CopyBody::Files(files) = &body {
+                            return files
+                                .binding
+                                .with_current(|| {
+                                    if !files.scope.available(&files.paths, &files.proof) {
+                                        return Err(CopyError::RecordUnavailable);
+                                    }
+                                    publish()
+                                })
+                                .ok_or(CopyError::RecordUnavailable)?;
+                        }
+                        publish()
+                    };
                     let live_board = || {
                         self.lifetime
-                            .with_current(publish)
+                            .with_current(validate_files)
                             .ok_or(CopyError::PermissionDenied)?
                     };
                     let live_doc = || {
@@ -145,6 +182,114 @@ impl Destination {
 mod tests {
     use super::*;
     use crate::clipboard_history::{seed_panel_png_qa, with_sample_panel_history, PrivatePngBoard};
+
+    #[test]
+    #[ignore = "scoped temporary file identities and one unique named pasteboard"]
+    fn scoped_file_history_copy_rechecks_identity_binding_record_and_destination() {
+        use crate::clipboard_history::{FileScope, MixedHistory};
+        use std::fs;
+        let plugin = "com.example.qa";
+        with_sample_panel_history(plugin, |root, history| {
+            let read = history.existing_panel_access(root, plugin).unwrap();
+            let copy = history.authorize_copy(&read).unwrap();
+            let mixed = MixedHistory::open_qa_owner(history, root, plugin).unwrap();
+            let files = FileScope::new();
+            let folder = files.root().join("folder");
+            let file = folder.join("spaced %23.txt");
+            fs::create_dir(&folder).unwrap();
+            fs::write(&file, []).unwrap();
+            let board = PrivatePngBoard::new();
+            let destination = board.destination();
+            let doc = EffectLease::new();
+            assert!(board.replace_fixture_files(&[&folder, &file, &folder]));
+            assert!(mixed.bind_files_qa(&files));
+            assert!(mixed.capture_files_qa(&board, board.count(), "t"));
+            let id = mixed
+                .with(|s| Ok(s.snapshot("")?.entries[0].id().to_owned()))
+                .unwrap();
+            destination
+                .copy(history, &copy, &*mixed, &id, &doc)
+                .unwrap();
+            assert!(board.copied_files_match(&[(&folder, true), (&file, false), (&folder, true)]));
+            assert!(board.replace_fixture_png(b"original"));
+            let baseline = board.count();
+            let moved = files.root().join("moved");
+            let attempt = |hook: &mut dyn FnMut()| {
+                destination.copy_after_prepare(history, &copy, &*mixed, &id, &doc, hook)
+            };
+            assert_eq!(
+                attempt(&mut || {
+                    fs::rename(&folder, &moved).unwrap();
+                    fs::create_dir(&folder).unwrap();
+                    fs::hard_link(moved.join("spaced %23.txt"), &file).unwrap();
+                }),
+                Err(CopyError::RecordUnavailable)
+            );
+            fs::remove_dir_all(&folder).unwrap();
+            fs::rename(&moved, &folder).unwrap();
+            assert_eq!(
+                attempt(&mut || {
+                    let displaced = folder.join("displaced");
+                    fs::rename(&file, &displaced).unwrap();
+                    fs::write(&file, []).unwrap();
+                }),
+                Err(CopyError::RecordUnavailable)
+            );
+            fs::remove_file(&file).unwrap();
+            fs::rename(folder.join("displaced"), &file).unwrap();
+            assert_eq!(
+                attempt(&mut || {
+                    assert!(mixed.bind_files_qa(&FileScope::new()));
+                    assert!(mixed.bind_files_qa(&files));
+                }),
+                Err(CopyError::RecordUnavailable)
+            );
+            assert_eq!(
+                attempt(&mut || {
+                    history.revoke_copy(&copy).unwrap();
+                }),
+                Err(CopyError::PermissionDenied)
+            );
+            let copy = history.authorize_copy(&read).unwrap();
+            assert_eq!(
+                destination.copy_after_prepare(history, &copy, &*mixed, &id, &doc, || doc.revoke()),
+                Err(CopyError::PermissionDenied)
+            );
+            let doc = EffectLease::new();
+            assert_eq!(board.count(), baseline);
+            assert_eq!(board.copied_png().unwrap(), b"original");
+            assert_eq!(
+                destination.copy_after_prepare(history, &copy, &*mixed, &id, &doc, || {
+                    assert!(board.replace_fixture_png(b"external"));
+                }),
+                Err(CopyError::ClipboardChanged)
+            );
+            let external = board.count();
+            assert_eq!(
+                destination.copy_after_prepare(history, &copy, &*mixed, &id, &doc, || {
+                    mixed.with(|s| s.clear()).unwrap();
+                }),
+                Err(CopyError::RecordNotFound)
+            );
+            assert_eq!(board.count(), external);
+            assert_eq!(board.copied_png().unwrap(), b"external");
+            assert!(board.replace_fixture_files(&[&file]));
+            assert!(mixed.capture_files_qa(&board, board.count(), "again"));
+            let id = mixed
+                .with(|s| Ok(s.snapshot("")?.entries[0].id().to_owned()))
+                .unwrap();
+            assert!(board.replace_fixture_png(b"before read revocation"));
+            let baseline = board.count();
+            assert_eq!(
+                destination.copy_after_prepare(history, &copy, &*mixed, &id, &doc, || {
+                    history.revoke(plugin).unwrap();
+                }),
+                Err(CopyError::PermissionDenied)
+            );
+            assert_eq!(board.count(), baseline);
+            assert_eq!(board.copied_png().unwrap(), b"before read revocation");
+        });
+    }
 
     #[test]
     #[ignore = "isolated unique named board; changes only synthetic history"]
