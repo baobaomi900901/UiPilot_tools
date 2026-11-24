@@ -127,7 +127,7 @@ pub fn plugin_runtime_signed_smoke() -> (i32, &'static str) {
         return (3, r#"{"status":"blockedSigningIdentity","connectionsCreated":0}"#);
     }
     match public_plugins::launcher_runtime_macos::signed_smoke::run() {
-        Ok(()) => (0, r#"{"status":"signedSmokePassed","commandsPublished":2}"#),
+        Ok(()) => (0, r#"{"status":"signedSmokePassed","commandsPublished":2,"sandboxDenied":true}"#),
         Err(phase) => (4, phase.report()),
     }
 }

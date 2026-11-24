@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import plistlib
+from contextlib import contextmanager
+import secrets
 import shutil
 import socket
 import subprocess
@@ -15,9 +17,19 @@ def run(*args):
     return subprocess.run(args, check=True, capture_output=True, timeout=60).stdout
 
 
+@contextmanager
+def fixture_directory():
+    fixture = Path("/Users/Shared") / ("uipilot-sandbox-" + secrets.token_hex(12))
+    fixture.mkdir(mode=0o700)
+    try:
+        yield fixture
+    finally:
+        shutil.rmtree(fixture)
+
+
 def main():
     with tempfile.TemporaryDirectory(dir="/private/tmp") as build, \
-            tempfile.TemporaryDirectory(prefix="uipilot-sandbox-", dir="/Users/Shared") as fixture, \
+            fixture_directory() as fixture, \
             socket.socket() as server:
         identifier = "org.uipilot.spike.sandbox-effect-calibration"
         bundle = Path(build) / "Control.app"
@@ -28,6 +40,7 @@ def main():
             "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
         }))
         run("xcrun", "clang", "-arch", "arm64", "-Wall", "-Wextra", "-Werror",
+            "-I", ENTITLEMENTS.parent, ENTITLEMENTS.parent / "sandbox_smoke.c",
             HERE / "native/sandbox_effect.c", "-o", exe)
         sandbox = Path(build) / "Sandbox.app"
         shutil.copytree(bundle, sandbox)

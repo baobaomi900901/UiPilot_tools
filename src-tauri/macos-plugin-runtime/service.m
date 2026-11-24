@@ -1,4 +1,7 @@
 #import "product.h"
+#ifdef UIPILOT_SANDBOX_SMOKE
+#include "sandbox_smoke.h"
+#endif
 #import <xpc/xpc.h>
 #import <xpc/connection.h>
 #include <stdint.h>
@@ -106,7 +109,15 @@ static void configurePeer(xpc_connection_t peer) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
                 NSMutableData *result = [NSMutableData dataWithLength:maxResult];
-                size_t used = uipilot_service_evaluate(request.bytes, request.length,
+                size_t used;
+#ifdef UIPILOT_SANDBOX_SMOKE
+                if (((const uint8_t *)request.bytes)[0] == 0) {
+                    static const char receipt[] = "sandbox-denied-v1";
+                    used = uipilot_smoke_all_denied(request.bytes, request.length) ? sizeof(receipt)-1 : 0;
+                    if (used) memcpy(result.mutableBytes, receipt, used);
+                } else
+#endif
+                used = uipilot_service_evaluate(request.bytes, request.length,
                                                        result.mutableBytes, result.length, isRetired, dataCall, (__bridge void *)owner);
                 dispatch_async(sessions, ^{
                     // One execution per service process, including failures. Do not

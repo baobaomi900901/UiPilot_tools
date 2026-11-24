@@ -17,6 +17,7 @@ pub(crate) enum Phase {
     InstallReadiness,
     FirstCommand,
     SecondCommand,
+    Sandbox,
     Cleanup,
 }
 
@@ -28,6 +29,7 @@ impl Phase {
             }
             Self::FirstCommand => r#"{"status":"signedSmokeFailed","phase":"firstCommand"}"#,
             Self::SecondCommand => r#"{"status":"signedSmokeFailed","phase":"secondCommand"}"#,
+            Self::Sandbox => r#"{"status":"signedSmokeFailed","phase":"sandbox"}"#,
             Self::Cleanup => r#"{"status":"signedSmokeFailed","phase":"cleanup"}"#,
         }
     }
@@ -41,7 +43,33 @@ pub(crate) fn run() -> Result<(), Phase> {
             Some(Arc::new(SignedAcceptance)),
             BUDGET,
         )
-    })
+    })?;
+    sandbox_check()
+}
+
+fn sandbox_check() -> Result<(), Phase> {
+    use std::{fs::OpenOptions, net::{Ipv4Addr, TcpListener}, sync::atomic::AtomicBool};
+    let fixture = tempfile::Builder::new()
+        .prefix("uipilot-sandbox-").rand_bytes(24)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/Users/Shared").map_err(|_| Phase::Sandbox)?;
+    let check = || -> Option<()> {
+        let suffix = fixture.path().file_name()?.to_str()?.strip_prefix("uipilot-sandbox-")?;
+        if suffix.len() != 24 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) { return None; }
+        let path = fixture.path().join("sentinel");
+        let _sentinel = OpenOptions::new().create_new(true).read(true).write(true).open(path).ok()?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+        let port = listener.local_addr().ok()?.port();
+        if port < 49152 { return None; }
+        let mut frame = vec![0];
+        frame.extend_from_slice(suffix.as_bytes());
+        frame.extend_from_slice(&port.to_be_bytes());
+        let reply = SignedAcceptance.submit_no_data(&frame, &AtomicBool::new(true))?;
+        (reply == b"sandbox-denied-v1").then_some(())
+    };
+    let result = check().ok_or(Phase::Sandbox);
+    fixture.close().map_err(|_| Phase::Cleanup)?;
+    result
 }
 
 fn isolated(

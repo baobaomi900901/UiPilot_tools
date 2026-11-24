@@ -36,7 +36,13 @@ service="$app/Contents/XPCServices/PluginRuntime.xpc"
 test ! -e "$service"
 mkdir -p "$service/Contents/MacOS"
 cp "$dir/Service-Info.plist" "$service/Contents/Info.plist"
-xcrun clang -arch arm64 -mmacosx-version-min=15.7.4 -fobjc-arc -fblocks -Wall -Wextra -Werror \
+smoke_flags=()
+case "${UIPILOT_XPC_SANDBOX_SMOKE:-0}" in
+    0) ;;
+    1) smoke_flags=(-DUIPILOT_SANDBOX_SMOKE "$dir/sandbox_smoke.c") ;;
+    *) echo 'invalid sandbox smoke build option' >&2; exit 2 ;;
+esac
+xcrun clang ${smoke_flags[@]+"${smoke_flags[@]}"} -arch arm64 -mmacosx-version-min=15.7.4 -fobjc-arc -fblocks -Wall -Wextra -Werror \
     "$dir/identity.m" "$dir/service.m" "$target_dir/aarch64-apple-darwin/release/libuipilot_macos_plugin_service.a" \
     -framework Foundation -framework Security -o "$service/Contents/MacOS/PluginRuntime"
 identity=${UIPILOT_XPC_SIGN_IDENTITY:--}

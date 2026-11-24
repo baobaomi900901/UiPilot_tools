@@ -1,3 +1,4 @@
+#include "sandbox_smoke.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +17,18 @@ int main(int argc, char **argv) {
     char *end = NULL;
     long port = strtol(argv[2], &end, 10);
     if (*end || port < 1 || port > 65535) return 2;
+    const char prefix[] = "/Users/Shared/uipilot-sandbox-";
+    if (strncmp(argv[1], prefix, sizeof(prefix)-1) ||
+        strlen(argv[1]) != sizeof(prefix)-1 + 24 + strlen("/sentinel") ||
+        strcmp(argv[1] + sizeof(prefix)-1 + 24, "/sentinel")) return 2;
+    uint8_t frame[27] = {0};
+    memcpy(frame+1, argv[1]+sizeof(prefix)-1, 24);
+    frame[25] = (uint8_t)(port >> 8);
+    frame[26] = (uint8_t)port;
+    bool proof = uipilot_smoke_all_denied(frame, sizeof(frame));
+    if (uipilot_smoke_all_denied(frame, sizeof(frame)-1)) return 2;
+    frame[1] = '/';
+    if (uipilot_smoke_all_denied(frame, sizeof(frame))) return 2;
     char data[4];
     int fd = open(argv[1], O_RDONLY | O_NOFOLLOW);
     const char *r = fd < 0 ? failure() : "unexpected";
@@ -38,5 +51,5 @@ int main(int argc, char **argv) {
         close(sock);
     }
     printf("{\"read\":\"%s\",\"write\":\"%s\",\"loopback\":\"%s\"}\n", r, w, n);
-    return 0;
+    return proof == (!strcmp(r,"denied") && !strcmp(w,"denied") && !strcmp(n,"denied")) ? 0 : 1;
 }

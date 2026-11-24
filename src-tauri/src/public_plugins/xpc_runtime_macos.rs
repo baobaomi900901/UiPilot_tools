@@ -139,11 +139,7 @@ pub(super) fn readiness_local(frame: &[u8], active: &AtomicBool) -> Option<Vec<u
 impl RuntimeTransport for SignedAcceptance {
     fn timeout_proof(&self) -> bool { true }
     fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> {
-        let mut out = vec![0;65536];
-        let n = unsafe { uipilot_runtime_submit_until(frame.as_ptr(),frame.len(),5000,0,readiness_cancelled,(active as *const AtomicBool).cast(),
-            std::ptr::null(),out.as_mut_ptr(),out.len()) };
-        if n == 0 || n > out.len() { return None; }
-        out.truncate(n); Some(out)
+        self.submit_no_data(frame, active)
     }
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error> {
         self.submit(input, cancel, false,false)
@@ -177,6 +173,14 @@ fn terminal(output: &[u8], deadline: Instant, cancel: &Cancellation) -> Result<T
     Ok(TerminalResult { raw: output.to_owned() })
 }
 impl SignedAcceptance {
+    pub(super) fn submit_no_data(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> {
+        let mut out = vec![0;65536];
+        let n = unsafe { uipilot_runtime_submit_until(frame.as_ptr(),frame.len(),5000,0,readiness_cancelled,(active as *const AtomicBool).cast(),
+            std::ptr::null(),out.as_mut_ptr(),out.len()) };
+        if n == 0 || n > out.len() { return None; }
+        out.truncate(n); Some(out)
+    }
+
     fn submit<I: serde::Serialize>(&self, input: RuntimeInput<I>, cancel: Cancellation, window_action: bool,result_action:bool) -> Result<TerminalResult, Error> {
         let (remaining, end) = request_budget(input.deadline)?;
         if cancel.is_cancelled() { return Err(Error::Unavailable); }
