@@ -777,6 +777,20 @@ fn valid_command(command: &PublicCommandV1) -> bool {
                 )))
 }
 
+pub(super) fn is_mac_file_window(manifest: &PublicManifestV1) -> bool {
+    manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.legacy_command().is_some_and(|c| {
+            c.activation_mode == PublicActivationMode::Submit
+                && c.output_mode == PublicOutputMode::Window && c.input_capabilities.is_empty()
+        })
+        && manifest.window.as_ref().is_some_and(|window| window.runtime_actions)
+        && manifest.panel.is_none() && manifest.share.is_none() && manifest.network.is_none()
+        && !manifest.runtime.result_actions
+        && manifest.permissions.len() == 2
+        && [PublicPermission::UiWindow, PublicPermission::FilesOpenText].iter()
+            .all(|p| manifest.permissions.contains(p))
+}
+
 pub(super) fn is_mac_history_panel(manifest: &PublicManifestV1) -> bool {
     manifest
         .supported_platforms
@@ -1008,6 +1022,7 @@ fn validate_manifest(
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
+    let scoped_file_window = mac_https_candidate && host.platform == PublicPlatform::Macos && is_mac_file_window(manifest);
     let scoped_history=mac_https_candidate && host.platform==PublicPlatform::Macos && is_mac_history_panel(manifest);
     let has_result_paste = manifest.permissions.contains(&PublicPermission::ClipboardPaste);
     let scoped_actions = mac_https_candidate
@@ -1065,7 +1080,7 @@ fn validate_manifest(
         .permissions
         .contains(&PublicPermission::FilesOpenText)
         && (minimum_host < [0, 13, 0]
-            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_file_window)
             || !manifest.permissions.contains(&PublicPermission::UiWindow)
             || manifest.window.is_none()
             || !manifest.legacy_command().is_some_and(|c| {
@@ -1104,7 +1119,7 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.window.as_ref().is_some_and(|p| p.runtime_actions)
-        && (minimum_host < [0, 9, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+        && (minimum_host < [0, 9, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_file_window))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1182,7 +1197,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
+        .any(|permission| !permission.is_available(host.platform) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }

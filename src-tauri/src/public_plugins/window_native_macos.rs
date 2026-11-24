@@ -260,6 +260,236 @@ mod tests {
             }
         }
     }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    #[test]
+    fn signed_file_window_archive_requires_consent_and_remains_unavailable_in_launcher() {
+        use crate::public_plugins::{
+            launcher_runtime_macos::LauncherRuntime,
+            management_macos::SourceKind,
+            manifest::PublicPermission::{FilesOpenText, UiWindow},
+        };
+        use std::io::Write;
+        let temp = Temp::new();
+        let root = temp.root();
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let fixtures = repository.join("tests/fixtures/public-plugins/macos-window/json-workbench");
+        let assets = repository.join("examples/public-plugins/com.uipilot.json-workbench/package/dist");
+        let archive = root.join("workbench.uipilot-plugin");
+        let mut manifest: Value =
+            serde_json::from_slice(&fs::read(fixtures.join("plugin.json")).unwrap()).unwrap();
+        manifest["supportedPlatforms"] = json!(["windows", "macos"]);
+        let os = PublicPluginHost::current(PublicPlatform::Macos);
+        let accepts = |m: &Value| {
+            crate::manifest::parse_manifest_profile(&serde_json::to_vec(m).unwrap(), &os, true).is_ok()
+        };
+        assert!(accepts(&manifest));
+        for (pointer, replacement) in [
+            ("/supportedPlatforms", json!(["windows"])),
+            ("/permissions", json!(["ui.window"])),
+            (
+                "/permissions",
+                json!(["ui.window", "files.openText", "notifications.publish"]),
+            ),
+            (
+                "/permissions",
+                json!(["ui.window", "files.openText", "timer.control"]),
+            ),
+            (
+                "/permissions",
+                json!(["ui.window", "files.openText", "network.https"]),
+            ),
+            ("/window/runtimeActions", json!(false)),
+            ("/command/activationMode", json!("live")),
+        ] {
+            let mut changed = manifest.clone();
+            *changed.pointer_mut(pointer).unwrap() = replacement;
+            assert!(!accepts(&changed), "{pointer}");
+        }
+        let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (name, bytes) in [
+            ("plugin.json", serde_json::to_vec(&manifest).unwrap()),
+            (
+                "dist/window.html",
+                fs::read(fixtures.join("window.html")).unwrap(),
+            ),
+            (
+                "dist/window.js",
+                fs::read(assets.join("window.js")).unwrap(),
+            ),
+            (
+                "dist/window.css",
+                fs::read(assets.join("window.css")).unwrap(),
+            ),
+            (
+                "dist/runtime.js",
+                fs::read(assets.join("runtime.js")).unwrap(),
+            ),
+        ] {
+            // The four published assets are byte-for-byte Windows bccecb13.
+            let frozen_hash = match name {
+                "dist/runtime.js" => {
+                    Some("5b49ea0b8d17d5c26047b72bf2276a50c646f4cf7a3bf0ef78a01a57db450bde")
+                }
+                "dist/window.js" => {
+                    Some("e0280ba6bb6ee1b63d3aad89c081c9822ad5e46f07d9f32276f2cf0eab514faf")
+                }
+                "dist/window.css" => {
+                    Some("ed77558a6dd141d8dfa1e8ba9d4505b820458fa186b9e257f1f7d762d9b4354d")
+                }
+                "dist/window.html" => {
+                    Some("7d182bdcfda5dabae4c1fbdf52c6f5b6680ae6cc92e667452a7b1f884afbcd7e")
+                }
+                _ => None,
+            };
+            if let Some(hash) = frozen_hash {
+                use sha2::Digest;
+                assert_eq!(
+                    format!("{:x}", sha2::Sha256::digest(&bytes)),
+                    hash,
+                    "{name}"
+                );
+            }
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        let prepare = |manager: &mut crate::public_plugins::management_macos::Management| {
+            let revision = manager.list()?.revision;
+            let selection = manager.reserve(SourceKind::Archive, &revision)?;
+            manager.selected(selection, Some(&archive))
+        };
+        let host = ManagementState::default();
+        host.with(root, |m| {
+            assert!(prepare(m).is_err());
+            Ok(())
+        })
+        .unwrap();
+        host.enable_signed_network_candidate();
+        host.with(root, |m| {
+            let cancel = prepare(m)?.unwrap();
+            assert_eq!(cancel.required_permissions, vec![UiWindow, FilesOpenText]);
+            m.cancel(&cancel.token)?;
+            let denied = prepare(m)?.unwrap();
+            assert!(m
+                .commit(&denied.token, &denied.expected_revision, vec![UiWindow])
+                .is_err());
+            assert!(m.list()?.plugins.is_empty());
+            let p = prepare(m)?.unwrap();
+            m.commit(&p.token, &p.expected_revision, p.required_permissions)?;
+            Ok(())
+        })
+        .unwrap();
+        drop(host);
+        fs::remove_file(&archive).unwrap();
+        let id = "com.uipilot.json-workbench";
+        let host = Arc::new(ManagementState::default());
+        host.enable_signed_network_candidate();
+        let runtime = LauncherRuntime::local_service(host.clone());
+        let rows = host
+            .launcher_entries(root, "/json-workbench", true)
+            .unwrap();
+        assert!(matches!(
+            rows[0].activation,
+            crate::model::LauncherResultActivation::UnavailablePlugin { .. }
+        ));
+        assert!(host
+            .runtime_commands(root, &host.epoch().unwrap(), "json-workbench", false)
+            .unwrap()
+            .is_empty());
+        let session = |n: u64| {
+            let rev = host
+                .with(root, |m| m.list())
+                .unwrap()
+                .revision
+                .parse()
+                .unwrap();
+            let init = runtime
+                .initialize_window(
+                    root,
+                    &host.epoch().unwrap(),
+                    id,
+                    "default",
+                    rev,
+                    "",
+                    PluginInvocationTheme::Light,
+                    1,
+                )
+                .unwrap();
+            let authority = Arc::new(WebViewGuardAuthority::default());
+            let guard = authority
+                .issue(WebViewGuardOwner::Content {
+                    label: format!("fixture-{n}"),
+                    plugin_id: id.into(),
+                    session_generation: n,
+                })
+                .unwrap();
+            complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
+            let doc = init.attach(n, authority, guard).unwrap();
+            let update = doc.take().unwrap();
+            assert!(doc.acknowledge(&update.request_id));
+            doc
+        };
+        let doc = session(1);
+        assert!(doc.content.files_granted);
+        assert!(doc.resource("dist/runtime.js").is_none());
+        assert_eq!(
+            doc.resource("dist/window.html").unwrap().1,
+            fs::read(fixtures.join("window.html")).unwrap()
+        );
+        assert_eq!(
+            runtime
+                .window_action(
+                    &doc,
+                    serde_json::from_value(json!({"requestId":doc.context.request_id,
+            "action":"format","payload":{"text":"[1]"}}))
+                    .unwrap()
+                )
+                .unwrap()["formatted"],
+            "[\n  1\n]"
+        );
+        for (permission, granted) in [(FilesOpenText, false), (UiWindow, false)] {
+            host.with(root, |m| {
+                let rev = m.list()?.revision;
+                m.permission(id, permission, granted, &rev)?;
+                Ok(())
+            })
+            .unwrap();
+            if permission == FilesOpenText {
+                assert!(!doc.current());
+                let denied = session(2);
+                assert!(!denied.content.files_granted);
+                assert!(denied
+                    .open_text(
+                        &denied.context.request_id,
+                        &host.file_pickers,
+                        || panic!("no picker"),
+                        |_| {}
+                    )
+                    .is_err());
+            }
+        }
+        let rev = host
+            .with(root, |m| m.list())
+            .unwrap()
+            .revision
+            .parse()
+            .unwrap();
+        assert!(runtime
+            .initialize_window(
+                root,
+                &host.epoch().unwrap(),
+                id,
+                "default",
+                rev,
+                "",
+                PluginInvocationTheme::Light,
+                1
+            )
+            .is_none());
+    }
+
     #[test]
     fn isolated_window_resources_storage_picker_and_replacement_use_the_same_owner() {
         let temp = Temp::new();

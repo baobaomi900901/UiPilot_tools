@@ -150,3 +150,11 @@ it('requires clipboard.write for main-result paste and previews its separate upg
   expect(parseMacPluginPreview({...preview,plugin:{...candidate,permissions:permissions.slice(1)}})).toBeNull()
   expect(parseMacPluginPreview({...preview,plugin:{...candidate,permissions:[permissions[0],permissions[2],{permission:'ui.panel',granted:false}]}})).toBeNull()
 })
+
+it('accepts exactly the signed file Window permission pair in either order', () => {
+  const window = {...plugin, permissions:['files.openText','ui.window'].map(permission => ({permission,granted:false}))}
+  const preview = {token:'window',expectedRevision:'7',plugin:window,requiredPermissions:['ui.window','files.openText']}
+  expect(parseMacPluginPreview(preview)?.requiredPermissions).toEqual(preview.requiredPermissions)
+  expect(parseMacPluginPreview({...preview,plugin:{...window,permissions:window.permissions.slice(1)}})).toBeNull()
+  expect(parseMacPluginPreview({...preview,plugin:{...window,permissions:[...window.permissions,{permission:'network.https',granted:false}]}})).toBeNull()
+})

@@ -214,3 +214,15 @@ it('uses the installed Mac inventory and confirms the exact network binding befo
   expect(permission).toHaveBeenCalledExactlyOnceWith({pluginId:'com.test.mac',permission:'network.https',granted:true,expectedRevision:'7'})
   expect(winList).not.toHaveBeenCalled();expect(winWrite).not.toHaveBeenCalled();expect(winListen).not.toHaveBeenCalled()
 })
+
+it('shows a saved Mac file grant separately from native Window availability',async()=>{
+  const client={macPluginManagement:{list:async()=>({revision:'3',plugins:[{
+    pluginId:'com.test.workbench',name:'工作台',enabled:true,commands:[],
+    permissions:[{permission:'ui.window',granted:true},{permission:'files.openText',granted:true}]}]})}} as unknown as LauncherClient
+  const host=document.createElement('div');document.body.append(host)
+  const root=createRoot(host);cleanups.push(()=>root.unmount())
+  await act(async()=>root.render(<PluginPermissionsPanel mac client={client} active />))
+  expect(host.textContent).toContain('授权会保存，独立窗口当前不能打开。')
+  expect(switches(host).map(s=>s.getAttribute('aria-description'))).toEqual([
+    '已保存授权，窗口暂不可用','已保存授权，窗口暂不可用'])
+})

@@ -144,7 +144,8 @@ impl Tree {
         validate_mac_json(manifest_bytes).ok_or(PublicPackageError::InvalidPackage)?;
         let manifest = parse_manifest_profile(manifest_bytes, host, mac_https_candidate)?;
         let history=mac_https_candidate && super::manifest::is_mac_history_panel(&manifest);
-        if !history && ((manifest.runtime.result_actions && !mac_https_candidate)
+        let file_window=mac_https_candidate && super::manifest::is_mac_file_window(&manifest);
+        if !history && !file_window && ((manifest.runtime.result_actions && !mac_https_candidate)
             || manifest.window.is_some()
             || manifest.panel.is_some()
             || manifest
@@ -160,6 +161,7 @@ impl Tree {
         }
         let package=self.seal_package(manifest)?;
         if history { PanelContent::from_installed(&package)?; }
+        if file_window { WindowContent::from_installed(&package,false,false,0)?; }
         Ok(package)
     }
     fn seal_package(self, manifest: PublicManifestV1) -> Result<VerifiedPackage> {

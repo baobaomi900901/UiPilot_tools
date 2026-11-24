@@ -931,6 +931,9 @@ fn declarations(package: &VerifiedPackage) -> BTreeSet<PublicPermission> {
 }
 fn management_permission(package: &VerifiedPackage, permission: PublicPermission) -> bool {
     match permission {
+        PublicPermission::UiWindow | PublicPermission::FilesOpenText => {
+            super::manifest::is_mac_file_window(package.manifest())
+        }
         PublicPermission::UiPanel | PublicPermission::ClipboardHistoryRead | PublicPermission::ClipboardHistoryCopy | PublicPermission::ClipboardHistoryPaste => {
             super::manifest::is_mac_history_panel(package.manifest())
         }

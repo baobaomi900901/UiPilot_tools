@@ -182,7 +182,7 @@ export function PluginPermissionsPanel({ client, active, mac = false }: { client
     pending.current.add(plugin.pluginId); setPendingIds(new Set(pending.current)); setRowErrors((errors) => ({ ...errors, [plugin.pluginId]: '' }))
     try {
       if (mac) {
-        if (!client.macPluginManagement || !['clipboard.paste','clipboard.history.paste','clipboard.history.copy','ui.panel','clipboard.history.read','clipboard.write','url.open','network.https','credentials.youdaoTranslation'].includes(permission)) throw new Error('unsupported')
+        if (!client.macPluginManagement || !['ui.window','files.openText','clipboard.paste','clipboard.history.paste','clipboard.history.copy','ui.panel','clipboard.history.read','clipboard.write','url.open','network.https','credentials.youdaoTranslation'].includes(permission)) throw new Error('unsupported')
         await client.macPluginManagement.permission({pluginId:plugin.pluginId,permission:permission as import('./macos-plugin-management-client').MacPluginPermission,granted,expectedRevision:revision})
       } else await client.setPublicPluginPermissionAccess({ pluginId: plugin.pluginId, permission, granted, expectedInventoryRevision })
     } catch (failure) {
@@ -232,11 +232,12 @@ export function PluginPermissionsPanel({ client, active, mac = false }: { client
     {loading && !inventory ? <div className="permissions-empty" role="status"><Spin size="small" /><span>正在读取权限…</span></div> : !filtered.length ? <div className="permissions-empty"><ShieldCheck size={28} /><strong>{loadError && !inventory ? '无法读取插件权限' : empty}</strong><span>{normalized ? '尝试其他插件名称或权限。' : '可通过插件页面安装或查看公开插件。'}</span></div> : sections.map((capability) => {
       const grouped = filtered.filter((row) => row.permission === capability)
       const { label, description } = PERMISSIONS[capability]
+      const savedWindowGrant = mac && (capability === 'ui.window' || capability === 'files.openText')
       return grouped.length ? <section className="permission-group" key={capability} aria-labelledby={`permission-${capability}`}>
-        <header className="permission-group-heading"><h3 id={`permission-${capability}`} title={capability}>{label} <span lang="en">/ {ENGLISH_LABELS[capability]}</span></h3><p>{description}{isHostCredentialPermission(capability) ? ` · ${credentialStatus(capability)}` : ''}</p></header>
+        <header className="permission-group-heading"><h3 id={`permission-${capability}`} title={capability}>{label} <span lang="en">/ {ENGLISH_LABELS[capability]}</span></h3><p>{description}{savedWindowGrant && '。授权会保存，独立窗口当前不能打开。'}{isHostCredentialPermission(capability) ? ` · ${credentialStatus(capability)}` : ''}</p></header>
         <ul>{grouped.map(({ plugin, permission, supported, granted }) => {
         const key = `${plugin.pluginId}:${permission}`; const busy = pendingIds.has(plugin.pluginId)
-        const status = `${isHostCredentialPermission(permission) ? credentialStatus(permission) + ' · ' : ''}${!plugin.enabled ? '插件已停用，更改授权不会启用插件。' : ''}${busy ? '正在核对…' : !supported ? '暂不支持' : granted ? '已开启' : '已关闭'}`
+        const status = `${isHostCredentialPermission(permission) ? credentialStatus(permission) + ' · ' : ''}${!plugin.enabled ? '插件已停用，更改授权不会启用插件。' : ''}${busy ? '正在核对…' : !supported ? '暂不支持' : savedWindowGrant ? granted ? '已保存授权，窗口暂不可用' : '未授权' : granted ? '已开启' : '已关闭'}`
         return <li className="permission-row" key={key} aria-busy={busy}>
           <div className="permission-row-main"><PluginIcon iconUrl={plugin.iconUrl} size={28} />
             {permission === 'network.https' && plugin.network ? <button type="button" className="permission-plugin-name permission-scope-toggle" title={`${plugin.name} · 点击查看网络范围`} aria-label={`查看 ${plugin.name} 的网络范围`} aria-expanded={expanded.has(plugin.pluginId)} onClick={() => setExpanded((previous) => { const next = new Set(previous); if (next.has(plugin.pluginId)) next.delete(plugin.pluginId); else next.add(plugin.pluginId); return next })}>{plugin.name}</button> : <span className="permission-plugin-name" title={plugin.name}>{plugin.name}</span>}
