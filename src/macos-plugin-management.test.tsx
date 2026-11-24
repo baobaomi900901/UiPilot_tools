@@ -609,8 +609,12 @@ it('shows a suspended command shortcut and clears only the selected command at i
   await act(async()=>root.render(<MacPluginManagement client={client} commandShortcuts />))
   await select()
   expect(host.textContent).toContain('当前宿主尚未注册此命令快捷键')
+  client.command.mockRejectedValueOnce('pluginShortcutUnavailable')
   await click('清除命令快捷键')
-  expect(client.command).toHaveBeenCalledExactlyOnceWith({pluginId:row.pluginId,commandId:'upper',expectedRevision:'12',favorite:false,nameOverride:null,shortcut:{hotkey:null}})
+  expect(button('清除命令快捷键').disabled).toBe(false)
+  expect(host.textContent).toContain('当前宿主尚未注册此命令快捷键')
+  await click('清除命令快捷键')
+  expect(client.command).toHaveBeenLastCalledWith({pluginId:row.pluginId,commandId:'upper',expectedRevision:'12',favorite:false,nameOverride:null,shortcut:{hotkey:null}})
   expect(host.textContent).toContain('未设置命令快捷键')
 })
 

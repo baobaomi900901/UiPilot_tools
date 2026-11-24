@@ -2141,3 +2141,203 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             .any(|p| p.plugin_id == id && p.version == "1.2.2"));
     }
 }
+
+#[test]
+fn command_shortcut_native_rejection_rollback_and_retry_preserve_the_durable_owner() {
+    use super::super::private_file_macos::Failure;
+    use crate::macos_host::command_hotkeys::{Edit, Registry};
+    use std::cell::RefCell;
+    use tauri_plugin_global_shortcut::Shortcut;
+
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    let registry = Registry::default();
+    let installed = state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+    let command = &installed.plugins[0].commands[0].id;
+    let index = temp
+        .0
+        .join("plugin-management-v1/inventory/com.uipilot.inventory/plugins.json");
+    let bindings = RefCell::new(std::collections::BTreeSet::new());
+    let register = |chord: Shortcut, add: bool| {
+        let changed = if add {
+            bindings.borrow_mut().insert(chord.id())
+        } else {
+            bindings.borrow_mut().remove(&chord.id())
+        };
+        assert!(changed);
+        Ok(())
+    };
+    let save =
+        |key,
+         revision: &str,
+         native: &mut dyn FnMut(Shortcut, bool) -> std::result::Result<(), Error>| {
+            registry.save(
+                &state,
+                &temp.0,
+                state.epoch().unwrap(),
+                Edit {
+                    plugin: ID,
+                    command,
+                    key: Some(key),
+                    revision,
+                },
+                || true,
+                |_| true,
+                native,
+            )
+        };
+    let old = save("Meta+J", &installed.revision, &mut register.clone()).unwrap();
+    let disk = fs::read(&index).unwrap();
+    let physical = bindings.borrow().clone();
+    assert_eq!(physical.len(), 1);
+    let check_old = || {
+        assert_eq!(*bindings.borrow(), physical);
+        assert_eq!(fs::read(&index).unwrap(), disk);
+        assert_eq!(
+            registry.status(ID, command, "Meta+J", &old.revision),
+            Some(true)
+        );
+    };
+    assert!(matches!(
+        save("Meta+K", &old.revision, &mut |_, add| {
+            assert!(add);
+            Err(Error::ShortcutUnavailable)
+        }),
+        Err(Error::ShortcutUnavailable)
+    ));
+    check_old();
+    assert!(matches!(
+        save("Meta+K", &old.revision, &mut |chord, add| {
+            if add && !physical.contains(&chord.id()) {
+                state.reset_page();
+            }
+            register(chord, add)
+        }),
+        Err(Error::Stale)
+    ));
+    check_old();
+    state
+        .with(&temp.0, |m| {
+            m.host.inject_commit_failure(Failure::BeforeRename);
+            Ok(())
+        })
+        .unwrap();
+    assert!(save("Meta+K", &old.revision, &mut register.clone()).is_err());
+    check_old();
+    let retry = save("Meta+K", &old.revision, &mut register.clone()).unwrap();
+    assert_eq!(
+        registry.status(ID, command, "Meta+K", &retry.revision),
+        Some(true)
+    );
+    assert_ne!(*bindings.borrow(), physical);
+    assert_eq!(bindings.borrow().len(), 1);
+    state
+        .with(&temp.0, |m| {
+            m.host.inject_commit_failure(Failure::AfterRename);
+            Ok(())
+        })
+        .unwrap();
+    assert!(matches!(
+        save("Meta+J", &retry.revision, &mut register.clone()),
+        Err(Error::CommitUncertain)
+    ));
+    assert!(bindings.borrow().is_empty());
+    let recovered = state.with(&temp.0, |m| m.list()).unwrap();
+    assert_eq!(
+        recovered.plugins[0].commands[0].hotkey.as_deref(),
+        Some("Meta+J")
+    );
+}
+
+#[test]
+fn command_shortcut_uncertain_native_handle_requires_fresh_registration() {
+    use crate::macos_host::command_hotkeys::{Edit, Registry};
+    use tauri_plugin_global_shortcut::Shortcut;
+
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    let registry = Registry::default();
+    let installed = state.with(&temp.0, |m| Ok(temp.install(m))).unwrap();
+    let command = &installed.plugins[0].commands[0].id;
+    let save =
+        |key,
+         revision: &str,
+         native: &mut dyn FnMut(Shortcut, bool) -> std::result::Result<(), Error>| {
+            registry.save(
+                &state,
+                &temp.0,
+                state.epoch().unwrap(),
+                Edit {
+                    plugin: ID,
+                    command,
+                    key: Some(key),
+                    revision,
+                },
+                || true,
+                |_| true,
+                native,
+            )
+        };
+    let old = save("Meta+J", &installed.revision, &mut |_, _| Ok(())).unwrap();
+    let old_id = crate::macos_host::hotkey::chord_id("Meta+J").unwrap();
+    assert!(matches!(
+        save("Meta+K", &old.revision, &mut |chord, add| {
+            if !add && chord.id() == old_id {
+                Err(Error::ShortcutUnavailable)
+            } else {
+                Ok(())
+            }
+        }),
+        Err(Error::ShortcutUncertain)
+    ));
+    assert_eq!(
+        registry.status(ID, command, "Meta+J", &old.revision),
+        Some(false)
+    );
+    // Carbon can forget its handle before unregister returns an error. Its next
+    // unregister is then a successful no-op. Only a new registration is proof.
+    let mut calls = Vec::new();
+    assert!(matches!(
+        save("Meta+J", &old.revision, &mut |chord, add| {
+            calls.push((chord.id(), add));
+            if add {
+                Err(Error::ShortcutUnavailable)
+            } else {
+                Ok(())
+            }
+        }),
+        Err(Error::ShortcutUncertain)
+    ));
+    assert!(calls.contains(&(old_id, true)));
+    assert_eq!(
+        registry.status(ID, command, "Meta+J", &old.revision),
+        Some(false)
+    );
+    let confirmed = save("Meta+J", &old.revision, &mut |_, _| Ok(())).unwrap();
+    assert_eq!(
+        registry.status(ID, command, "Meta+J", &confirmed.revision),
+        Some(true)
+    );
+
+    assert!(matches!(
+        save("Meta+K", &confirmed.revision, &mut |chord, add| {
+            if add && chord.id() != old_id {
+                state
+                    .with(&temp.0, |m| m.enabled(ID, false, &confirmed.revision))
+                    .unwrap();
+            }
+            Ok(())
+        }),
+        Err(Error::Stale)
+    ));
+    let disabled = state.with(&temp.0, |m| m.list()).unwrap();
+    assert!(!disabled.plugins[0].enabled);
+    let paused = save("Meta+L", &disabled.revision, &mut |_, _| {
+        panic!("paused command reached native registration")
+    })
+    .unwrap();
+    assert_eq!(
+        paused.plugins[0].commands[0].hotkey.as_deref(),
+        Some("Meta+L")
+    );
+}

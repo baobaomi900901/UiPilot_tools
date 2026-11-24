@@ -189,11 +189,14 @@ pub(crate) async fn save_macos_plugin_command(
 ) -> Result<Snapshot, &'static str> {
     require_main(&window)?;
     let app=window.app_handle().clone();
+    if let Some(change) = input.shortcut {
+        return state_work(&window, move |state, root, epoch| {
+            use crate::macos_host::command_hotkeys::{save, Edit};
+            save(&app, state, root, epoch, Edit { plugin:&input.plugin_id, command:&input.command_id,
+                key:change.hotkey.as_deref(), revision:&input.expected_revision })
+        }).await;
+    }
     work(&window, move |m| {
-        if let Some(change)=input.shortcut {
-            if change.hotkey.as_deref().is_some_and(|text| !crate::macos_host::hotkey::command_key_available(&app,text)) {return Err(Error::Conflict);}
-            return m.command_shortcut(&input.plugin_id,&input.command_id,change.hotkey,&input.expected_revision);
-        }
         m.command_preference(
             &input.plugin_id,
             &input.command_id,

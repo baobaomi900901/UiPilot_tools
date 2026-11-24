@@ -47,6 +47,8 @@ pub(crate) enum Error {
     RefreshVersionMismatch,
     RuntimeNotReady,
     InvalidCommand,
+    ShortcutUnavailable,
+    ShortcutUncertain,
     Conflict,
     Capacity,
     CommitUncertain,
@@ -74,6 +76,8 @@ impl Error {
             Self::ConsentRequired => "pluginManagementConsentRequired",
             Self::InvalidCommand => "pluginManagementInvalidCommand",
             Self::InvalidSetting => "pluginManagementInvalidSetting",
+            Self::ShortcutUnavailable => "pluginShortcutUnavailable",
+            Self::ShortcutUncertain => "pluginShortcutUncertain",
             Self::Conflict => "pluginManagementConflict",
             Self::Capacity => "pluginManagementCapacity",
             Self::CommitUncertain => "pluginManagementCommitUncertain",
@@ -716,18 +720,78 @@ impl Management {
             .set_command_preference(id, command_id, preference)?;
         self.list()
     }
-    pub(crate) fn command_shortcut(&mut self,id:&str,cmd:&str,hotkey:Option<String>,expected:&str)->Result<Snapshot>{
-        let current=self.expected(expected)?;
-        let row=current.plugins.iter().find(|p|p.plugin_id==id && !p.cleanup_pending).ok_or(Error::Stale)?;
-        let command=row.commands.iter().find(|c|c.id==cmd).ok_or(Error::InvalidCommand)?;
-        if let Some(text)=hotkey.as_deref(){
-            let key=crate::macos_host::hotkey::chord_id(text).ok_or(Error::InvalidCommand)?;
-            if current.plugins.iter().any(|p|p.commands.iter().any(|c| (p.plugin_id!=id || c.id!=cmd) &&
-                c.hotkey.as_deref().and_then(crate::macos_host::hotkey::chord_id)==Some(key))) {return Err(Error::Conflict);}
+    pub(crate) fn shortcut_target(
+        &mut self,
+        id: &str,
+        cmd: &str,
+        hotkey: Option<&str>,
+        expected: &str,
+    ) -> Result<(CommandPreference, bool)> {
+        let current = self.expected(expected)?;
+        let row = current
+            .plugins
+            .iter()
+            .find(|p| p.plugin_id == id && !p.cleanup_pending)
+            .ok_or(Error::Stale)?;
+        let command = row
+            .commands
+            .iter()
+            .find(|c| c.id == cmd)
+            .ok_or(Error::InvalidCommand)?;
+        if let Some(text) = hotkey.as_deref() {
+            let key = crate::macos_host::hotkey::chord_id(text).ok_or(Error::InvalidCommand)?;
+            if current.plugins.iter().any(|p| {
+                p.commands.iter().any(|c| {
+                    (p.plugin_id != id || c.id != cmd)
+                        && c.hotkey
+                            .as_deref()
+                            .and_then(crate::macos_host::hotkey::chord_id)
+                            == Some(key)
+                })
+            }) {
+                return Err(Error::Conflict);
+            }
         }
-        self.host.set_command_preference(id,cmd,CommandPreference{hotkey,name_override:command.name_override.clone(),favorite:command.favorite})?;
+        let runnable = self
+            .runtime_catalog
+            .iter()
+            .any(|c| c.plugin_id == id && c.command_id == cmd);
+        Ok((
+            CommandPreference {
+                hotkey: command.hotkey.clone(),
+                name_override: command.name_override.clone(),
+                favorite: command.favorite,
+            },
+            runnable,
+        ))
+    }
+    #[cfg(test)]
+    pub(crate) fn command_shortcut(
+        &mut self,
+        id: &str,
+        cmd: &str,
+        hotkey: Option<String>,
+        expected: &str,
+    ) -> Result<Snapshot> {
+        self.commit_shortcut(id, cmd, hotkey, expected, || true)
+    }
+    pub(crate) fn commit_shortcut(
+        &mut self,
+        id: &str,
+        cmd: &str,
+        hotkey: Option<String>,
+        expected: &str,
+        admit: impl FnOnce() -> bool,
+    ) -> Result<Snapshot> {
+        let (mut preference, _) = self.shortcut_target(id, cmd, hotkey.as_deref(), expected)?;
+        if !admit() {
+            return Err(Error::Stale);
+        }
+        preference.hotkey = hotkey;
+        self.host.set_command_preference(id, cmd, preference)?;
         self.list()
     }
+
     /// Shared launcher favorite IPC only changes the named stable command.
     pub(crate) fn favorite(&mut self, id: &str, command_id: &str, favorite: bool) -> Result<()> {
         let current = self.list()?;

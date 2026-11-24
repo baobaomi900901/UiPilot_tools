@@ -26,6 +26,8 @@ const errors: Record<string, string> = {
   pluginManagementUnsupported: '此插件使用了当前 Mac 尚不支持的能力。',
   pluginManagementConsentRequired: '权限确认已失效，请重新选择插件。',
   pluginManagementCapacity: '插件或安装清单超过当前容量限制。',
+  pluginShortcutUnavailable: '系统未能更改此快捷键，原配置已保留。',
+  pluginShortcutUncertain: '系统快捷键状态尚未确认，请刷新后核对。',
   pluginManagementConflict: '启动命令与内置命令或已安装插件冲突。',
   pluginManagementInvalidCommand: '启动名称无效，请使用小写字母、数字或短横线，以字母开头，最多 32 个字符。',
   pluginCleanupPending: '插件数据尚未清理完成，请刷新后继续清理。',
@@ -185,6 +187,8 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     catch (e) { if (owns(epoch)) {
       if (errorCode(e) === 'runtimeNotReady') {
         setError('插件 Runtime 未就绪，插件仍已停用。')
+      } else if (shortcut && errorCode(e) === 'pluginShortcutUnavailable') {
+        setError(message(e))
       } else if (shortcut && errorCode(e) === 'pluginManagementConflict') {
         setError('此快捷键已被占用，原配置已保留。请录制其他组合键。')
       } else if (discardConflictingName && errorCode(e) === 'pluginManagementConflict') {
@@ -389,7 +393,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
                 favorite:command.favorite,expectedRevision:snapshot.revision,shortcut:{hotkey}}),'命令快捷键已保存。',false,true)} />
             <Button aria-label="清除命令快捷键" disabled={!command.hotkey || disabled || dirty} onClick={()=>void mutate(()=>client.command({
               pluginId:plugin.pluginId,commandId:command.id,nameOverride:command.nameOverride,favorite:command.favorite,expectedRevision:snapshot.revision,shortcut:{hotkey:null}
-            }),'已清除命令快捷键。')}>清除</Button>
+            }),'已清除命令快捷键。',false,true)}>清除</Button>
           </div>
           <span>{command.hotkeyActive ? '此命令快捷键已生效。' : command.hotkeyActive === false ? '系统无法注册此快捷键，请尝试其他组合。' : command.hotkey ? '已保存，当前宿主尚未注册此命令快捷键。' : '未设置命令快捷键'}</span>
         </div> : null}
