@@ -50,7 +50,7 @@ class RendererPort final : public CefV8Handler {
       return true;
     }
     const std::string text = args[0]->GetStringValue();
-    if (text.size() > 4096) {
+    if (text.size() > SdkWire::requestBytes) {
       exception = "InvalidMessage";
       return true;
     }
@@ -85,7 +85,7 @@ class RendererPort final : public CefV8Handler {
     auto it = pending_.find(args->GetInt(1));
     if (it == pending_.end()) return;
     const std::string value = args->GetString(3);
-    if (value.size() > 8192 || !context_->Enter()) return;
+    if (value.size() > SdkWire::replyBytes || !context_->Enter()) return;
     auto cb = args->GetBool(2) ? it->second.first : it->second.second;
     pending_.erase(it);
     bool settled = !!cb->ExecuteFunctionWithContext(

@@ -13,3 +13,18 @@ class AssetSchemes : public CefApp {
  private:
   IMPLEMENT_REFCOUNTING(AssetSchemes);
 };
+
+#ifdef UIPILOT_CEF_SDK
+namespace SdkWire {
+#ifdef UIPILOT_CEF_TEMPLATES
+// port.m bounds the JSON after the private session key and action prefix.
+constexpr size_t actionBody = 65792;
+constexpr size_t requestBytes = 36 + 1 + sizeof("action\n") - 1 + actionBody;
+// panel_action_json.js caps data at 64 KiB. Allow its host-owned response wrapper.
+constexpr size_t replyBytes = 65536 + 4096;
+#else
+constexpr size_t requestBytes = 4096;
+constexpr size_t replyBytes = 8192;
+#endif
+}
+#endif

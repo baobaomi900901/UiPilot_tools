@@ -1679,3 +1679,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(all(test, feature = "macos-plugin-runtime-acceptance"))]
+#[path = "cef_templates_action_tests.rs"]
+mod cef_templates_action_tests;

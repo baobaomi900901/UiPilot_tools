@@ -1,0 +1,60 @@
+"""Run the fixed original Templates page with an independently compiled Rust action fixture."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+
+
+def driver_binary():
+    repo = Path(__file__).resolve().parents[3]
+    build = subprocess.run(['cargo','test','--locked','--offline','--manifest-path',repo/'src-tauri/Cargo.toml',
+        '--features','macos-plugin-runtime-acceptance','--lib','--no-run','--message-format=json'],
+        cwd=repo,check=True,stdout=subprocess.PIPE,text=True)
+    events = map(json.loads,build.stdout.splitlines())
+    binaries = [Path(e['executable']) for e in events if e.get('reason')=='compiler-artifact'
+                and e.get('profile',{}).get('test') and e.get('executable')]
+    if len(binaries) != 1:
+        raise ValueError('expected the Mac host library test executable')
+    return binaries[0]
+
+
+def exercise(host, root, driver):
+    home = root/'templates-home'
+    tmp = home/'tmp'
+    tmp.mkdir(mode=0o700, parents=True)
+    env = {'HOME':str(home),'CFFIXED_USER_HOME':str(home),'TMPDIR':str(tmp),'PATH':'/usr/bin:/bin'}
+    native = subprocess.Popen([driver,'cef_templates_action_driver','--ignored','--nocapture'],
+        env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+        start_new_session=True)
+    try:
+        # Only the native host inherits these two anonymous pipes. It sets CLOEXEC before CefInitialize.
+        response, request = native.stdout.fileno(), native.stdin.fileno()
+        browser = subprocess.Popen([host], start_new_session=True, pass_fds=(response, request),
+            env=env | {'UIPILOT_QA_RESPONSE_FD':str(response),'UIPILOT_QA_REQUEST_FD':str(request)},
+            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        try:
+            native.stdin.close()
+            output = browser.communicate(timeout=60)[0].decode().splitlines()
+            for line in output:
+                print(line)
+            expected = ['template-previewed-and-saved','retired-sdk-call-denied',
+                        'late-reply-replayed-before-current','late-reply-rejected',
+                        'template-reopened-loaded-and-previewed','retired-sdk-call-denied']
+            if browser.returncode or output != expected:
+                raise RuntimeError('original Templates browser did not complete the expected interaction')
+            if native.wait(timeout=10):
+                raise RuntimeError('Rust endpoint failed its persistence or lifecycle checks')
+        finally:
+            terminate(browser)
+    finally:
+        terminate(native)
+        native.stdout.close()
+
+
+def terminate(proc):
+    try:
+        os.killpg(proc.pid,signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()

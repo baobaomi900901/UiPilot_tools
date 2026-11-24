@@ -26,7 +26,7 @@ def info(app, name, identifier):
     return macos / name
 
 
-def assemble(cef, wrapper, root, assets=False, sdk=False):
+def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False):
     app = root / (NAME+'.app')
     host = info(app, NAME, 'org.uipilot.cef-media-probe')
     folder = app / 'Contents/Frameworks'
@@ -38,6 +38,7 @@ def assemble(cef, wrapper, root, assets=False, sdk=False):
     (root / 'fixture.inc').write_text('static constexpr char kFixture[] = "data:text/html;base64,'+fixture+'";\n')
     common = ['xcrun', 'clang++', '-arch','arm64','-std=c++20','-mmacosx-version-min=13.0',
               '-DCEF_API_VERSION=CEF_API_VERSION_LAST','-DCEF_USE_SANDBOX','-fno-rtti','-I',cef,'-I',root]
+    if templates: common.append('-DUIPILOT_CEF_TEMPLATES')
     if sdk: common.append('-DUIPILOT_CEF_SDK')
     if assets: common.append('-DUIPILOT_CEF_ASSETS')
     for src, dest in [('assets.mm' if assets else 'host.mm', host), ('helper.cc', root/'Helper')]:
@@ -99,11 +100,13 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=
 def main():
     parser = argparse.ArgumentParser()
     modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--templates',action='store_true',help='exercise the original Templates editor, QuickJS actions and private storage')
     modes.add_argument('--sdk',action='store_true',help='exercise document-start SDK transport and first updates')
     modes.add_argument('--assets',action='store_true',help='run isolated original package asset loading instead of media probes')
     parser.add_argument('archive',type=Path)
     parser.add_argument('cmake',type=Path)
     args = parser.parse_args()
+    templates = args.templates
     h = hashlib.sha256()
     with args.archive.open('rb') as f:
         for block in iter(lambda:f.read(1024*1024), b''): h.update(block)
@@ -116,10 +119,14 @@ def main():
         subprocess.run([args.cmake,'-S',cef,'-B',build,'-G','Unix Makefiles',
                         '-DCMAKE_BUILD_TYPE=Release','-DUSE_SANDBOX=ON'],check=True)
         subprocess.run([args.cmake,'--build',build,'--target','libcef_dll_wrapper','-j','6'],check=True)
-        if args.assets or args.sdk:
+        if args.assets or args.sdk or templates:
             from assets import export
-            export(root,args.sdk)
-        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk,args.sdk)
+            export(root,args.sdk or templates)
+        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates)
+        if templates:
+            from templates import driver_binary, exercise as exercise_templates
+            exercise_templates(host,root,driver_binary())
+            return
         if args.assets or args.sdk:
             exercise(host,root,assets=True,sdk=args.sdk)
             return

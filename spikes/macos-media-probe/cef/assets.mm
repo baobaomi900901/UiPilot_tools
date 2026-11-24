@@ -2,6 +2,10 @@
 #include "probe_application.h"
 #ifdef UIPILOT_CEF_SDK
 #include "sdk_browser.h"
+#ifdef UIPILOT_CEF_TEMPLATES
+#include "templates_port.h"
+static TemplatesEndpoint templatesEndpoint;
+#endif
 #endif
 #include "include/cef_client.h"
 #include "include/wrapper/cef_library_loader.h"
@@ -303,9 +307,13 @@ class ContentProbe final : public AssetSchemes,
   void verifySdk(CefRefPtr<CefBrowser> browser) {
     if (!loaded_ || !first_.settled || verified_) return;
     verified_ = true;
+#ifdef UIPILOT_CEF_TEMPLATES
+    browser->GetMainFrame()->ExecuteJavaScript(std::string(kTemplatesVerify) + "(" + std::to_string(epoch_) + ")", session_->entry, 0);
+#else
     auto dto = window_ ? kWindowUpdate[epoch_ - 1] : kPanelUpdate[epoch_ - 1];
     browser->GetMainFrame()->ExecuteJavaScript(std::string(kSdkVerify) + "(" + dto + ")", session_->entry,
                                                0);
+#endif
   }
   void sendReply(CefRefPtr<CefFrame> f, const std::string& entry, int id, bool ok,
                  const std::string& body) {
@@ -341,17 +349,29 @@ class ContentProbe final : public AssetSchemes,
     std::string result;
     {
       std::lock_guard lock(s->gate);
-      if (id <= 0 || id > 128 || wire.size() > 4096) return true;
+      if (id <= 0 || id > 128 || wire.size() > SdkWire::requestBytes) return true;
       if (s->owner == browser->GetIdentifier() && s->entryConsumed && id > lastId_ &&
           wire.starts_with(key_ + "\n")) {
         auto op = wire.substr(key_.size() + 1);
         if (s->live) {
           lastId_ = id;
-          if (auto response = first_.dispatch(window_, epoch_, op)) {
+#ifdef UIPILOT_CEF_TEMPLATES
+          if (window_) abort();
+          auto response = first_.dispatch(templatesEndpoint, epoch_, op);
+#else
+          auto response = first_.dispatch(window_, epoch_, op);
+#endif
+          if (response) {
             accepted = true;
             result = *response;
           }
-        } else if (op.starts_with("storage\n") && first_.settled)
+        } else if (
+#ifdef UIPILOT_CEF_TEMPLATES
+          op.starts_with("action\n") &&
+#else
+          op.starts_with("storage\n") &&
+#endif
+          first_.settled)
           testedReject_ = true;
       }
       // Replay a previously emitted, data-free success receipt against a real colliding pending ID.
@@ -382,11 +402,21 @@ class ContentProbe final : public AssetSchemes,
           abort();
         session_->live = false;
       }
+#ifdef UIPILOT_CEF_TEMPLATES
+      report(epoch_==1 ? "template-previewed-and-saved" : "template-reopened-loaded-and-previewed");
+      browser->GetMainFrame()->ExecuteJavaScript(
+          "(()=>{const state=document.getElementById('draft-state');"
+          "const observer=new MutationObserver(()=>{if(state.textContent.includes('保存状态待确认')){"
+          "observer.disconnect();document.title='cef-sdk-stale-denied'}});"
+          "observer.observe(state,{childList:true,subtree:true,characterData:true});"
+          "document.getElementById('save').click()})()", session_->entry,0);
+#else
       report(window_ ? "window-original-dom-updated" : "panel-original-dom-updated");
       browser->GetMainFrame()->ExecuteJavaScript(
           "(window.uipilotPluginPanel||window.uipilotPluginWindow).storage.get('qa').then("
           "()=>document.title='cef-sdk-stale-accepted',()=>document.title='cef-sdk-stale-denied')",
           session_->entry, 0);
+#endif
       return;
     }
     if (title == "cef-sdk-stale-denied") {
@@ -461,6 +491,11 @@ class ContentProbe final : public AssetSchemes,
     if (!context_->RegisterSchemeHandlerFactory(scheme, hostname, nullptr)) abort();
 #ifdef UIPILOT_CEF_SDK
     if (rendererLost_) { context_ = nullptr; CefQuitMessageLoop(); return; }
+#ifdef UIPILOT_CEF_TEMPLATES
+    if (templatesEndpoint.call(epoch_,"close","")!="true" || !staleEntry_.empty() || lateRejected_!=epoch_-1) abort();
+    if (epoch_==1) {staleEntry_=savedEntry_;staleId_=savedId_;epoch_=2;next(context_);return;}
+    passed=true;context_=nullptr;CefQuitMessageLoop();return;
+#endif
     if(!staleEntry_.empty() || lateRejected_!=(epoch_-1)*2+int(window_)) abort();
     staleEntry_=savedEntry_;staleId_=savedId_;
     if (window_ && epoch_==1) { window_=false;epoch_=2;next(context_);return; }
@@ -483,7 +518,11 @@ class ContentProbe final : public AssetSchemes,
     return i == byBrowser_.end() ? nullptr : i->second;
   }
 #ifdef UIPILOT_CEF_SDK
+#ifdef UIPILOT_CEF_TEMPLATES
+  TemplatesPort first_;
+#else
   FirstUpdatePort first_;
+#endif
   int lateRejected_=0,epoch_=1,lastId_=0,savedId_=0,staleId_=0;
   bool rendererLost_=false,loaded_=false,verified_=false,testedReject_=false;
   std::string key_,savedEntry_,staleEntry_;
@@ -498,6 +537,9 @@ class ContentProbe final : public AssetSchemes,
 
 int main(int argc, char** argv) {
   if (argc != 1) return 2;
+#ifdef UIPILOT_CEF_TEMPLATES
+  templatesEndpoint.start();
+#endif
   CefScopedLibraryLoader loader;
   if (!loader.LoadInMain()) return 3;
   @autoreleasepool {

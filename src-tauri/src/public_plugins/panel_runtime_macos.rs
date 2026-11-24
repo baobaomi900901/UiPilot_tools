@@ -111,6 +111,8 @@ impl Drop for TargetInitialization {
 }
 pub(super) enum CommandDocument<'a> {
     Selection(&'a Arc<()>,u64),
+    #[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]
+    TemplatesFixture,
     Share(&'a super::super::share_macos::Opening),
     Window { plugin: &'a str, command: &'a str, revision: u64 },
 }
@@ -203,6 +205,13 @@ impl LauncherRuntime {
             let (installed,revision,deadline) = match target {
                 CommandDocument::Selection(owner_id,revision)=>self.management.open_selected_translation(root,epoch,revision,&id,owner.clone(),||self.selection_current(owner_id),binding),
                 CommandDocument::Share(opening) => self.management.open_share_target(root,epoch,opening,&id,owner.clone(),binding),
+                #[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]
+                CommandDocument::TemplatesFixture => {
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    self.management.open_content_runtime(false, "com.uipilot.templates", 1, 1, owner.clone(), &id,
+                        deadline, || self.management.runtime_epoch_current(epoch), binding)
+                        .map(|installed| (installed, 1, deadline))
+                }
                 CommandDocument::Window {plugin, command, revision} => self.management.open_window_command(root,epoch,plugin,command,revision,&id,owner.clone(),binding),
             }.ok()?;
             let invoked_at =
@@ -229,7 +238,7 @@ impl LauncherRuntime {
                         .manifest()
                         .legacy_command()
                         .is_none()
-                        .then(|| match target { CommandDocument::Selection(..)=>"default".into(), CommandDocument::Share(o) => o.command_id.clone(), CommandDocument::Window {command,..} => command.to_owned() }),
+                        .then(|| match target { CommandDocument::Selection(..)=>"default".into(), CommandDocument::Share(o) => o.command_id.clone(), CommandDocument::Window {command,..} => command.to_owned(), #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))] CommandDocument::TemplatesFixture => "default".into() }),
                     context: PluginInvocationEnvironment {
                         platform: PluginInvocationPlatform::Macos,
                         theme,
@@ -492,5 +501,13 @@ impl LauncherRuntime {
             return Err("PanelRequestCancelledError");
         }
         result
+    }
+}
+
+#[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
+impl LauncherRuntime {
+    pub(in crate::public_plugins) fn templates_fixture_update(&self, root:&Path, epoch:&ManagementEpoch,
+        theme:InvocationTheme) -> Option<(super::super::PluginRequestContext,u64,String,Value)> {
+        self.run_content_command(root,epoch,CommandDocument::TemplatesFixture,"",theme)
     }
 }

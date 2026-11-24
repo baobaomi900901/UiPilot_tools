@@ -586,6 +586,23 @@ mod tests;
 #[path="cef_updates_macos_tests.rs"]
 mod cef_updates;
 
+#[cfg(all(test, feature = "macos-plugin-runtime-acceptance"))]
+pub(super) fn write_cef_reference_package(sample: &str, path: &Path) {
+    assert!(matches!(sample, "templates" | "win"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let tree = format!("bccecb134ed06e9692a8322be9d8a9b39e03c4a3:examples/public-plugins/com.uipilot.demo-{sample}/package");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
+        assert!(output.status.success());
+        output.stdout
+    };
+    for file in String::from_utf8(git(&["ls-tree", "-r", "--name-only", &tree])).unwrap().lines() {
+        let destination = path.join(super::package_rules::canonical_relative_path(file).unwrap());
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        std::fs::write(destination, git(&["show", &format!("{tree}/{file}")])).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod panel_content_tests {
     use super::*;
@@ -596,22 +613,11 @@ mod panel_content_tests {
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
     #[ignore = "explicit CEF content spike"]
     fn export_cef_reference_surfaces() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let temp = tempfile::tempdir_in("/private/tmp").unwrap();
         let host = PublicPluginHost::current(PublicPlatform::Windows);
         for (sample, surface) in [("templates", "panel"), ("win", "window")] {
-            let tree = format!("bccecb134ed06e9692a8322be9d8a9b39e03c4a3:examples/public-plugins/com.uipilot.demo-{sample}/package");
-            let git = |args: &[&str]| {
-                let out = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
-                assert!(out.status.success());
-                out.stdout
-            };
             let path = temp.path().join(sample);
-            for file in String::from_utf8(git(&["ls-tree","-r","--name-only",&tree])).unwrap().lines() {
-                let destination = path.join(super::super::package_rules::canonical_relative_path(file).unwrap());
-                std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-                std::fs::write(destination, git(&["show",&format!("{tree}/{file}")])).unwrap();
-            }
+            super::write_cef_reference_package(sample, &path);
             let package = PanelContent::released_fixture(&path, false, &host).unwrap();
             cef_updates::updates(&package, surface == "panel", temp.path());
             let panel = (surface == "panel").then(|| PanelContent::from_installed(&package).unwrap());
