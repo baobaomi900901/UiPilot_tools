@@ -29,7 +29,7 @@ pub(crate) struct Registry {
     active: Mutex<BTreeMap<u32, (Shortcut, Entry)>>,
     held: Mutex<BTreeSet<u32>>,
     failed: Mutex<BTreeMap<u32, Entry>>,
-    presented: Mutex<Option<(u64, Entry)>>,
+    presented: Mutex<Option<(u64, u64, Entry)>>,
 }
 
 fn candidates(app: &AppHandle) -> Vec<(Entry, RuntimeCommand)> {
@@ -398,7 +398,7 @@ pub(super) fn handle(app: &AppHandle, shortcut: &Shortcut, event: ShortcutState)
         let mut presentation = presentation.lock().unwrap();
         if app.state::<Registry>().generation(id) != delivery || app.state::<Registry>().refresh.load(Ordering::Acquire) != inventory || !can_deliver(&presentation, recording_epoch) { return; }
         if let Some(id) = presentation.request_show() {
-            *app.state::<Registry>().presented.lock().unwrap() = Some((id, entry));
+            app.state::<Registry>().remember_entry(id, delivery, entry);
             drop(presentation);
             super::schedule_show(&app, id);
         }
@@ -407,9 +407,32 @@ pub(super) fn handle(app: &AppHandle, shortcut: &Shortcut, event: ShortcutState)
 }
 
 pub(crate) fn entry_for(app: &AppHandle, id: u64) -> Option<Entry> {
-    let state = app.try_state::<Registry>()?;
-    let presented = state.presented.lock().ok()?;
-    presented.as_ref().filter(|(invocation, _)| *invocation == id).map(|(_, e)| e.clone())
+    app.try_state::<Registry>()?.presented_entry(id)
+}
+
+impl Registry {
+    fn remember_entry(&self, invocation: u64, generation: u64, entry: Entry) {
+        *self.presented.lock().unwrap() = Some((invocation, generation, entry));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn present_confirmed_for_test(&self, invocation: u64, key: &str) {
+        let id = super::hotkey::chord_id(key).unwrap();
+        let entry = self.active.lock().unwrap().get(&id).unwrap().1.clone();
+        self.remember_entry(invocation, self.generation(id), entry);
+    }
+
+    pub(crate) fn presented_entry(&self, invocation: u64) -> Option<Entry> {
+        let (owner, generation, entry) = self.presented.lock().ok()?.clone()?;
+        let id = super::hotkey::chord_id(&entry.hotkey)?;
+        if owner != invocation || self.editing.lock().ok()?.contains(&id)
+            || self.unconfirmed.lock().ok()?.contains_key(&id)
+            || !self.active.lock().ok()?.get(&id).is_some_and(|(_, active)| active == &entry)
+            || self.generation(id) != generation {
+            return None;
+        }
+        Some(entry)
+    }
 }
 
 #[tauri::command]
@@ -421,6 +444,8 @@ pub(crate) async fn resolve_public_plugin_command_entry(window: WebviewWindow, e
         if entry_for(&app, invocation).as_ref() != Some(&entry) { return Err("commandUnavailable"); }
         let command = candidates(&app).into_iter().find(|(candidate, _)| candidate == &entry)
             .map(|(_, command)| command).ok_or("commandUnavailable")?;
+        if app.state::<Mutex<super::Presentation>>().lock().unwrap().visible != Some(invocation)
+            || entry_for(&app, invocation).as_ref() != Some(&entry) { return Err("commandUnavailable"); }
         Ok(serde_json::json!({"pluginId":entry.plugin_id, "commandId":entry.command_id,
             "commandLabel": command.name, "inputPlaceholder": command.input_placeholder,
             "inputRequired": command.input_required, "outputMode": "mainResult", "activationMode":command.mode}))

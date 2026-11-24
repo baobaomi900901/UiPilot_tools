@@ -2279,6 +2279,13 @@ fn command_shortcut_uncertain_native_handle_requires_fresh_registration() {
             )
         };
     let old = save("Meta+J", &installed.revision, &mut |_, _| Ok(())).unwrap();
+    registry.present_confirmed_for_test(1, "Meta+J");
+    assert!(registry.presented_entry(1).is_some());
+    assert!(matches!(save("Meta+K", &old.revision, &mut |_, _| Err(Error::ShortcutUnavailable)),
+        Err(Error::ShortcutUnavailable)));
+    assert!(registry.presented_entry(1).is_none());
+    registry.present_confirmed_for_test(2, "Meta+J");
+    assert!(registry.presented_entry(2).is_some());
     let old_id = crate::macos_host::hotkey::chord_id("Meta+J").unwrap();
     assert!(matches!(
         save("Meta+K", &old.revision, &mut |chord, add| {
@@ -2290,6 +2297,8 @@ fn command_shortcut_uncertain_native_handle_requires_fresh_registration() {
         }),
         Err(Error::ShortcutUncertain)
     ));
+    assert!(registry.presented_entry(2).is_none());
+    assert_eq!(state.with(&temp.0, |m| m.list()).unwrap().revision, old.revision);
     assert_eq!(
         registry.status(ID, command, "Meta+J", &old.revision),
         Some(false)

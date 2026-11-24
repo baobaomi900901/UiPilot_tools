@@ -451,7 +451,7 @@ impl LauncherRuntime {
         submit: bool,
         origin: Option<CompletionOrigin>,
     ) -> Result<Route, Error> {
-        self.route_bound(appdata, invocation, sequence, query, theme, submit, origin, None)
+        self.route_bound(appdata, invocation, sequence, query, theme, submit, origin, None, |_| false)
     }
     pub(crate) fn route_bound(
         &self,
@@ -463,6 +463,7 @@ impl LauncherRuntime {
         submit: bool,
         origin: Option<CompletionOrigin>,
         target: Option<&crate::macos_host::command_hotkeys::Entry>,
+        current_binding: impl FnOnce(&crate::macos_host::command_hotkeys::Entry) -> bool,
     ) -> Result<Route, Error> {
         if !self.available() {
             return Ok(Route::NotHandled);
@@ -500,7 +501,7 @@ impl LauncherRuntime {
             });
         };
         if target.is_some_and(|entry| entry.plugin_id != first.plugin_id || entry.command_id != first.command_id ||
-            entry.binding_revision != first.revision || name != first.name) {
+            entry.binding_revision != first.revision || name != first.name || !current_binding(entry)) {
             return Ok(Route::Stale);
         }
         if first.name != name {

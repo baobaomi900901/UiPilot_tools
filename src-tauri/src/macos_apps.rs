@@ -191,7 +191,9 @@ pub(crate) async fn search_apps(
         if id.to_string() != invocation_id { return Err(Error::stale()); }
         let theme = runtime_theme(app.state::<SettingsStore>().snapshot().theme, window.theme().ok());
         let runtime_query = query.clone();
-        let route = tauri::async_runtime::spawn_blocking(move || runtime.route_bound(&root, id, query_sequence, &runtime_query, theme, submit.unwrap_or(false), completion_origin, stable_command_target.as_ref()))
+        let host = app.clone();
+        let route = tauri::async_runtime::spawn_blocking(move || runtime.route_bound(&root, id, query_sequence, &runtime_query, theme, submit.unwrap_or(false), completion_origin, stable_command_target.as_ref(),
+            |entry| crate::macos_host::command_hotkeys::entry_for(&host, id).as_ref() == Some(entry)))
             .await.map_err(|_| Error::unavailable())?
             .map_err(plugin_query_error)?;
         match route {
