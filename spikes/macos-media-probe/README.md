@@ -33,3 +33,29 @@
 None/Paused 是活动状态，不是隔离开关。没有公开的意外恢复通知；空白页读回也不能证明静音。普通 reload 不等于 WebContent 进程更换；后者本探针未强制触发，始终未验证。探针不会输出“全部通过”或“已安全开放插件”。
 
 纯 C 测试覆盖真实共用准入核心：准备前禁止加载、重复 completion、重复 load、取消/超时等价退役、实例替换、同实例新代际、mainFrame/nonce、计数耗尽。它不验证 AppKit/WebKit 行为；编译签名检查也不是实机播放结论。
+
+## 2026-11-25 宿主 Panel 和 Window 的生产准入复核
+
+macOS SDK 15.2 的公开接口中，本次没有找到能在第一条插件脚本之前绑定到确切 WKWebView、覆盖其全部发声出口、并在内容或进程替换期间持续强制隔离的机制。2026-11-08 的目标设备记录已给出一个反例：网页媒体元素被暂停，WebAudio 时钟仍推进约 1.698 秒，用户听到声音，同时原生报告 Suspended。原始结论见[探针规格及实机记录](../../docs/superpowers/specs/2026-11-07-macos-media-probe-design.md)。
+
+| 接口 | 检查结果 |
+| --- | --- |
+| WKWebView 媒体控制 | SDK 从 macOS 12 提供当前的暂停和状态查询方法。状态描述播放活动；麦克风和摄像头的 muted 描述采集。播放手势设置仍允许用户操作后的播放。[Apple 播放控制](https://developer.apple.com/documentation/webkit/wkwebview/setallmediaplaybacksuspended(_:completionhandler:)) |
+| Core Audio 设备的进程静音 | Swift AudioHardwareDevice 从 macOS 15 提供。底层 AudioHardware.h 将 kAudioDevicePropertyProcessMute 限定为当前进程在物理设备上的输出，排除聚合设备。由宿主调用无法证明 WebKit 辅助进程或后续切换设备已受控。[Apple 设备接口](https://developer.apple.com/documentation/coreaudio/audiohardwaredevice) |
+| Core Audio 进程 tap | AudioHardwareCreateProcessTap 从 macOS 14.2 提供。CATapDescription.processes 使用 Core Audio 进程对象 ID。公开 WKProcessPool 和 WKWebViewConfiguration 接口未提供视图全部音频输出进程的独占集合。进程终止通知发生在终止后，无法据此在新进程执行脚本之前绑定其音频。给每个视图分配一个宿主辅助进程也未提供这项映射。[Apple 进程 tap](https://developer.apple.com/documentation/coreaudio/catapdescription) · [Apple WebView 配置](https://developer.apple.com/documentation/webkit/wkwebviewconfiguration) |
+
+以下命令只读 SDK 并运行纯 C 生命周期测试，无需启动探针或音频设备。在仓库根目录执行。
+
+```sh
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+xcrun --sdk macosx --show-sdk-version
+headers="$sdk/System/Library/Frameworks"
+rg -n 'setAllMediaPlaybackSuspended|requestMediaPlaybackState|CaptureState' "$headers/WebKit.framework/Headers/WKWebView.h"
+rg -n 'webViewWebContentProcessDidTerminate' "$headers/WebKit.framework/Headers/WKNavigationDelegate.h"
+rg -n -A4 'kAudioDevicePropertyProcessMute|AudioHardwareCreateProcessTap\(' "$headers/CoreAudio.framework/Headers/"{AudioHardware,AudioHardwareTapping}.h
+rg -n 'processes|muteBehavior' "$headers/CoreAudio.framework/Headers/CATapDescription.h"
+out=$(mktemp -d)
+xcrun clang -Wall -Wextra -Werror spikes/macos-media-probe/lifecycle{,_test}.c -o "$out/lifecycle" && "$out/lifecycle"
+```
+
+本次重跑纯 C 测试通过准入、退役及实例身份、计数耗尽三组检查。Panel 和 Window 的 open 继续核对原生视图、实例与文档 guard。若要保留现有 HTML 插件兼容性，重新评估的前提是取得可审查的原生前置隔离与替换保证，再分别验 WebAudio、媒体元素、语音、子帧、重新导航及真实进程替换，包含旧回调晚到和并行视图互不影响。另一项产品决定是批准由宿主渲染声明式控件、插件逻辑置于无网页媒体能力的独立运行时；这需要新的 UI 契约及原包兼容性评估。
