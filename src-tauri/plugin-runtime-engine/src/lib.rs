@@ -64,7 +64,7 @@ pub enum DataOperation {
 }
 
 #[derive(Debug)]
-pub struct EngineError;
+pub enum EngineError { Unavailable, PluginExecution }
 
 const API_FACTORY: &str = r#"(call, extensions, notificationsEnabled) => {
     const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze;
@@ -122,13 +122,13 @@ pub enum EntryPoint { Command, PanelAction, WindowAction, ResultAction }
 /// Link and evaluate only the staged module graph in an isolated VM. No SDK,
 /// host data port or command invocation is installed for this operation.
 pub fn ready<G: PackageModules>(graph: G, panel_actions: bool, window_actions: bool, result_actions: bool, deadline: Instant, cancelled: impl Fn() -> bool + 'static) -> Result<(), EngineError> {
-    if cancelled() || Instant::now() >= deadline { return Err(EngineError); }
-    let runtime = Runtime::new().map_err(|_| EngineError)?;
+    if cancelled() || Instant::now() >= deadline { return Err(EngineError::Unavailable); }
+    let runtime = Runtime::new().map_err(|_| EngineError::Unavailable)?;
     runtime.set_memory_limit(16 * 1024 * 1024);
     runtime.set_max_stack_size(1024 * 1024);
     runtime.set_interrupt_handler(Some(Box::new(move || cancelled() || Instant::now() >= deadline)));
     runtime.set_loader(SnapshotLoader(graph.clone()), SnapshotLoader(graph.clone()));
-    let engine = Context::full(&runtime).map_err(|_| EngineError)?;
+    let engine = Context::full(&runtime).map_err(|_| EngineError::Unavailable)?;
     engine.with(|ctx| -> rquickjs::Result<()> {
         url::install(&ctx)?;
         ctx.eval::<(),_>(include_str!("text_encoder.js"))?;
@@ -140,8 +140,8 @@ pub fn ready<G: PackageModules>(graph: G, panel_actions: bool, window_actions: b
         if panel_actions { module.get::<_, Function>("onPanelAction")?; }
         if window_actions { module.get::<_, Function>("onWindowAction")?; }
         Ok(())
-    }).map_err(|_| EngineError)?;
-    if Instant::now() < deadline { Ok(()) } else { Err(EngineError) }
+    }).map_err(|_| EngineError::Unavailable)?;
+    if Instant::now() < deadline { Ok(()) } else { Err(EngineError::Unavailable) }
 }
 
 pub fn evaluate_cancellable<G: PackageModules>(
@@ -156,20 +156,25 @@ pub fn evaluate_cancellable<G: PackageModules>(
     entry_point: EntryPoint,
 ) -> Result<String, EngineError> {
     if cancelled() || Instant::now() >= deadline {
-        return Err(EngineError);
+        return Err(EngineError::Unavailable);
     }
     let request_id = invocation
         .get("requestId")
         .and_then(Value::as_str)
-        .ok_or(EngineError)?;
-    let runtime = Runtime::new().map_err(|_| EngineError)?;
+        .ok_or(EngineError::Unavailable)?;
+    let cancelled = std::rc::Rc::new(cancelled);
+    let interrupt = cancelled.clone();
+    let host_failed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let host_failure = host_failed.clone();
+    let executing = std::cell::Cell::new(false);
+    let runtime = Runtime::new().map_err(|_| EngineError::Unavailable)?;
     runtime.set_memory_limit(heap_bytes);
     runtime.set_max_stack_size(1024 * 1024);
     runtime.set_interrupt_handler(Some(Box::new(move || {
-        cancelled() || Instant::now() >= deadline
+        interrupt() || Instant::now() >= deadline
     })));
     runtime.set_loader(SnapshotLoader(graph.clone()), SnapshotLoader(graph.clone()));
-    let engine = Context::full(&runtime).map_err(|_| EngineError)?;
+    let engine = Context::full(&runtime).map_err(|_| EngineError::Unavailable)?;
     let response = engine
         .with(|ctx| -> rquickjs::Result<String> {
             let bridge = Function::new(
@@ -196,7 +201,11 @@ pub fn evaluate_cancellable<G: PackageModules>(
                     if Instant::now() >= deadline {
                         return Err(bridge_error());
                     }
-                    call(operation)
+                    let reply = call(operation);
+                    if reply.as_ref().map_or(true, |v| v.get("ok") != Some(&Value::Bool(true))) {
+                        host_failure.set(true);
+                    }
+                    reply
                         .map(|reply| reply.to_string())
                         .map_err(|_| bridge_error())
                 },
@@ -216,6 +225,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 "(input) => { const freeze = value => { if (value && typeof value === 'object') { for (const child of Object.values(value)) freeze(child); Object.freeze(value); } }; freeze(input); return input; }",
             )?;
             let input: rquickjs::Value = freeze.call((input,))?;
+            executing.set(true);
             let entry = graph.entry();
             let module = Module::declare(
                 ctx.clone(),
@@ -231,13 +241,19 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 .ok_or_else(bridge_error)?
                 .to_string()
         })
-        .map_err(|_| EngineError)?;
-    if response.len() > 64 * 1024 || Instant::now() >= deadline {
-        return Err(EngineError);
-    }
-    let envelope: Value = serde_json::from_str(&response).map_err(|_| EngineError)?;
+        .map_err(|_| {
+            if executing.get() && !host_failed.get() && !cancelled() && Instant::now() < deadline {
+                EngineError::PluginExecution
+            } else {
+                EngineError::Unavailable
+            }
+        })?;
+    if cancelled() || Instant::now() >= deadline { return Err(EngineError::Unavailable); }
+    let invalid = || if host_failed.get() { EngineError::Unavailable } else { EngineError::PluginExecution };
+    if response.len() > 64 * 1024 { return Err(invalid()); }
+    let envelope: Value = serde_json::from_str(&response).map_err(|_| invalid())?;
     if envelope.get("requestId").and_then(Value::as_str) != Some(request_id) {
-        return Err(EngineError);
+        return Err(invalid());
     }
     Ok(response)
 }

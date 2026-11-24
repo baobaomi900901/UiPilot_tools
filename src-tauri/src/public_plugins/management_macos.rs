@@ -127,6 +127,8 @@ pub(crate) struct SecretField {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginRow {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fault: Option<super::PublicPluginFault>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) icon_url: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) cleanup_pending: bool,
@@ -184,7 +186,7 @@ fn row(
 ) -> PluginRow {
     PluginRow {
         icon_url: None,
-        cleanup_pending: false,
+        fault: None, cleanup_pending: false,
         plugin_id: manifest.plugin_id.clone(),
         name: manifest.name.clone(),
         description: manifest.description.clone(),
@@ -224,6 +226,7 @@ fn row(
 }
 fn view(view: InstalledView) -> PluginRow {
     let mut row = row(&view.manifest, view.enabled, &view.grants, view.settings);
+    row.fault = view.fault;
     row.icon_url = view.icon_url;
     row.cleanup_pending = view.cleanup_pending;
     row.secret_fields = view.manifest.settings.iter().filter_map(|setting| match setting {
@@ -924,6 +927,69 @@ impl ManagementState {
         Ok(store)
     }
 
+    fn start_page_probe(&self, epoch: &ManagementEpoch) -> Result<Arc<AtomicBool>> {
+        let page = self.epoch.lock().map_err(|_| Error::Storage)?;
+        if !Arc::ptr_eq(&page, &epoch.0) { return Err(Error::Stale); }
+        let mut slot = self.staged_probe.lock().map_err(|_| Error::Storage)?;
+        if slot.upgrade().is_some_and(|a| a.load(Ordering::Acquire)) { return Err(Error::Busy); }
+        let active = Arc::new(AtomicBool::new(true));
+        *slot = Arc::downgrade(&active);
+        Ok(active)
+    }
+    pub(super) fn record_execution(
+        &self, owner: &Arc<()>, request: &InstalledRequest, success: bool, current: impl FnOnce() -> bool,
+    ) -> Result<()> {
+        let root = self.inner.lock().map_err(|_| Error::Storage)?.as_ref().ok_or(Error::Stale)?.appdata.clone();
+        self.with(&root, |m| {
+            let id = &request.binding().context().plugin_id;
+            if !m.runtime_owner.as_ref().is_some_and(|o| Arc::ptr_eq(o, owner)) && !m.host.independent_owner(id, owner) {
+                return Err(Error::Stale);
+            }
+            if !current() { return Err(Error::Stale); }
+            m.host.record_execution(request, success, Instant::now())?;
+            Ok(())
+        })
+    }
+    pub(crate) fn set_enabled(
+        &self, root: &Path, epoch: ManagementEpoch, id: &str, enabled: bool, revision: &str,
+    ) -> Result<Snapshot> {
+        enum Step { Done(Snapshot), Recover(super::package_macos::VerifiedPackage, Arc<AtomicBool>) }
+        let step = self.with_epoch(root, epoch.clone(), |m| {
+            m.expected(revision)?;
+            if enabled {
+                if let Some(package) = m.host.disabled_package(id, m.network_candidate)? {
+                    let active = self.start_page_probe(&epoch)?;
+                    return Ok(Step::Recover(package, active));
+                }
+            }
+            m.enabled(id, enabled, revision).map(Step::Done)
+        })?;
+        let (package, active) = match step {
+            Step::Done(snapshot) => return Ok(snapshot),
+            Step::Recover(package, active) => (package, active),
+        };
+        let runtime = self.panel_runtime.get().and_then(Weak::upgrade);
+        let graph = package.runtime_modules().ok();
+        let mut nonce = [0u8; 32];
+        if unsafe { libc::getentropy(nonce.as_mut_ptr().cast(), nonce.len()) } != 0 { return Err(Error::Storage); }
+        let token = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let ready = runtime.zip(graph).is_some_and(|(runtime, graph)| runtime.check_staged(&token, &graph, package.readiness_profile(), &active));
+        self.with_epoch(root, epoch.clone(), |m| {
+            m.expected(revision)?;
+            if !self.epoch.lock().is_ok_and(|page| Arc::ptr_eq(&page, &epoch.0) && active.swap(false, Ordering::AcqRel)) { return Err(Error::Stale); }
+            let mut attempt = m.observations.start(id, super::diagnostics::Operation::Enable);
+            if !ready {
+                use super::diagnostics::{phase, Phase, CommitOutcome};
+                phase(&mut attempt, Phase::Readiness, CommitOutcome::NotAttempted);
+                if let Some(a) = attempt { a.finish(&Err::<(), _>(super::PublicPluginManagementError::RuntimeNotReady)); }
+                return Err(Error::RuntimeNotReady);
+            }
+            let result = m.host.recover_enabled(id);
+            record_persistence(attempt, &result);
+            result?;
+            m.list()
+        })
+    }
     pub(crate) fn commit_install(&self, root: &Path, epoch: ManagementEpoch, token: &str, revision: &str, approved: Vec<PublicPermission>) -> Result<Snapshot> {
         enum Admission {
             Complete(Snapshot),
@@ -941,10 +1007,7 @@ impl ManagementState {
                     return Err(Error::ConsentRequired);
                 }
                 let graph = pending.prepared.package().runtime_modules().ok();
-                let active = Arc::new(AtomicBool::new(true));
-                let page = self.epoch.lock().map_err(|_| Error::Storage)?;
-                if !Arc::ptr_eq(&page, &epoch.0) { return Err(Error::Stale); }
-                *self.staged_probe.lock().map_err(|_| Error::Storage)? = Arc::downgrade(&active);
+                let active = self.start_page_probe(&epoch)?;
                 pending.readiness = Some(PendingReadiness(active.clone()));
                 return Ok(Admission::Verify(runtime, graph, pending.prepared.package().readiness_profile(), active));
             }

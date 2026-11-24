@@ -199,6 +199,7 @@ impl LauncherRuntime {
             }.ok()?;
             let invoked_at =
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let plugin_fault = std::cell::Cell::new(false);
             let execute = || {
                 {
                     let mut state = permit.control.state.lock().ok()?;
@@ -239,7 +240,11 @@ impl LauncherRuntime {
                         },
                         Cancellation(permit.control.clone()),
                     )
+                    .inspect_err(|error| plugin_fault.set(*error == Error::PluginExecution))
                     .ok()?;
+                // A proved terminal reply is now the plugin's output. Every
+                // remaining rejection here is a response-contract violation.
+                plugin_fault.set(true);
                 let response: Value = serde_json::from_slice(&reply.raw).ok()?;
                 if !content_json::valid_json(&response)
                     || response.as_object()?.len() != 2
@@ -247,15 +252,20 @@ impl LauncherRuntime {
                 {
                     return None;
                 }
-                response.get("data").cloned()
+                let data = response.get("data")?.clone();
+                plugin_fault.set(false);
+                Some(data)
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(execute))
                 .ok()
                 .flatten();
-            let current =
-                !permit.control.cancelled.load(Ordering::Acquire) && Instant::now() < deadline;
+            let current = || !permit.control.cancelled.load(Ordering::Acquire)
+                && Instant::now() < deadline && self.management.runtime_epoch_current(epoch);
+            let recorded = current() && (result.is_some() || plugin_fault.get())
+                && self.management.record_execution(&owner, &installed, result.is_some(), current).is_ok();
+            let valid = recorded && current();
             self.management.close_runtime(&owner).ok()?;
-            if !current || !self.management.runtime_epoch_current(epoch) {
+            if !valid || !self.management.runtime_epoch_current(epoch) {
                 return None;
             }
             if let CommandDocument::Share(opening) = target {
@@ -383,6 +393,7 @@ impl LauncherRuntime {
                 },
             )
             .map_err(|error| if matches!(error, super::super::management_macos::Error::Busy) { "WindowRequestBusyError" } else { "ExpiredPanelSession" })?;
+        let plugin_fault = std::cell::Cell::new(false);
         let run = || {
             let binding = receipt.binding();
             let image = if let Some(id) = input.image_id.as_ref() {
@@ -438,6 +449,7 @@ impl LauncherRuntime {
             if Instant::now() >= deadline {
                 return Err("PanelRequestTimeoutError");
             }
+            if matches!(result, Err(Error::PluginExecution)) { plugin_fault.set(true); }
             let envelope: Value =
                 serde_json::from_slice(&result.map_err(|_| "InvalidPanelResponseError")?.raw)
                     .map_err(|_| "InvalidPanelResponseError")?;
@@ -456,11 +468,16 @@ impl LauncherRuntime {
             .unwrap_or(Err("InvalidPanelResponseError"));
         // Drain the service before releasing the physical slot. A late result cannot
         // be published into another update or after the document is gone.
-        let valid = !permit.control.cancelled.load(Ordering::Acquire)
+        let current = || !permit.control.cancelled.load(Ordering::Acquire)
             && match doc {
                 ActionDocument::Panel(doc) => self.management.panels.lock().is_ok_and(|p| p.settled(doc, &input.request_id)),
                 ActionDocument::Window(doc) => doc.active() && doc.context.request_id == input.request_id,
             };
+        let mut valid = current();
+        if valid && (result.is_ok() || plugin_fault.get()) {
+            let recorded = self.management.record_execution(&owner, &receipt, result.is_ok(), || current() && Instant::now() < deadline);
+            if result.is_ok() { valid = recorded.is_ok() && current(); }
+        }
         self.management
             .close_runtime(&owner)
             .map_err(|_| "ExpiredPanelSession")?;

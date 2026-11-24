@@ -1661,3 +1661,63 @@ fn signed_result_actions_require_exact_consent_and_reopen_through_normal_managem
     assert!(matches!(outcome,ResultActionOutcome::Failed{source_consumed:false,..}));
     assert!(matches!(launch(&runtime,&temp.0,2,"/settings-demo test",true),Err(Error::PermissionDenied)));
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn runtime_faults_from_real_handler_reset_on_success_and_survive_reopen() {
+    let temp = Temp::new();
+    fs::write(temp.0.join("package/runtime.js"), r#"export async function onCommand(input) {
+        if (input.input === 'fail') throw Error('private details');
+        return { requestId:input.requestId, results:[{id:"ok", title:"OK"}] };
+    }"#).unwrap();
+    let host = Arc::new(ManagementState::default());
+    temp.install(&host);
+    host.enable_signed_network_candidate();
+    let runtime = LauncherRuntime::local_service(host.clone());
+    start(&runtime, &runtime.registry);
+    for (i, arg) in ["fail", "fail", "ok", "fail", "fail", "fail"].iter().enumerate() {
+        let r = launch(&runtime, &temp.0, i as u64 + 1, &format!("/settings-demo {arg}"), true);
+        if *arg == "ok" { assert!(matches!(r, Ok(Route::Published(_))), "{:?}", r.err()); }
+        else { assert!(matches!(r, Err(Error::PluginExecution))); }
+        assert_eq!(host.with(&temp.0, |m| Ok(m.list()?.plugins[0].enabled)).unwrap(), i < 5);
+    }
+    drop(runtime);
+    drop(host);
+    let host = Arc::new(ManagementState::default());
+    host.enable_signed_network_candidate();
+    let revision = host.with(&temp.0, |m| {
+        let report = serde_json::to_value(m.diagnostic(ID).unwrap()).unwrap();
+        assert_eq!(report["state"]["fault"], "runtimeUnavailable");
+        Ok(m.list()?.revision)
+    }).unwrap();
+    assert!(host.set_enabled(&temp.0, host.epoch().unwrap(), ID, true, &revision).is_err());
+    let _runtime = LauncherRuntime::local_service(host.clone());
+    let saved = host.set_enabled(&temp.0, host.epoch().unwrap(), ID, true, &revision).unwrap();
+    assert!(saved.plugins[0].enabled);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn signed_enable_rechecks_disabled_legacy_install_without_fault() {
+    let temp = Temp::new();
+    let host = Arc::new(ManagementState::default());
+    fs::write(temp.0.join("package/runtime.js"), "export const noHandler = true;").unwrap();
+    temp.install(&host);
+    let revision = host.with(&temp.0, |m| {
+        let revision = m.list()?.revision;
+        Ok(m.enabled(ID, false, &revision)?.revision)
+    }).unwrap();
+    host.enable_signed_network_candidate();
+    let _runtime = LauncherRuntime::local_service(host.clone());
+    assert!(matches!(host.set_enabled(&temp.0, host.epoch().unwrap(), ID, true, &revision),
+        Err(super::super::management_macos::Error::RuntimeNotReady)));
+    host.with(&temp.0, |m| {
+        let report = serde_json::to_value(m.diagnostic(ID)?).unwrap();
+        assert_eq!(report["state"]["enabled"], false);
+        assert_eq!(report["state"]["fault"], Value::Null);
+        assert_eq!(report["lastOperation"]["operation"], "enable");
+        assert_eq!(report["lastOperation"]["phase"], "readiness");
+        assert_eq!(report["lastOperation"]["stateCommitOutcome"], "notAttempted");
+        Ok(())
+    }).unwrap();
+}

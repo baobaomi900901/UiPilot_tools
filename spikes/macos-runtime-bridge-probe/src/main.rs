@@ -72,7 +72,7 @@ fn launcher_data_call(
     operation: DataOperation,
 ) -> Result<Value, EngineError> {
     let request = match operation {
-        DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_) | DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => return Err(EngineError),
+        DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_) | DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => return Err(EngineError::Unavailable),
         DataOperation::SecretConfigured(key) => json!({"operation": "secretConfigured", "key": key}),
         DataOperation::SettingGet(key) => json!({"operation": "settingGet", "key": key}),
         DataOperation::StorageGet(key) => json!({"operation": "storageGet", "key": key}),
@@ -82,10 +82,10 @@ fn launcher_data_call(
         DataOperation::StorageRemove(key) => json!({"operation": "storageRemove", "key": key}),
     };
     send(json!({"kind": "dataCall", "request": {"context": owner, "callId": call_id, "request": request}}))
-        .map_err(|_| EngineError)?;
-    let reply = read_frame().map_err(|_| EngineError)?;
+        .map_err(|_| EngineError::Unavailable)?;
+    let reply = read_frame().map_err(|_| EngineError::Unavailable)?;
     if reply["context"] != *owner || reply["callId"] != call_id || reply["kind"] != "reply" {
-        return Err(EngineError);
+        return Err(EngineError::Unavailable);
     }
     Ok(reply["value"].clone())
 }
@@ -224,7 +224,7 @@ fn run() -> Result<(), ()> {
             Instant::now() + Duration::from_secs(1),
             move |operation| {
                 let call = next.get();
-                next.set(call.checked_add(1).ok_or(EngineError)?);
+                next.set(call.checked_add(1).ok_or(EngineError::Unavailable)?);
                 launcher_data_call(&owner, call, operation)
             },
         )

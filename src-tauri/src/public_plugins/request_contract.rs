@@ -2,6 +2,10 @@
 use super::manifest::valid_plugin_id;
 use serde::{Deserialize, Serialize};
 
+// Successful terminal payloads are request-bound JSON objects. This non-JSON
+// status is produced only by the evaluator after classifying a plugin fault.
+pub(crate) const PLUGIN_EXECUTION_FAULT: &str = "!plugin-execution-v1";
+
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PluginRequestContext {

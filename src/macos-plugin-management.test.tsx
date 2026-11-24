@@ -708,3 +708,16 @@ it('explains the native Window gate in signed settings and in the install previe
   expect(dialog.textContent).toContain('独立窗口尚待验证媒体隔离，当前不能打开。')
   expect(dialog.textContent).toContain('读取用户在文件选择器中选定的文本文件')
 })
+
+it('describes a persistent runtime fault and preserves the disabled switch after failed recovery', async () => {
+  const client = fixture()
+  client.list.mockResolvedValue({ ...snapshot, plugins: [{ ...row, fault: 'runtimeUnavailable' }] })
+  client.enabled.mockRejectedValue('runtimeNotReady')
+  const { onStatusChange } = await render(client)
+  expect(host.textContent).toContain('运行故障，已停用')
+  await select()
+  await click('重新启用')
+  expect(client.enabled).toHaveBeenCalledWith({pluginId: row.pluginId, enabled: true, expectedRevision: '12'})
+  expect(onStatusChange.mock.lastCall?.[0].message).toBe('插件 Runtime 未就绪，插件仍已停用。')
+  expect(button('重新启用').getAttribute('aria-checked')).toBe('false')
+})

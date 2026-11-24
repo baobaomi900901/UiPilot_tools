@@ -289,8 +289,8 @@ pub(crate) async fn set_macos_plugin_enabled(
     input: EnabledInput,
 ) -> Result<Snapshot, &'static str> {
     require_main(&window)?;
-    work(&window, move |m| {
-        m.enabled(&input.plugin_id, input.enabled, &input.expected_revision)
+    state_work(&window, move |state, root, epoch| {
+        state.set_enabled(root, epoch, &input.plugin_id, input.enabled, &input.expected_revision)
     })
     .await
 }

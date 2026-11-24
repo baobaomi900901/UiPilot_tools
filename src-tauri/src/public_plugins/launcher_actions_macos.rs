@@ -287,7 +287,7 @@ impl LauncherRuntime {
                 let _ = self.0.close_runtime(&self.1);
             }
         }
-        let _cleanup = Close(&self.management, owner);
+        let _cleanup = Close(&self.management, owner.clone());
         let cancel = Cancellation(control.clone());
         {
             let mut state = control.state.lock().unwrap();
@@ -340,9 +340,14 @@ impl LauncherRuntime {
         if Instant::now() >= deadline {
             return Err(Code::ActionTimedOut);
         }
-        let raw = reply.map_err(|_| Code::ActionFailed)?.raw;
+        let record = |success| self.management.record_execution(&owner, &installed, success, ||
+            !cancel.is_cancelled() && Instant::now() < deadline && self.management.runtime_epoch_current(&source.management_epoch));
+        let raw = reply.map_err(|error| {
+            if error == Error::PluginExecution { let _ = record(false); }
+            Code::ActionFailed
+        })?.raw;
         let next = prepared(&self.registry, &installed, route.clone(), &raw)
-            .map_err(|_| Code::ActionInvalidResponse)?;
+            .map_err(|err| { if err == Error::InvalidResult { let _ = record(false); } Code::ActionInvalidResponse })?;
         let binding = installed.binding();
         let ticket = binding
             .session()
@@ -352,24 +357,29 @@ impl LauncherRuntime {
                 &binding.context().request_id,
             )
             .map_err(|_| Code::ActionCancelled)?;
-        self.management
+        let published = self.management
             .result_action_owner(
                 root,
                 &source.management_epoch,
                 &source.identity,
                 origin,
-                |_| {
-                    Ok(binding
-                        .session()
+                |host| {
+                    let published = binding.session()
                         .submit_completion(binding.endpoint(), ticket, || {
                             self.registry.replace_result_actions(origin, next)
                         })
-                        .ok()
-                        .flatten())
+                        .ok().flatten();
+                    if published.is_some() {
+                        // Publication legitimately retires the old action source.
+                        // Settle this exact completed request under the same inventory owner.
+                        let _ = host.record_execution(&installed, true, Instant::now());
+                    }
+                    Ok(published)
                 },
             )
             .map_err(management_code)?
-            .ok_or(Code::ActionCancelled)
+            .ok_or(Code::ActionCancelled)?;
+        Ok(published)
     }
 }
 

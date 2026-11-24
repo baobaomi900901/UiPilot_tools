@@ -37,7 +37,7 @@ fn check() -> bool {
         FixedDemo,
         &invocation,
         Instant::now() + Duration::from_secs(1),
-        |_| Err(EngineError),
+        |_| Err(EngineError::Unavailable),
     ) else {
         return false;
     };

@@ -190,6 +190,7 @@ impl SignedAcceptance {
         if count == 0 || count > output.len() || cancel.is_cancelled() || remaining() == 0 {
             return Err(Error::Unavailable);
         }
+        if output.get(..count) == Some(super::super::request_contract::PLUGIN_EXECUTION_FAULT.as_bytes()) { return Err(Error::PluginExecution); }
         output.truncate(count);
         Ok(TerminalResult { raw: output })
     }
@@ -284,6 +285,7 @@ fn test_engine_mode<I:serde::Serialize>(input:RuntimeInput<I>,cancel:Cancellatio
     if count == 0 {
         return Err(Error::Unavailable);
     }
+    if output.get(..count) == Some(super::super::request_contract::PLUGIN_EXECUTION_FAULT.as_bytes()) { return Err(Error::PluginExecution); }
     output.truncate(count);
     Ok((TerminalResult { raw: output }, local.replies.get()))
 }

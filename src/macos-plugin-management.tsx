@@ -183,7 +183,9 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     const epoch = generation.current
     try { const value = await operation(); if (owns(epoch)) { publish(value); setNotice(success) } }
     catch (e) { if (owns(epoch)) {
-      if (shortcut && errorCode(e) === 'pluginManagementConflict') {
+      if (errorCode(e) === 'runtimeNotReady') {
+        setError('插件 Runtime 未就绪，插件仍已停用。')
+      } else if (shortcut && errorCode(e) === 'pluginManagementConflict') {
         setError('此快捷键已被占用，原配置已保留。请录制其他组合键。')
       } else if (discardConflictingName && errorCode(e) === 'pluginManagementConflict') {
         setCommandDraft(null)
@@ -336,7 +338,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         {builtins.length && list.length ? <h3>已安装插件</h3> : null}
         {list.map(p => <div className="mac-plugin-list-item" key={p.pluginId}>
           <button className="mac-plugin-row" data-plugin-id={p.pluginId} disabled={busy} onClick={() => { setSelected(p.pluginId); setSelectedCommand(null); clearDrafts(); setNotice('') }}>
-          <PluginIcon iconUrl={p.iconUrl} size={28} /><span><strong>{p.name}</strong><small>{p.commands.map(c => `/${c.name}`).join(' · ')}</small></span><span>{p.version}<small>{p.cleanupPending ? '待清理' : p.enabled ? '启用配置已保存' : '已停用'}</small></span>
+          <PluginIcon iconUrl={p.iconUrl} size={28} /><span><strong>{p.name}</strong><small>{p.commands.map(c => `/${c.name}`).join(' · ')}</small></span><span>{p.version}<small>{p.cleanupPending ? '待清理' : p.fault ? '运行故障，已停用' : p.enabled ? '启用配置已保存' : '已停用'}</small></span>
           </button>
           <ConfigurationSwitch aria-label={`启用插件：${p.name}`} checked={p.enabled} busy={busy} disabled={configurationBlocked || p.cleanupPending} onChange={enabled => setPluginEnabled(p.pluginId, enabled)} />
         </div>)}
@@ -344,6 +346,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       </div>
     </> : plugin && snapshot && client ? <div className="mac-plugin-detail">
       <h2 ref={heading} tabIndex={-1}><PluginIcon iconUrl={plugin.iconUrl} size={32} />{plugin.name}</h2><p>{plugin.description || '暂无插件说明'}</p><p className="mac-plugin-metadata">{plugin.pluginId} · {plugin.version}</p>
+      {plugin.fault && <p>插件因连续运行故障已停用。再次启用时会检查 Runtime 是否就绪。</p>}
       {fileWindow(plugin) && <p className="mac-plugin-runtime-note">{windowAvailability}</p>}
       {!plugin.cleanupPending && <Button disabled={disabled} onClick={() => requestLeave(() => void choose('directory', plugin.pluginId, true))}>重新载入</Button>}
       {client.diagnose && client.copyDiagnostic ? <section aria-label="插件诊断">
@@ -392,7 +395,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         </div> : null}
         <div className="mac-plugin-form-actions"><Button type="primary" htmlType="submit" disabled={disabled || drafts.size > 0 || commandDraft === null || invalidCommand}>保存启动名称</Button><Button disabled={disabled || drafts.size > 0 || (commandDraft ?? command.name) === command.defaultName} onClick={() => setCommandDraft(command.defaultName)}>恢复默认名称</Button><Button disabled={busy || commandDraft === null} onClick={() => setCommandDraft(null)}>取消名称修改</Button></div>
       </form> : null}
-      <label className="mac-plugin-switch"><span>保存启用配置</span><ConfigurationSwitch aria-label="保存启用配置" checked={plugin.enabled} busy={busy} disabled={configurationBlocked || dirty} onChange={enabled => setPluginEnabled(plugin.pluginId, enabled)} /></label>
+      <label className="mac-plugin-switch"><span>{plugin.fault ? '重新启用' : '保存启用配置'}</span><ConfigurationSwitch aria-label={plugin.fault ? '重新启用' : '保存启用配置'} checked={plugin.enabled} busy={busy} disabled={configurationBlocked || dirty} onChange={enabled => setPluginEnabled(plugin.pluginId, enabled)} /></label>
       {plugin.permissions.length ? <section aria-label="插件权限"><h3>权限配置</h3>{plugin.permissions.map(p => <label key={p.permission} className="mac-plugin-switch"><span>{permissionLabel(p.permission, plugin)}{mainResults ? '' : '（运行可用后生效）'}</span><ConfigurationSwitch aria-label={permissionLabel(p.permission, plugin)} checked={p.granted} busy={busy} disabled={configurationBlocked || dirty} onChange={granted => {
         if (granted && (p.permission==='network.https' || p.permission==='credentials.youdaoTranslation')) {
           setConsent({pluginId:plugin.pluginId,revision:snapshot.revision,permission:p.permission,scope:permissionLabel(p.permission,plugin)})

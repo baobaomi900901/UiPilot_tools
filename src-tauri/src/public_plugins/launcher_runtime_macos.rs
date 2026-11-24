@@ -55,6 +55,7 @@ pub(crate) enum Route {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Error {
+    PluginExecution,
     Unavailable,
     Storage,
     InvalidResult,
@@ -64,7 +65,7 @@ pub(crate) enum Error {
 impl Error {
     pub(crate) fn code(self) -> &'static str {
         match self {
-            Self::Unavailable => "pluginRuntimeUnavailable",
+            Self::Unavailable | Self::PluginExecution => "pluginRuntimeUnavailable",
             Self::Storage => "pluginRuntimeStorage",
             Self::InvalidResult => "pluginRuntimeInvalidResult",
             Self::UnsupportedAction => "pluginRuntimeUnsupportedAction",
@@ -726,9 +727,13 @@ impl LauncherRuntime {
         if !self.current(&admission, &epoch) || run.control.cancelled.load(Ordering::Acquire) {
             return Ok(Route::Stale);
         }
+        let record = |success| self.management.record_execution(&identity, &installed, success, || {
+            !run.control.cancelled.load(Ordering::Acquire) && self.current(&admission, epoch) && Instant::now() < deadline
+        });
         let terminal = match result {
             Ok(value) => value,
             Err(error) => {
+                if error == Error::PluginExecution { let _ = record(false); }
                 run.signal();
                 close_later(self.management.clone(), identity);
                 return Err(error);
@@ -740,6 +745,11 @@ impl LauncherRuntime {
                 command_label:context.command_label,input:context.argument,generation:installed.binding().context().plugin_generation,
                 revision:command.revision,theme,icon_url:command.icon_url};
             let result=self.publish_actions(&run,&installed,route,&terminal.raw);
+            match &result {
+                Ok(Route::Published(_)) => { let _ = record(true); }
+                Err(Error::InvalidResult) => { let _ = record(false); }
+                _ => {}
+            }
             if result.is_err(){run.signal();close_later(self.management.clone(),identity);}
             return result;
         }
@@ -749,6 +759,7 @@ impl LauncherRuntime {
         {
             Ok(value) => value,
             Err(error) => {
+                if error == MainCompletionError::InvalidResult { let _ = record(false); }
                 run.signal();
                 close_later(self.management.clone(), identity);
                 if error == MainCompletionError::UnsupportedAction
@@ -764,6 +775,7 @@ impl LauncherRuntime {
         };
         match self.publisher.publish(&run.publication_owner, prepared) {
             Ok(Some(mut response)) => {
+                let _ = record(true);
                 response.replace_local_results = true;
                 response.main_result_command = command_context;
                 Ok(Route::Published(response))

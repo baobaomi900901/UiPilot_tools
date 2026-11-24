@@ -683,3 +683,27 @@ fn durable_bearer_tuples_narrow_on_removal_and_recover_legacy_or_malformed_grant
     drop(host);
     assert!(temp.host().document.plugins[id].grants.contains(&PublicPermission::NetworkHttps));
 }
+
+#[test]
+fn rolling_fault_window_rejects_duplicate_stale_generation_and_expires_old_failures() {
+    let temp = Temp::new();
+    let mut host = temp.host();
+    install(&mut host, temp.package("1.0.0", true));
+    let start = Instant::now();
+    let stale = open(&mut host);
+    install(&mut host, temp.package("1.0.1", true));
+    assert!(!host.record_execution(&stale, false, start).unwrap());
+    let first = open(&mut host);
+    assert!(!host.record_execution(&first, false, start).unwrap());
+    assert!(!host.record_execution(&first.clone(), false, start).unwrap());
+    let later = start + Duration::from_secs(301);
+    for (offset, disabled) in [(0,false),(1,false),(300,true)] {
+        let request = open(&mut host);
+        assert_eq!(host.record_execution(&request, false, later + Duration::from_secs(offset)).unwrap(), disabled);
+    }
+    install(&mut host, temp.package("2.0.0", true));
+    let row = &host.document.plugins[ID];
+    assert!(!row.enabled);
+    assert_eq!(row.fault, Some(super::super::PublicPluginFault::RuntimeUnavailable));
+    assert!(row.grants.contains(&PublicPermission::ClipboardWrite));
+}

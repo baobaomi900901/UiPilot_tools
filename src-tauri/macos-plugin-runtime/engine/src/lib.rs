@@ -91,7 +91,14 @@ enum Invocation {
     ResultAction(request_contract::PluginResultActionInvocation),
 }
 
-fn run(
+#[cfg(test)]
+fn run(bytes: &[u8], cancelled: impl Fn() -> bool + 'static,
+       call: impl Fn(&request_contract::PluginRequestContext,u64,DataOperation) -> Result<Value, EngineError> + 'static) -> Option<String> {
+    run_body(false, bytes, cancelled, call)
+}
+
+fn run_body(
+    report_plugin_fault: bool,
     bytes: &[u8],
     cancelled: impl Fn() -> bool + 'static,
     call: impl Fn(
@@ -172,12 +179,12 @@ fn run(
                 return Ok(json!({"ok":false,"error":"invalidOperation"}));
             }
             if let DataOperation::StorageSet(_, value) = &op {
-                if serde_json::to_vec(value).map_err(|_| EngineError)?.len() > STORAGE_BYTES {
+                if serde_json::to_vec(value).map_err(|_| EngineError::Unavailable)?.len() > STORAGE_BYTES {
                     return Ok(json!({"ok":false,"error":"storage"}));
                 }
             }
             let id = next.get();
-            next.set(id.checked_add(1).ok_or(EngineError)?);
+            next.set(id.checked_add(1).ok_or(EngineError::Unavailable)?);
             call(&request.owner, id, op)
         },
         cancelled,
@@ -187,12 +194,17 @@ fn run(
         64 * 1024 * 1024,
         true,
         entry_point,
-    )
-    .ok()?;
+    );
+    let result = match result {
+        Ok(result) => result,
+        Err(EngineError::PluginExecution) if report_plugin_fault => return Some(request_contract::PLUGIN_EXECUTION_FAULT.into()),
+        Err(_) => return None,
+    };
     if matches!(entry_point, EntryPoint::PanelAction | EntryPoint::WindowAction) {
         let envelope: Value = serde_json::from_str(&result).ok()?;
-        let fields = envelope.as_object()?;
-        if fields.len() != 2 || !fields.contains_key("data") || !content_json::valid_json(&envelope) { return None; }
+        if !envelope.as_object().is_some_and(|fields| fields.len() == 2 && fields.contains_key("data")) || !content_json::valid_json(&envelope) {
+            return report_plugin_fault.then(|| request_contract::PLUGIN_EXECUTION_FAULT.to_owned());
+        }
     }
     (Instant::now() < deadline).then_some(result)
 }
@@ -236,20 +248,20 @@ fn exchange(
         DataOperation::StorageRemove(key) => json!({"operation":"storageRemove","key":key}),
     };
     let bytes = serde_json::to_vec(&json!({"context":owner,"callId":call_id,"request":request}))
-        .map_err(|_| EngineError)?;
+        .map_err(|_| EngineError::Unavailable)?;
     if bytes.len() > write_limit {
         if write_limit == NETWORK_REQUEST_FRAME {
             return Ok(json!({"ok":false,"error":"invalidNetworkRequest"}));
         }
-        return Err(EngineError);
+        return Err(EngineError::Unavailable);
     }
     let mut reply = vec![0_u8; read_limit];
     let length = send(&bytes, &mut reply);
-    let raw = reply.get(..length).ok_or(EngineError)?;
-    bounded_json::validate_bounded_mac_json(raw, reply.len()).ok_or(EngineError)?;
-    let parsed: WireReply = serde_json::from_slice(raw).map_err(|_| EngineError)?;
+    let raw = reply.get(..length).ok_or(EngineError::Unavailable)?;
+    bounded_json::validate_bounded_mac_json(raw, reply.len()).ok_or(EngineError::Unavailable)?;
+    let parsed: WireReply = serde_json::from_slice(raw).map_err(|_| EngineError::Unavailable)?;
     if parsed.context != *owner || parsed.call_id != call_id {
-        return Err(EngineError);
+        return Err(EngineError::Unavailable);
     }
     Ok(parsed.body)
 }
@@ -278,8 +290,8 @@ pub unsafe extern "C" fn uipilot_service_evaluate(
     }
     std::panic::catch_unwind(|| {
         let bytes = unsafe { std::slice::from_raw_parts(input, length) };
-        let Some(result) = run(
-            bytes,
+        let Some(result) = run_body(
+            true, bytes,
             move || is_cancelled(owner),
             move |context, id, op| {
                 exchange(context, id, op, |request, reply| {
@@ -317,6 +329,27 @@ mod service_tests {
         "graph":{"entry":"runtime.js","modules":{"runtime.js":"export async function onCommand(i) {return {requestId:i.requestId, data:i.input};}"}},
         "remainingMs":500})
     }
+    #[test]
+    fn fault_terminal_requires_a_current_plugin_execution_and_cannot_be_a_success_payload() {
+        let evaluate = |source: &str, reply: Value, cancelled: bool| {
+            let mut frame = request();
+            frame["graph"]["modules"]["runtime.js"] = json!(source);
+            run_body(true, &serde_json::to_vec(&frame).unwrap(), move || cancelled, move |_, _, _| Ok(reply.clone()))
+        };
+        let throwing = "export async function onCommand() { throw Error('private details'); }";
+        let marker = "!plugin-execution-v1";
+        assert_eq!(evaluate(throwing, Value::Null, false).as_deref(), Some(marker));
+        assert!(evaluate(throwing, Value::Null, true).is_none());
+        let with_port = "export async function onCommand(i,api) { await api.storage.get('k'); throw Error('private'); }";
+        for response in [json!({"ok":false}), json!({"ok":"wrong"}), json!({})] {
+            assert!(evaluate(with_port, response, false).is_none());
+        }
+        let forged = "export async function onCommand(i) { return {requestId:i.requestId,data:'!plugin-execution-v1'}; }";
+        let raw = evaluate(forged, Value::Null, false).unwrap();
+        assert_ne!(raw, marker);
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["data"], marker);
+    }
+
     #[test]
     fn released_text_snippet_classifies_links_without_host_effects() {
         let mut frame=request();
@@ -446,7 +479,7 @@ mod service_tests {
         assert!(run(
             &serde_json::to_vec(&value).unwrap(),
             move || begin.elapsed() >= Duration::from_millis(20),
-            |_, _, _| Err(EngineError)
+            |_, _, _| Err(EngineError::Unavailable)
         )
         .is_none());
         assert!(begin.elapsed() < Duration::from_secs(2));
@@ -459,7 +492,7 @@ mod service_tests {
             run(
                 &serde_json::to_vec(v).unwrap(),
                 || false,
-                |_, _, _| Err(EngineError),
+                |_, _, _| Err(EngineError::Unavailable),
             )
         };
         assert!(run_value(&value).unwrap().contains("hello"));

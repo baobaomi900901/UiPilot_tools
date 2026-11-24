@@ -78,6 +78,8 @@ struct InstalledDocument {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cleanup_pending: bool,
     package: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fault: Option<super::PublicPluginFault>,
     enabled: bool,
     grants: BTreeSet<PublicPermission>,
     #[serde(default)]
@@ -131,6 +133,7 @@ pub(crate) struct InstalledRequest {
     binding: RuntimeDataBinding,
     package: VerifiedPackage,
     command_id: String,
+    outcome_taken: Arc<std::sync::atomic::AtomicBool>,
     grants: BTreeSet<PublicPermission>,
 }
 impl InstalledRequest {
@@ -183,6 +186,7 @@ impl InstalledRequest {
 }
 
 pub(crate) struct InstalledView {
+    pub(super) fault: Option<super::PublicPluginFault>,
     pub(crate) icon_url: Option<String>,
     pub(crate) cleanup_pending: bool,
     pub(crate) manifest: super::manifest::PublicManifestV1,
@@ -213,6 +217,7 @@ pub(crate) struct MacPluginLifecycle {
     packages: BTreeMap<String, VerifiedPackage>,
     owner: Arc<()>,
     runtime: Option<RuntimeDataHost>,
+    runtime_faults: BTreeMap<String, std::collections::VecDeque<Instant>>,
     window_documents: BTreeMap<String, std::sync::Weak<super::window_document_macos::WindowDocument>>,
     window_lanes: BTreeMap<String,(IndependentRequest,RuntimeDataHost,Retirement)>,
     retirement: Option<Retirement>,
@@ -267,7 +272,7 @@ impl MacPluginLifecycle {
             runtime: Some(runtime),
             #[cfg(test)]
             fixture_packages: Default::default(),
-            window_documents: Default::default(), window_lanes:Default::default(),
+            runtime_faults: Default::default(), window_documents: Default::default(), window_lanes:Default::default(),
             retirement: None, window_storage:Default::default(),
         })
     }
@@ -410,7 +415,7 @@ impl MacPluginLifecycle {
             None => super::diagnostics::DiagnosticState::NotInstalled { inventory_revision },
             Some(row) => super::diagnostics::DiagnosticState::Installed {
                 package_version: self.packages.get(id)?.manifest().version.clone(),
-                generation: row.generation.to_string(), inventory_revision, enabled: row.enabled, fault: None,
+                generation: row.generation.to_string(), inventory_revision, enabled: row.enabled, fault: row.fault,
             },
         })
     }
@@ -437,6 +442,7 @@ impl MacPluginLifecycle {
             .plugins
             .iter()
             .map(|(id, entry)| InstalledView {
+                fault: entry.fault,
                 icon_url: self.packages[id].resource(super::icon::ICON_PATH).map(|_| super::icon::installed_url(id, entry.generation)),
                 cleanup_pending: entry.cleanup_pending,
                 manifest: self.packages[id].manifest().clone(),
@@ -501,7 +507,7 @@ impl MacPluginLifecycle {
         self.document.next_generation += 1;
         self.document.revision += 1;
         self.document.plugins.insert(id.clone(), InstalledDocument {
-            cleanup_pending:false, package:serde_json::from_slice(package.encode_snapshot()).unwrap(),
+            cleanup_pending:false, fault:None, package:serde_json::from_slice(package.encode_snapshot()).unwrap(),
             enabled:true, network_credentials_grant:CredentialGrant::approved(&package,&grants), grants, generation:self.document.next_generation,
             settings:Default::default(),commands:Default::default(),
         });
@@ -581,6 +587,7 @@ impl MacPluginLifecycle {
                 cleanup_pending: false,
                 package: serde_json::from_slice(prepared.package.encode_snapshot())
                     .map_err(|_| LifecycleError::InvalidPackage)?,
+                fault: old.and_then(|p| p.fault),
                 enabled: old.map_or(true, |p| p.enabled),
                 network_credentials_grant: CredentialGrant::approved(&prepared.package, &grants),
                 grants,
@@ -599,14 +606,52 @@ impl MacPluginLifecycle {
         );
         if reload { self.commit_changed(candidate, &id) } else { self.commit(candidate, &id) }
     }
+    pub(super) fn disabled_package(&mut self, id: &str, signed: bool) -> Result<Option<VerifiedPackage>> {
+        self.current()?;
+        Ok(self.document.plugins.get(id).filter(|row| !row.enabled && !row.cleanup_pending && (signed || row.fault.is_some()))
+            .and_then(|_| self.packages.get(id).cloned()))
+    }
+    pub(super) fn independent_owner(&self, id: &str, owner: &Arc<()>) -> bool {
+        self.window_lanes.get(id).is_some_and(|(lane, _, _)| Arc::ptr_eq(lane.owner(), owner))
+    }
+    pub(super) fn record_execution(&mut self, request: &InstalledRequest, success: bool, now: Instant) -> Result<bool> {
+        self.current()?;
+        let context = request.binding.context();
+        let id = &context.plugin_id;
+        if !self.document.plugins.get(id).is_some_and(|row| row.enabled && row.generation == context.plugin_generation)
+            || request.outcome_taken.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return Ok(false);
+        }
+        if success {
+            self.runtime_faults.remove(id);
+            return Ok(false);
+        }
+        let recent = self.runtime_faults.entry(id.clone()).or_default();
+        recent.retain(|t| now.checked_duration_since(*t).is_some_and(|d| d <= std::time::Duration::from_secs(300)));
+        if recent.len() == 3 { recent.pop_front(); }
+        recent.push_back(now);
+        if recent.len() < 3 { return Ok(false); }
+        let mut candidate = self.document.clone();
+        let row = candidate.plugins.get_mut(id).ok_or(LifecycleError::Stale)?;
+        row.enabled = false;
+        row.fault = Some(super::PublicPluginFault::RuntimeUnavailable);
+        self.commit(candidate, id)
+    }
     pub(crate) fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<bool> {
         self.current()?;
         let mut candidate = self.document.clone();
-        candidate
-            .plugins
-            .get_mut(id)
-            .ok_or(LifecycleError::NotInstalled)?
-            .enabled = enabled;
+        let row = candidate.plugins.get_mut(id).ok_or(LifecycleError::NotInstalled)?;
+        if enabled && row.fault.is_some() { return Err(LifecycleError::Runtime); }
+        row.enabled = enabled;
+        self.commit(candidate, id)
+    }
+    pub(super) fn recover_enabled(&mut self, id: &str) -> Result<bool> {
+        self.current()?;
+        let mut candidate = self.document.clone();
+        let row = candidate.plugins.get_mut(id).ok_or(LifecycleError::NotInstalled)?;
+        if row.enabled || row.cleanup_pending { return Err(LifecycleError::Stale); }
+        row.enabled = true;
+        row.fault = None;
         self.commit(candidate, id)
     }
     pub(crate) fn set_permission(
@@ -744,6 +789,7 @@ impl MacPluginLifecycle {
             }
             return Err(file_error(error));
         }
+        self.runtime_faults.remove(id);
         self.raw = Some(bytes);
         self.document = candidate;
         self.packages = packages;
@@ -842,6 +888,7 @@ impl MacPluginLifecycle {
             binding,
             package,
             command_id: command_id.into(),
+            outcome_taken: Default::default(),
             grants,
         };
         match attach(&request) {
@@ -971,6 +1018,9 @@ fn validate_inventory(document: &Inventory, #[cfg(test)] fixtures: Option<&BTree
     }
     let mut packages = BTreeMap::new();
     for (id, entry) in &document.plugins {
+        if entry.fault.is_some_and(|fault| entry.enabled || fault != super::PublicPluginFault::RuntimeUnavailable) {
+            return Err(LifecycleError::InvalidState);
+        }
         let restore = || {
             let bytes = serde_json::to_vec(&entry.package).map_err(|_| LifecycleError::InvalidState)?;
             let package = restore_snapshot(&bytes, &PublicPluginHost::current(PublicPlatform::Macos))

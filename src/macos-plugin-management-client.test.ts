@@ -158,3 +158,12 @@ it('accepts exactly the signed file Window permission pair in either order', () 
   expect(parseMacPluginPreview({...preview,plugin:{...window,permissions:window.permissions.slice(1)}})).toBeNull()
   expect(parseMacPluginPreview({...preview,plugin:{...window,permissions:[...window.permissions,{permission:'network.https',granted:false}]}})).toBeNull()
 })
+
+it('accepts the persisted disabled runtime fault only in installed rows', () => {
+  const fault = { ...plugin, enabled: false, fault: 'runtimeUnavailable' }
+  expect(parseMacPluginSnapshot({ ...snapshot, plugins: [fault] })?.plugins[0].fault).toBe(fault.fault)
+  for (const invalid of [{...fault, enabled:true}, {...fault, fault:'unknown'}]) {
+    expect(parseMacPluginSnapshot({...snapshot, plugins:[invalid]})).toBeNull()
+  }
+  expect(parseMacPluginPreview({token:'opaque', expectedRevision:'1', plugin:fault, requiredPermissions:[]})).toBeNull()
+})
