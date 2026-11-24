@@ -21,7 +21,7 @@ test('Mac production enables only a local main capability and its core commands'
     'allow-cancel-macos-plugin-install', 'allow-set-macos-plugin-enabled', 'allow-set-macos-plugin-permission',
     'allow-purge-macos-plugin',
     'allow-change-macos-plugin-secret',
-    'allow-get-macos-plugin-secret-status', 'allow-get-message-summary', 'allow-open-message-center', 'allow-read-message-center', 'allow-clear-messages', 'allow-resolve-public-plugin-command-entry', 'allow-get-macos-plugin-diagnostics', 'allow-copy-macos-plugin-diagnostics',
+    'allow-manage-macos-history-folder', 'allow-get-macos-plugin-secret-status', 'allow-get-message-summary', 'allow-open-message-center', 'allow-read-message-center', 'allow-clear-messages', 'allow-resolve-public-plugin-command-entry', 'allow-get-macos-plugin-diagnostics', 'allow-copy-macos-plugin-diagnostics',
     'allow-list-macos-launcher-image-commands', 'allow-import-macos-launcher-image', 'allow-clear-macos-launcher-image',
     'allow-save-macos-plugin-command', 'allow-set-plugin-favorite', 'allow-set-builtin-feature-favorite',
     'allow-save-macos-plugin-settings', 'allow-remove-macos-plugin',
@@ -34,6 +34,7 @@ test('Mac production enables only a local main capability and its core commands'
 test('diagnostic preview and copy are restricted to the trusted Mac main webview', () => {
   for (const name of ['main', 'find', 'plugin-runtime', 'plugin-panel-content', 'plugin-window-content', 'plugin-window-shell', 'macos-g0', 'macos-g0-overlay']) {
     const { permissions } = read('capabilities/' + name + '.json');
+    assert.ok(!permissions.includes('allow-manage-macos-history-folder'));
     assert.ok(!permissions.includes('allow-get-macos-plugin-diagnostics'));
     assert.ok(!permissions.includes('allow-copy-macos-plugin-diagnostics'));
   }

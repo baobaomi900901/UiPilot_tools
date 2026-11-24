@@ -27,6 +27,9 @@ mod macos_mixed_store;
 mod macos_file_list;
 #[cfg(all(target_os = "macos", any(test,feature="macos-plugin-runtime-acceptance")))]
 pub(crate) use macos_file_list::FileScope;
+#[cfg(all(target_os="macos",feature="macos-plugin-runtime-acceptance"))]
+pub(crate) use macos_file_list::PickerIdentity;
+
 #[cfg(all(target_os = "macos", test))]
 pub(crate) use macos_mixed_store::MixedHistory;
 #[cfg(all(target_os = "macos", test))]

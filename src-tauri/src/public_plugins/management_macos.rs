@@ -778,6 +778,8 @@ impl Drop for PendingSecretWrite {
 }
 #[derive(Default)]
 pub(crate) struct ManagementState {
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(crate) folder_receipt: crate::macos_plugin_management::folder::Receipts,
     pub(crate) history_paste:std::sync::OnceLock<Arc<dyn super::panel_document_macos::HistoryPastePort>>,
     pub(crate) history_owner: std::sync::OnceLock<crate::clipboard_history::macos_owner::HistoryOwner>,
     pub(crate) registered_shortcut: std::sync::OnceLock<RegisteredShortcut>,
@@ -945,6 +947,21 @@ impl ManagementState {
             self.epoch.lock().map_err(|_| Error::Storage)?.clone(),
         ))
     }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(crate) fn publish_folder_if_current(
+        &self,
+        page: &ManagementEpoch,
+        ready: impl FnOnce() -> bool,
+        publish: &mut dyn FnMut(),
+    ) -> bool {
+        self.epoch.lock().is_ok_and(|current| {
+            if !Arc::ptr_eq(&current, &page.0) || !ready() {
+                return false;
+            }
+            publish();
+            true
+        })
+    }
     fn current_epoch(&self, epoch: &Arc<()>) -> bool {
         self.epoch
             .lock()
@@ -1096,6 +1113,8 @@ impl ManagementState {
             Ok(mut epoch) => ManagementEpoch(std::mem::replace(&mut *epoch, Arc::new(()))),
             Err(_) => return,
         };
+        #[cfg(feature="macos-plugin-runtime-acceptance")]
+        self.folder_receipt.retire(&retired);
         #[cfg(test)]
         {
             let hook = self.before_reset_hook.lock().unwrap().take();

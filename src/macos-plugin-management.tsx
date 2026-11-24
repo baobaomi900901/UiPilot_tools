@@ -1,3 +1,4 @@
+import { HistoryFolderSettings } from './macos-history-folder-settings'
 import { PluginIcon } from './plugin-icon'
 import { HotkeyRecorderInput } from './hotkey-recorder-input'
 import type { HotkeyRecordingPhase } from './launcher-core'
@@ -63,9 +64,9 @@ function ConfigurationSwitch({ busy, disabled, onChange, ...props }: SwitchProps
 }
 function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
   if (permission === 'url.open') return '允许通过默认浏览器打开 HTTP 或 HTTPS 链接'
-  if (permission === 'clipboard.history.copy') return '将选中的历史文本或图片复制到系统剪贴板'
+  if (permission === 'clipboard.history.copy') return '将选中的历史文本或图片复制到系统剪贴板；文件引用另需目录授权'
   if (permission === 'ui.panel') return '显示插件面板'
-  if (permission === 'clipboard.history.read') return '收集并读取最近的文本、PNG 和 TIFF 图片'
+  if (permission === 'clipboard.history.read') return '收集并读取最近的文本、PNG 和 TIFF 图片；文件引用另需目录授权'
   if (permission === 'credentials.youdaoTranslation') return '允许宿主使用已启用的有道翻译凭据'
   return permission === 'network.https' ? `允许通过 HTTPS 访问 ${row.httpsHosts?.join('、') ?? ''}${row.networkCredentials?.map(c => `；将密钥 ${c.settingKey} 以 Bearer 方式发送至 ${c.host}（引用 ${c.id}）`).join('') ?? ''}${row.networkCredentials?.length ? '。目标服务将收到凭据，也可能在响应中返回凭据。' : ''}` : '允许写入剪贴板'
 }
@@ -89,6 +90,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const [drafts, setDrafts] = useState<Map<string, string | boolean>>(new Map())
   const [busy, setBusy] = useState(false); const pending = useRef(false)
   const [notice, setNotice] = useState(''); const [error, setError] = useState('')
+  const [folderIssue,setFolderIssue] = useState(false)
   const [needsReview, setNeedsReview] = useState(false)
   const [refreshPreview, setRefreshPreview] = useState(false)
   const [prepared, setPrepared] = useState<MacPluginPreview | null>(null)
@@ -237,11 +239,11 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   }
   const commandName = (commandDraft ?? command?.name ?? '').trim().replace(/^\//, '')
   const invalidCommand = !/^[a-z][a-z0-9-]{0,31}$/.test(commandName)
-  const feedbackMessage = error || (!client ? '插件管理暂不可用。' : '') ||
+  const feedbackMessage = error || (folderIssue ? '无法确认目录授权，请选择“重新检查目录授权”。' : '') || (!client ? '插件管理暂不可用。' : '') ||
     (busy ? '正在处理…' : '') ||
     (commandDraft !== null && invalidCommand ? '启动名称无效：使用小写字母、数字或短横线，以字母开头，最多 32 个字符。' : '') ||
     (invalid ? '请检查设置值的类型、范围或选项。' : '') || notice
-  const feedbackTone: MacPluginManagementStatus['tone'] = error || !client || (!busy && ((commandDraft !== null && invalidCommand) || invalid))
+  const feedbackTone: MacPluginManagementStatus['tone'] = error || folderIssue || !client || (!busy && ((commandDraft !== null && invalidCommand) || invalid))
     ? 'error' : !busy && (notice.includes('已保存') || notice.startsWith('插件已停用') || notice === '已刷新' || notice.endsWith('已启用。') || notice.endsWith('已停用，配置已保留。')) ? 'success' : 'default'
   useEffect(() => {
     onStatusChange?.({ message: feedbackMessage, tone: feedbackTone })
@@ -380,6 +382,10 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
           setConsent({pluginId:plugin.pluginId,revision:snapshot.revision,permission:p.permission,scope:permissionLabel(p.permission,plugin)})
         } else void mutate(() => client.permission({ pluginId: plugin.pluginId, permission: p.permission, granted, expectedRevision: snapshot.revision }), '权限配置已保存。')
       }} /></label>)}</section> : null}
+      {mainResults && (!initialTarget || initialTarget.pluginId === plugin.pluginId) && client.historyFolder && plugin.enabled && !plugin.cleanupPending &&
+        ['ui.panel','clipboard.history.read'].every(key => plugin.permissions.some(p => p.permission === key && p.granted)) &&
+        <HistoryFolderSettings key={JSON.stringify([plugin.pluginId,snapshot.revision])} pluginId={plugin.pluginId}
+          revision={snapshot.revision} run={client.historyFolder} disabled={disabled || dirty} onIssue={setFolderIssue} />}
       {plugin.secretFields?.length && client.secretStatus ? <section aria-label="密钥配置"><h3>密钥配置</h3>
         {plugin.secretFields.map(field => <div key={field.key} className="mac-plugin-switch"><span>{field.label}</span>
           <div className="mac-plugin-form-actions">

@@ -49,6 +49,7 @@
     "allow-change-macos-plugin-secret",
     "allow-get-message-summary", "allow-open-message-center", "allow-read-message-center", "allow-clear-messages", "allow-resolve-public-plugin-command-entry", "allow-get-macos-plugin-diagnostics",
     "allow-copy-macos-plugin-diagnostics",
+    "allow-manage-macos-history-folder",
     "allow-get-macos-plugin-secret-status",
     "allow-list-macos-launcher-image-commands",
     "allow-import-macos-launcher-image",

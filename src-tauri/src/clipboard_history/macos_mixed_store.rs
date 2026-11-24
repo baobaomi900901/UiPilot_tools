@@ -361,19 +361,26 @@ impl MixedStore {
         Ok(())
     }
 
-    pub(super) fn bind_files(
+    pub(super) fn advance_folder_revision(&mut self) -> Result<()> {
+        self.check()?;
+        let mut next = self.doc.clone();
+        document::increment_revision(&mut next.history).map_err(|_| StoreError::Corrupt)?;
+        let raw = serde_json::to_vec(&next).map_err(|_| StoreError::Storage)?;
+        if raw.len() > MAX_INDEX {
+            // Directory grants and the consuming Panel both expire on restart. When the
+            // index is exactly full, notify this session without evicting history for a digit.
+            self.doc.history.revision = next.history.revision;
+            return Ok(());
+        }
+        self.commit_document(next, raw)
+    }
+    pub(super) fn replace_folder(
         &mut self,
         scope: Option<Arc<FileScope>>,
         lease: crate::panel_effects::EffectLease,
-    ) -> Result<()> {
-        self.scope_lease.revoke();
-        self.scope = None;
-        let mut next = self.doc.clone();
-        document::increment_revision(&mut next.history).map_err(|_| StoreError::Corrupt)?;
-        self.publish(next)?;
+    ) -> crate::panel_effects::EffectLease {
         self.scope = scope;
-        self.scope_lease = lease;
-        Ok(())
+        std::mem::replace(&mut self.scope_lease, lease)
     }
     pub(super) fn capture_bound_files(
         &mut self,
@@ -492,6 +499,9 @@ impl MixedStore {
                 next.images.remove(&entry.id);
             }
         };
+        self.commit_document(next,raw)
+    }
+    fn commit_document(&mut self,next:MixedDocument,raw:Vec<u8>)->Result<()>{
         if let Err(error) = self.file.publish_raw(raw) {
             if error == StoreError::CommitUncertain {
                 for lease in self.copy_leases.values() {
@@ -636,6 +646,42 @@ mod tests {
         let mut doc: HistoryDocument = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         doc.next_id = "100".into(); // Accepted by schema 1 independently of revision.
         fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn signed_history_folder_full_index_keeps_rows_at_revision_rollover() {
+        let temp = Temp::new();
+        let legacy = MacTextStore::open(&temp.0, ID).unwrap();
+        let mut store = MixedStore::open(&legacy, None).unwrap();
+        let mut next = store.doc.clone();
+        for c in 'a'..='g' {
+            document::capture_text(
+                &mut next.history,
+                c.to_string().repeat(MAX_TEXT),
+                "t".into(),
+            )
+            .unwrap();
+        }
+        let mut full = next.clone();
+        let sample = "z".repeat(1024);
+        document::capture_text(&mut full.history, sample.clone(), "t".into()).unwrap();
+        full.history.revision = "9".into();
+        let room = MAX_INDEX - serde_json::to_vec(&full).unwrap().len();
+        document::capture_text(&mut next.history, "z".repeat(1024 + room), "t".into()).unwrap();
+        next.history.revision = "9".into();
+        let raw = serde_json::to_vec(&next).unwrap();
+        assert_eq!(raw.len(), MAX_INDEX);
+        MixedStore::validate(&next).unwrap();
+        store.commit_document(next, raw).unwrap();
+        store.advance_folder_revision().unwrap();
+        assert_eq!(store.doc.history.revision, "10");
+        store.advance_folder_revision().unwrap();
+        assert_eq!(store.doc.history.revision, "11");
+        assert_eq!(store.doc.history.entries.len(), 8);
+        drop(store);
+        let reopened = MixedStore::open(&legacy, None).unwrap();
+        assert_eq!(reopened.doc.history.entries.len(), 8);
+        assert_eq!(reopened.doc.history.revision, "9");
     }
 
     #[test]

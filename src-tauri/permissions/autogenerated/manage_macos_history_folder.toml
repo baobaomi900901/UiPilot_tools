@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-manage-macos-history-folder"
+description = "Enables the manage_macos_history_folder command without any pre-configured scope."
+commands.allow = ["manage_macos_history_folder"]
+
+[[permission]]
+identifier = "deny-manage-macos-history-folder"
+description = "Denies the manage_macos_history_folder command without any pre-configured scope."
+commands.deny = ["manage_macos_history_folder"]

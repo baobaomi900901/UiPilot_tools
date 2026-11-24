@@ -1,4 +1,6 @@
 //! Main-origin-only management IPC. Never executes installed plugin code.
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+pub(crate) mod folder;
 use crate::manifest::PublicPermission;
 pub(crate) use crate::public_plugins::management_macos::ManagementState;
 use crate::{
@@ -332,6 +334,8 @@ pub(crate) async fn remove_macos_plugin(
 }
 
 pub(crate) struct PickedSource {
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(crate) picker_identity: Option<crate::clipboard_history::PickerIdentity>,
     url: Retained<NSURL>,
     accessed: bool,
 }
@@ -341,7 +345,7 @@ impl PickedSource {
         // Public Foundation lifetime pairing. A non-scoped URL may return false;
         // ordinary reads still run and report their real success/failure.
         let accessed = unsafe { url.startAccessingSecurityScopedResource() };
-        Self { url, accessed }
+        Self { url, accessed, #[cfg(feature="macos-plugin-runtime-acceptance")] picker_identity:None }
     }
 }
 impl Drop for PickedSource {
@@ -359,14 +363,32 @@ async fn choose(
 ) -> Result<Option<PickedSource>, &'static str> {
     require_main(window)?;
     let state = window.app_handle().state::<Arc<ManagementState>>().inner().clone();
-    choose_panel(window, Some(kind), move || state.selection_current(&selection)).await
+    choose_panel(window, Picker::Plugin(kind), move || state.selection_current(&selection)).await
 }
 pub(crate) async fn choose_quicklink_icon_file(window: &WebviewWindow, epoch: crate::public_plugins::management_macos::ManagementEpoch) -> Result<Option<PickedSource>, &'static str> {
     require_main(window)?;
     let state = window.app_handle().state::<Arc<ManagementState>>().inner().clone();
-    choose_panel(window, None, move || state.runtime_epoch_current(&epoch)).await
+    choose_panel(window, Picker::Icon, move || state.runtime_epoch_current(&epoch)).await
 }
-async fn choose_panel(window: &WebviewWindow, kind: Option<SourceKind>, current: impl Fn() -> bool + Send + 'static) -> Result<Option<PickedSource>, &'static str> {
+#[derive(Clone, Copy)]
+enum Picker {
+    Plugin(SourceKind),
+    Icon,
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    HistoryFolder,
+}
+impl Picker {
+    fn config(self) -> (bool, &'static str, &'static str, &'static str) {
+        match self {
+            Self::Plugin(SourceKind::Directory) => (true,"选择插件","检查插件","选择包含 plugin.json 的插件目录。检查后确认安装；当前仅保存配置，不运行插件。"),
+            Self::Plugin(SourceKind::Archive) => (false,"选择插件","检查插件","选择 .uipilot-plugin 文件。检查后确认安装；当前仅保存配置，不运行插件。"),
+            Self::Icon => (false,"选择 128×128 PNG 图标","选择图标","选择 128×128 PNG 图片，最大 256 KiB。"),
+            #[cfg(feature="macos-plugin-runtime-acceptance")]
+            Self::HistoryFolder => (true,"选择文件历史目录","授权此目录","仅在本次 UiPilot 会话中，允许当前插件收集和复制所选目录内的文件引用。复制仍需单独授权。"),
+        }
+    }
+}
+async fn choose_panel(window: &WebviewWindow, picker: Picker, current: impl Fn() -> bool + Send + 'static) -> Result<Option<PickedSource>, &'static str> {
     require_main(window)?;
     let (send, receive) = oneshot::channel();
     let window_copy = window.clone();
@@ -399,22 +421,15 @@ async fn choose_panel(window: &WebviewWindow, kind: Option<SourceKind>, current:
                 return;
             };
             let panel = NSOpenPanel::openPanel(mtm);
-            panel.setCanChooseDirectories(matches!(kind, Some(SourceKind::Directory)));
-            panel.setCanChooseFiles(!matches!(kind, Some(SourceKind::Directory)));
+            let (directories,title,prompt,message) = picker.config();
+            panel.setCanChooseDirectories(directories);
+            panel.setCanChooseFiles(!directories);
             panel.setAllowsMultipleSelection(false);
             panel.setCanCreateDirectories(false);
             panel.setResolvesAliases(false);
-            panel.setTitle(Some(&NSString::from_str(if kind.is_some() { "选择插件" } else { "选择 128×128 PNG 图标" })));
-            panel.setPrompt(Some(&NSString::from_str(if kind.is_some() { "检查插件" } else { "选择图标" })));
-            panel.setMessage(Some(&NSString::from_str(match kind {
-                Some(SourceKind::Archive) => {
-                    "选择 .uipilot-plugin 文件。检查后确认安装；当前仅保存配置，不运行插件。"
-                }
-                Some(SourceKind::Directory) => {
-                    "选择包含 plugin.json 的插件目录。检查后确认安装；当前仅保存配置，不运行插件。"
-                }
-                None => "选择 128×128 PNG 图片，最大 256 KiB。",
-            })));
+            panel.setTitle(Some(&NSString::from_str(title)));
+            panel.setPrompt(Some(&NSString::from_str(prompt)));
+            panel.setMessage(Some(&NSString::from_str(message)));
             let owner = Arc::new(());
             PANEL.with_borrow_mut(|p| *p = Some((generation, owner.clone(), panel.clone())));
             let send = RefCell::new(Some(send));
@@ -427,7 +442,20 @@ async fn choose_panel(window: &WebviewWindow, kind: Option<SourceKind>, current:
                     if response == NSModalResponseCancel {
                         Ok(None)
                     } else if response == NSModalResponseOK {
-                        panel.URL().map(PickedSource::new).map(Some).ok_or(FAILED)
+                        panel.URL().map(|url| match picker {
+                            // AppKit has already started access for a user-selected directory.
+                            #[cfg(feature="macos-plugin-runtime-acceptance")]
+                            Picker::HistoryFolder => {
+                                let local = url.isFileURL() && url.host().is_none_or(|host| {
+                                    let name = host.to_string();
+                                    name.is_empty() || name.eq_ignore_ascii_case("localhost")
+                                });
+                                let picker_identity = local.then(|| url.to_file_path()).flatten()
+                                    .and_then(|path|crate::clipboard_history::PickerIdentity::sample(&path));
+                                PickedSource {url,accessed:true,picker_identity}
+                            },
+                            _ => PickedSource::new(url),
+                        }).map(Some).ok_or(FAILED)
                     } else {
                         Err(FAILED)
                     }

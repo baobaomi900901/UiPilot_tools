@@ -117,3 +117,17 @@ it('round-trips the signed read-only history consent without granting copy or pa
   expect(parseMacPluginPreview({ token: 'upgrade', expectedRevision: '2', plugin: { ...history, permissions: [...permissions, copy] }, requiredPermissions: [copy.permission] })?.requiredPermissions).toEqual([copy.permission])
   expect(parseMacPluginSnapshot({ revision: '1', plugins: [{ ...history, permissions: [...permissions, { permission: 'clipboard.history.paste', granted: true }] }] })).toBeNull()
 })
+
+it('validates folder receipts and rejects sensitive or out-of-order replies', async () => {
+  const invoke = vi.fn()
+  const folder = createMacPluginManagementClient(invoke).historyFolder!
+  const input = {pluginId:'com.test.history',expectedRevision:'7'}
+  const receipt='a'.repeat(32)
+  invoke.mockResolvedValueOnce({kind:'selected',receipt})
+  await expect(folder({...input,effect:{action:'choose'}})).resolves.toEqual({kind:'selected',receipt})
+  expect(invoke).toHaveBeenCalledWith('manage_macos_history_folder',{input:{...input,effect:{action:'choose'}}})
+  for(const reply of [{kind:'active',path:'/example'},{kind:'selected',receipt},{kind:'cancelled'}]) {
+    invoke.mockResolvedValueOnce(reply)
+    await expect(folder({...input,effect:{action:'status'}})).rejects.toBe('pluginManagementUnavailable')
+  }
+})

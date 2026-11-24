@@ -1673,9 +1673,10 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             observe_files(0);
             let initial = *board.baseline.0.lock().unwrap();
             let stale = owner.folder_request(&temp.0, id).unwrap();
-            let chosen = owner.folder_request(&temp.0, id).unwrap();
+            crate::macos_plugin_management::folder::exercise_picker_receipt(
+                &host,&temp.0,id,&regranted.revision,scope.clone(),
+            );
             assert!(!stale.complete(Some(scope.clone())));
-            assert!(chosen.complete(Some(scope.clone())));
             let (reset, _) = board
                 .baseline
                 .1
@@ -1714,6 +1715,9 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             let changed = catalog("nested");
             assert_ne!(changed["revision"], listed["revision"]);
             assert_eq!(changed["entries"][0]["available"], false);
+            crate::macos_plugin_management::folder::exercise_close_after_receipt_taken(
+                &host, &temp.0, id, &regranted.revision, scope,
+            );
         }
         if tiff_roundtrip {
             let straight =

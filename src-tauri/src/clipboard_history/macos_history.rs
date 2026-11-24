@@ -287,6 +287,14 @@ impl MacHistory {
     }
 
     #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn selected_folder(&self, token: &AccessToken) -> Result<Option<Arc<super::FileScope>>> {
+        self.with_token(token, |_| {
+            Ok(lock(&token.epoch.files)
+                .as_ref()
+                .map(|grant| grant.scope.clone()))
+        })
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
     pub(super) fn folder_ticket(&self, token: &AccessToken) -> Result<Arc<()>> {
         if !self.inner.candidate {
             return Err(HistoryError::PermissionDenied);
@@ -298,44 +306,77 @@ impl MacHistory {
         })?;
         Ok(ticket)
     }
-    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    #[cfg(all(test, feature = "macos-plugin-runtime-acceptance"))]
     pub(super) fn bind_selected_folder(
         &self,
         token: &AccessToken,
         ticket: &Arc<()>,
         scope: Option<Arc<super::macos_file_list::FileScope>>,
     ) -> Result<()> {
+        self.bind_folder_if(token, ticket, scope, |publish| {
+            publish();
+            true
+        })
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(super) fn bind_folder_if(
+        &self,
+        token: &AccessToken,
+        ticket: &Arc<()>,
+        scope: Option<Arc<super::FileScope>>,
+        admit: impl FnOnce(&mut dyn FnMut()) -> bool,
+    ) -> Result<()> {
         if !self.inner.candidate {
             return Err(HistoryError::PermissionDenied);
         }
-        let change = self.with_token(token, |store| {
+        let result = self.with_token(token, |store| {
             if !Arc::ptr_eq(&lock(&token.epoch.folder_intent), ticket) {
                 return Err(StoreError::InvalidInput);
             }
-            let next = scope.map(|scope| FileGrant {
+            if scope.as_ref().is_some_and(|scope| !scope.available_root()) {
+                return Err(StoreError::InvalidInput);
+            }
+            let store = store.folder_store()?;
+            let write = store.advance_folder_revision();
+            if scope.is_some() {
+                write?;
+            }
+            if scope.as_ref().is_some_and(|scope| !scope.available_root()) {
+                return Err(StoreError::InvalidInput);
+            }
+            let mut next = scope.map(|scope| FileGrant {
                 scope,
                 lease: crate::panel_effects::EffectLease::new(),
             });
-            let old = lock(&token.epoch.files).take();
-            if let Some(old) = old {
-                old.lease.revoke();
-            }
-            let change = store.mixed_files().and_then(|store| {
-                store.bind_files(
-                    next.as_ref().map(|g| g.scope.clone()),
-                    next.as_ref()
-                        .map_or_else(crate::panel_effects::EffectLease::new, |g| g.lease.clone()),
-                )
-            });
             let mut state = lock(&self.inner.state);
-            state.revision = AuthorizationRevision::new();
-            if change.is_ok() && token.current() {
-                *lock(&token.epoch.files) = next;
+            if state.stopped || !token.current() {
+                return Err(StoreError::InvalidInput);
             }
-            change
+            // Page retirement shares only the final in-memory exchange. The durable revision
+            // write above and draining any native read below happen outside the page lock.
+            let mut retired = None;
+            let accepted = admit(&mut || {
+                let scope = next.as_ref().map(|g| g.scope.clone());
+                let lease = next
+                    .as_ref()
+                    .map(|g| g.lease.clone())
+                    .unwrap_or_else(crate::panel_effects::EffectLease::new);
+                let old_lease = store.replace_folder(scope, lease);
+                let old_grant = std::mem::replace(&mut *lock(&token.epoch.files), next.take());
+                state.revision = AuthorizationRevision::new();
+                retired = Some((old_lease, old_grant));
+            });
+            drop(state);
+            if let Some((lease, _previous)) = retired {
+                lease.revoke();
+            }
+            if !accepted {
+                return Err(StoreError::InvalidInput);
+            }
+            write
         });
         token.changed();
-        change
+        result
     }
     pub(super) fn prepare_read(&self) -> Result<ReadBinding<CaptureBatch, CaptureReadPermit>> {
         let state = lock(&self.inner.state);

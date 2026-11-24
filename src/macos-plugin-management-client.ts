@@ -21,7 +21,10 @@ export interface MacPluginSnapshot { revision: string; plugins: readonly MacPlug
 export interface MacPluginPreview { token: string; expectedRevision: string; plugin: MacPluginRow; requiredPermissions: readonly MacPluginPermission[] }
 export type MacBuiltinFeature = 'webSearch' | 'quicklinks'
 export interface MacBuiltinRow { feature: MacBuiltinFeature; name: string; command: string; enabled: boolean }
+export type FolderEffect = {action:'status'|'choose'|'revoke'} | {action:'confirm'|'discard';receipt:string}
+export type FolderReply = {kind:'active'|'inactive'|'unavailable'|'cancelled'} | {kind:'selected';receipt:string}
 export interface MacPluginManagementClient {
+  historyFolder?(input:{pluginId:string;expectedRevision:string;effect:FolderEffect}):Promise<FolderReply>
   diagnose?(pluginId: string): Promise<PublicPluginDiagnosticReport>
   copyDiagnostic?(report: PublicPluginDiagnosticReport): Promise<void>
   listBuiltins?(): Promise<readonly MacBuiltinRow[]>
@@ -122,6 +125,19 @@ export function createMacPluginManagementClient(invoke: (command: string, args?:
   const snapshot = (v: unknown) => { const parsed = parseMacPluginSnapshot(v); if (!parsed) throw 'pluginManagementUnavailable'; return parsed }
   const builtins = (v: unknown) => { const parsed = parseMacBuiltinRows(v); if (!parsed) throw 'builtinManagementUnavailable'; return parsed }
   return {
+    historyFolder: input => call('manage_macos_history_folder', input, value => {
+      if (record(value)) {
+        if (input.effect.action === 'choose' && exact(value,['kind','receipt']) && value.kind === 'selected' &&
+            typeof value.receipt === 'string' && /^[a-f0-9]{32}$/.test(value.receipt)) return {kind:'selected',receipt:value.receipt}
+        if (exact(value,['kind'])) {
+          if (value.kind === 'cancelled' && ['choose','discard'].includes(input.effect.action)) return {kind:value.kind}
+          if (value.kind === 'active' && ['status','confirm'].includes(input.effect.action)) return {kind:value.kind}
+          if (value.kind === 'inactive' && ['status','revoke'].includes(input.effect.action)) return {kind:value.kind}
+          if (value.kind === 'unavailable' && input.effect.action === 'status') return {kind:value.kind}
+        }
+      }
+      throw 'pluginManagementUnavailable'
+    }),
     diagnose: pluginId => call('get_macos_plugin_diagnostics', pluginId, value => {
       const report = parsePublicPluginDiagnostics(value)
       if (!report || report.pluginId !== pluginId || report.platform !== 'macos') throw 'pluginManagementUnavailable'

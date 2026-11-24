@@ -65,6 +65,7 @@ fn main() {
             "get_host_capabilities",
             "list_macos_builtin_features",
             "set_macos_builtin_enabled",
+            "manage_macos_history_folder",
             "list_macos_plugins",
             "prepare_macos_plugin_install",
             "commit_macos_plugin_install",

@@ -174,6 +174,10 @@ impl MacTextStore {
         Ok(())
     }
     #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn folder_store(&mut self) -> Result<&mut super::macos_mixed_store::MixedStore> {
+        self.mixed.as_deref_mut().ok_or(StoreError::InvalidInput)
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
     pub(super) fn mixed_files(&mut self) -> Result<&mut super::macos_mixed_store::MixedStore> {
         let store = self.mixed.as_mut().ok_or(StoreError::InvalidInput)?;
         store.check()?;

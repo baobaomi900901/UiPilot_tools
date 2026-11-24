@@ -502,6 +502,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             crate::macos_builtin_management::list_macos_builtin_features,
             crate::macos_builtin_management::set_macos_builtin_enabled,
+            #[cfg(feature="macos-plugin-runtime-acceptance")]
+            crate::macos_plugin_management::folder::manage_macos_history_folder,
             crate::macos_plugin_management::list_macos_plugins,
             crate::macos_plugin_management::prepare_macos_plugin_install,
             crate::macos_plugin_management::commit_macos_plugin_install,

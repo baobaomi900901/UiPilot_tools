@@ -63,7 +63,18 @@ pub(crate) struct FolderRequest {
 }
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 impl FolderRequest {
-    /// Pass None only for explicit revocation. Dropping a cancelled selection preserves the grant.
+    pub(crate) fn complete_if(
+        self,
+        selection: Option<Arc<super::FileScope>>,
+        admit: impl FnOnce(&mut dyn FnMut()) -> bool,
+    ) -> bool {
+        self.service.upgrade().is_some_and(|service| {
+            service
+                .bind_folder_if(&self.token, &self.ticket, selection, admit)
+                .is_ok()
+        })
+    }
+    #[cfg(test)]
     pub(crate) fn complete(self, selection: Option<Arc<super::FileScope>>) -> bool {
         self.service.upgrade().is_some_and(|service| {
             service
@@ -78,6 +89,17 @@ pub(crate) struct HistoryOwner {
 }
 
 impl HistoryOwner {
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(crate) fn selected_folder(
+        &self,
+        root: &Path,
+        id: &str,
+    ) -> Option<Option<Arc<super::FileScope>>> {
+        let service = self.current(root)?;
+        service
+            .selected_folder(&service.existing_panel_access(root, id)?)
+            .ok()
+    }
     #[cfg(feature="macos-plugin-runtime-acceptance")]
     pub(crate) fn folder_request(&self, root: &Path, plugin: &str) -> Option<FolderRequest> {
         let service = self.current(root)?;

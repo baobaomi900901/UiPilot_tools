@@ -624,3 +624,58 @@ it('labels history copy as an explicit clipboard write independent from capture'
   expect(host.textContent).toContain('收集并读取最近的文本、PNG 和 TIFF 图片')
   expect(host.textContent).toContain('将选中的历史文本或图片复制到系统剪贴板')
 })
+
+it('binds history folder selection to the visible eligible detail and preserves cancellation', async () => {
+  const client=fixture()
+  const eligible:MacPluginRow={...row,enabled:true,permissions:[{permission:'ui.panel',granted:true},{permission:'clipboard.history.read',granted:true}]}
+  client.list.mockResolvedValue({...snapshot,plugins:[eligible]})
+  const folder=vi.fn<NonNullable<MacPluginManagementClient['historyFolder']>>()
+  const api={...client,historyFolder:folder}
+  await act(async()=>root.render(<MacPluginManagement client={api} />))
+  await select()
+  expect(folder).not.toHaveBeenCalled()
+  folder.mockResolvedValueOnce({kind:'inactive'})
+  await act(async()=>root.render(<MacPluginManagement client={api} mainResults />))
+  const original={pluginId:row.pluginId,expectedRevision:snapshot.revision}
+  expect(folder).toHaveBeenLastCalledWith({...original,effect:{action:'status'}})
+  const receipt='b'.repeat(32)
+  folder.mockResolvedValueOnce({kind:'selected',receipt}).mockResolvedValueOnce({kind:'active'})
+  await click('选择目录')
+  expect(folder).toHaveBeenLastCalledWith({...original,effect:{action:'confirm',receipt}})
+  folder.mockResolvedValueOnce({kind:'cancelled'})
+  await click('更换目录')
+  expect(host.textContent).toContain('已授权一个目录。')
+  folder.mockResolvedValueOnce({kind:'inactive'})
+  await click('撤销目录授权')
+  expect(host.textContent).toContain('尚未授权目录。')
+  let selected!:()=>void
+  folder.mockImplementationOnce(()=>new Promise(resolve=>{selected=()=>resolve({kind:'selected',receipt})})).mockResolvedValueOnce({kind:'cancelled'})
+  await click('选择目录')
+  await act(async()=>root.render(<MacPluginManagement client={api}/>))
+  await act(async()=>selected())
+  expect(folder).toHaveBeenLastCalledWith({...original,effect:{action:'discard',receipt}})
+})
+
+it('rechecks a cold collector and discards a selection after navigation to another installed plugin', async () => {
+  const client=fixture()
+  const eligible:MacPluginRow={...row,enabled:true,permissions:[{permission:'ui.panel',granted:true},{permission:'clipboard.history.read',granted:true}]}
+  const second={...eligible,pluginId:'com.test.second',name:'第二个插件'}
+  client.list.mockResolvedValue({...snapshot,plugins:[eligible,second]})
+  let selected!:()=>void
+  const receipt='c'.repeat(32)
+  const folder=vi.fn<NonNullable<MacPluginManagementClient['historyFolder']>>().mockRejectedValueOnce('pluginManagementStale')
+    .mockImplementation(async ({effect})=>{
+      if (effect.action==='choose') return new Promise(resolve=>{selected=()=>resolve({kind:'selected',receipt})})
+      return effect.action==='discard'?{kind:'cancelled'}:{kind:'inactive'}
+    })
+  const api={...client,historyFolder:folder}
+  await act(async()=>root.render(<MacPluginManagement client={api} mainResults />))
+  await select()
+  await click('重新检查目录授权')
+  expect(host.textContent).toContain('尚未授权目录。')
+  await click('选择目录')
+  await act(async()=>root.render(<MacPluginManagement client={api} mainResults initialTarget={{pluginId:second.pluginId,commandId:'default'}} />))
+  await act(async()=>selected())
+  expect(folder).toHaveBeenLastCalledWith({pluginId:row.pluginId,expectedRevision:'12',effect:{action:'discard',receipt}})
+  expect(folder.mock.calls.some(([input])=>input.effect.action==='confirm')).toBe(false)
+})

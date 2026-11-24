@@ -123,9 +123,21 @@ fn url_path(url: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+pub(crate) struct PickerIdentity(Identity);
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+impl PickerIdentity {
+    pub(crate) fn sample(path: &Path) -> Option<Self> {
+        let stat = fs::statat(fs::CWD, path, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        let id = Identity::of(stat).ok()?;
+        id.directory.then_some(Self(id))
+    }
+}
 pub(crate) struct FileScope {
     #[cfg(test)]
     fixture: Option<Temp>,
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    picker_access: Option<crate::macos_plugin_management::PickedSource>,
     selected: PathBuf,
     ancestors: Vec<Identity>,
     fd: OwnedFd,
@@ -175,11 +187,25 @@ impl FileScope {
         Some(Self {
             fd,
             ancestors,
+            #[cfg(feature = "macos-plugin-runtime-acceptance")]
+            picker_access: None,
             selected: selected.to_owned(),
             root,
             #[cfg(test)]
             fixture: None,
         })
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(crate) fn from_picker(selected: crate::macos_plugin_management::PickedSource) -> Option<Self> {
+        let mut scope = Self::from_host_selection(&selected.path().ok()?)?;
+        if selected.picker_identity.as_ref()?.0 != scope.root {
+            return None;
+        }
+        scope.picker_access = Some(selected);
+        Some(scope)
+    }
+    pub(crate) fn available_root(&self) -> bool {
+        self.check_root().is_ok()
     }
     #[cfg(test)]
     pub(crate) fn new() -> Arc<Self> {
