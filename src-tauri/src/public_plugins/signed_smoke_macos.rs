@@ -12,7 +12,28 @@ const MODULE: &str =
     include_str!("../../../examples/public-plugins/com.uipilot.demo-settings/package/runtime.js");
 const BUDGET: Duration = Duration::from_secs(5);
 
-pub(crate) fn run() -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    InstallReadiness,
+    FirstCommand,
+    SecondCommand,
+    Cleanup,
+}
+
+impl Phase {
+    pub(crate) fn report(self) -> &'static str {
+        match self {
+            Self::InstallReadiness => {
+                r#"{"status":"signedSmokeFailed","phase":"installReadiness"}"#
+            }
+            Self::FirstCommand => r#"{"status":"signedSmokeFailed","phase":"firstCommand"}"#,
+            Self::SecondCommand => r#"{"status":"signedSmokeFailed","phase":"secondCommand"}"#,
+            Self::Cleanup => r#"{"status":"signedSmokeFailed","phase":"cleanup"}"#,
+        }
+    }
+}
+
+pub(crate) fn run() -> Result<(), Phase> {
     isolated(|management, registry| {
         LauncherRuntime::construct(
             management,
@@ -25,19 +46,20 @@ pub(crate) fn run() -> bool {
 
 fn isolated(
     factory: impl FnOnce(Arc<ManagementState>, ResultRegistry) -> Arc<LauncherRuntime>,
-) -> bool {
+) -> Result<(), Phase> {
     let Ok(temp) = tempfile::Builder::new()
         .prefix("uipilot-signed-smoke-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/private/tmp")
     else {
-        return false;
+        return Err(Phase::InstallReadiness);
     };
     let management = Arc::new(ManagementState::default());
     management.enable_signed_network_candidate();
     let registry = ResultRegistries::default().main().clone();
     let runtime = factory(management.clone(), registry.clone());
-    let passed = exercise(temp.path(), &management, &registry, &runtime).is_some();
+    let mut phase = Phase::InstallReadiness;
+    let result = exercise(temp.path(), &management, &registry, &runtime, &mut phase).ok_or(phase);
     let owner = runtime
         .lane
         .lock()
@@ -49,7 +71,12 @@ fn isolated(
     let drained = owner.is_none_or(|owner| management.close_runtime(&owner).is_ok());
     drop(runtime);
     drop(management);
-    temp.close().is_ok() && passed && drained
+    let removed = temp.close().is_ok();
+    result.and(if removed && drained {
+        Ok(())
+    } else {
+        Err(Phase::Cleanup)
+    })
 }
 
 fn exercise(
@@ -57,6 +84,7 @@ fn exercise(
     management: &ManagementState,
     registry: &ResultRegistry,
     runtime: &LauncherRuntime,
+    phase: &mut Phase,
 ) -> Option<()> {
     let source = root.join("package");
     fs::create_dir(&source).ok()?;
@@ -84,7 +112,11 @@ fn exercise(
     let mut previous = None;
     registry.on_show("1".into());
     runtime.begin_invocation(1);
-    for (sequence, greeting) in [(1, "first"), (2, "second")] {
+    for (sequence, greeting, command_phase) in [
+        (1, "first", Phase::FirstCommand),
+        (2, "second", Phase::SecondCommand),
+    ] {
+        *phase = command_phase;
         inventory = management
             .with(root, |m| {
                 m.settings(
@@ -126,10 +158,16 @@ fn exercise(
 #[cfg(test)]
 #[test]
 fn private_smoke_runs_normal_install_and_two_distinct_command_publications() {
-    assert!(isolated(|management, registry| {
-        LauncherRuntime::local_service_with_registry(management, registry, BUDGET)
-    }));
-    assert!(!isolated(LauncherRuntime::closed));
+    assert_eq!(
+        isolated(|management, registry| {
+            LauncherRuntime::local_service_with_registry(management, registry, BUDGET)
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        isolated(LauncherRuntime::closed),
+        Err(Phase::InstallReadiness)
+    );
 }
 
 #[cfg(test)]
@@ -138,28 +176,37 @@ fn a_failed_second_command_never_completes_the_smoke_check() {
     use super::{Cancellation, Error, RuntimeInput, RuntimeTransport, TerminalResult};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    struct StopAfterFirst(Arc<AtomicUsize>);
-    impl RuntimeTransport for StopAfterFirst {
+    struct FailAt {
+        calls: Arc<AtomicUsize>,
+        index: usize,
+    }
+    impl RuntimeTransport for FailAt {
         fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> {
             super::xpc::readiness_local(frame, active)
         }
         fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error> {
-            if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
-                super::xpc::test_engine_port(input, cancel)
-            } else {
+            if self.calls.fetch_add(1, Ordering::Relaxed) == self.index {
                 Err(Error::Unavailable)
+            } else {
+                super::xpc::test_engine_port(input, cancel)
             }
         }
     }
 
-    let calls = Arc::new(AtomicUsize::new(0));
-    assert!(!isolated(|management, registry| {
-        LauncherRuntime::construct(
-            management,
-            registry,
-            Some(Arc::new(StopAfterFirst(calls.clone()))),
-            BUDGET,
-        )
-    }));
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    for (index, phase) in [(0, Phase::FirstCommand), (1, Phase::SecondCommand)] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        assert_eq!(
+            isolated(|management, registry| LauncherRuntime::construct(
+                management,
+                registry,
+                Some(Arc::new(FailAt {
+                    calls: calls.clone(),
+                    index
+                })),
+                BUDGET,
+            )),
+            Err(phase)
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), index + 1);
+    }
 }
