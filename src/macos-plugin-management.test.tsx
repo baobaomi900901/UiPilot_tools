@@ -725,3 +725,28 @@ it('describes a persistent runtime fault and preserves the disabled switch after
   expect(onStatusChange.mock.lastCall?.[0].message).toBe('插件 Runtime 未就绪，插件仍已停用。')
   expect(button('重新启用').getAttribute('aria-checked')).toBe('false')
 })
+
+it('compares parsed ordinary settings and only submits changed values', async () => {
+  const { client } = await render()
+  await select()
+  await input('问候', '草稿')
+  await input('问候', '你好')
+  await input('数量', '2.00')
+  expect(button('保存设置').disabled).toBe(true)
+  await click('取消修改')
+  expect(host.querySelector<HTMLInputElement>('[aria-label="数量"]')?.value).toBe('2')
+  await input('数量', '2.00')
+  await input('问候', '新值')
+  await click('保存设置')
+  expect(client.settings).toHaveBeenCalledWith({ pluginId: row.pluginId, expectedRevision: '12', updates: { greeting: '新值' } })
+})
+
+it.each([false, true])('keeps signed inactive ordinary settings read-only (fault=%s)', async fault => {
+  const client = fixture()
+  client.list.mockResolvedValue({ ...snapshot, plugins: [{ ...row, fault: fault ? 'runtimeUnavailable' : undefined }] })
+  await act(async () => root.render(<MacPluginManagement client={client} mainResults />))
+  await select()
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="问候"]')?.disabled).toBe(true)
+  expect(host.textContent).toContain(fault ? '插件运行故障，请恢复并启用后保存设置。' : '插件已停用，请先启用后保存设置。')
+  expect(button('保存设置').disabled).toBe(true)
+})

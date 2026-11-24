@@ -46,6 +46,9 @@ function errorCode(error: unknown): string {
 function message(error: unknown) {
   return errors[errorCode(error)] ?? '插件管理暂不可用，请刷新后重试。'
 }
+function effectiveValue(d: OrdinarySetting, values: SettingValues) {
+  return Object.prototype.hasOwnProperty.call(values, d.key) ? values[d.key] : d.default
+}
 function parseValue(d: OrdinarySetting, v: string | boolean): string | number | boolean {
   if (d.type === 'boolean' && typeof v === 'boolean') return v
   if (typeof v !== 'string') throw new Error()
@@ -255,7 +258,14 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   }
   let updates: SettingValues = {}; let invalid = false
   if (plugin) {
-    try { updates = Object.fromEntries([...drafts].map(([key, value]) => { const d = plugin.settings.find(d => d.key === key); if (!d) throw new Error(); return [key, parseValue(d, value)] })) }
+    try {
+      updates = Object.fromEntries([...drafts].flatMap(([key, raw]) => {
+        const definition = plugin.settings.find(d => d.key === key)
+        if (!definition) throw new Error()
+        const value = parseValue(definition, raw)
+        return value === effectiveValue(definition, plugin.values) ? [] : [[key, value]]
+      }))
+    }
     catch { invalid = true }
   }
   const commandName = (commandDraft ?? command?.name ?? '').trim().replace(/^\//, '')
@@ -294,6 +304,11 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   }, [filterFocusRequest, selected])
   const configurationBlocked = needsReview || !snapshot || !client
   const disabled = busy || configurationBlocked
+  const settingsHint = mainResults && plugin
+    ? plugin.fault ? '插件运行故障，请恢复并启用后保存设置。' : !plugin.enabled ? '插件已停用，请先启用后保存设置。' : ''
+    : ''
+  const settingsReadonly = disabled || commandDraft !== null || !!settingsHint
+  const canSaveSettings = !settingsReadonly && !invalid && Object.keys(updates).length > 0
   const setPluginEnabled = (pluginId: string, enabled: boolean) => {
     if (!snapshot || !client || disabled || dirty) return
     void mutate(() => client.enabled({ pluginId, enabled, expectedRevision: snapshot.revision }),
@@ -420,21 +435,22 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
           </div>
         </div>)}
       </section> : null}
-      {plugin.settings.length ? <form className="mac-plugin-settings" aria-label="普通设置" noValidate onSubmit={e => { e.preventDefault(); if (!invalid && drafts.size && !disabled && commandDraft === null) void mutate(() => client.settings({ pluginId: plugin.pluginId, expectedRevision: snapshot.revision, updates }), '设置已保存。') }}>
+      {plugin.settings.length ? <form className="mac-plugin-settings" aria-label="普通设置" noValidate onSubmit={e => { e.preventDefault(); if (canSaveSettings) void mutate(() => client.settings({ pluginId: plugin.pluginId, expectedRevision: snapshot.revision, updates }), '设置已保存。') }}>
         <h3>普通设置</h3>
+        {settingsHint && <p>{settingsHint}</p>}
         {plugin.settings.map((d, index) => {
-          const value = drafts.has(d.key) ? drafts.get(d.key)! : (Object.prototype.hasOwnProperty.call(plugin.values, d.key) ? plugin.values[d.key] : d.default)
+          const value = drafts.has(d.key) ? drafts.get(d.key)! : effectiveValue(d, plugin.values)
           const id = `mac-plugin-setting-${index}`
           let bad = false; if (drafts.has(d.key)) try { parseValue(d, drafts.get(d.key)!) } catch { bad = true }
           const change = (value: string | boolean) => { setDrafts(current => new Map(current).set(d.key, value)); setNotice('') }
           return <div className="mac-plugin-field" key={d.key}><label htmlFor={id}>{d.label}</label>
-            {d.type === 'boolean' ? <Switch id={id} aria-label={d.label} checked={value === true} disabled={disabled || commandDraft !== null} onChange={change} />
-              : d.type === 'select' ? <Select id={id} aria-label={d.label} aria-invalid={bad} aria-describedby={bad ? "launcher-status-message" : undefined} value={value === undefined ? undefined : String(value)} placeholder="请选择" disabled={disabled || commandDraft !== null} options={[...d.options]} onChange={change} />
-              : d.type === 'text' ? <Input.TextArea id={id} aria-label={d.label} aria-invalid={bad} aria-describedby={bad ? "launcher-status-message" : undefined} value={value === undefined ? '' : String(value)} placeholder="输入文本" rows={2} disabled={disabled || commandDraft !== null} onChange={e => change(e.target.value)} />
-              : <Input id={id} aria-label={d.label} aria-invalid={bad} aria-describedby={bad ? "launcher-status-message" : undefined} value={value === undefined ? '' : String(value)} placeholder="输入数字" inputMode="decimal" disabled={disabled || commandDraft !== null} onChange={e => change(e.target.value)} />}
+            {d.type === 'boolean' ? <Switch id={id} aria-label={d.label} checked={value === true} disabled={settingsReadonly} onChange={change} />
+              : d.type === 'select' ? <Select id={id} aria-label={d.label} aria-invalid={bad} aria-describedby={bad ? "launcher-status-message" : undefined} value={value === undefined ? undefined : String(value)} placeholder="请选择" disabled={settingsReadonly} options={[...d.options]} onChange={change} />
+              : d.type === 'text' ? <Input.TextArea id={id} aria-label={d.label} aria-invalid={bad} aria-describedby={bad ? "launcher-status-message" : undefined} value={value === undefined ? '' : String(value)} placeholder="输入文本" rows={2} disabled={settingsReadonly} onChange={e => change(e.target.value)} />
+              : <Input id={id} aria-label={d.label} aria-invalid={bad} aria-describedby={bad ? "launcher-status-message" : undefined} value={value === undefined ? '' : String(value)} placeholder="输入数字" inputMode="decimal" disabled={settingsReadonly} onChange={e => change(e.target.value)} />}
           </div>
         })}
-        <div className="mac-plugin-form-actions"><Button htmlType="submit" type="primary" disabled={disabled || !drafts.size || invalid || commandDraft !== null}>保存设置</Button><Button disabled={busy || !drafts.size} onClick={() => { clearDrafts(); setNotice('已取消修改') }}>取消修改</Button></div>
+        <div className="mac-plugin-form-actions"><Button htmlType="submit" type="primary" disabled={!canSaveSettings}>保存设置</Button><Button disabled={busy || !drafts.size} onClick={() => { clearDrafts(); setNotice('已取消修改') }}>取消修改</Button></div>
       </form> : null}
       </>}
       <Button danger disabled={disabled || (plugin.cleanupPending && !client.purge)} onClick={() => requestLeave(() => {

@@ -748,3 +748,19 @@ fn rolling_fault_window_rejects_duplicate_stale_generation_and_expires_old_failu
     assert_eq!(row.fault, Some(super::super::PublicPluginFault::RuntimeUnavailable));
     assert!(row.grants.contains(&PublicPermission::ClipboardWrite));
 }
+
+#[test]
+fn reopened_default_number_preserves_inventory_and_active_request_on_equivalent_save() {
+    let temp = Temp::new();
+    install(&mut temp.host(), temp.package("1.0.0", false));
+    let mut host = temp.host();
+    let request = open(&mut host);
+    let path = temp.root().join("inventory").join(OWNER).join("plugins.json");
+    let before = fs::read(&path).unwrap();
+    assert_eq!(get(&request, 1, "count").unwrap().as_f64(), Some(2.0));
+    assert_eq!(host.save_settings(ID, &BTreeMap::from([("count".into(), json!(2))])), Ok(false));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(get(&request, 2, "count").unwrap().as_f64(), Some(2.0));
+    assert_eq!(host.save_settings(ID, &BTreeMap::from([("count".into(), json!(3))])), Ok(true));
+    assert!(get(&request, 3, "count").is_err());
+}

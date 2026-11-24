@@ -698,12 +698,20 @@ impl MacPluginLifecycle {
         validate_updates(&package.manifest().settings, updates)
             .map_err(|_| LifecycleError::InvalidSetting)?;
         let mut candidate = self.document.clone();
-        candidate
-            .plugins
-            .get_mut(id)
-            .ok_or(LifecycleError::NotInstalled)?
-            .settings
-            .extend(updates.clone());
+        let entry = candidate.plugins.get_mut(id).ok_or(LifecycleError::NotInstalled)?;
+        for (key, value) in updates {
+            // The manifest uses f64 defaults while JavaScript serializes integral numbers as integers.
+            if let Some(previous) = entry.settings.get(key) {
+                let same_js_integer = previous.is_f64() != value.is_f64()
+                    && previous.as_f64().is_some_and(|number| {
+                        number.abs() <= 9_007_199_254_740_991.0 && Some(number) == value.as_f64()
+                    });
+                if previous == value || same_js_integer {
+                    continue;
+                }
+            }
+            entry.settings.insert(key.clone(), value.clone());
+        }
         self.commit(candidate, id)
     }
     pub(crate) fn set_command_preference(
