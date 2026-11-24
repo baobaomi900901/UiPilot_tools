@@ -20,6 +20,8 @@
 
 ### 图片与文件历史的范围及验收条件
 
+文件列表另有显式 QA 入口。它逐项读取唯一命名板的本地文件 URL，最多 64 项、总计 64 KiB，只对专属临时目录核对身份，不读取文件正文。混合索引保留列表顺序和重复项，与图文共用 50 条和 8 MiB 上限。Panel 可按任一文件名筛选、移除或清空；摘要仅含 kind、id、capturedAt、firstFileName、fileCount、available。原对象改名或被替换时重新查询会显示不可用，原对象移回可恢复；采集时缺失的文件须发生新的采集才可用。仓库重开后须重新绑定原测试范围。普通采集、Finder 授权、文件列表复制和跨应用粘贴仍待独立验收。
+
 当前观察器只读取单个、仅声明 `public.utf8-plain-text` 的 item。文件、图片、多 item 和混合类型返回 Unsupported。每条历史文本最多 1 MiB，每个插件的私有索引最多 8 MiB。Launcher 已经支持用户明确粘贴图片作为命令输入，图片历史采集仍待设计。[观察器规格](../superpowers/specs/2026-11-07-macos-clipboard-observer-design.md) · [存储规格](../superpowers/specs/2026-11-07-macos-clipboard-storage-design.md)
 
 宿主测试构建另有独立的 PNG 入站验收候选。它只观察自己创建的唯一命名测试板，需要显式启动；停止会使排队事件失效。只接受单 item、唯一 `public.png`，输入最多 8 MiB，最长边 4096、总计最多 1600 万像素，拒绝动画。解码后用 Windows 历史算法生成 RGBA 指纹、宿主私有 PNG（最多 10 MiB）与最长边 256 的缩略图。原始编码元数据不参与输出。结果仅在内存中供宿主验收；普通收集器和插件历史列表仍只处理文本。独立测试入口为 `cargo test --manifest-path src-tauri/Cargo.toml --lib macos_png_candidate`。有 pasteboard 服务时可另加 `-- --ignored` 验证命名板。

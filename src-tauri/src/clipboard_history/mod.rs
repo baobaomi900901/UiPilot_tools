@@ -18,6 +18,10 @@ mod macos_png_store;
 #[cfg(all(target_os = "macos", test))]
 mod macos_mixed_store;
 #[cfg(all(target_os = "macos", test))]
+mod macos_file_list;
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use macos_file_list::FileScope;
+#[cfg(all(target_os = "macos", test))]
 pub(crate) use macos_mixed_store::MixedHistory;
 #[cfg(all(target_os = "macos", test))]
 pub(crate) use macos_png_store::seed_panel_png_qa;

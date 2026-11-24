@@ -1195,6 +1195,140 @@ mod tests {
 
     #[test]
     #[ignore = "synthetic mixed history and unique named AppKit pasteboard only"]
+    fn reference_panel_scoped_file_history() {
+        use crate::clipboard_history::{
+            grant_qa_history_copy, with_sample_panel_history, MixedHistory, PanelHistory,
+            PrivatePngBoard,
+        };
+        use serde_json::{json, Value};
+        let plugin = "com.uipilot.clipboard-history";
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/public-plugins")
+            .join(plugin)
+            .join("package")
+            .canonicalize()
+            .unwrap();
+        let host = Arc::new(ManagementState::default());
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        with_sample_panel_history(plugin, |root, service| {
+            let board = PrivatePngBoard::new();
+            let owner = MixedHistory::open_qa_owner(service, root, plugin).unwrap();
+
+            assert!(
+                PanelHistory::bind_mixed_qa(service, root, "com.test.unrelated", &owner, &board)
+                    .is_none()
+            );
+            let _revoke_copy = grant_qa_history_copy(service, root, plugin);
+            let attach = |epoch, id: &str, selected: &Arc<MixedHistory>| {
+                let mut content = PanelContent::read(
+                    &package,
+                    false,
+                    &PublicPluginHost::current(PublicPlatform::Windows),
+                )
+                .unwrap();
+                content.plugin_id = id.to_owned();
+                content.history =
+                    PanelHistory::bind_mixed_qa(service, root, id, selected, &board).map(Arc::new);
+                let guard = authority
+                    .issue(WebViewGuardOwner::Content {
+                        label: "test".into(),
+                        plugin_id: id.into(),
+                        session_generation: epoch,
+                    })
+                    .unwrap();
+                complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
+                let mut panels = host.panels.lock().unwrap();
+                let doc = panels
+                    .attach(content, epoch, 1, 1, authority.clone(), guard)
+                    .unwrap();
+                panels.key_receiver(&doc);
+                assert!(panels.ready(&doc));
+                Endpoint {
+                    share: None,
+                    host: host.clone(),
+                    doc,
+                }
+            };
+            let invoke = |end: &Endpoint, op, q: &str| -> Value {
+                serde_json::from_slice(&end.message(op, q.as_bytes()).unwrap().1).unwrap()
+            };
+            let current = attach(1, plugin, &owner);
+            use crate::clipboard_history::FileScope;
+            use std::fs;
+            let files = FileScope::new();
+            let folder = files.root().join("parent-only-token");
+            fs::create_dir(&folder).unwrap();
+            let first = folder.join("first %23中文.txt");
+            let second = folder.join("second.Md");
+            fs::write(&first, []).unwrap();
+            fs::write(&second, []).unwrap();
+            let paths = [first.as_path(), second.as_path(), first.as_path()];
+            assert!(board.replace_fixture_files(&paths));
+            assert!(!owner.capture_files_qa(&board, board.count(), "t1"));
+            assert!(owner.bind_files_qa(&files));
+            let now = board.count();
+            assert!(!owner.capture_files_qa(&board, now - 1, "t1"));
+            assert!(owner.capture_files_qa(&board, now, "t1"));
+            let before = invoke(&current, 6, "");
+            let row = &before["snapshot"]["entries"][0];
+            assert_eq!(
+                *row,
+                json!({"id":"2","kind":"files","capturedAt":"t1","firstFileName":"first %23中文.txt","fileCount":3,"available":true})
+            );
+            assert_eq!(invoke(&current, 12, "2")["error"], "RecordUnavailable");
+            assert_eq!(board.count(), now);
+            let basename_reply = invoke(&current, 6, "OND.M");
+            assert_eq!(basename_reply["snapshot"]["entries"], json!([row]));
+            let parent_reply = invoke(&current, 6, "parent-only-token");
+            assert_eq!(parent_reply["snapshot"]["entries"], json!([]));
+            assert!(!before.to_string().contains("parent-only-token"));
+            let moved = folder.join("temporarily-away");
+            fs::rename(&second, &moved).unwrap();
+            let after_rename = invoke(&current, 6, "");
+            assert_eq!(after_rename["snapshot"]["entries"][0]["available"], false);
+            std::os::unix::fs::symlink(&first, &second).unwrap();
+            assert!(!owner.capture_files_qa(&board, now, "bad"));
+            fs::remove_file(&second).unwrap();
+            fs::write(&second, []).unwrap();
+            assert_eq!(
+                invoke(&current, 6, "")["snapshot"]["entries"][0]["available"],
+                false
+            );
+            fs::remove_file(&second).unwrap();
+            fs::rename(&moved, &second).unwrap();
+            let after_restore = invoke(&current, 6, "");
+            assert_eq!(after_restore, before);
+            assert_eq!(
+                after_rename["snapshot"]["revision"],
+                before["snapshot"]["revision"]
+            );
+            assert!(owner.capture_files_qa(&board, now, "duplicate"));
+            assert_eq!(invoke(&current, 6, ""), before);
+            let never_seen = folder.join("missing");
+            assert!(board.replace_fixture_files(&[&never_seen]));
+            assert!(owner.capture_files_qa(&board, board.count(), "t2"));
+            fs::write(&never_seen, []).unwrap();
+            assert_eq!(
+                invoke(&current, 6, "missing")["snapshot"]["entries"][0]["available"],
+                false
+            );
+            assert!(owner.capture_files_qa(&board, board.count(), "t3"));
+            let both = invoke(&current, 6, "missing");
+            let rows = both["snapshot"]["entries"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["available"], true);
+            assert_eq!(rows[1]["available"], false);
+            assert_ne!(rows[0]["id"], rows[1]["id"]);
+            assert_eq!(invoke(&current, 37, "3"), json!({}));
+            assert_eq!(invoke(&current, 38, ""), json!({}));
+            assert_eq!(invoke(&current, 6, "")["snapshot"]["entries"], json!([]));
+            crate::clipboard_history::revoke_qa_history_read(service, plugin);
+            assert!(!owner.capture_files_qa(&board, board.count(), "late"));
+        });
+    }
+
+    #[test]
+    #[ignore = "synthetic mixed history and unique named AppKit pasteboard only"]
     fn reference_panel_mixed_history_lists_copies_and_mutates_one_authorized_store() {
         use crate::clipboard_history::{grant_qa_history_copy,with_sample_panel_history,MixedHistory,PanelHistory,PrivatePngBoard};
         use serde_json::{json,Value};

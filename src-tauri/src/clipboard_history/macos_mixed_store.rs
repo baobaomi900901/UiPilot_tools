@@ -1,6 +1,7 @@
 //! QA-only V2. A single publication commits metadata and normalized PNG bytes together.
 use super::{
     document,
+    macos_file_list::{FileProof, FileScope},
     macos_history::{AccessToken, HistoryError, MacHistory},
     macos_observer::Content,
     macos_png_candidate::{candidate, HistoryImage},
@@ -25,10 +26,13 @@ struct MixedDocument {
     history: HistoryDocument,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     images: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    files: BTreeMap<String, FileProof>,
 }
 
 pub(super) struct MixedStore {
     file: MacTextStore,
+    scope: Option<Arc<FileScope>>,
     doc: MixedDocument,
     copy_leases: BTreeMap<String, crate::panel_effects::EffectLease>,
 }
@@ -55,6 +59,40 @@ impl MixedHistory {
         self.with(|store| {
             store.file.before_publish = Some(Box::new(hook));
             Ok(())
+        })
+        .is_ok()
+    }
+    pub(crate) fn bind_files_qa(&self, scope: &Arc<FileScope>) -> bool {
+        self.with(|s| {
+            s.scope = Some(scope.clone());
+            Ok(())
+        })
+        .is_ok()
+    }
+    pub(crate) fn capture_files_qa(
+        &self,
+        board: &super::PrivatePngBoard,
+        expected: isize,
+        at: &str,
+    ) -> bool {
+        self.with(|s| {
+            let scope = s.scope.as_ref().ok_or(StoreError::InvalidInput)?;
+            let (paths, proof) = scope.capture(&board.read_files(expected)?)?;
+            if board.count() != expected || at.len() > 64 {
+                return Err(StoreError::InvalidInput);
+            }
+            let mut next = s.doc.clone();
+            let change = document::capture(
+                &mut next.history,
+                proof.fingerprint(&paths)?,
+                at.into(),
+                HistoryEntryPayload::Files { paths },
+            )
+            .map_err(|_| StoreError::Corrupt)?;
+            if let CaptureOutcome::Stored { id, .. } = &change.outcome {
+                next.files.insert(id.clone(), proof);
+            }
+            s.finish(next, change.outcome)
         })
         .is_ok()
     }
@@ -209,6 +247,7 @@ impl MixedStore {
             let doc = MixedDocument {
                 history,
                 images: BTreeMap::new(),
+                files: BTreeMap::new(),
             };
             file.fail_next = fault;
             // Migration never evicts legacy rows to fit. The empty images field is omitted.
@@ -219,6 +258,7 @@ impl MixedStore {
             file,
             doc,
             copy_leases: BTreeMap::new(),
+            scope: None,
         })
     }
 
@@ -227,9 +267,18 @@ impl MixedStore {
             return Err(StoreError::Corrupt);
         }
         let mut pictures = 0;
+        let mut lists = 0;
         validate_rows(&doc.history, |entry| match &entry.payload {
             HistoryEntryPayload::Text { .. } => validate_text_row(entry),
-            HistoryEntryPayload::Files { .. } => Err(StoreError::Corrupt),
+            HistoryEntryPayload::Files { paths } => {
+                let proof = doc.files.get(&entry.id).ok_or(StoreError::Corrupt)?;
+                proof.validate(paths)?;
+                if proof.fingerprint(paths)? != entry.fingerprint {
+                    return Err(StoreError::Corrupt);
+                }
+                lists += 1;
+                Ok(())
+            }
             HistoryEntryPayload::Image { .. } => {
                 let encoded = doc.images.get(&entry.id).ok_or(StoreError::Corrupt)?;
                 if encoded.len() > MAX_PNG.div_ceil(3) * 4 {
@@ -252,7 +301,7 @@ impl MixedStore {
                 Ok(())
             }
         })?;
-        if pictures != doc.images.len() {
+        if pictures != doc.images.len() || lists != doc.files.len() {
             return Err(StoreError::Corrupt);
         }
         Ok(())
@@ -297,6 +346,8 @@ impl MixedStore {
         Ok(outcome)
     }
     fn publish(&mut self, mut next: MixedDocument) -> Result<()> {
+        next.files
+            .retain(|id, _| next.history.entries.iter().any(|e| &e.id == id));
         next.images
             .retain(|id, _| next.history.entries.iter().any(|e| &e.id == id));
         let raw = loop {
@@ -308,6 +359,7 @@ impl MixedStore {
                 return Err(StoreError::InvalidInput);
             }
             if let Some(entry) = next.history.entries.pop() {
+                next.files.remove(&entry.id);
                 next.images.remove(&entry.id);
             }
         };
@@ -357,6 +409,23 @@ impl MixedStore {
                     if query.is_empty() || text.to_lowercase().contains(&query) =>
                 {
                     document::text_summary(e)
+                }
+                HistoryEntryPayload::Files { paths } => {
+                    let mut names = paths.iter().filter_map(|p| p.file_name()?.to_str());
+                    if !query.is_empty() && !names.any(|n| n.to_lowercase().contains(&query)) {
+                        return None;
+                    }
+                    Some(ClipboardHistoryEntrySummary::Files {
+                        id: e.id.clone(),
+                        captured_at: e.captured_at.clone(),
+                        first_file_name: paths.first()?.file_name()?.to_str()?.to_owned(),
+                        file_count: paths.len(),
+                        available: self
+                            .scope
+                            .as_ref()
+                            .zip(self.doc.files.get(&e.id))
+                            .is_some_and(|(s, p)| s.available(paths, p)),
+                    })
                 }
                 HistoryEntryPayload::Image {
                     width,
@@ -485,6 +554,43 @@ mod tests {
         let other = service.authorize("com.test.other").unwrap();
         let other = MixedHistory::open(&service, &other).unwrap();
         assert!(other.with(|s| s.record("100")).unwrap().is_none());
+    }
+
+    #[test]
+    #[ignore = "synthetic files and a unique AppKit pasteboard"]
+    fn scoped_file_history_reopens_and_rebinds_only_explicit_scope() {
+        let root = Temp::new();
+        let service = Arc::new(MacHistory::open(&root.0).unwrap());
+        let grant = service.authorize(ID).unwrap();
+        let mixed = MixedHistory::open(&service, &grant).unwrap();
+        let files = FileScope::new();
+        let file = files.root().join("fixture.txt");
+        fs::write(&file, []).unwrap();
+        let board = super::super::PrivatePngBoard::new();
+        assert!(board.replace_fixture_files(&[&file]));
+        assert!(mixed.bind_files_qa(&files));
+        mixed
+            .with(|s| {
+                s.file.fail_next = Some(FailurePoint::BeforeRename);
+                Ok(())
+            })
+            .unwrap();
+        assert!(!mixed.capture_files_qa(&board, board.count(), "before"));
+        assert!(mixed.with(|s| s.snapshot("")).unwrap().entries.is_empty());
+        assert!(mixed.capture_files_qa(&board, board.count(), "after"));
+        service.revoke(ID).unwrap();
+        let fresh = MixedHistory::open(&service, &service.authorize(ID).unwrap()).unwrap();
+        let row = || {
+            serde_json::to_value(fresh.with(|s| s.snapshot("")).unwrap()).unwrap()["entries"][0]
+                .clone()
+        };
+        assert_eq!(row()["available"], false);
+        assert!(fresh.bind_files_qa(&FileScope::new()));
+        assert_eq!(row()["available"], false);
+        assert!(fresh.bind_files_qa(&files));
+        assert_eq!(row()["available"], true);
+        assert_eq!(row()["capturedAt"], "after");
+        assert!(!mixed.capture_files_qa(&board, board.count(), "late"));
     }
 
     #[test]

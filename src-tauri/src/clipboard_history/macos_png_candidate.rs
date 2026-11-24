@@ -129,6 +129,27 @@ impl PrivatePngBoard {
         objc2_app_kit::NSImage::initWithPasteboard(objc2_app_kit::NSImage::alloc(), &self.board)
             .is_some()
     }
+    pub(super) fn read_files(
+        &self,
+        expected: isize,
+    ) -> Result<Vec<String>, super::macos_store::StoreError> {
+        super::macos_file_list::read_offer(&self.board, expected)
+    }
+    pub(crate) fn replace_fixture_files(&self, paths: &[&std::path::Path]) -> bool {
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::NSPasteboardWriting;
+        use objc2_foundation::{NSArray, NSURL};
+        let urls: Vec<_> = paths
+            .iter()
+            .map(|path| NSURL::fileURLWithPath(&NSString::from_str(path.to_str().unwrap())))
+            .collect();
+        let objects: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = urls
+            .iter()
+            .map(|u| ProtocolObject::from_ref(&**u))
+            .collect();
+        self.board.clearContents();
+        self.board.writeObjects(&NSArray::from_slice(&objects))
+    }
     pub(crate) fn count(&self) -> isize {
         self.board.changeCount()
     }
