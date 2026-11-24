@@ -425,6 +425,8 @@ mod tests {
         host.enable_signed_network_candidate();
         let registry = crate::result_registry::ResultRegistries::default().main().clone();
         registry.on_show("1".into());
+        let registry_for_restart = registry.clone();
+        let invocation = std::cell::Cell::new(1);
         let runtime = LauncherRuntime::local_service_with_registry(host.clone(), registry, std::time::Duration::from_secs(30));
         runtime.begin_invocation(1);
         let rows = host
@@ -440,7 +442,7 @@ mod tests {
         let sequence = std::cell::Cell::new(0);
         let ticket = || {
             sequence.set(sequence.get()+1);
-            match runtime.route(root,1,sequence.get(),"/json-workbench",PluginInvocationTheme::Light,true,None).unwrap() {
+            match runtime.route(root,invocation.get(),sequence.get(),"/json-workbench",PluginInvocationTheme::Light,true,None).unwrap() {
                 crate::public_plugins::launcher_runtime_macos::Route::Window(ticket) => ticket,
                 _ => panic!("expected installed Window command"),
             }
@@ -473,6 +475,24 @@ mod tests {
             doc
         };
         let doc = session(1);
+        {
+            let authority = Arc::new(WebViewGuardAuthority::default());
+            let guard = authority.issue(WebViewGuardOwner::Content {label:"delayed-window".into(),
+                plugin_id:id.into(),session_generation:9}).unwrap();
+            complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+            let life = Arc::new(());
+            let destination = WindowDestination {guard:guard.clone(),authority:authority.clone(),session:9,alive:Arc::downgrade(&life)};
+            let pending = ticket().initialize(&runtime,root,&destination).unwrap();
+            let retire = runtime.clone();
+            crate::public_plugins::window_document_macos::BEFORE_WINDOW_SWAP.with(|hook|
+                hook.replace(Some(Box::new(move || retire.invalidate_current()))));
+            assert!(pending.attach(9,authority,guard).is_none());
+            assert!(doc.current());
+            assert!(Arc::ptr_eq(&host.windows.lock().unwrap().document(id).unwrap(),&doc));
+            invocation.set(2);
+            registry_for_restart.on_show("2".into());
+            runtime.begin_invocation(2);
+        }
         assert!(doc.content.files_granted);
         assert!(doc.resource("dist/runtime.js").is_none());
         assert_eq!(

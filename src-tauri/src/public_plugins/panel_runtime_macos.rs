@@ -165,18 +165,21 @@ pub(in crate::public_plugins) struct WindowInitialization {
 impl WindowInitialization {
     pub(in crate::public_plugins) fn attach(self, session:u64, authority:Arc<super::super::webview_audio_guard::WebViewGuardAuthority>,
         guard:super::super::webview_audio_guard::WebViewGuardHandle) -> Option<Arc<super::super::window_document_macos::WindowDocument>> {
-        #[cfg(feature="macos-plugin-runtime-acceptance")]
-        let current = || self.origin.as_ref().is_none_or(|(runtime,owner,destination)| {
-            runtime.upgrade().is_some_and(|runtime| runtime.current(owner,&self.epoch)) &&
-                destination.current(&self.context.plugin_id) && destination.matches(session,&authority,&guard)
-        });
-        #[cfg(feature="macos-plugin-runtime-acceptance")]
-        if !current() { return None; }
-        let doc = self.host.attach_guarded_window(&self.root,&self.epoch,&self.context,self.revision,
-            session,authority.clone(),guard.clone(),self.update).ok()?;
-        #[cfg(feature="macos-plugin-runtime-acceptance")]
-        if !current() { doc.close(); return None; }
-        Some(doc)
+        let commit = |swap: &mut dyn FnMut()| {
+            #[cfg(feature="macos-plugin-runtime-acceptance")]
+            if let Some((runtime, owner, destination)) = &self.origin {
+                let Some(runtime) = runtime.upgrade() else { return false };
+                let Ok(lane) = runtime.lane.lock() else { return false };
+                if !Arc::ptr_eq(&lane.admission, owner) || !runtime.management.runtime_epoch_current(&self.epoch)
+                    || !destination.current(&self.context.plugin_id) || !destination.matches(session,&authority,&guard) { return false; }
+                swap();
+                return true;
+            }
+            swap();
+            true
+        };
+        self.host.attach_guarded_window_if(&self.root,&self.epoch,&self.context,self.revision,
+            session,authority.clone(),guard.clone(),self.update,commit).ok()
     }
 }
 #[derive(Clone, Copy)]

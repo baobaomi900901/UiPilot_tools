@@ -216,6 +216,8 @@ impl StorageOperation {
 }
 #[derive(Default)]
 pub(super) struct WindowDocuments(BTreeMap<String, Arc<WindowDocument>>);
+#[cfg(test)]
+thread_local! {pub(super) static BEFORE_WINDOW_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {std::cell::RefCell::new(None)};}
 impl WindowDocuments {
     pub(super) fn document(&self,id:&str)->Option<Arc<WindowDocument>>{self.0.get(id).cloned()}
     pub(super) fn attach(
@@ -228,6 +230,13 @@ impl WindowDocuments {
         authority: Arc<WebViewGuardAuthority>,
         guard: WebViewGuardHandle,
         update: WindowUpdate,
+    ) -> Option<Arc<WindowDocument>> {
+        self.attach_if(content,storage,context,revision,session,authority,guard,update,|swap| {swap();true})
+    }
+    pub(super) fn attach_if(
+        &mut self, content:WindowContent, storage:Arc<WindowStorage>, context:PluginRequestContext,
+        revision:u64, session:u64, authority:Arc<WebViewGuardAuthority>, guard:WebViewGuardHandle,
+        update:WindowUpdate, commit:impl FnOnce(&mut dyn FnMut()) -> bool,
     ) -> Option<Arc<WindowDocument>> {
         if !context.valid_shape()
             || context.plugin_id != content.plugin_id
@@ -255,9 +264,11 @@ impl WindowDocuments {
             on_close: Default::default(),
             timer_signal: Default::default(),
         });
-        if let Some(old) = self.0.insert(id, doc.clone()) {
-            old.close();
-        }
+        #[cfg(test)]
+        BEFORE_WINDOW_SWAP.with(|hook| { if let Some(hook) = hook.take() { hook(); } });
+        let mut old = None;
+        if !commit(&mut || { old = self.0.insert(id.clone(), doc.clone()); }) { return None; }
+        if let Some(old) = old { old.close(); }
         Some(doc)
     }
     pub(super) fn inventory_changed(&mut self, revision: u64) {

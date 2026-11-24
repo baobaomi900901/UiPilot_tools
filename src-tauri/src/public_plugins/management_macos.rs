@@ -1370,10 +1370,15 @@ impl ManagementState {
     pub(super) fn attach_guarded_window(&self,root:&Path,epoch:&ManagementEpoch,context:&super::request_contract::PluginRequestContext,
         revision:u64,session:u64,authority:Arc<super::webview_audio_guard::WebViewGuardAuthority>,guard:super::webview_audio_guard::WebViewGuardHandle,
         update:super::window_document_macos::WindowUpdate)->Result<Arc<super::window_document_macos::WindowDocument>>{
+        self.attach_guarded_window_if(root,epoch,context,revision,session,authority,guard,update,|swap| {swap();true})
+    }
+    pub(super) fn attach_guarded_window_if(&self,root:&Path,epoch:&ManagementEpoch,context:&super::request_contract::PluginRequestContext,
+        revision:u64,session:u64,authority:Arc<super::webview_audio_guard::WebViewGuardAuthority>,guard:super::webview_audio_guard::WebViewGuardHandle,
+        update:super::window_document_macos::WindowUpdate, commit:impl FnOnce(&mut dyn FnMut()) -> bool)->Result<Arc<super::window_document_macos::WindowDocument>>{
         self.with_epoch(root,epoch.clone(),|m|{
             let (content,storage)=m.host.window_content(&context.plugin_id,context.plugin_generation,revision,session)?;
             let doc = self.windows.lock().map_err(|_|Error::Storage)?
-                .attach(content,storage,context.clone(),revision,session,authority,guard,update).ok_or(Error::Stale)?;
+                .attach_if(content,storage,context.clone(),revision,session,authority,guard,update,commit).ok_or(Error::Stale)?;
             m.host.track_window(&doc);
             Ok(doc)
         })
