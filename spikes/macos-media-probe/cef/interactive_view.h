@@ -45,6 +45,7 @@ static int interactiveView(NSView* view,uint64_t owner) {
     if(n==1) {
       if(retire!=epoch || !previousStage) break;
       if(ime) {
+        if(epoch==1 && (!editor.hasMarkedText || nativeWindow.firstResponder!=editor)) break;
         editor.deliver=nil;
         if(![nativeWindow makeFirstResponder:nil] || editor.hasMarkedText) break;
       }
@@ -68,10 +69,15 @@ static int interactiveView(NSView* view,uint64_t owner) {
     slot->release();
     if(!same) continue;
     if(!valid) break;
+    if(ime && epoch==2 && !previousStage) {
+      if(editor.deliver || nativeWindow.firstResponder==editor || editor.hasMarkedText ||
+         editor.markedRange.location!=NSNotFound || editor.selectedRange.location!=NSNotFound) break;
+    }
     [view setFrameSize:NSMakeSize(f.width,f.height)];
     bool painted;
     @autoreleasepool { painted=presentBytes(view,0,bytes); }
     if(!painted) continue; // wait for the first nonempty document paint
+    if(ime && epoch==2 && !previousStage) puts("ime-next-view-without-prior-responder");
     previous=f.sequence;
     ++count;
     Input command{owner,0,epoch,f.width,f.height,0,0,0};
@@ -80,7 +86,7 @@ static int interactiveView(NSView* view,uint64_t owner) {
       packet.input.sequence=++input;
       return send(fd,&packet,sizeof(packet),0)==sizeof(packet);
     };
-    if(ime) {
+    if(ime && epoch==1) {
       auto seq=&input;
       editor.deliver=^(uint32_t op,Composition c) {
         ImeInput packet{command,c};

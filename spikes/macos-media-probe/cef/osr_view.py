@@ -65,9 +65,11 @@ def interactive_frames(root, env, ime=False):
         try:
             yield browser, common | {'UIPILOT_QA_CONTROL':str(browser.fileno())}
             output = proc.communicate(timeout=10)[0].decode().splitlines()
-            if proc.returncode or len(output)!=7 or output[0]!='interactive-first-native-frame' or not output[1].startswith('interactive-latest-frame-gap ') or output[2:]!=[
-                    'interactive-local-click','interactive-original-focused-field-typed',
-                    'interactive-retired-clear 1','interactive-retired-clear 2','interactive-closed-clear']:
+            tail=['interactive-local-click','interactive-original-focused-field-typed','interactive-retired-clear 1']
+            if ime: tail.append('ime-next-view-without-prior-responder')
+            tail.extend(['interactive-retired-clear 2','interactive-closed-clear'])
+            if (proc.returncode or len(output)!=len(tail)+2 or output[0]!='interactive-first-native-frame'
+                    or not output[1].startswith('interactive-latest-frame-gap ') or output[2:]!=tail):
                 raise RuntimeError(f'interactive AppKit view failed: {output}')
             print('\n'.join(output))
         finally:
