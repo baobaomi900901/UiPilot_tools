@@ -3,11 +3,19 @@
 #ifdef UIPILOT_SIGNED_TEMPLATES
 #include "../../../src-tauri/macos-plugin-renderer/templates_client.h"
 #endif
+#ifdef UIPILOT_FIRST_ENDPOINT_PROBE
+#include "templates_first_probe.h"
+#endif
 #include "include/wrapper/cef_library_loader.h"
 #include "probe_application.h"
 
 int main(int argc,char** argv) {
   @autoreleasepool {
+#ifdef UIPILOT_FIRST_ENDPOINT_PROBE
+    TemplatesEndpoint native;
+    native.start(); // CLOEXEC before CEF creates any subprocesses.
+    const std::string sample=getenv("UIPILOT_QA_FIRST_SAMPLE")?:"";
+#endif
     CefScopedLibraryLoader loader;
     if(!loader.LoadInMain() || !getenv("HOME")) return 3;
     [ProbeApplication sharedApplication];
@@ -23,7 +31,11 @@ int main(int argc,char** argv) {
     const char* receipt=blank?"blank-closed":"fixed-media-clocks-advanced-muted-speech-absent";
 #ifdef UIPILOT_SIGNED_TEMPLATES
     if(getenv("UIPILOT_QA_TEMPLATES_CONTROL")) {
+#ifdef UIPILOT_FIRST_ENDPOINT_PROBE
+      client=new TemplatesClient(root,std::make_unique<FirstEndpointProbe>(native,sample));
+#else
       client=new TemplatesClient(root);
+#endif
       receipt="templates-first-update-painted";
     }
 #endif
@@ -33,6 +45,15 @@ int main(int argc,char** argv) {
     bool ok=client->succeeded();
     client=nullptr;
     CefShutdown();
+#ifdef UIPILOT_FIRST_ENDPOINT_PROBE
+    if(native.call(1,"close",sample=="valid" || sample=="filtered"?"accepted":"rejected")!="true") return 3;
+    if(sample!="valid" && sample!="filtered") {
+      if(ok) return 3;
+      puts("candidate-first-update-rejected");
+      return 0;
+    }
+    receipt="candidate-runtime-first-update-painted";
+#endif
     if(ok) puts(receipt);
     return ok?0:3;
   }

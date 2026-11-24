@@ -5,17 +5,41 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <optional>
 
 struct Asset {std::string mime,bytes;};
 using Assets=std::map<std::string,Asset>;
 #include "templates-assets.inc"
 #include "../../spikes/macos-media-probe/cef/asset_response.h"
 
+// A document gets one invocation and four ordered, data-only messages.
+// The signed browser instantiates only this immutable first-update implementation.
+struct TemplatesFirstUpdate {
+  virtual ~TemplatesFirstUpdate()=default;
+  virtual std::optional<std::string> begin() {return "public-request-0000000000000011";}
+  virtual std::optional<std::string> dispatch(unsigned step,const std::string&) {
+    return step==2?kFixedUpdate:"true";
+  }
+  virtual std::string verifyScript() const {
+    return std::string(kFixedVerify)+"("+kFixedUpdate+")";
+  }
+};
+
 class TemplatesClient final : public SmokeClient, public CefResourceRequestHandler {
   const std::string host_=NSUUID.UUID.UUIDString.lowercaseString.UTF8String;
   const std::string key_=NSUUID.UUID.UUIDString.lowercaseString.UTF8String;
   const std::shared_ptr<Session> doc_=std::make_shared<Session>(kPanel,"uipilot-panel://"+host_+"/","dist/panel.html");
+  std::unique_ptr<TemplatesFirstUpdate> endpoint_;
+  std::string request_;
   unsigned step_=0;
+  bool ownsUpdate(const std::string& wire,bool ack=false) const {
+    if(wire.empty() || wire.size()>SdkWire::replyBytes || request_.empty()) return false;
+    NSData* bytes=[NSData dataWithBytes:wire.data() length:wire.size()];
+    id obj=[NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
+    if(![obj isKindOfClass:NSDictionary.class] || (ack && [obj count]!=2)) return false;
+    NSString* request=[NSString stringWithUTF8String:request_.c_str()];
+    return [obj[@"sessionEpoch"] isEqual:@"1"] && [obj[@"requestId"] isEqual:request];
+  }
   bool loaded_=false,checking_=false,paint_=false;
   std::string target() const override {return doc_->entry;}
   CefRefPtr<CefDictionaryValue> browserInfo(CefRefPtr<CefRequestContext> ctx) override {
@@ -31,10 +55,11 @@ class TemplatesClient final : public SmokeClient, public CefResourceRequestHandl
   void verify(CefRefPtr<CefBrowser> b) {
     if(checking_ || !loaded_ || step_!=4 || !page(b,b->GetMainFrame())) return;
     checking_=true;
-    b->GetMainFrame()->ExecuteJavaScript(std::string(kFixedVerify)+"("+kFixedUpdate+")",target(),0);
+    b->GetMainFrame()->ExecuteJavaScript(endpoint_->verifyScript(),target(),0);
   }
  public:
-  explicit TemplatesClient(std::string cache):SmokeClient(std::move(cache),false){}
+  explicit TemplatesClient(std::string cache,std::unique_ptr<TemplatesFirstUpdate> endpoint=std::make_unique<TemplatesFirstUpdate>())
+      :SmokeClient(std::move(cache),false),endpoint_(std::move(endpoint)){}
   void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
     SmokeClient::OnAfterCreated(b);
     std::lock_guard lock(doc_->gate);
@@ -88,14 +113,23 @@ class TemplatesClient final : public SmokeClient, public CefResourceRequestHandl
     if(!page(b,f) || args->GetSize()!=2 || args->GetType(0)!=VTYPE_INT || args->GetType(1)!=VTYPE_STRING) return true;
     const int id=args->GetInt(0);
     const std::string wire=args->GetString(1);
-    const char* operations[]={"keys.ready","ready","take",kFixedAck};
-    if(step_>=4 || id!=int(step_+1) || wire.size()>SdkWire::requestBytes || wire!=key_+"\n"+operations[step_]) {
+    if(step_>=4 || id!=int(step_+1) || wire.size()>SdkWire::requestBytes || !wire.starts_with(key_+"\n")) {
       finish(b,false);return true;
     }
+    const std::string body=wire.substr(key_.size()+1);
+    const char* operations[]={"keys.ready","ready","take"};
+    if(step_<3 ? body!=operations[step_] : !ownsUpdate(body,true)) {finish(b,false);return true;}
+    if(step_==0) {
+      auto request=endpoint_->begin();
+      if(!request || request->size()!=31 || !request->starts_with("public-request-") ||
+         request->find_first_not_of("0123456789abcdef",15)!=std::string::npos) {finish(b,false);return true;}
+      request_=*request;
+    }
+    auto result=endpoint_->dispatch(step_,body);
+    if(!result || (step_==2 ? !ownsUpdate(*result) : *result!="true")) {finish(b,false);return true;}
     auto reply=CefProcessMessage::Create("qa.sdk.reply");
     auto data=reply->GetArgumentList();
-    data->SetString(0,target());data->SetInt(1,id);data->SetBool(2,true);
-    data->SetString(3,step_==2?kFixedUpdate:"true");
+    data->SetString(0,target());data->SetInt(1,id);data->SetBool(2,true);data->SetString(3,*result);
     ++step_;f->SendProcessMessage(PID_RENDERER,reply);verify(b);return true;
   }
   void OnTitleChange(CefRefPtr<CefBrowser> b,const CefString& title) override {

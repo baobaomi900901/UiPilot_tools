@@ -196,4 +196,12 @@ python3 scripts/stage-macos-plugin-renderer.py "$source_app" "$new_app" "$offici
 "$new_app/Contents/MacOS/UiPilot_tools" --plugin-renderer-signed-templates-smoke
 ```
 
-可在独立离屏程序用 `python3 spikes/macos-media-probe/cef/run.py --templates-client "$official_cef_archive" "$cmake"` 复验同一控制器、编译期资源及 SDK helper。该命令同时回归使用同一 helper 的空白页和固定媒体页。此项覆盖一个固定首更和渲染。真实业务 Runtime、可变内容、用户输入和生产呈现仍需分别验收。有效 Apple 签名宿主链的正例须在签名机执行。
+可在独立离屏程序用 `python3 spikes/macos-media-probe/cef/run.py --templates-client "$official_cef_archive" "$cmake"` 复验同一控制器、编译期资源及 SDK helper。该命令覆盖固定首更和渲染，同时回归使用同一 helper 的空白页和固定媒体页。有效 Apple 签名宿主链的正例须在签名机执行。
+
+独立运行 `python3 spikes/macos-media-probe/cef/run.py --templates-endpoint "$official_cef_archive" "$cmake"` 会将上述 TemplatesClient 的四个首更操作交给真实 Rust Panel Endpoint。LauncherRuntime 通过本地服务 ABI 执行冻结的 QuickJS onCommand，临时私有存储初始为空；浅色空查询和深色「晨间 QA」查询的 Runtime filter、原版页面文字和最终帧分别验证。缺首更、错误 sessionEpoch 或错误 requestId 均应在交给页面前拒绝，Rust 端不能收到 ACK。此程序使用测试专用的 Windows 样例装入与导航替身；签名验收命令继续只发布固定快照。
+
+签名端到端验收仍需完成以下三项。
+
+- staging 固定整份样例的 manifest、Runtime 图和页面资源摘要，只允许在独立临时验收库存中取用这一个冻结 Windows 样例。普通安装仍按原清单的平台声明验证。
+- 宿主在通过当前 renderer 和 XPC 两套签名预检后，将本次已验签进程、随机 challenge、特定 CEF 主文档和媒体准入绑定成仅用于这次固定首更的凭据。页面退休、进程退出或超时即撤销。
+- 宿主持有 PanelDocument、请求 ID 和私有存储，在凭据有效时允许签名 CEF 会话按序执行四个首更操作。首个 onCommand 通过 SignedAcceptance 验证 XPC 对端并取得结果后才交给页面。收到相符的确认和渲染回执、CEF 正常退出后，宿主才能报告成功。

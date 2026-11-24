@@ -74,3 +74,30 @@ def terminate(proc):
     except ProcessLookupError:
         pass
     proc.wait()
+
+
+def exercise_first_endpoint(host, root, driver):
+    for sample in ('valid','filtered','missing','wrong-session','wrong-request'):
+        home=root/('first-'+sample)
+        home.mkdir(mode=0o700)
+        env={'HOME':str(home),'CFFIXED_USER_HOME':str(home),'TMPDIR':str(home),'PATH':'/usr/bin:/bin'}
+        native=subprocess.Popen([driver,'cef_candidate_templates_first_update_driver','--ignored','--nocapture'],
+                                env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,start_new_session=True)
+        try:
+            response,request=native.stdout.fileno(),native.stdin.fileno()
+            env.update(UIPILOT_QA_RESPONSE_FD=str(response),UIPILOT_QA_REQUEST_FD=str(request),
+                       UIPILOT_QA_TEMPLATES_CONTROL='1',UIPILOT_QA_FIRST_SAMPLE=sample)
+            browser=subprocess.Popen([host],pass_fds=(response,request),env=env,start_new_session=True,
+                                     stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            try:
+                native.stdin.close()
+                lines=browser.communicate(timeout=30)[0].decode().splitlines()
+                want='candidate-runtime-first-update-painted' if sample in ('valid','filtered') else 'candidate-first-update-rejected'
+                if browser.returncode or lines!=[want] or native.wait(timeout=10):
+                    raise RuntimeError('candidate Templates endpoint failed: '+sample)
+                print(sample,want)
+            finally:
+                terminate(browser)
+        finally:
+            terminate(native)
+            native.stdout.close()

@@ -592,7 +592,7 @@ pub(super) fn write_cef_reference_package(sample: &str, path: &Path) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let tree = format!("bccecb134ed06e9692a8322be9d8a9b39e03c4a3:examples/public-plugins/com.uipilot.demo-{sample}/package");
     let git = |args: &[&str]| {
-        let output = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
+        let output = std::process::Command::new("git").current_dir(root).arg("--no-replace-objects").args(args).output().unwrap();
         assert!(output.status.success());
         output.stdout
     };

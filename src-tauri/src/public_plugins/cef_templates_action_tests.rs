@@ -32,6 +32,15 @@ struct Opened {
 
 impl Opened {
     fn open(root: &Path, package: &Path, epoch: u64) -> Self {
+        Self::open_input(root, package, epoch, "")
+    }
+    fn open_input(root: &Path, package: &Path, epoch: u64, input: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        let runtime_bytes = std::fs::read(package.join("dist/runtime.js")).unwrap();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(runtime_bytes)),
+            "93bc233c75db3e65cdf6781710e13a041c6abc95f933b1e152a9384f86e76194"
+        );
         let release = PanelContent::released_fixture(
             package,
             false,
@@ -69,7 +78,7 @@ impl Opened {
             crate::public_plugins::launcher_runtime_macos::Route::NotHandled
         ));
         assert!(runtime.available());
-        let theme = if epoch == 1 {
+        let theme = if epoch == 1 && input.is_empty() {
             PluginInvocationTheme::Light
         } else {
             PluginInvocationTheme::Dark
@@ -92,7 +101,7 @@ impl Opened {
                     Some(crate::result_registry::ResultAction::MacPanelEntry {
                         plugin: PLUGIN.into(),
                         command: "default".into(),
-                        argument: String::new(),
+                        argument: input.into(),
                         revision,
                     }),
                 )],
@@ -110,10 +119,10 @@ impl Opened {
                 .is_none());
         }
         assert!(runtime
-            .submit_mounted_panel(root, epoch, 1, "", theme)
+            .submit_mounted_panel(root, epoch, 1, input, theme)
             .is_none());
         let ticket = runtime
-            .prepare_panel(root, 1, 1, PLUGIN, "default", "", &request, &item)
+            .prepare_panel(root, 1, 1, PLUGIN, "default", input, &request, &item)
             .unwrap();
         let authority = Arc::new(WebViewGuardAuthority::default());
         let guard = authority
@@ -124,7 +133,7 @@ impl Opened {
             })
             .unwrap();
         let unproved = runtime
-            .prepare_panel(root, 1, 1, PLUGIN, "default", "", &request, &item)
+            .prepare_panel(root, 1, 1, PLUGIN, "default", input, &request, &item)
             .unwrap();
         assert!(runtime
             .mount_panel(
@@ -152,10 +161,10 @@ impl Opened {
         // Attachment returns the epoch without evaluating onCommand or queuing an update.
         assert!(host.panels.lock().unwrap().take_update(&doc).is_none());
         let (_, request_id) = runtime
-            .submit_mounted_panel(root, epoch, 1, "", theme)
+            .submit_mounted_panel(root, epoch, 1, input, theme)
             .unwrap();
         assert!(runtime
-            .submit_mounted_panel(root, epoch, 1, "", theme)
+            .submit_mounted_panel(root, epoch, 1, input, theme)
             .is_none());
         Self {
             endpoint: Endpoint {
@@ -226,6 +235,16 @@ struct Packet {
 #[test]
 #[ignore = "isolated CEF templates QA pipe"]
 fn cef_templates_action_driver() {
+    serve_templates(false);
+}
+
+#[test]
+#[ignore = "isolated candidate TemplatesClient first-update QA pipe"]
+fn cef_candidate_templates_first_update_driver() {
+    serve_templates(true);
+}
+
+fn serve_templates(first_only: bool) {
     let source = tempfile::tempdir().unwrap();
     let package = source.path().canonicalize().unwrap().join("templates");
     crate::public_plugins::package_macos::write_cef_reference_package("templates", &package);
@@ -233,6 +252,7 @@ fn cef_templates_action_driver() {
     let root = directory.path().canonicalize().unwrap();
     let mut opened = None::<Opened>;
     let mut active = 0;
+    let mut first_ops = Vec::new();
     let mut old_request = None::<String>;
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
@@ -257,19 +277,32 @@ fn cef_templates_action_driver() {
         let p: Packet = serde_json::from_str(&line).unwrap();
         assert_eq!(p.surface, "panel");
         assert!((1..=2).contains(&p.epoch));
+        if first_only {
+            assert_eq!(p.epoch, 1);
+            assert!(matches!(p.operation.as_str(), "open" | "close" | "keys.ready" | "ready" | "take" | "ack"));
+        }
         let reply = match p.operation.as_str() {
             "open" => {
-                assert!(opened.is_none() && p.epoch == active + 1 && p.body.is_empty());
+                assert!(opened.is_none() && p.epoch == active + 1 && (p.body.is_empty() || (first_only && p.body=="filtered")));
                 active = p.epoch;
-                opened = Some(Opened::open(&root, &package, active));
+                let input = if p.body == "filtered" { "晨间 QA" } else { "" };
+                opened = Some(Opened::open_input(&root, &package, active, input));
                 if let Some(previous) = &old_request {
                     let current = opened.as_ref().unwrap();
                     assert_ne!(&current.request_id, previous);
                 }
-                Some("true".to_owned())
+                Some(if first_only { opened.as_ref().unwrap().request_id.clone() } else { "true".into() })
             }
             "close" => {
                 assert_eq!(p.epoch, active);
+                if first_only {
+                    let expected = match p.body.as_str() {
+                        "accepted" => vec!["keys.ready", "ready", "take", "ack"],
+                        "rejected" => vec!["keys.ready", "ready", "take"],
+                        _ => panic!("missing expected first-update outcome")
+                    };
+                    assert_eq!(first_ops, expected);
+                }
                 let endpoint = opened.take().unwrap();
                 assert_eq!(endpoint.call(5, ""), Some("true".to_owned()));
                 let stale = json!({"requestId":endpoint.request_id,"action":"save","payload":{
@@ -298,9 +331,13 @@ fn cef_templates_action_driver() {
                 }
             }
         };
+        if first_only && matches!(p.operation.as_str(),"keys.ready" | "ready" | "take" | "ack") {
+            assert!(reply.is_some());
+            first_ops.push(p.operation.clone());
+        }
         let response = json!({"ok":reply.is_some(),"value":reply.unwrap_or_default()});
         writeln!(output, "CEF_ENDPOINT {response}").unwrap();
         output.flush().unwrap();
     }
-    assert!(opened.is_none() && active == 2);
+    assert!(opened.is_none() && active == if first_only { 1 } else { 2 });
 }
