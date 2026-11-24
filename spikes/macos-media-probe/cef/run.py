@@ -59,13 +59,14 @@ def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concu
     return host
 
 
-def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=False, concurrent=False):
-    mode = 'concurrent' if concurrent else 'sdk' if sdk else 'assets' if assets else 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict'
+def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=False, concurrent=False, crash_first=False):
+    mode = 'concurrent-crash' if crash_first else 'concurrent' if concurrent else 'sdk' if sdk else 'assets' if assets else 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict'
     home = root / (mode + '-home')
     home.mkdir(mode=0o700)
     tmp = home/'tmp'
     tmp.mkdir(mode=0o700)
     proc = subprocess.Popen([host],start_new_session=True,env={'HOME':str(home),'CFFIXED_USER_HOME':str(home),
+        'CEF_PROBE_CRASH_FIRST':'1' if crash_first else '0',
         'CEF_PROBE_DIAGNOSTIC':'1' if diagnostic else '0','CEF_PROBE_SOUND_BLOCK':'1' if sound_block else '0','TMPDIR':str(tmp),'PATH':'/usr/bin:/bin'},stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     try:
         try: output,_ = proc.communicate(timeout=40)
@@ -82,8 +83,13 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=
                 observed=[int(line.split()[2].split('=')[1]) for line in lines if line.startswith(f'clock {surface} ')]
                 if observed!=phases: raise SystemExit('missing document clock evidence')
             marks=[line for line in lines if not line.startswith(('clock ','concurrent-active ','replacement-active '))]
-            if marks!=['both-clocks-advanced-muted','first-closed-second-still-active','survivor-clocks-advanced-muted',
-                       'replacement-and-survivor-clocks-advanced-muted']:
+            expected_marks=['both-clocks-advanced-muted']
+            if crash_first:
+                expected_marks+=['first-current-reply-held','first-renderer-exit-watch-armed','first-renderer-crash-requested','first-renderer-crashed-old-reply-denied',
+                                 'first-renderer-exit-observed']
+            expected_marks+=['first-closed-second-still-active','survivor-clocks-advanced-muted']
+            if crash_first: expected_marks.append('old-renderer-reply-denied-at-replacement')
+            if marks!=expected_marks+['replacement-and-survivor-clocks-advanced-muted']:
                 raise SystemExit('incomplete concurrent media lifecycle')
         if sdk:
             lines = output.decode().splitlines()
@@ -115,6 +121,7 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=
 def main():
     parser = argparse.ArgumentParser()
     modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--concurrent-crash',action='store_true',help='crash only the first owned renderer and verify its replacement')
     modes.add_argument('--concurrent',action='store_true',help='run two isolated simultaneous media contexts')
     modes.add_argument('--ime',action='store_true',help='exercise local AppKit composition and CEF UTF-16 input')
     modes.add_argument('--interactive',action='store_true',help='exercise resized OSR, coalesced frames and local-only input')
@@ -141,9 +148,9 @@ def main():
         if args.assets or args.sdk or templates:
             from assets import export
             export(root,args.sdk or templates)
-        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates,concurrent=args.concurrent)
-        if args.concurrent:
-            exercise(host,root,concurrent=True)
+        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates,concurrent=args.concurrent or args.concurrent_crash)
+        if args.concurrent or args.concurrent_crash:
+            exercise(host,root,concurrent=True,crash_first=args.concurrent_crash)
             return
         if templates:
             from templates import driver_binary, exercise as exercise_templates

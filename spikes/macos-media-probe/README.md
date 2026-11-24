@@ -183,3 +183,11 @@ Mac Panel 和 Window 在更新回调前按宿主主题设置 SDK 的七个颜色
 CLI 先报告 `concurrent-active`。A 与 B 同时播放约 1.5 s，之后关闭 A。B 独自继续约 1.5 s，再与全新 request context 中的 A2 共同播放约 1.5 s。渲染器侧原生 CEF 回调在准确主文档创建时提供 PID，每次时钟采样之前都要从同一 browser、主 frame 和渲染进程重新收到本轮 challenge 的回复。每个等待区间要求 HTMLMedia 和 WebAudio 时钟都前进至少 250 ms。日志包含当前测试进程 PID 与合成时钟，便于独立的只读 OS 采样。
 
 本项检验有序关闭与新建 renderer 时另一页的连续性。音频服务故障后的恢复独立验收；本探针没有终止 AudioService、读取音频设备或验证实际物理声压。普通产品不构建或装载 CEF，NativeMediaProof 仍未放行。
+
+### 双页播放时让 A 的 renderer 崩溃
+
+`--concurrent-crash` 沿用上述双页和新建 A2 的时间窗口。两种时钟第一次共同推进后，宿主向 A 的真实 renderer 多发一次 challenge，验证并暂存原本有权交付的回复。它在 A 的已确认 PID 上先注册 kqueue NOTE_EXIT，再对 A 自己的 browser host 调用固定的 DevTools Page.crash。收到准确 browser 的 TS_PROCESS_CRASHED 回调后立即退役 A；相同的未消费回复在退役和替换两处都必须被拒绝。内核报告该 PID 已退出后才关闭 A 的 browser 并继续 B 的独立采样，其他页面意外崩溃会令本次测试失败。
+
+`first-renderer-crash-requested`、`first-renderer-crashed-old-reply-denied`、`first-renderer-exit-observed` 分别标记请求、CEF 回调及内核退出。B 的 renderer 在所有阶段逐次回报身份，A2 使用新 request context 和新 renderer。此模式只注入专用测试页面的 renderer 故障。它不检验共用 AudioService 崩溃后的恢复。
+
+旧 A 的保留回复与 A2 的首轮 challenge 同为 4。测试仅在 A2 的 challenge 已登记、真实回复尚未消费时重放；此时序号本应可接收，旧 browser/frame/PID 的归属仍须被拒绝。
