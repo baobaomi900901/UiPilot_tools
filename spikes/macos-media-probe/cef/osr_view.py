@@ -45,7 +45,7 @@ def native_frames(root, env):
 
 
 @contextmanager
-def interactive_frames(root, env):
+def interactive_frames(root, env, ime=False):
     import socket
     import tempfile
     binary = root/'interactive-view'
@@ -58,6 +58,7 @@ def interactive_frames(root, env):
     with tempfile.TemporaryFile(dir=root) as slot, browser, viewer:
         slot.truncate(8+48+640*400*4)  # kernel-zeroed lock and initial empty frame
         common = {'UIPILOT_QA_FRAME_OWNER':owner,'UIPILOT_QA_SLOT':str(slot.fileno())}
+        if ime: common['UIPILOT_QA_IME']='1'
         proc = subprocess.Popen([binary], pass_fds=(slot.fileno(),viewer.fileno()),
             env=env | common | {'UIPILOT_QA_CONTROL':str(viewer.fileno())},stdout=subprocess.PIPE)
         viewer.close()

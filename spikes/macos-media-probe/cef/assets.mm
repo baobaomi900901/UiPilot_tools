@@ -342,6 +342,12 @@ class ContentProbe final : public AssetSchemes,
        browser->GetMainFrame()->GetURL()!=session_->entry) abort();
     if(auto input=port.read()) {
       const auto& e=*input;
+      if(port.ime && e.event==Interactive::commit && e.owner==port.owner) {
+        if(e.epoch!=unsigned(epoch)) report("ime-retired-epoch-denied");
+        else if(!port.received.valid()) report("ime-invalid-utf16-denied");
+        else if(port.focused && port.activeComposition && port.received.id!=port.activeComposition)
+          report("ime-old-composition-denied");
+      }
       if(e.owner!=port.owner) ++port.wrongOwner;
       else if(e.epoch!=unsigned(epoch)) ++port.wrongEpoch;
       else if(e.event==Interactive::key && !port.focused) ++port.unfocusedKeys;
@@ -362,18 +368,46 @@ class ContentProbe final : public AssetSchemes,
             field.addEventListener('focus',()=>{document.title='osr-key'});
             field.addEventListener('blur',()=>{
               const r=field.getBoundingClientRect();
+              if(field.value!=='') return;
               document.title='osr-blur:'+Math.floor(r.x+r.width/2)+':'+Math.floor(r.y+r.height/2);
             });
+            field.addEventListener('compositionstart',e=>{if(e.isTrusted) field.dataset.started='1'});
+            field.addEventListener('compositionupdate',e=>{
+              if(e.isTrusted && field.dataset.started==='1' && e.data==='中🙂文') document.title='osr-ime-marked';
+            });
+            field.addEventListener('compositionend',e=>{
+              if(e.isTrusted) field.dataset.ended=e.data;
+            });
             field.addEventListener('input',e=>{
-              if(e.isTrusted && field===document.activeElement && field.value==='Q') document.title='osr-typed';
-            }, {once:true});
+              if(!e.isTrusted || field!==document.activeElement) return;
+              if(field.value==='Q') document.title='osr-typed';
+              if(field.dataset.started==='1' && field.value==='晨间模板 🧪' && e.inputType) {
+                const ended=field.dataset.ended===field.value;
+                document.title=ended ? 'osr-ime-typed-ended' : 'osr-ime-typed-input';
+              }
+            });
             document.title='osr-target:'+x+':'+y;
           })())JS",session_->entry,0);
         } else if(e.event==Interactive::click && (port.stage==Interactive::target || port.stage==Interactive::blurred) && !port.clicked &&
                   e.x==port.x && e.y==port.y && e.x>=0 && e.y>=0 && e.x<port.width && e.y<port.height) {
           port.clicked=true;host->SetFocus(true); CefMouseEvent mouse;mouse.x=e.x;mouse.y=e.y;
           host->SendMouseClickEvent(mouse,MBT_LEFT,false,1);host->SendMouseClickEvent(mouse,MBT_LEFT,true,1);
+        } else if(port.ime && port.focused && !e.x && !e.y && port.received.valid()) {
+          const auto& c=port.received;
+          auto none=CefRange::InvalidRange();
+          if(e.event==Interactive::mark && c.length &&
+             (c.id==port.activeComposition || (!port.activeComposition && c.id>port.lastComposition))) {
+            port.activeComposition=c.id;port.lastComposition=c.id;
+            host->ImeSetComposition(CefString(c.units,c.length),{},none,CefRange(c.start,c.end));
+          } else if(c.id==port.activeComposition && e.event==Interactive::commit && c.length) {
+            port.activeComposition=0;host->ImeCommitText(CefString(c.units,c.length),none,0);
+          } else if(c.id==port.activeComposition && e.event==Interactive::cancel && !c.length) {
+            port.activeComposition=0;host->ImeCancelComposition();
+          } else if(c.id==port.activeComposition && e.event==Interactive::finishComposition && !c.length) {
+            port.activeComposition=0;host->ImeFinishComposingText(false);
+          }
         } else if(e.event==Interactive::blur && port.focused && !e.x && !e.y) {
+          if(port.activeComposition) {port.activeComposition=0;host->ImeCancelComposition();}
           port.focused=false; host->SetFocus(false);
         } else if(e.event==Interactive::key && port.stage==Interactive::keyboard && port.focused && !e.x && !e.y) {
           port.focused=false; CefKeyEvent k;k.type=KEYEVENT_CHAR;k.character='Q';k.unmodified_character='Q';
@@ -497,19 +531,35 @@ class ContentProbe final : public AssetSchemes,
         if(sscanf(title.ToString().c_str(),"osr-target:%d:%d%c",&x,&y,&tail)!=2 ||
            x<0 || y<0 || x>=p.width || y>=p.height) abort();
         p.x=x;p.y=y;p.stage=Interactive::target;
-      } else if(title.ToString().starts_with("osr-blur:") && p.stage==Interactive::keyboard) {
+      } else if(title.ToString().starts_with("osr-blur:") && (p.stage==Interactive::keyboard || p.stage==Interactive::imeMarked)) {
         int x,y;char tail;
         if(sscanf(title.ToString().c_str(),"osr-blur:%d:%d%c",&x,&y,&tail)!=2 ||
            x<0 || y<0 || x>=p.width || y>=p.height) abort();
         p.x=x;p.y=y;p.focused=false;p.clicked=false;p.stage=Interactive::blurred;
       } else if(title=="osr-key" && p.clicked && (p.stage==Interactive::target || p.stage==Interactive::blurred)) {
         p.focused=true;p.stage=Interactive::keyboard;
+      } else if(p.ime && title=="osr-ime-marked" && p.focused && p.activeComposition) {
+        if(p.stage==Interactive::imeRetireReady) {
+          browser->GetHost()->ImeCancelComposition();
+          p.activeComposition=0;retireCompositionSeen_=true;report("ime-retiring-composition-cancelled");
+          OnTitleChange(browser,"cef-sdk-checked");
+        } else p.stage=Interactive::imeMarked;
+      } else if(p.ime && (title=="osr-ime-typed-ended" || title=="osr-ime-typed-input") && p.focused && !p.activeComposition) {
+        report("ime-trusted-input-committed");
+        p.stage=Interactive::typed;
       } else if(title=="osr-typed" && p.stage==Interactive::keyboard && !p.focused) p.stage=Interactive::typed;
     }
 #endif
     if (title == "cef-sdk-failed" || title == "cef-sdk-stale-accepted") abort();
     if (title == "cef-sdk-checked") {
 #ifdef UIPILOT_CEF_TEMPLATES
+      if(interaction.ime && epoch_==1 && !retireCompositionSeen_) {
+        interaction.focused=true;
+        browser->GetHost()->SetFocus(true);
+        browser->GetMainFrame()->ExecuteJavaScript("document.querySelector('#title').focus()",session_->entry,0);
+        interaction.stage=Interactive::imeRetireReady;
+        return;
+      }
       if (frameFd >= 0 && !paintDone_) {
         if (!verified_ || !first_.settled || bound(browser) != session_ ||
             browser->GetMainFrame()->GetURL() != session_->entry) abort();
@@ -528,6 +578,7 @@ class ContentProbe final : public AssetSchemes,
       if(interaction.slot) {
         if(epoch_==1 && (interaction.wrongOwner!=1 || interaction.wrongEpoch!=1 ||
                         interaction.unfocusedKeys!=2)) abort();
+        if(interaction.activeComposition) {browser->GetHost()->ImeCancelComposition();interaction.activeComposition=0;}
         interaction.retire(epoch_);
       }
       if (frameFd >= 0) {
@@ -651,7 +702,7 @@ class ContentProbe final : public AssetSchemes,
 #ifdef UIPILOT_CEF_SDK
 #ifdef UIPILOT_CEF_TEMPLATES
   TemplatesPort first_;
-  bool paintPending_ = false, paintDone_ = false;
+  bool paintPending_ = false, paintDone_ = false, retireCompositionSeen_=false;
 #else
   FirstUpdatePort first_;
 #endif

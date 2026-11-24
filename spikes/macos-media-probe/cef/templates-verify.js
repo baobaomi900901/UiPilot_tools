@@ -24,8 +24,8 @@
     const rows = () => by('list').querySelectorAll('button')
     if (epoch === 1) {
       if (rows().length) throw Error()
-      if (!(document.activeElement === by('title') && by('title').value === 'Q')) by('new').click()
-      edit(by('title'), title)
+      if (!(document.activeElement === by('title') && ['Q', title].includes(by('title').value))) by('new').click()
+      if (by('title').value !== title) edit(by('title'), title)
       edit(by('body'), body)
       by('preview').click()
       await wait(() => by('variables').querySelector('input') && !by('preview').disabled)

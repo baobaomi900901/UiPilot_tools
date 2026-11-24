@@ -19,7 +19,7 @@ def driver_binary():
     return binaries[0]
 
 
-def exercise(host, root, driver, frames=False, interactive=False):
+def exercise(host, root, driver, frames=False, interactive=False, ime=False):
     home = root/'templates-home'
     tmp = home/'tmp'
     tmp.mkdir(mode=0o700, parents=True)
@@ -33,8 +33,8 @@ def exercise(host, root, driver, frames=False, interactive=False):
         from contextlib import ExitStack
         from osr_view import native_frames, interactive_frames
         with ExitStack() as stack:
-            mode = interactive_frames if interactive else native_frames
-            sink, extra = stack.enter_context(mode(root, env)) if frames or interactive else (None, {})
+            mode = (lambda root, env: interactive_frames(root, env, ime)) if interactive or ime else native_frames
+            sink, extra = stack.enter_context(mode(root, env)) if frames or interactive or ime else (None, {})
             exercise_browser(host, env | extra, response, request, sink, native)
     finally:
         terminate(native)
@@ -56,6 +56,10 @@ def exercise_browser(host, env, response, request, sink, native):
         expected = ['template-previewed-and-saved','retired-sdk-call-denied',
                     'late-reply-replayed-before-current','late-reply-rejected',
                     'template-reopened-loaded-and-previewed','retired-sdk-call-denied']
+        if 'UIPILOT_QA_IME' in env:
+            expected = ['ime-old-composition-denied','ime-invalid-utf16-denied',
+                        'ime-trusted-input-committed','ime-retiring-composition-cancelled',
+                        *expected[:4],'ime-retired-epoch-denied',*expected[4:]]
         if browser.returncode or output != expected:
             raise RuntimeError('original Templates browser did not complete the expected interaction')
         if native.wait(timeout=10):

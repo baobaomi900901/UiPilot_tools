@@ -1,5 +1,5 @@
 #pragma once
-#include "interactive_wire.h"
+#include "ime_wire.h"
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -9,12 +9,14 @@ class InteractiveBrowser {
  public:
   Interactive::Slot* slot=nullptr;
   int fd=-1, width=480, height=320, x=0,y=0;
+  bool ime=false; uint64_t activeComposition=0,lastComposition=0; Interactive::Composition received{};
   unsigned stage=0, wrongOwner=0, wrongEpoch=0, unfocusedKeys=0;
   uint64_t owner=0,published=0,inputSequence=0;
   bool focused=false, clicked=false, disconnected=false;
   void start() {
     const char* arg=getenv("UIPILOT_QA_CONTROL");
     if(!arg) return;
+    ime=getenv("UIPILOT_QA_IME")!=nullptr; unsetenv("UIPILOT_QA_IME");
     slot=Interactive::mapping();
     fd=atoi(arg);
     owner=strtoull(getenv("UIPILOT_QA_FRAME_OWNER"),nullptr,16);
@@ -31,13 +33,15 @@ class InteractiveBrowser {
     slot->release();
   }
   std::optional<Interactive::Input> read() {
-    auto n=recv(fd,partial.data()+used,partial.size()-used,MSG_DONTWAIT);
+    size_t expected=ime?sizeof(Interactive::ImeInput):sizeof(Interactive::Input);
+    auto n=recv(fd,partial.data()+used,expected-used,MSG_DONTWAIT);
     if(n<0 && (errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)) return {};
     if(n<=0) {disconnected=true;return {};}
     used+=size_t(n);
-    if(used!=partial.size())return {};
+    if(used!=expected)return {};
     Interactive::Input out;
     memcpy(&out,partial.data(),sizeof(out));
+    if(ime) memcpy(&received,partial.data()+sizeof(out),sizeof(received));
     used=0;
     return out;
   }
@@ -47,6 +51,6 @@ class InteractiveBrowser {
     if(send(fd,&marker,1,MSG_DONTWAIT)!=1) abort();
   }
  private:
-  std::array<unsigned char,sizeof(Interactive::Input)> partial{};
+  std::array<unsigned char,sizeof(Interactive::ImeInput)> partial{};
   size_t used=0;
 };
