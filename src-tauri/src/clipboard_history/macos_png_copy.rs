@@ -201,11 +201,16 @@ impl Destination {
             history.with_copy_access(token, |store| records(fixture, &store)?.body(id))?;
         autoreleasepool(|_| {
             objc2::exception::catch(AssertUnwindSafe(|| {
-                let board = self
-                    .lifetime
-                    .with_current(|| self.board())
-                    .ok_or(CopyError::PermissionDenied)?;
+                #[cfg(not(test))]
+                let board = self.lifetime.with_current(|| self.board()).ok_or(CopyError::PermissionDenied)?;
+                #[cfg(not(test))]
                 let baseline = board.changeCount();
+                #[cfg(test)]
+                let (board, baseline) = self.lifetime.with_current(|| {
+                    let board = self.board();
+                    let count = board.changeCount();
+                    (board, count)
+                }).ok_or(CopyError::PermissionDenied)?;
                 let (formats,files)=encode(body)?;
                 let items=native_items(formats,None)?;
                 let writers: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = items

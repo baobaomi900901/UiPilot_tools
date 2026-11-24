@@ -93,8 +93,11 @@ impl PreparedPaste {
             .map_err(mapped)?;
         let ((formats, files), baseline) = autoreleasepool(|_| {
             objc2::exception::catch(AssertUnwindSafe(|| {
-                let board = destination.board();
-                let count = board.changeCount();
+                #[cfg(test)]
+                let count = destination.lifetime.with_current(|| destination.board().changeCount())
+                    .ok_or(E::PermissionDenied)?;
+                #[cfg(not(test))]
+                let count = destination.board().changeCount();
                 Ok::<_, E>((encode(body).map_err(mapped)?, count))
             }))
         })
@@ -134,6 +137,7 @@ impl PreparedPaste {
                     .collect();
                 let objects = NSArray::from_slice(&writers);
                 let dest = &self.authority.destination;
+                #[cfg(not(test))]
                 let board = dest.board();
                 self.authority
                     .admitted(|| {
@@ -143,6 +147,8 @@ impl PreparedPaste {
                             }
                             #[cfg(test)]
                             let _publication = dest.publication.lock().unwrap();
+                            #[cfg(test)]
+                            let board = dest.board();
                             if board.changeCount() != self.baseline {
                                 return Err(CopyError::ClipboardChanged);
                             }

@@ -42,6 +42,21 @@ impl Source for NamedSource {
     }
 }
 
+// The dedicated board is still an AppKit object shared between threads.
+// Its lifetime lease is also the single native access lock.
+struct ObservedPngBoard {
+    source: NamedSource,
+    lifetime: crate::panel_effects::EffectLease,
+}
+impl Source for ObservedPngBoard {
+    fn change_count(&self) -> Result<ChangeCount, ()> {
+        self.lifetime.with_current(|| self.source.change_count()).unwrap_or(Err(()))
+    }
+    fn read_content(&mut self) -> Content {
+        self.lifetime.with_current(|| self.source.read_content()).unwrap_or(Content::Unavailable)
+    }
+}
+
 pub(crate) struct PrivatePngBoard {
     board: Retained<NSPasteboard>,
     pub(crate) before_copy_commit:
@@ -63,13 +78,18 @@ impl PrivatePngBoard {
         }
     }
 
+    fn native_access(&self) -> impl Drop + '_ {
+        self.lifetime.enter_for_fixture().expect("private board owner is alive")
+    }
     pub(crate) fn destination(&self) -> super::macos_png_copy::Destination {
         super::macos_png_copy::Destination::from_owner(self)
     }
     pub(super) fn destination_parts(&self) -> (String, crate::panel_effects::EffectLease) {
+        let _access = self.native_access();
         (self.board.name().to_string(), self.lifetime.clone())
     }
     pub(crate) fn has_single_copy_item(&self) -> bool {
+        let _access = self.native_access();
         let Some(items) = self.board.pasteboardItems() else {
             return false;
         };
@@ -82,20 +102,24 @@ impl PrivatePngBoard {
         types == ["com.uipilot.history-copy", "public.png", "public.tiff"]
     }
     pub(crate) fn suppressed_as_feedback(&self) -> bool {
+        let _access = self.native_access();
         let mut source = NamedSource(NSPasteboard::pasteboardWithName(&self.board.name()));
         matches!(source.read_content(), Content::Unsupported)
     }
     pub(crate) fn copied_text(&self) -> Option<String> {
+        let _access = self.native_access();
         self.board
             .stringForType(&NSString::from_str("public.utf8-plain-text"))
             .map(|v| v.to_string())
     }
     pub(crate) fn copied_png(&self) -> Option<Vec<u8>> {
+        let _access = self.native_access();
         self.board
             .dataForType(&NSString::from_str("public.png"))
             .map(|data| data.to_vec())
     }
     pub(crate) fn appkit_reads_image(&self) -> bool {
+        let _access = self.native_access();
         use objc2::AnyThread;
         objc2_app_kit::NSImage::initWithPasteboard(objc2_app_kit::NSImage::alloc(), &self.board)
             .is_some()
@@ -103,6 +127,7 @@ impl PrivatePngBoard {
     pub(crate) fn copied_files_match(&self,expected:&[(&std::path::Path,bool)])->bool {self.files_match(expected,false)}
     pub(crate) fn pasted_files_match(&self,expected:&[(&std::path::Path,bool)])->bool {self.files_match(expected,true)}
     fn files_match(&self, expected: &[(&std::path::Path, bool)], paste:bool) -> bool {
+        let _access = self.native_access();
         use objc2::{runtime::AnyObject, ClassType};
         use objc2_app_kit::NSPasteboardURLReadingFileURLsOnlyKey;
         use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSURL};
@@ -148,9 +173,11 @@ impl PrivatePngBoard {
         &self,
         expected: isize,
     ) -> Result<Vec<String>, super::macos_store::StoreError> {
+        let _access = self.native_access();
         super::macos_file_list::read_offer(&self.board, expected)
     }
     pub(crate) fn replace_fixture_files(&self, paths: &[&std::path::Path]) -> bool {
+        let _access = self.native_access();
         use objc2::runtime::ProtocolObject;
         use objc2_app_kit::NSPasteboardWriting;
         use objc2_foundation::{NSArray, NSURL};
@@ -167,10 +194,12 @@ impl PrivatePngBoard {
         self.board.writeObjects(&NSArray::from_slice(&objects))
     }
     pub(crate) fn count(&self) -> isize {
+        let _access = self.native_access();
         self.board.changeCount()
     }
 
     pub(crate) fn replace_fixture_text(&self, text: &str) -> bool {
+        let _access = self.native_access();
         let _publication = self.publication.lock().unwrap();
         self.board.clearContents();
         self.board.setString_forType(
@@ -191,6 +220,7 @@ impl PrivatePngBoard {
         self.replace_image_offer(png, Some(tiff), false)
     }
     fn replace_image_offer(&self, png: Option<&[u8]>, tiff: Option<&[u8]>, marker: bool) -> bool {
+        let _access = self.native_access();
         use objc2::runtime::ProtocolObject;
         use objc2_app_kit::{NSPasteboardItem, NSPasteboardWriting};
         use objc2_foundation::{NSArray, NSData};
@@ -210,6 +240,7 @@ impl PrivatePngBoard {
         self.board.writeObjects(&NSArray::from_slice(&[writer]))
     }
     pub(crate) fn replace_fixture_png(&self, bytes: &[u8]) -> bool {
+        let _access = self.native_access();
         if bytes.len() > INPUT {
             return false;
         }
@@ -235,13 +266,14 @@ impl PrivatePngBoard {
         if self.lease.as_ref().is_some_and(ObservationLease::is_active) {
             return Err(StartError::Unavailable);
         }
-        let name = self.board.name().to_string();
+        let (name, lifetime) = self.destination_parts();
         let revision = AuthorizationRevision::new();
         let observer = MacClipboardObserver::start_with_binding(
             move || {
-                Ok(NamedSource(NSPasteboard::pasteboardWithName(
-                    &NSString::from_str(&name),
-                )))
+                let source = lifetime.with_current(|| {
+                    NamedSource(NSPasteboard::pasteboardWithName(&NSString::from_str(&name)))
+                }).ok_or(StartError::Unavailable)?;
+                Ok(ObservedPngBoard { source, lifetime })
             },
             Duration::from_millis(250),
             move || {
