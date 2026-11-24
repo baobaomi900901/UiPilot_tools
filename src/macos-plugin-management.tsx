@@ -237,7 +237,14 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     try {
       const value = await client.commit({ token: p.token, expectedRevision: p.expectedRevision, approvedPermissions: p.requiredPermissions })
       if (owns(epoch)) { publish(value); setSelected(p.plugin.pluginId); setNotice(refreshPreview ? '已重新载入开发目录，配置已保留。' : fileWindow(p.plugin) ? '插件已安装。' + windowAvailability : mainResults ? '插件已安装，配置已保存。' : '插件已安装，配置已保存；当前暂不能运行。') }
-    } catch (e) { if (owns(epoch)) { setError(message(e)); setNeedsReview(errorCode(e) !== 'runtimeNotReady') } }
+    } catch (e) {
+      if (owns(epoch)) {
+        const readinessFailed = errorCode(e) === 'runtimeNotReady'
+        const detail = installed ? '插件 Runtime 未就绪，已保留原安装和配置。' : '插件 Runtime 未就绪，未安装插件。'
+        setError(readinessFailed && !refreshPreview ? detail : message(e))
+        setNeedsReview(!readinessFailed)
+      }
+    }
     finally { finish(epoch) }
   }
   let updates: SettingValues = {}; let invalid = false

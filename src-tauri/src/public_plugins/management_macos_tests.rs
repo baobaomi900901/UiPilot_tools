@@ -1082,6 +1082,75 @@ fn diagnostic_noop_and_stale_revision_are_distinct_from_committed_writes() {
     assert!(Management::load(&temp.0).unwrap().diagnostic(ID).unwrap().last_operation.is_none());
 }
 
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn signed_install_readiness_preserves_uninstalled_and_disabled_states() {
+    use super::super::diagnostics::{CommitOutcome, Operation, Phase};
+    let temp = Temp::new();
+    let state = Arc::new(ManagementState::default());
+    state.enable_signed_network_candidate();
+    let preview = || state.with(&temp.0, |m| Ok(temp.preview(m))).unwrap();
+    let confirm = |p: Preview| state.commit_install(
+        &temp.0, state.epoch().unwrap(), &p.token, &p.expected_revision, p.required_permissions,
+    );
+    let entry = temp.0.join("package/runtime.js");
+    temp.add_permission();
+    let p = preview();
+    assert!(matches!(state.commit_install(&temp.0, state.epoch().unwrap(), &p.token, &p.expected_revision, vec![]), Err(Error::ConsentRequired)));
+    assert!(matches!(confirm(preview()), Err(Error::RuntimeNotReady)));
+    let failure = || state.with(&temp.0, |m| Ok(m.diagnostic(ID)?.last_operation.unwrap())).unwrap();
+    let first = failure();
+    assert_eq!((first.operation, first.phase, first.state_commit_outcome),
+               (Operation::Prepare, Phase::Readiness, CommitOutcome::NotAttempted));
+    let _runtime = super::super::launcher_runtime_macos::LauncherRuntime::local_service(state.clone());
+    fs::write(&entry, "export function onCommand() { throw Error('must not run'); }").unwrap();
+    let installed = confirm(preview()).unwrap();
+    let disabled = state.with(&temp.0, |m| m.enabled(ID, false, &installed.revision)).unwrap();
+    temp.set_test_secret(false, "2.0.0");
+    fs::write(&entry, "export const buildLabel = 'broken';").unwrap();
+    assert!(matches!(confirm(preview()), Err(Error::RuntimeNotReady)));
+    let replace = failure();
+    assert_eq!((replace.operation, replace.phase, replace.state_commit_outcome),
+               (Operation::Replace, Phase::Readiness, CommitOutcome::NotAttempted));
+    assert_eq!(state.with(&temp.0, |m| m.list()).unwrap().revision, disabled.revision);
+    fs::write(&entry, "export function onCommand() { throw Error('must not run'); }").unwrap();
+    let updated = confirm(preview()).unwrap();
+    assert!(!updated.plugins[0].enabled);
+    assert_eq!(updated.plugins[0].version, "2.0.0");
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn signed_install_late_probe_cannot_publish_after_new_selection_or_page_close() {
+    for close_page in [false, true] {
+        let temp = Temp::new();
+        let state = Arc::new(ManagementState::default());
+        state.enable_signed_network_candidate();
+        let _runtime = super::super::launcher_runtime_macos::LauncherRuntime::local_service(state.clone());
+        fs::write(temp.0.join("package/runtime.js"), "while (true) {} export function onCommand() {}").unwrap();
+        let p = state.with(&temp.0, |m| Ok(temp.preview(m))).unwrap();
+        let epoch = state.epoch().unwrap();
+        std::thread::scope(|scope| {
+            let probe = scope.spawn(|| state.commit_install(&temp.0, epoch.clone(), &p.token, &p.expected_revision, vec![]));
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while !state.with(&temp.0, |m| Ok(m.pending.as_ref().is_some_and(|p| p.readiness.is_some()))).unwrap() {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert!(matches!(state.commit_install(&temp.0, epoch.clone(), &p.token, &p.expected_revision, vec![]), Err(Error::Busy)));
+            if close_page {
+                state.reset_page();
+            } else {
+                state.with(&temp.0, |m| m.reserve(SourceKind::Archive, &p.expected_revision)).unwrap();
+            }
+            assert!(matches!(probe.join().unwrap(), Err(Error::Stale)));
+        });
+        let inventory = state.with(&temp.0, |m| m.list()).unwrap();
+        assert!(inventory.plugins.is_empty());
+        assert_eq!(inventory.revision, p.expected_revision);
+    }
+}
+
 #[cfg(feature="macos-plugin-runtime-acceptance")]
 #[test]
 fn refresh_service_checks_the_immutable_graph_without_invoking_its_handler() {
@@ -1431,6 +1500,7 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
     };
     assert!(host.with(&temp.0, prepare).is_err());
     host.enable_signed_network_candidate();
+    let _runtime=super::super::launcher_runtime_macos::LauncherRuntime::local_service(host.clone());
     let p = host.with(&temp.0, prepare).unwrap();
     assert_eq!(p.required_permissions.len(), 2);
     let namespace = temp.0.join("clipboard-history-candidate-v2");
@@ -2058,6 +2128,7 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
     assert!(owner.drained());
     assert!(owner.current(&temp.0).is_none());
     assert!(host.panel_history(&doc, "").is_err());
+    drop(_runtime);
     drop(host);
     if upgrade_copy {
         let reopened = ManagementState::default()

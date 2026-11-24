@@ -605,16 +605,17 @@ impl Management {
         self.pending = None;
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn commit(
         &mut self,
         token: &str,
         expected: &str,
         approved: Vec<PublicPermission>,
     ) -> Result<Snapshot> {
-        self.finish_commit(token, expected, approved, None)
+        self.finish_commit(token, expected, approved, None, || true)
     }
     fn finish_commit(&mut self, token: &str, expected: &str, approved: Vec<PublicPermission>,
-        readiness: Option<(&Arc<AtomicBool>, bool)>) -> Result<Snapshot> {
+        readiness: Option<(&Arc<AtomicBool>, bool)>, admit: impl FnOnce() -> bool) -> Result<Snapshot> {
         let pending = self.pending.as_ref().filter(|p| p.token == token).ok_or(Error::Stale)?;
         if !match (&pending.readiness, readiness) {
             (Some(lease),Some((active,_))) => Arc::ptr_eq(&lease.0,active) && active.load(Ordering::Acquire),
@@ -638,14 +639,22 @@ impl Management {
             return Err(Error::ConsentRequired);
         }
         if unique != *pending.prepared.required_permissions() { return Err(Error::ConsentRequired); }
-        if pending.refresh && !readiness.is_some_and(|(_,ready)| ready) {
-            use super::diagnostics::{Operation, Phase, CommitOutcome};
-            let mut attempt = self.observations.start(&manifest.plugin_id, Operation::DevelopmentRefresh);
+        use super::diagnostics::Operation;
+        let operation = if pending.refresh {
+            Operation::DevelopmentRefresh
+        } else if old.is_some() {
+            Operation::Replace
+        } else {
+            Operation::Prepare
+        };
+        if (pending.refresh || readiness.is_some()) && !readiness.is_some_and(|(_,ready)| ready) {
+            use super::diagnostics::{Phase, CommitOutcome};
+            let mut attempt = self.observations.start(&manifest.plugin_id, operation);
             super::diagnostics::phase(&mut attempt, Phase::Readiness, CommitOutcome::NotAttempted);
             if let Some(attempt) = attempt { attempt.finish(&Err::<(), _>(super::PublicPluginManagementError::RuntimeNotReady)); }
             return Err(Error::RuntimeNotReady);
         }
-        let operation = if pending.refresh { super::diagnostics::Operation::DevelopmentRefresh } else if old.is_some() { super::diagnostics::Operation::Replace } else { super::diagnostics::Operation::Prepare };
+        if !admit() { return Err(Error::Stale); }
         let mut attempt = self.observations.start(&manifest.plugin_id, operation);
         let result = self.host.commit_prepared(pending.prepared, &unique, pending.refresh);
         record_persistence(attempt.take(), &result);
@@ -806,6 +815,7 @@ pub(crate) struct ManagementState {
     quicklinks: Mutex<Option<(PathBuf, Arc<crate::quicklinks::QuicklinksStore>)>>,
     // Short ownership lock, never held over the management mutex or any IO.
     epoch: Mutex<Arc<()>>,
+    staged_probe: Mutex<Weak<AtomicBool>>,
     runtime_hook: Mutex<Option<Weak<dyn RuntimeInvalidation>>>,
     #[cfg(test)]
     pub(crate) before_reset_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -917,30 +927,41 @@ impl ManagementState {
     pub(crate) fn commit_install(&self, root: &Path, epoch: ManagementEpoch, token: &str, revision: &str, approved: Vec<PublicPermission>) -> Result<Snapshot> {
         enum Admission {
             Complete(Snapshot),
-            Verify(Arc<super::launcher_runtime_macos::LauncherRuntime>, super::runtime_modules::RuntimeModuleGraph, (bool,bool,bool), Arc<AtomicBool>),
+            Verify(Option<Arc<super::launcher_runtime_macos::LauncherRuntime>>, Option<super::runtime_modules::RuntimeModuleGraph>, (bool,bool,bool), Arc<AtomicBool>),
         }
         let admission = self.with_epoch(root, epoch.clone(), |m| {
             m.expected(revision)?;
             let pending = m.pending.as_mut().filter(|p| p.token == token && Instant::now() < p.expires).ok_or(Error::Stale)?;
             let runtime = self.panel_runtime.get().and_then(Weak::upgrade).filter(|r| r.available());
-            if pending.refresh {
-                if let Some(runtime) = runtime {
-                    if pending.readiness.is_some() { return Err(Error::Busy); }
-                    let grants: BTreeSet<_> = approved.iter().copied().collect();
-                    if grants.len() != approved.len() || &grants != pending.prepared.required_permissions() { return Err(Error::ConsentRequired); }
-                    let graph = pending.prepared.package().runtime_modules().map_err(|_| Error::InvalidPackage)?;
-                    let active = Arc::new(AtomicBool::new(true));
-                    pending.readiness = Some(PendingReadiness(active.clone()));
-                    return Ok(Admission::Verify(runtime, graph, pending.prepared.package().readiness_profile(), active));
+            if pending.refresh || m.network_candidate {
+                if pending.readiness.is_some() { return Err(Error::Busy); }
+                let grants: BTreeSet<_> = approved.iter().copied().collect();
+                if grants.len() != approved.len() || &grants != pending.prepared.required_permissions() {
+                    m.pending = None;
+                    return Err(Error::ConsentRequired);
                 }
+                let graph = pending.prepared.package().runtime_modules().ok();
+                let active = Arc::new(AtomicBool::new(true));
+                let page = self.epoch.lock().map_err(|_| Error::Storage)?;
+                if !Arc::ptr_eq(&page, &epoch.0) { return Err(Error::Stale); }
+                *self.staged_probe.lock().map_err(|_| Error::Storage)? = Arc::downgrade(&active);
+                pending.readiness = Some(PendingReadiness(active.clone()));
+                return Ok(Admission::Verify(runtime, graph, pending.prepared.package().readiness_profile(), active));
             }
-            m.commit(token, revision, approved.clone()).map(Admission::Complete)
+            m.finish_commit(token, revision, approved.clone(), None, || true).map(Admission::Complete)
         })?;
         match admission {
             Admission::Complete(snapshot) => Ok(snapshot),
             Admission::Verify(runtime, graph, profile, active) => {
-                let ready = runtime.check_staged(token, &graph, profile, &active);
-                self.with_epoch(root, epoch, |m| m.finish_commit(token, revision, approved, Some((&active,ready))))
+                let ready = runtime.zip(graph).is_some_and(|(runtime, graph)| {
+                    runtime.check_staged(token, &graph, profile, &active)
+                });
+                self.with_epoch(root, epoch.clone(), |m| m.finish_commit(token, revision, approved, Some((&active,ready)), || {
+                    // Admission linearizes with page close after all pre-commit checks.
+                    self.epoch.lock().is_ok_and(|page| {
+                        Arc::ptr_eq(&page, &epoch.0) && active.swap(false, Ordering::AcqRel)
+                    })
+                }))
             }
         }
     }
@@ -1154,7 +1175,12 @@ impl ManagementState {
     pub(crate) fn reset_page(&self) {
         self.reset_shares();
         let retired = match self.epoch.lock() {
-            Ok(mut epoch) => ManagementEpoch(std::mem::replace(&mut *epoch, Arc::new(()))),
+            Ok(mut epoch) => {
+                if let Some(active) = self.staged_probe.lock().ok().and_then(|slot| slot.upgrade()) {
+                    active.store(false, Ordering::Release);
+                }
+                ManagementEpoch(std::mem::replace(&mut *epoch, Arc::new(())))
+            },
             Err(_) => return,
         };
         #[cfg(feature="macos-plugin-runtime-acceptance")]

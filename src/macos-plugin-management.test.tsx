@@ -573,6 +573,20 @@ it('copies the exact diagnostic preview after the inventory revision changes', a
   expect(preview.value).not.toContain('private-value')
 })
 
+it.each([
+  [false, '确认安装', '插件 Runtime 未就绪，未安装插件。'],
+  [true, '确认替换', '插件 Runtime 未就绪，已保留原安装和配置。'],
+] as const)('reports readiness failure for a normal archive (installed=%s)', async (installed, confirm, message) => {
+  const client = fixture()
+  if (!installed) client.list.mockResolvedValueOnce({ revision: '12', plugins: [] })
+  client.commit.mockRejectedValue('runtimeNotReady')
+  const { onStatusChange } = await render(client)
+  await click('导入插件包')
+  await click(confirm)
+  expect(onStatusChange.mock.lastCall?.[0].message).toBe(message)
+  expect(button('导入插件包').disabled).toBe(false)
+})
+
 it('binds same-version reloading to the selected plugin and keeps the detail usable after readiness refusal', async () => {
   const client = fixture()
   client.prepare.mockResolvedValue({token:'token-1', expectedRevision:'12', plugin:row, requiredPermissions:[]})
