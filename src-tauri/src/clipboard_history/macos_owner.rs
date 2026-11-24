@@ -70,7 +70,33 @@ impl HistoryOwner {
     #[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]
     pub(crate) fn candidate_on_private_board(
         board: &super::PrivatePngBoard,
-    ) -> (Self, mpsc::Receiver<usize>) {
+    ) -> (Self, mpsc::Receiver<(isize, Vec<String>, usize)>) {
+        use super::macos_observer::{ChangeCount, Content, NativeSource, Source};
+        struct FixtureSource {
+            native: NativeSource,
+            publication: Arc<Mutex<()>>,
+            sampled: Arc<Mutex<Option<(isize, Vec<String>)>>>,
+        }
+        impl Source for FixtureSource {
+            fn change_count(&self) -> Result<ChangeCount, ()> {
+                let _publication = self.publication.lock().unwrap();
+                self.native.change_count()
+            }
+            fn read_content(&mut self) -> Content {
+                let _publication = self.publication.lock().unwrap();
+                let board = &self.native.0;
+                let mut types = Vec::new();
+                if let Some(items) = board.pasteboardItems() {
+                    for item in items.iter() {
+                        types.extend(item.types().iter().map(|kind| kind.to_string()));
+                    }
+                }
+                types.sort();
+                *self.sampled.lock().unwrap() = Some((board.changeCount(), types));
+                self.native.read_content()
+            }
+        }
+        let publication = board.publication.clone();
         let (name, lease) = board.destination_parts();
         let (send, receive) = mpsc::channel();
         let owner = Self::with_profile(
@@ -79,6 +105,9 @@ impl HistoryOwner {
                 let name = name.clone();
                 let lifetime = lease.clone();
                 let report = send.clone();
+                let sampled = Arc::new(Mutex::new(None));
+                let captured = sampled.clone();
+                let publication = publication.clone();
                 MacHistoryCollector::start_with(
                     history,
                     move || {
@@ -89,12 +118,18 @@ impl HistoryOwner {
                                 )
                             })
                             .ok_or(super::macos_observer::StartError::Unavailable)?;
-                        Ok(super::macos_observer::NativeSource(board))
+                        Ok(FixtureSource {
+                            native: NativeSource(board),
+                            sampled,
+                            publication,
+                        })
                     },
                     || Ok("2026-11-24T00:00:00Z".into()),
                     move |outcome| {
-                        if let Ok(report_value) = outcome {
-                            let _ = report.send(report_value.accepted);
+                        if let (Ok(report_value), Some((count, types))) =
+                            (outcome, captured.lock().unwrap().take())
+                        {
+                            let _ = report.send((count, types, report_value.accepted));
                         }
                     },
                 )

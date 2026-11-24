@@ -1454,20 +1454,24 @@ fn signed_history_readonly_management_and_panel_share_native_png() {
     image::RgbaImage::from_pixel(3, 2, image::Rgba([80, 123, 255, 64]))
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
+    let observed = |expected_types: &[&str], expected_accepted| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let expected_count = board.count();
+        loop {
+            let (count, types, accepted) = report
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            if count == expected_count {
+                assert_eq!(types, expected_types);
+                assert_eq!(accepted, expected_accepted);
+                break;
+            }
+        }
+    };
     assert!(board.replace_fixture_text("candidate first text"));
-    assert_eq!(
-        report
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap(),
-        1
-    );
+    observed(&["public.utf8-plain-text"], 1);
     assert!(board.replace_fixture_image_formats(Some(png.get_ref()), true, false));
-    assert_eq!(
-        report
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap(),
-        1
-    );
+    observed(&["public.png", "public.tiff"], 1);
     let snapshot = serde_json::to_value(host.panel_history(&doc, "").unwrap()).unwrap();
     assert_eq!(snapshot["entries"][0]["kind"], "image");
     assert_eq!(snapshot["entries"][0]["width"], 3);
@@ -1485,18 +1489,11 @@ fn signed_history_readonly_management_and_panel_share_native_png() {
         Err(crate::clipboard_history::ClipboardHistoryPasteError::PermissionDenied)
     );
     assert!(board.replace_fixture_image_formats(None, true, false));
-    assert_eq!(
-        report
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap(),
-        0
-    );
+    observed(&["public.tiff"], 0);
     assert!(board.replace_fixture_image_formats(Some(png.get_ref()), true, true));
-    assert_eq!(
-        report
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap(),
-        0
+    observed(
+        &["com.uipilot.history-copy", "public.png", "public.tiff"],
+        0,
     );
     assert_eq!(
         host.panel_history(&doc, "").unwrap().revision,

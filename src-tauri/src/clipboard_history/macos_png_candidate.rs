@@ -44,6 +44,7 @@ impl Source for NamedSource {
 
 pub(crate) struct PrivatePngBoard {
     board: Retained<NSPasteboard>,
+    pub(super) publication: std::sync::Arc<std::sync::Mutex<()>>,
     lease: Option<ObservationLease>,
     lifetime: crate::panel_effects::EffectLease,
 }
@@ -51,6 +52,7 @@ impl PrivatePngBoard {
     pub(crate) fn new() -> Self {
         Self {
             board: NSPasteboard::pasteboardWithUniqueName(),
+            publication: Default::default(),
             lease: None,
             lifetime: crate::panel_effects::EffectLease::new(),
         }
@@ -161,6 +163,7 @@ impl PrivatePngBoard {
     }
 
     pub(crate) fn replace_fixture_text(&self, text: &str) -> bool {
+        let _publication = self.publication.lock().unwrap();
         self.board.clearContents();
         self.board.setString_forType(
             &NSString::from_str(text),
@@ -188,6 +191,7 @@ impl PrivatePngBoard {
             return false;
         }
         let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
+        let _publication = self.publication.lock().unwrap();
         self.board.clearContents();
         self.board.writeObjects(&NSArray::from_slice(&[writer]))
     }
