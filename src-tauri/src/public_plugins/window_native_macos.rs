@@ -430,12 +430,20 @@ mod tests {
             fs::create_dir_all(pkg.join("dist")).unwrap();
             let mut manifest:Value=serde_json::from_str(include_str!("../../../tests/fixtures/public-plugins/macos-window/json-workbench/plugin.json")).unwrap();
             manifest["pluginId"]=json!(id);
+            manifest["command"]["defaultName"]=json!(id.rsplit('.').next().unwrap());
+            manifest["permissions"].as_array_mut().unwrap().push(json!("clipboard.write"));
             fs::write(pkg.join("plugin.json"),manifest.to_string()).unwrap();
             fs::write(pkg.join("dist/window.html"),"<html></html>").unwrap();
             fs::write(pkg.join("dist/runtime.js"),r#"
                 export async function onCommand(i){return {requestId:i.requestId,data:null}}
                 export async function onWindowAction(i,api){
                     if(i.action==='hold') { await api.storage.set('started',true); while(true){} }
+                    if(i.action==='wait') {
+                        await api.storage.set('started',true);
+                        while(!await api.storage.get('release')) {
+                            const start=Date.now(); while(Date.now()-start<10){}
+                        }
+                    }
                     await api.storage.set('last',i.payload);
                     return {requestId:i.requestId,data:i.payload}
                 }
@@ -453,6 +461,12 @@ mod tests {
             doc
         };
         let a=open(ids[0],1);
+        let b=open(ids[1],2);
+        let closed_a=Arc::new(AtomicU64::new(0));
+        let closed_b=Arc::new(AtomicU64::new(0));
+        for (doc, counter) in [(&a,closed_a.clone()), (&b,closed_b.clone())] {
+            assert!(doc.notify_on_close(Box::new(move || {counter.fetch_add(1,Ordering::Relaxed);})));
+        }
         let action=|doc:&WindowDocument,name:&str| runtime.window_action(doc,serde_json::from_value(json!({
             "requestId":doc.context.request_id,"action":name,"payload":"界面"
         })).unwrap());
@@ -464,14 +478,39 @@ mod tests {
                 std::thread::yield_now();
             }
             assert_eq!(action(&a,"echo"),Err("WindowRequestBusyError"));
-            let b=open(ids[1],2);
             host.reset_page(); // Hiding the main launcher retires its request owners only.
             assert_eq!(action(&b,"echo"),Ok(json!("界面")));
             assert!(!in_flight.is_finished());
-            a.close();
+            let other = scope.spawn(|| action(&b,"wait"));
+            let until=Instant::now()+Duration::from_secs(4);
+            while b.storage(&b.context.request_id,StorageOperation::Get{key:"started".into()}).unwrap()!=json!(true) {
+                assert!(Instant::now()<until && !other.is_finished());
+                std::thread::yield_now();
+            }
+            host.with(root,|manager|{
+                let revision=manager.list()?.revision;
+                let revoked=manager.permission(ids[0],crate::manifest::PublicPermission::ClipboardWrite,false,&revision)?;
+                let granted=manager.permission(ids[0],crate::manifest::PublicPermission::ClipboardWrite,true,&revoked.revision)?;
+                let disabled=manager.enabled(ids[0],false,&granted.revision)?;
+                manager.remove(ids[0],&disabled.revision)?;
+                Ok(())
+            }).unwrap();
             assert_eq!(in_flight.join().unwrap(),Err("WindowRequestCancelledError"));
+            assert!(!a.current());
+            assert!(a.storage(&a.context.request_id,StorageOperation::Get{key:"started".into()}).is_err());
+            assert_eq!(closed_a.load(Ordering::Relaxed),1);
+            assert_eq!(closed_b.load(Ordering::Relaxed),0);
+            assert!(!other.is_finished());
+            b.storage(&b.context.request_id, StorageOperation::Set{key:"release".into(),value:json!(true)}).unwrap();
+            assert_eq!(other.join().unwrap(),Ok(json!("界面")));
             assert_eq!(action(&b,"echo"),Ok(json!("界面")));
         });
+        // An untrusted inventory still retires every document and native callback.
+        fs::write(root.join("plugin-management-v1/inventory/com.uipilot.inventory/plugins.json"),b"{}").unwrap();
+        assert!(host.with(root,|m|m.list()).is_err());
+        assert!(!b.current());
+        assert_eq!(closed_b.load(Ordering::Relaxed),1);
+
     }
 
     #[cfg(feature="macos-plugin-runtime-acceptance")]

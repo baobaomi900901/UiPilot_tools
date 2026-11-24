@@ -1195,7 +1195,10 @@ impl ManagementState {
         update:super::window_document_macos::WindowUpdate)->Result<Arc<super::window_document_macos::WindowDocument>>{
         self.with_epoch(root,epoch.clone(),|m|{
             let (content,storage)=m.host.window_content(&context.plugin_id,context.plugin_generation,revision,session)?;
-            self.windows.lock().map_err(|_|Error::Storage)?.attach(content,storage,context.clone(),revision,session,authority,guard,update).ok_or(Error::Stale)
+            let doc = self.windows.lock().map_err(|_|Error::Storage)?
+                .attach(content,storage,context.clone(),revision,session,authority,guard,update).ok_or(Error::Stale)?;
+            m.host.track_window(&doc);
+            Ok(doc)
         })
     }
     pub(super) fn attach_guarded_panel(&self, root: &Path, epoch: &ManagementEpoch,
@@ -1392,7 +1395,7 @@ impl ManagementState {
             let revision = manager.host.revision();
             if revision != expected_revision { return Err(Error::Stale); }
             let deadline = Instant::now() + Duration::from_secs(30);
-            let installed = manager.host.open_lane(Some(owner.clone()),plugin,command,request,deadline,|installed| {
+            let installed = manager.host.open_lane(Some(super::lifecycle_macos::IndependentRequest::Inventory(owner.clone())),plugin,command,request,deadline,|installed| {
                 let manifest = installed.package().manifest();
                 if !installed.granted(PublicPermission::UiWindow) || manifest.window.is_none()
                     || !manifest.normalized_commands().any(|(id,c)|id == command && c.output_mode==PublicOutputMode::Window && c.activation_mode==PublicActivationMode::Submit) {
@@ -1408,10 +1411,10 @@ impl ManagementState {
         let epoch = self.epoch()?;
         let mut state = self.inner.lock().map_err(|_| Error::Storage)?;
         let manager = state.as_mut().ok_or(Error::Stale)?;
-        if (!window && (!self.current_epoch(&epoch.0) || !Arc::ptr_eq(&manager.epoch,&epoch.0))) || manager.host.revision() != revision { return Err(Error::Stale); }
+        if !window && (!self.current_epoch(&epoch.0) || !Arc::ptr_eq(&manager.epoch,&epoch.0) || manager.host.revision() != revision) { return Err(Error::Stale); }
         manager.available_for_change()?;
         if !current() { return Err(Error::Stale); }
-        let installed = manager.host.open_lane(window.then(||owner.clone()),plugin,"default",request,deadline, |installed| {
+        let installed = manager.host.open_lane(window.then(||super::lifecycle_macos::IndependentRequest::ConfirmedWindow(owner.clone(),generation)),plugin,"default",request,deadline, |installed| {
             let manifest = installed.package().manifest();
             let permitted = if window {
                 manifest.window.as_ref().is_some_and(|w| w.runtime_actions) && installed.granted(PublicPermission::UiWindow)

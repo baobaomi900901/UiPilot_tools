@@ -262,7 +262,7 @@ impl WindowDocuments {
     }
     pub(super) fn inventory_changed(&mut self, revision: u64) {
         self.0.retain(|_, doc| {
-            if doc.revision != revision {
+            if doc.revision != revision && !doc.active() {
                 doc.close();
                 false
             } else {

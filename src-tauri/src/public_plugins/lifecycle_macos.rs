@@ -192,7 +192,20 @@ pub(crate) struct InstalledView {
     pub(crate) commands: BTreeMap<String, CommandPreference>,
 }
 
+#[derive(Clone)]
+pub(super) enum IndependentRequest {
+    Inventory(Arc<()>),
+    ConfirmedWindow(Arc<()>, u64),
+}
+impl IndependentRequest {
+    fn owner(&self) -> &Arc<()> {
+        match self { Self::Inventory(owner) | Self::ConfirmedWindow(owner, _) => owner }
+    }
+}
+
 pub(crate) struct MacPluginLifecycle {
+    #[cfg(test)]
+    fixture_packages: BTreeMap<String, VerifiedPackage>,
     root: PrivateRoot,
     file: PrivateFile,
     raw: Option<Vec<u8>>,
@@ -200,7 +213,8 @@ pub(crate) struct MacPluginLifecycle {
     packages: BTreeMap<String, VerifiedPackage>,
     owner: Arc<()>,
     runtime: Option<RuntimeDataHost>,
-    window_lanes: BTreeMap<String,(Arc<()>,RuntimeDataHost,Retirement)>,
+    window_documents: BTreeMap<String, std::sync::Weak<super::window_document_macos::WindowDocument>>,
+    window_lanes: BTreeMap<String,(IndependentRequest,RuntimeDataHost,Retirement)>,
     retirement: Option<Retirement>,
     window_storage: BTreeMap<String,Vec<std::sync::Weak<super::storage::WindowStorage>>>,
 }
@@ -251,7 +265,9 @@ impl MacPluginLifecycle {
             packages,
             owner: Arc::new(()),
             runtime: Some(runtime),
-            window_lanes:Default::default(),
+            #[cfg(test)]
+            fixture_packages: Default::default(),
+            window_documents: Default::default(), window_lanes:Default::default(),
             retirement: None, window_storage:Default::default(),
         })
     }
@@ -303,6 +319,9 @@ impl MacPluginLifecycle {
         let content=super::package_macos::WindowContent::from_installed(package,files,timer,generation).map_err(|_|LifecycleError::InvalidPackage)?;
         let storage=self.document_storage(id,generation,session)?;
         Ok((content,storage))
+    }
+    pub(super) fn track_window(&mut self, doc: &Arc<super::window_document_macos::WindowDocument>) {
+        self.window_documents.insert(doc.context.plugin_id.clone(), Arc::downgrade(doc));
     }
     fn document_storage(&mut self,id:&str,generation:u64,session:u64)->Result<Arc<super::storage::WindowStorage>> {
         let storage=self.runtime.as_ref().ok_or(LifecycleError::Runtime)?.window_storage(id,generation,session).map_err(|_|LifecycleError::Runtime)?;
@@ -451,7 +470,7 @@ impl MacPluginLifecycle {
             return Err(LifecycleError::Stale);
         }
         crate::clipboard_history::purge_plugin_history(appdata, id).map_err(|_| LifecycleError::CleanupPending)?;
-        self.close_windows()?;
+        self.retire_plugin_window(id)?;
         self.close()?;
         self.runtime.as_ref().ok_or(LifecycleError::Runtime)?.purge_retired_owner(id)
             .map_err(|_| LifecycleError::CleanupPending)?;
@@ -486,6 +505,7 @@ impl MacPluginLifecycle {
             enabled:true, network_credentials_grant:CredentialGrant::approved(&package,&grants), grants, generation:self.document.next_generation,
             settings:Default::default(),commands:Default::default(),
         });
+        self.fixture_packages.insert(id.clone(),package.clone());
         self.packages.insert(id,package);
     }
     pub(crate) fn prepare_install(&mut self, package: VerifiedPackage) -> Result<PreparedInstall> {
@@ -694,6 +714,9 @@ impl MacPluginLifecycle {
         if let Some(entry) = candidate.plugins.get_mut(id) {
             entry.generation = candidate.next_generation;
         }
+        #[cfg(test)]
+        let packages = validate_inventory(&candidate, Some(&self.fixture_packages))?;
+        #[cfg(not(test))]
         let packages = validate(&candidate)?;
         let bytes = serde_json::to_vec(&candidate).map_err(|_| LifecycleError::Capacity)?;
         if bytes.len() > STORAGE_QUOTA_BYTES {
@@ -701,14 +724,22 @@ impl MacPluginLifecycle {
         }
         // Validate everything before retiring the old epoch. The callback must
         // retire any actual ResultRegistry owner and cancel/reap its transport.
-        if let Some(windows)=self.window_storage.remove(id) {
-            for window in windows.into_iter().filter_map(|w|w.upgrade()) {window.drain().map_err(|_|LifecycleError::Runtime)?;}
-        }
-        self.close_windows()?;
-        self.close()?;
         if let Some(host)=self.runtime.as_ref().and_then(|r|r.notifications.as_ref()){host.revoke(id);}
+        self.retire_plugin_window(id)?;
+        // Main-result actions and unconfirmed Window initialization retain their
+        // global inventory revision. Only a confirmed Window owns an independent lane.
+        let retire: Vec<_> = self.window_lanes.values().filter_map(|(lane, _, _)| match lane {
+            IndependentRequest::Inventory(owner) => Some(owner.clone()),
+            IndependentRequest::ConfirmedWindow(..) => None,
+        }).collect();
+        for owner in retire { self.close_window_owner(&owner)?; }
+        self.close()?;
         if let Err(error) = self.file.commit(&self.root, self.raw.as_deref(), &bytes) {
             if error == FileError::CommitUncertain {
+                if let Some(host)=self.runtime.as_ref().and_then(|r|r.notifications.as_ref()){
+                    for plugin in self.packages.keys(){host.revoke(plugin);}
+                }
+                let _ = self.close_windows();
                 self.runtime.take();
             }
             return Err(file_error(error));
@@ -734,7 +765,7 @@ impl MacPluginLifecycle {
     }
     pub(super) fn open_lane(
         &mut self,
-        window_owner: Option<Arc<()>>,
+        window_owner: Option<IndependentRequest>,
         id: &str,
         command_id: &str,
         request_id: &str,
@@ -747,6 +778,9 @@ impl MacPluginLifecycle {
             .plugins
             .get(id)
             .ok_or(LifecycleError::NotInstalled)?;
+        if let Some(IndependentRequest::ConfirmedWindow(_, generation)) = &window_owner {
+            if entry.generation != *generation || entry.cleanup_pending { return Err(LifecycleError::Stale); }
+        }
         if !entry.enabled {
             return Err(LifecycleError::Disabled);
         }
@@ -816,7 +850,7 @@ impl MacPluginLifecycle {
                     self.window_lanes.insert(id.into(),(owner.clone(),runtime,retirement));
                 } else { self.retirement = Some(retirement); }
                 if Instant::now() >= deadline {
-                    if let Some(owner)=window_owner { let _=self.close_window_owner(&owner); } else { let _=self.close(); }
+                    if let Some(owner)=window_owner { let _=self.close_window_owner(owner.owner()); } else { let _=self.close(); }
                     return Err(LifecycleError::Runtime);
                 }
                 Ok(request)
@@ -828,12 +862,35 @@ impl MacPluginLifecycle {
         }
     }
     pub(super) fn close_window_owner(&mut self, owner:&Arc<()>) -> Result<()> {
-        let Some(id)=self.window_lanes.iter().find(|(_, (current,_,_))|Arc::ptr_eq(current,owner)).map(|(id,_)|id.clone()) else { return Ok(()); };
+        let Some(id)=self.window_lanes.iter().find(|(_, (current,_,_))|Arc::ptr_eq(current.owner(),owner)).map(|(id,_)|id.clone()) else { return Ok(()); };
         let (_,mut runtime,retire)=self.window_lanes.remove(&id).unwrap();
         runtime.close(retire).map_err(|_|LifecycleError::Runtime)
     }
+    fn retire_plugin_window(&mut self, id: &str) -> Result<()> {
+        if let Some(doc) = self.window_documents.remove(id).and_then(|doc| doc.upgrade()) {
+            doc.close();
+        }
+        let mut failed = false;
+        if let Some(storage) = self.window_storage.remove(id) {
+            for handle in storage.into_iter().filter_map(|handle| handle.upgrade()) {
+                if handle.drain().is_err() { failed = true; }
+            }
+        }
+        if let Some((_, mut lane, retire)) = self.window_lanes.remove(id) {
+            if lane.close(retire).is_err() { failed = true; }
+        }
+        if failed { Err(LifecycleError::Runtime) } else { Ok(()) }
+    }
     fn close_windows(&mut self) -> Result<()> {
+        for (_, doc) in std::mem::take(&mut self.window_documents) {
+            if let Some(doc) = doc.upgrade() { doc.close(); }
+        }
         let mut failed=false;
+        for (_, handles) in std::mem::take(&mut self.window_storage) {
+            for handle in handles.into_iter().filter_map(|handle| handle.upgrade()) {
+                if handle.drain().is_err() { failed=true; }
+            }
+        }
         for (_,(_,mut runtime,retire)) in std::mem::take(&mut self.window_lanes) {
             if runtime.close(retire).is_err() { failed=true; }
         }
@@ -890,6 +947,9 @@ fn policy(package: &VerifiedPackage) -> Result<()> {
     Ok(())
 }
 fn validate(document: &Inventory) -> Result<BTreeMap<String, VerifiedPackage>> {
+    validate_inventory(document, #[cfg(test)] None)
+}
+fn validate_inventory(document: &Inventory, #[cfg(test)] fixtures: Option<&BTreeMap<String,VerifiedPackage>>) -> Result<BTreeMap<String, VerifiedPackage>> {
     if document.secret_keys.iter().any(|(id, keys)| {
         !super::manifest::valid_plugin_id(id) || keys.is_empty()
             || keys.iter().any(|key| !super::manifest::valid_setting_key(key))
@@ -908,10 +968,20 @@ fn validate(document: &Inventory) -> Result<BTreeMap<String, VerifiedPackage>> {
     }
     let mut packages = BTreeMap::new();
     for (id, entry) in &document.plugins {
-        let bytes = serde_json::to_vec(&entry.package).map_err(|_| LifecycleError::InvalidState)?;
-        let package = restore_snapshot(&bytes, &PublicPluginHost::current(PublicPlatform::Macos))
-            .map_err(|_| LifecycleError::InvalidPackage)?;
-        policy(&package)?;
+        let restore = || {
+            let bytes = serde_json::to_vec(&entry.package).map_err(|_| LifecycleError::InvalidState)?;
+            let package = restore_snapshot(&bytes, &PublicPluginHost::current(PublicPlatform::Macos))
+                .map_err(|_| LifecycleError::InvalidPackage)?;
+            policy(&package)?;
+            Ok::<_, LifecycleError>(package)
+        };
+        #[cfg(not(test))]
+        let package = restore()?;
+        #[cfg(test)]
+        let package = match fixtures.and_then(|registered| registered.get(id)) {
+            Some(exact) if serde_json::from_slice::<Value>(exact.encode_snapshot()).ok().as_ref() == Some(&entry.package) => exact.clone(),
+            _ => restore()?,
+        };
         if id != &package.manifest().plugin_id
             || entry.generation == 0
             || entry.generation > document.next_generation

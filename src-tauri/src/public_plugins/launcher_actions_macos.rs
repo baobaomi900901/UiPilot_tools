@@ -249,7 +249,7 @@ impl LauncherRuntime {
                 origin,
                 |host| {
                     host.open_lane(
-                        Some(owner.clone()),
+                        Some(super::super::lifecycle_macos::IndependentRequest::Inventory(owner.clone())),
                         &route.plugin_id,
                         &route.command_id,
                         &request_id,
