@@ -37,7 +37,7 @@ pub(super) struct MixedStore {
 pub(crate) struct MixedHistory {
     service: Arc<MacHistory>,
     token: AccessToken,
-    store: std::sync::Mutex<MixedStore>,
+    store: std::sync::Mutex<Option<MixedStore>>,
 }
 impl MixedHistory {
     pub(crate) fn open_qa_owner(
@@ -46,10 +46,17 @@ impl MixedHistory {
         id: &str,
     ) -> Option<Arc<Self>> {
         let token = service.existing_panel_access(root, id)?;
-        Some(Arc::new(Self::open(service, &token).ok()?))
+        Self::open(service, &token).ok()
     }
     pub(super) fn belongs_to(&self, token: &AccessToken) -> bool {
         self.token.same_epoch(token)
+    }
+    pub(crate) fn before_next_qa_publish(&self, hook: impl FnOnce() + Send + 'static) -> bool {
+        self.with(|store| {
+            store.file.before_publish = Some(Box::new(hook));
+            Ok(())
+        })
+        .is_ok()
     }
     pub(crate) fn capture_png_qa(&self, bytes: &[u8], at: &str) -> bool {
         self.with(|s| {
@@ -63,30 +70,39 @@ impl MixedHistory {
     pub(super) fn open(
         service: &Arc<MacHistory>,
         token: &AccessToken,
-    ) -> std::result::Result<Self, HistoryError> {
+    ) -> std::result::Result<Arc<Self>, HistoryError> {
         Self::open_with_fault(service, token, None)
     }
     fn open_with_fault(
         service: &Arc<MacHistory>,
         token: &AccessToken,
         fault: Option<FailurePoint>,
-    ) -> std::result::Result<Self, HistoryError> {
-        let store = service.with_token(token, |legacy| MixedStore::open(legacy, fault))?;
-        Ok(Self {
-            service: service.clone(),
-            token: token.clone(),
-            store: std::sync::Mutex::new(store),
+    ) -> std::result::Result<Arc<Self>, HistoryError> {
+        service.with_token(token, |legacy| {
+            token.mixed_owner(|| {
+                let store = MixedStore::open(legacy, fault)?;
+                Ok(Arc::new(Self {
+                    service: service.clone(),
+                    token: token.clone(),
+                    store: std::sync::Mutex::new(Some(store)),
+                }))
+            })
         })
+    }
+    // Called after read and copy admission has closed and drained. Old Panel references retain no flock.
+    pub(super) fn retire(&self) {
+        self.store.lock().unwrap_or_else(|p| p.into_inner()).take();
     }
     pub(super) fn with<T>(
         &self,
         work: impl FnOnce(&mut MixedStore) -> Result<T>,
     ) -> std::result::Result<T, HistoryError> {
         let (result, changed) = self.service.with_token(&self.token, |_| {
-            let mut store = self.store.lock().map_err(|_| StoreError::Storage)?;
+            let mut guard = self.store.lock().map_err(|_| StoreError::Storage)?;
+            let store = guard.as_mut().ok_or(StoreError::Storage)?;
             store.file.qa_document()?;
             let before = store.doc.history.revision.clone();
-            let result = work(&mut store)?;
+            let result = work(store)?;
             Ok((result, before != store.doc.history.revision))
         })?;
         if changed {
@@ -107,7 +123,8 @@ impl super::macos_png_copy::CopyRecords for MixedHistory {
             macos_copy::CopyError as E, macos_png_copy::CopyBody,
             ClipboardHistoryRecordPayload as Payload,
         };
-        let store = self.store.lock().map_err(|_| E::RecordUnavailable)?;
+        let guard = self.store.lock().map_err(|_| E::RecordUnavailable)?;
+        let store = guard.as_ref().ok_or(E::RecordUnavailable)?;
         store.file.qa_document().map_err(|_| E::RecordUnavailable)?;
         let entry = store
             .doc
@@ -133,7 +150,8 @@ impl super::macos_png_copy::CopyRecords for MixedHistory {
         expected: &str,
     ) -> std::result::Result<crate::panel_effects::EffectLease, super::macos_copy::CopyError> {
         use super::macos_copy::CopyError as E;
-        let mut store = self.store.lock().map_err(|_| E::RecordUnavailable)?;
+        let mut guard = self.store.lock().map_err(|_| E::RecordUnavailable)?;
+        let store = guard.as_mut().ok_or(E::RecordUnavailable)?;
         store.file.qa_document().map_err(|_| E::RecordUnavailable)?;
         let entry = store
             .doc
@@ -469,6 +487,32 @@ mod tests {
         assert!(other.with(|s| s.record("100")).unwrap().is_none());
     }
 
+    #[test]
+    fn simultaneous_opens_share_one_owner_and_retained_old_handles_cannot_block_regrant() {
+        let root = Temp::new();
+        let service = Arc::new(MacHistory::open(&root.0).unwrap());
+        let token = service.authorize(ID).unwrap();
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| MixedHistory::open(&service, &token).unwrap());
+            let b = scope.spawn(|| MixedHistory::open(&service, &token).unwrap());
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert!(Arc::ptr_eq(&a, &b));
+        a.with(|s| s.capture_text("one".into(), "first")).unwrap();
+        assert_eq!(b.with(|s| s.snapshot("")).unwrap().entries.len(), 1);
+        service.revoke(ID).unwrap();
+        assert!(a.store.lock().unwrap().is_none());
+        let token = service.authorize(ID).unwrap();
+        let new = MixedHistory::open(&service, &token).unwrap();
+        assert!(!Arc::ptr_eq(&a, &new));
+        assert_eq!(new.with(|s| s.snapshot("")).unwrap().entries.len(), 1);
+        assert_eq!(
+            b.with(|s| s.remove("1")),
+            Err(HistoryError::PermissionDenied)
+        );
+        service.shutdown();
+        assert!(new.store.lock().unwrap().is_none());
+    }
     #[test]
     fn legacy_at_exact_index_budget_migrates_without_eviction_or_staging_cleanup() {
         let root = Temp::new();

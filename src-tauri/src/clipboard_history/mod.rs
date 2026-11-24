@@ -24,7 +24,7 @@ pub(crate) use macos_png_store::seed_panel_png_qa;
 #[cfg(target_os = "macos")]
 mod macos_store;
 #[cfg(target_os = "macos")]
-pub(crate) use macos_store::purge_text_history;
+pub(crate) use macos_store::purge_plugin_history;
 #[cfg(target_os = "macos")]
 mod macos_panel;
 #[cfg(target_os = "macos")]

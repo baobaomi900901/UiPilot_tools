@@ -19,7 +19,20 @@ impl CopyToken {
     }
 }
 
-struct Epoch { active: AtomicBool, gate: Mutex<()>, read: Arc<ReadGate>, panel: Mutex<Option<Weak<dyn Fn() + Send + Sync>>> }
+struct Epoch {
+    #[cfg(test)] mixed: Mutex<Weak<super::macos_mixed_store::MixedHistory>>,
+    active: AtomicBool, gate: Mutex<()>, read: Arc<ReadGate>, panel: Mutex<Option<Weak<dyn Fn() + Send + Sync>>> }
+impl Epoch {
+    fn drain(&self) {
+        self.read.drain();
+        let _gate = lock(&self.gate);
+        #[cfg(test)]
+        if let Some(owner) = std::mem::take(&mut *lock(&self.mixed)).upgrade() {
+            owner.retire()
+        }
+    }
+}
+
 struct ReadState { active: bool, in_flight: usize }
 struct ReadGate { state: Mutex<ReadState>, drained: Condvar }
 impl ReadGate {
@@ -50,6 +63,21 @@ pub(super) struct CaptureReadPermit(Vec<ReadPermit>);
 #[derive(Clone)]
 pub(super) struct AccessToken { owner: Weak<Inner>, id: String, epoch: Arc<Epoch> }
 impl AccessToken {
+    // All callers hold this epoch's read gate. The weak cache never keeps the service alive.
+    #[cfg(test)]
+    pub(super) fn mixed_owner(
+        &self,
+        open: impl FnOnce() -> std::result::Result<Arc<super::macos_mixed_store::MixedHistory>, StoreError>,
+    ) -> std::result::Result<Arc<super::macos_mixed_store::MixedHistory>, StoreError> {
+        let mut cache = lock(&self.epoch.mixed);
+        if let Some(owner) = cache.upgrade() {
+            return Ok(owner);
+        }
+        let owner = open()?;
+        *cache = Arc::downgrade(&owner);
+        Ok(owner)
+    }
+
     #[cfg(test)]
     pub(super) fn same_epoch(&self, other:&Self) -> bool {
         Weak::ptr_eq(&self.owner,&other.owner) && self.id == other.id && Arc::ptr_eq(&self.epoch,&other.epoch)
@@ -105,7 +133,7 @@ impl MacHistory {
             let store = MacTextStore::open_bound(&self.inner.location, id, self.inner.root_identity)?;
             lock(&self.inner.state).stores.insert(id.into(), Arc::new(Mutex::new(store)));
         }
-        let epoch = Arc::new(Epoch { active: AtomicBool::new(true), gate: Mutex::new(()), read: Arc::new(ReadGate::new()), panel: Default::default() });
+        let epoch = Arc::new(Epoch { #[cfg(test)] mixed: Default::default(), active: AtomicBool::new(true), gate: Mutex::new(()), read: Arc::new(ReadGate::new()), panel: Default::default() });
         {
             let mut state = lock(&self.inner.state);
             state.active.insert(id.into(), Arc::clone(&epoch));
@@ -311,7 +339,7 @@ impl MacHistory {
             }
             retired
         };
-        if let Some(epoch) = retired { epoch.read.drain(); drop(lock(&epoch.gate)); }
+        if let Some(epoch) = retired { epoch.drain(); }
         let store = lock(&self.inner.state).stores.remove(id);
         drop(store);
         Ok(())
@@ -339,7 +367,7 @@ impl MacHistory {
             for epoch in active.values() { epoch.active.store(false, Ordering::Release); epoch.read.close(); }
             active.into_values().collect::<Vec<_>>()
         };
-        for epoch in epochs { epoch.read.drain(); drop(lock(&epoch.gate)); }
+        for epoch in epochs { epoch.drain(); }
         lock(&self.inner.state).stores.clear();
     }
 }

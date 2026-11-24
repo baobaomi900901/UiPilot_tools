@@ -8,6 +8,8 @@ use super::{document, model::{HistoryDocument, HistoryEntryPayload, INDEX_SCHEMA
 pub(super) const MAX_TEXT: usize = 1024 * 1024;
 pub(super) const MAX_INDEX: usize = 8 * 1024 * 1024;
 #[cfg(test)]
+const MIXED_QA_ROOT: &str = "clipboard-history-mixed-qa-v2";
+#[cfg(test)]
 const PNG_QA_ROOT: &str = "clipboard-history-png-qa-v1";
 const ROOT: &str = "clipboard-history";
 const CURRENT: &str = "index.json";
@@ -119,7 +121,7 @@ impl MacTextStore {
     pub(super) fn mixed_qa_file(&self) -> Result<Self> {
         if self.namespace != ROOT {return Err(StoreError::InvalidInput)}
         self.check_current()?;
-        let file = Self::open_namespace(&self.location, &self.id, None, "clipboard-history-mixed-qa-v2")?;
+        let file = Self::open_namespace(&self.location, &self.id, None, MIXED_QA_ROOT)?;
         if identity(&file.parent)? != identity(&self.parent)? {return Err(StoreError::Storage)}
         Ok(file)
     }
@@ -373,6 +375,17 @@ pub(crate) fn purge_text_history(location: &Path, id: &str) -> std::result::Resu
 pub(super) fn purge_png_qa_history(location: &Path, id: &str) -> Result<()> {
     purge_history_namespace(location, id, PNG_QA_ROOT)
 }
+/// Follow the management cleanup receipt. The QA namespaces exist only in test builds.
+pub(crate) fn purge_plugin_history(location: &Path, id: &str) -> std::result::Result<(), ()> {
+    purge_text_history(location, id)?;
+    #[cfg(test)]
+    {
+        purge_history_namespace(location, id, PNG_QA_ROOT).map_err(|_| ())?;
+        purge_history_namespace(location, id, MIXED_QA_ROOT).map_err(|_| ())?;
+    }
+    Ok(())
+}
+
 fn purge_history_namespace(location: &Path, id: &str, namespace: &'static str) -> Result<()> {
     if !valid_id(id) { return Err(StoreError::Storage); }
     let parent = storage(crate::atomic_file::open_data_directory(location, false))?;

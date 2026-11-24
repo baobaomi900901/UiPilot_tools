@@ -64,6 +64,30 @@ impl HistoryOwner {
         Self::with_start(Box::new(|history| MacHistoryCollector::start(history, |_| {}).map_err(|_| ())))
     }
 
+    #[cfg(test)]
+    pub(crate) fn quiet_qa() -> Self {
+        use super::macos_observer::{ChangeCount, Content, Source};
+        struct Idle;
+        impl Source for Idle {
+            fn change_count(&self) -> Result<ChangeCount, ()> {
+                Ok(ChangeCount(0))
+            }
+            fn read_content(&mut self) -> Content {
+                panic!("unchanged QA source must never read a body")
+            }
+        }
+        Self::with_start(Box::new(|history| {
+            MacHistoryCollector::start_with(
+                history,
+                || Ok(Idle),
+                || Ok("2026-11-24T00:00:00Z".into()),
+                |_| {},
+            )
+            .map_err(|_| ())
+        }))
+        .unwrap()
+    }
+
     fn with_start(start: Start) -> Option<Self> {
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();

@@ -1184,3 +1184,167 @@ fn command_gesture_survives_optional_copy_revocation_but_copy_authority_does_not
     manager.enabled(ID, false, &updated.revision).unwrap();
     assert!(manager.hotkey_candidates().unwrap().is_empty());
 }
+
+#[test]
+fn management_retain_then_purge_retires_mixed_owners_and_retries_only_the_target() {
+    use crate::clipboard_history::{
+        macos_owner::{Grants, HistoryOwner},
+        MixedHistory,
+    };
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    let revision = state
+        .with(&temp.0, |m| Ok(temp.install(m).revision))
+        .unwrap();
+    state
+        .history_owner
+        .set(HistoryOwner::quiet_qa())
+        .ok()
+        .unwrap();
+    const OTHER: &str = "com.test.untouched";
+    let grant = |state: &ManagementState| {
+        // The ordinary reference manifest has no image-history grant. Supply only synthetic
+        // grants to this isolated observer; the real management operation retires them.
+        let owner = state.history_owner.get().unwrap();
+        owner.update(
+            &temp.0,
+            Grants::from([(ID.into(), (1, true)), (OTHER.into(), (1, true))]),
+        );
+        assert!(owner.drained());
+        owner.current(&temp.0).unwrap()
+    };
+    let history = grant(&state);
+    let first = MixedHistory::open_qa_owner(&history, &temp.0, ID).unwrap();
+    let again = MixedHistory::open_qa_owner(&history, &temp.0, ID).unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+    let other = MixedHistory::open_qa_owner(&history, &temp.0, OTHER).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(7, 4, image::Rgba([7, 6, 5, 127]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let png = bytes.into_inner();
+    assert!(first.capture_png_qa(&png, "target"));
+    assert!(other.capture_png_qa(&png, "other"));
+    let mixed = temp.0.join("clipboard-history-mixed-qa-v2");
+    let target = mixed.join(ID);
+    let marker = mixed.join(OTHER).join("index.json");
+    let target_before = fs::read(target.join("index.json")).unwrap();
+    let neighbor_before = fs::read(&marker).unwrap();
+    state.with(&temp.0, |m| m.remove(ID, &revision)).unwrap();
+    assert!(state.history_owner.get().unwrap().drained());
+    assert!(!first.capture_png_qa(&png, "late"));
+    assert_eq!(fs::read(target.join("index.json")).unwrap(), target_before);
+    let revision = state
+        .with(&temp.0, |m| Ok(temp.install(m).revision))
+        .unwrap();
+    let restored = grant(&state);
+    let now = MixedHistory::open_qa_owner(&restored, &temp.0, ID).unwrap();
+    assert!(!Arc::ptr_eq(&first, &now));
+    assert!(now.capture_png_qa(&png, "retained duplicate"));
+    assert_eq!(fs::read(target.join("index.json")).unwrap(), target_before);
+    let sentinel = temp.0.join("outside");
+    fs::write(&sentinel, b"keep").unwrap();
+    let link = target.join("index.pending");
+    symlink(&sentinel, &link).unwrap();
+    assert!(matches!(
+        state.purge(&temp.0, state.epoch().unwrap(), ID, &revision),
+        Err(Error::CleanupPending)
+    ));
+    assert!(!now.capture_png_qa(&png, "retired"));
+    let snapshot = state.with(&temp.0, |m| m.list()).unwrap();
+    assert!(snapshot.plugins[0].cleanup_pending && !snapshot.plugins[0].enabled);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+    assert_eq!(fs::read(&marker).unwrap(), neighbor_before);
+    drop(state);
+    let state = ManagementState::default();
+    let snapshot = state.with(&temp.0, |m| m.list()).unwrap();
+    assert!(snapshot.plugins[0].cleanup_pending);
+    fs::remove_file(link).unwrap();
+    assert!(state
+        .purge(&temp.0, state.epoch().unwrap(), ID, &snapshot.revision)
+        .unwrap()
+        .plugins
+        .is_empty());
+    assert!(!target.exists());
+    assert_eq!(fs::read(&marker).unwrap(), neighbor_before);
+    state
+        .with(&temp.0, |m| Ok(temp.install(m).revision))
+        .unwrap();
+    state
+        .history_owner
+        .set(HistoryOwner::quiet_qa())
+        .ok()
+        .unwrap();
+    let fresh = grant(&state);
+    let reinstalled = MixedHistory::open_qa_owner(&fresh, &temp.0, ID).unwrap();
+    let document: Value =
+        serde_json::from_slice(&fs::read(target.join("index.json")).unwrap()).unwrap();
+    assert_eq!(document["entries"], json!([]));
+    assert_eq!(document["revision"], "0");
+    assert!(reinstalled.capture_png_qa(&png, "fresh"));
+    assert_eq!(fs::read(&marker).unwrap(), neighbor_before);
+}
+
+#[test]
+#[ignore = "explicit QA: unique named board, temporary history and injected collector"]
+fn management_mixed_purge_drains_admitted_named_png_before_removal() {
+    use crate::clipboard_history::{
+        macos_owner::{Grants, HistoryOwner},
+        MixedHistory, PrivatePngBoard,
+    };
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    let rev = state
+        .with(&temp.0, |m| Ok(temp.install(m).revision))
+        .unwrap();
+    let owner = HistoryOwner::quiet_qa();
+    owner.update(&temp.0, Grants::from([(ID.into(), (1, false))]));
+    assert!(owner.drained());
+    let history = owner.current(&temp.0).unwrap();
+    let mixed = MixedHistory::open_qa_owner(&history, &temp.0, ID).unwrap();
+    state.history_owner.set(owner).ok().unwrap();
+    let board = PrivatePngBoard::new();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(9, 2, image::Rgba([4, 3, 2, 127]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    assert!(board.replace_fixture_png(bytes.get_ref()));
+    let png = board.copied_png().unwrap();
+    let (admitted, waiting) = mpsc::channel();
+    let (release, proceed) = mpsc::channel();
+    assert!(mixed.before_next_qa_publish(move || {
+        admitted.send(()).unwrap();
+        proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+    }));
+    thread::scope(|s| {
+        let write = s.spawn(|| mixed.capture_png_qa(&png, "admitted write"));
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        let purge = s.spawn(|| state.purge(&temp.0, state.epoch().unwrap(), ID, &rev));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state
+            .history_owner
+            .get()
+            .unwrap()
+            .current(&temp.0)
+            .is_some()
+        {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(!purge.is_finished());
+        release.send(()).unwrap();
+        assert!(write.join().unwrap());
+        assert!(purge.join().unwrap().unwrap().plugins.is_empty());
+    });
+    assert!(!mixed.capture_png_qa(&png, "stale"));
+    assert!(!temp
+        .0
+        .join("clipboard-history-mixed-qa-v2")
+        .join(ID)
+        .exists());
+}

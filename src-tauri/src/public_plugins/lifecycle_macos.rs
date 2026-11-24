@@ -450,7 +450,7 @@ impl MacPluginLifecycle {
         if !self.document.plugins.get(id).is_some_and(|entry| entry.cleanup_pending && entry.generation == receipt) {
             return Err(LifecycleError::Stale);
         }
-        crate::clipboard_history::purge_text_history(appdata, id).map_err(|_| LifecycleError::CleanupPending)?;
+        crate::clipboard_history::purge_plugin_history(appdata, id).map_err(|_| LifecycleError::CleanupPending)?;
         self.close_windows()?;
         self.close()?;
         self.runtime.as_ref().ok_or(LifecycleError::Runtime)?.purge_retired_owner(id)
