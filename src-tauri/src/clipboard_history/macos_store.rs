@@ -7,6 +7,8 @@ use super::{document, model::{HistoryDocument, HistoryEntryPayload, INDEX_SCHEMA
 
 pub(super) const MAX_TEXT: usize = 1024 * 1024;
 pub(super) const MAX_INDEX: usize = 8 * 1024 * 1024;
+#[cfg(test)]
+const PNG_QA_ROOT: &str = "clipboard-history-png-qa-v1";
 const ROOT: &str = "clipboard-history";
 const CURRENT: &str = "index.json";
 const STAGE: &str = "index.pending";
@@ -78,7 +80,7 @@ fn identity(fd: &OwnedFd) -> Result<(u64, u64)> {
 }
 
 pub(super) struct MacTextStore {
-    location: PathBuf, id: String, parent: OwnedFd, root: OwnedFd, directory: OwnedFd,
+    location: PathBuf, namespace: &'static str, id: String, parent: OwnedFd, root: OwnedFd, directory: OwnedFd,
     document: HistoryDocument, raw: Option<Vec<u8>>, poisoned: bool,
     #[cfg(test)] pub(super) fail_next: Option<FailurePoint>,
     #[cfg(test)] pub(super) before_publish: Option<Box<dyn FnOnce() + Send>>,
@@ -101,30 +103,38 @@ impl MacTextStore {
         Self::open_expected(location, id, Some(expected))
     }
     fn open_expected(location: &Path, id: &str, expected: Option<RootIdentity>) -> Result<Self> {
+        let mut store = Self::open_namespace(location, id, expected, ROOT)?;
+        if let Some(raw) = &store.raw {
+            let document = serde_json::from_slice(raw).map_err(|_| StoreError::Corrupt)?;
+            validate_document(&document)?;
+            store.document = document;
+        }
+        Ok(store)
+    }
+    #[cfg(test)]
+    pub(super) fn open_png_qa(location: &Path, id: &str) -> Result<Self> {
+        Self::open_namespace(location, id, None, PNG_QA_ROOT)
+    }
+    fn open_namespace(location: &Path, id: &str, expected: Option<RootIdentity>, namespace: &'static str) -> Result<Self> {
         if !valid_id(id) { return Err(StoreError::InvalidInput); }
         let parent = storage(crate::atomic_file::open_data_directory(location, false))?;
         check_dir(&parent, false)?;
         let root = if let Some(expected) = expected {
-            let root = storage(fs::openat(&parent, ROOT, DIR_FLAGS, Mode::empty()))?;
+            let root = storage(fs::openat(&parent, namespace, DIR_FLAGS, Mode::empty()))?;
             check_dir(&root, true)?;
             if identity(&parent)? != expected.parent || identity(&root)? != expected.root {
                 return Err(StoreError::Storage);
             }
             root
-        } else { child(&parent, ROOT)? };
+        } else { child(&parent, namespace)? };
         let directory = child(&root, id)?;
         storage(fs::flock(&directory, FlockOperation::NonBlockingLockExclusive))?;
-        let mut store = Self { location: location.to_owned(), id: id.to_owned(), parent, root, directory,
+        let mut store = Self { location: location.to_owned(), namespace, id: id.to_owned(), parent, root, directory,
             document: HistoryDocument::default(), raw: None, poisoned: false,
             #[cfg(test)] fail_next: None, #[cfg(test)] before_publish: None };
         store.validate_location()?;
         store.discard_orphan_stage()?;
         let raw = store.read_current()?;
-        if let Some(raw) = &raw {
-            let document = serde_json::from_slice(raw).map_err(|_| StoreError::Corrupt)?;
-            validate_document(&document)?;
-            store.document = document;
-        }
         store.raw = raw;
         Ok(store)
     }
@@ -138,7 +148,7 @@ impl MacTextStore {
         check_dir(&self.parent, false)?;
         check_dir(&self.root, true)?;
         check_dir(&self.directory, true)?;
-        same_named(&self.parent, ROOT, &self.root)?;
+        same_named(&self.parent, self.namespace, &self.root)?;
         same_named(&self.root, &self.id, &self.directory)
     }
     fn discard_orphan_stage(&self) -> Result<()> {
@@ -232,6 +242,21 @@ impl MacTextStore {
             candidate.entries.pop();
         };
         validate_document(&candidate)?;
+        self.publish_raw(raw)?;
+        self.document = candidate;
+        Ok(())
+    }
+    #[cfg(test)]
+    pub(super) fn qa_document(&self) -> Result<Option<&[u8]>> {
+        self.check_current()?;
+        Ok(self.raw.as_deref())
+    }
+    #[cfg(test)]
+    pub(super) fn publish_qa_document(&mut self, raw: Vec<u8>) -> Result<()> {
+        self.publish_raw(raw)
+    }
+    fn publish_raw(&mut self, raw: Vec<u8>) -> Result<()> {
+        if raw.len() > MAX_INDEX { return Err(StoreError::InvalidInput); }
         self.check_current()?;
         let fd = storage(fs::openat(&self.directory, STAGE, OFlags::WRONLY | OFlags::CREATE
             | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR))?;
@@ -268,7 +293,6 @@ impl MacTextStore {
             Ok(())
         })();
         if after.is_err() { self.poisoned = true; return Err(StoreError::CommitUncertain); }
-        self.document = candidate;
         self.raw = Some(raw);
         Ok(())
     }
@@ -320,13 +344,17 @@ pub(super) mod tests;
 /// Full uninstall deletes only the two known owner files after proving private
 /// directory and file identity under the same flock used by the live writer.
 pub(crate) fn purge_text_history(location: &Path, id: &str) -> std::result::Result<(), ()> {
-    purge_text_history_inner(location, id).map_err(|_| ())
+    purge_history_namespace(location, id, ROOT).map_err(|_| ())
 }
-fn purge_text_history_inner(location: &Path, id: &str) -> Result<()> {
+#[cfg(test)]
+pub(super) fn purge_png_qa_history(location: &Path, id: &str) -> Result<()> {
+    purge_history_namespace(location, id, PNG_QA_ROOT)
+}
+fn purge_history_namespace(location: &Path, id: &str, namespace: &'static str) -> Result<()> {
     if !valid_id(id) { return Err(StoreError::Storage); }
     let parent = storage(crate::atomic_file::open_data_directory(location, false))?;
     check_dir(&parent, false)?;
-    let root = match fs::openat(&parent, ROOT, DIR_FLAGS, Mode::empty()) {
+    let root = match fs::openat(&parent, namespace, DIR_FLAGS, Mode::empty()) {
         Ok(root) => root, Err(Errno::NOENT) => return Ok(()), Err(_) => return Err(StoreError::Storage),
     };
     check_dir(&root, true)?;
@@ -338,7 +366,7 @@ fn purge_text_history_inner(location: &Path, id: &str) -> Result<()> {
     let verify = || -> Result<()> {
         let named = storage(crate::atomic_file::open_data_directory(location, false))?;
         if identity(&named)? != identity(&parent)? { return Err(StoreError::Storage); }
-        same_named(&parent, ROOT, &root)?;
+        same_named(&parent, namespace, &root)?;
         same_named(&root, id, &directory)
     };
     for name in [STAGE, CURRENT] {

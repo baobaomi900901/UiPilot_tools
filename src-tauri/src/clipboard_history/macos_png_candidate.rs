@@ -23,7 +23,7 @@ pub(super) struct HistoryImage {
     pub(super) prepared: PreparedImage,
 }
 
-fn candidate(bytes: &[u8]) -> Content {
+pub(super) fn candidate(bytes: &[u8]) -> Content {
     let rgba = match decode_rgba(bytes, image::ImageFormat::Png) {
         Ok(rgba) => rgba,
         Err(ImportError::TooLarge) => return Content::TooLarge,
@@ -104,7 +104,14 @@ impl PrivatePngBoard {
     /// Explicit grant for this synthetic board only. Stop the returned observer to revoke it.
     pub(super) fn observe(
         &mut self,
-        mut deliver: impl FnMut(CapturedEvent<()>) + Send + 'static,
+        deliver: impl FnMut(CapturedEvent<()>) + Send + 'static,
+    ) -> Result<MacClipboardObserver, StartError> {
+        self.observe_bound((), deliver)
+    }
+    pub(super) fn observe_bound<C: Clone + Send + 'static>(
+        &mut self,
+        binding: C,
+        mut deliver: impl FnMut(CapturedEvent<C>) + Send + 'static,
     ) -> Result<MacClipboardObserver, StartError> {
         if self.lease.as_ref().is_some_and(ObservationLease::is_active) {
             return Err(StartError::Unavailable);
@@ -118,7 +125,12 @@ impl PrivatePngBoard {
                 )))
             },
             Duration::from_millis(250),
-            move || Ok(ReadBinding::new(revision.clone(), Some(((), ())))),
+            move || {
+                Ok(ReadBinding::new(
+                    revision.clone(),
+                    Some((binding.clone(), ())),
+                ))
+            },
             || {
                 time::OffsetDateTime::now_utc()
                     .format(&time::format_description::well_known::Rfc3339)

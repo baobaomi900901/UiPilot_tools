@@ -9,6 +9,8 @@ mod document;
 mod macos_observer;
 #[cfg(all(target_os = "macos", test))]
 mod macos_png_candidate;
+#[cfg(all(target_os = "macos", test))]
+mod macos_png_store;
 #[cfg(target_os = "macos")]
 mod macos_store;
 #[cfg(target_os = "macos")]
