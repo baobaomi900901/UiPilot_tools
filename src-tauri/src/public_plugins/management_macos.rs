@@ -39,6 +39,8 @@ pub(crate) enum Error {
     InvalidSetting,
     SecretStatusUnavailable,
     SecretWriteUnavailable,
+    SecretWriteMissingEntitlement,
+    SecretWriteInteractionRequired,
     SecretWriteUncertain,
     CleanupPending,
     RefreshTargetMismatch,
@@ -58,6 +60,8 @@ impl Error {
             Self::RuntimeNotReady => "runtimeNotReady",
             Self::CleanupPending => "pluginCleanupPending",
             Self::SecretWriteUnavailable => "pluginSecretWriteUnavailable",
+            Self::SecretWriteMissingEntitlement => "pluginSecretWriteMissingEntitlement",
+            Self::SecretWriteInteractionRequired => "pluginSecretWriteInteractionRequired",
             Self::SecretWriteUncertain => "pluginSecretWriteUncertain",
             Self::SecretStatusUnavailable => "pluginSecretStatusUnavailable",
             Self::Storage => "pluginManagementStorage",
@@ -828,6 +832,8 @@ impl ManagementState {
                 None => vault.delete(&token, key).map(|_| ()),
             };
             result.map_err(|error| match error {
+                crate::macos_keychain::Error::MissingEntitlement => Error::SecretWriteMissingEntitlement,
+                crate::macos_keychain::Error::InteractionRequired => Error::SecretWriteInteractionRequired,
                 crate::macos_keychain::Error::MutationUnconfirmed => Error::SecretWriteUncertain,
                 _ => Error::SecretWriteUnavailable,
             })

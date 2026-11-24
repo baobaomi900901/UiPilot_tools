@@ -58,7 +58,7 @@ fn failure(status: i32, mutation: bool) -> Error {
         -25308 | -25293 | -128 => Error::InteractionRequired,
         -25299 => Error::Conflict,
         // Missing signing entitlement: never retry against the classic Keychain.
-        -34018 => Error::Unavailable,
+        -34018 if mutation => Error::MissingEntitlement,
         _ if mutation => Error::MutationUnconfirmed,
         _ => Error::Unavailable,
     }
@@ -181,6 +181,27 @@ mod tests {
         let backend = backend(&[-25300, -25299]);
         assert_eq!(backend.put(&address(), &SecretBytes::new(b"synthetic".to_vec())), Err(Error::Conflict));
         assert_eq!(*backend.calls.seen.lock().unwrap(), ["update", "add"]);
+    }
+    #[test]
+    fn mutation_status_is_preserved_at_each_native_call_without_retry() {
+        for (status, expected) in [
+            (-34018, Error::MissingEntitlement),
+            (-25308, Error::InteractionRequired),
+            (-25293, Error::InteractionRequired),
+            (-128, Error::InteractionRequired),
+            (-36, Error::MutationUnconfirmed),
+        ] {
+            for statuses in [vec![status], vec![-25300, status]] {
+                let native = backend(&statuses);
+                let result = native.put(&address(), &SecretBytes::new(b"synthetic".to_vec()));
+                assert_eq!(result, Err(expected));
+                let calls = native.calls.seen.lock().unwrap();
+                assert_eq!(&calls[..], &["update", "add"][..statuses.len()]);
+            }
+            let native = backend(&[status]);
+            assert_eq!(native.delete(&address()), Err(expected));
+            assert_eq!(*native.calls.seen.lock().unwrap(), ["delete"]);
+        }
     }
     #[test]
     fn native_read_and_delete_failures_are_bounded_and_fixed() {

@@ -29,6 +29,8 @@ const errors: Record<string, string> = {
   pluginManagementInvalidCommand: '启动名称无效，请使用小写字母、数字或短横线，以字母开头，最多 32 个字符。',
   pluginCleanupPending: '插件数据尚未清理完成，请刷新后继续清理。',
   pluginSecretWriteUnavailable: '无法修改钥匙串中的密钥，请刷新后核对。',
+  pluginSecretWriteMissingEntitlement: '当前 UiPilot 缺少访问此钥匙串所需的签名授权。请刷新并检查密钥状态。',
+  pluginSecretWriteInteractionRequired: '钥匙串认证未完成。请确认钥匙串已解锁，再刷新并检查密钥状态。',
   pluginSecretWriteUncertain: '密钥修改结果尚未确认，请刷新并检查密钥状态。',
   pluginSecretStatusUnavailable: '无法确认钥匙串中的密钥状态。',
   pluginManagementInvalidSetting: '设置值无效，请核对后重新保存。',

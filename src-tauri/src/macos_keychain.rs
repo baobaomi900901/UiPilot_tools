@@ -25,7 +25,7 @@ impl Drop for SecretBytes {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Error { PermissionDenied, Stopped, InvalidKey, TooLarge, Corrupt, InteractionRequired, Unavailable, MutationUnconfirmed, Conflict }
+pub(crate) enum Error { PermissionDenied, Stopped, InvalidKey, TooLarge, Corrupt, MissingEntitlement, InteractionRequired, Unavailable, MutationUnconfirmed, Conflict }
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]

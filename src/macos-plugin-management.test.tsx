@@ -416,6 +416,34 @@ it('checks a declared secret only on explicit request and distinguishes an unava
   expect(onStatusChange).toHaveBeenLastCalledWith({ message: '访问令牌：未配置。', tone: 'default' })
 })
 
+it.each([
+  ['pluginSecretWriteMissingEntitlement', '当前 UiPilot 缺少访问此钥匙串所需的签名授权。请刷新并检查密钥状态。'],
+  ['pluginSecretWriteInteractionRequired', '钥匙串认证未完成。请确认钥匙串已解锁，再刷新并检查密钥状态。'],
+  ['pluginSecretWriteUncertain', '密钥修改结果尚未确认，请刷新并检查密钥状态。'],
+])('shows the bounded %s reason and requires refresh before rechecking', async (code, message) => {
+  const installed = { ...snapshot, plugins: [{ ...row, secretFields: [{ key: 'token', label: '令牌' }] }] }
+  const client = Object.assign(fixture(), {
+    secretStatus: vi.fn(async () => false),
+    changeSecret: vi.fn().mockRejectedValue({ code, message: 'sensitive-native-detail' }),
+  })
+  client.list.mockResolvedValue(installed)
+  const { onStatusChange } = await render(client)
+  await select()
+  await click('设置密钥：令牌')
+  const editor = document.querySelector<HTMLInputElement>('#mac-plugin-secret')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(editor, 'synthetic-test')
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click('保存密钥')
+  expect(onStatusChange).toHaveBeenLastCalledWith({ message, tone: 'error' })
+  expect(client.secretStatus).not.toHaveBeenCalled()
+  expect(button('检查密钥状态：令牌').disabled).toBe(true)
+  await click('刷新插件列表')
+  await click('检查密钥状态：令牌')
+  expect(onStatusChange).toHaveBeenLastCalledWith({ message: '令牌：未配置。', tone: 'default' })
+})
+
 it('sends a new masked value only on save and clears only after confirmation', async () => {
   const updated = { ...snapshot, revision: '13', plugins: [{ ...row, secretFields: [{ key: 'token', label: '令牌' }] }] }
   const client = Object.assign(fixture(), {
