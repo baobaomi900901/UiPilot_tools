@@ -10,6 +10,7 @@ pub(crate) struct PanelHistory {
     history: Arc<MacHistory>,
     token: AccessToken,
     copy: Option<CopyToken>,
+    #[cfg(test)] png: Option<std::sync::Mutex<super::macos_png_store::PngStore>>,
 }
 impl PanelHistory {
     pub(crate) fn bind(
@@ -27,12 +28,21 @@ impl PanelHistory {
                 None
             },
             token,
+            #[cfg(test)] png: None,
         })
     }
+    #[cfg(test)]
+    pub(crate) fn bind_png_qa(history: &Arc<MacHistory>, root: &Path, plugin: &str) -> Option<Self> {
+        let mut scope = Self::bind(history, root, plugin, false)?;
+        scope.png = Some(std::sync::Mutex::new(super::macos_png_store::PngStore::open(root, plugin).ok()?));
+        Some(scope)
+    }
     pub(crate) fn paste_sent(&self, id: &str) {
+        #[cfg(test)] if self.png.is_some() {return}
         let _ = self.history.complete_paste(&self.token,id);
     }
     pub(crate) fn paste_record(&self, id: &str) -> Result<String, super::ClipboardHistoryPasteError> {
+        #[cfg(test)] if self.png.is_some() {return Err(super::ClipboardHistoryPasteError::PermissionDenied)}
         self.history.paste_record(&self.token, id)
     }
     pub(crate) fn copy(
@@ -66,6 +76,7 @@ impl PanelHistory {
         self.token.current()
     }
     pub(crate) fn mutate(&self, doc: &crate::panel_effects::EffectLease, remove: Option<&str>) -> Result<(), Error> {
+        #[cfg(test)] if self.png.is_some() {return Err(Error::PermissionDenied)}
         self.history.mutate_panel(&self.token, doc, remove)
             .map_err(|error| match error {
                 HistoryError::PermissionDenied | HistoryError::Stopped => Error::PermissionDenied,
@@ -73,6 +84,14 @@ impl PanelHistory {
             })?.ok_or(Error::ExpiredPanelSession)
     }
     pub(crate) fn list(&self, query: &str) -> Result<ClipboardHistorySnapshot, Error> {
+        #[cfg(test)]
+        if let Some(png) = &self.png {
+            if !self.current() {return Err(Error::PermissionDenied)}
+            if query.chars().count() > 512 {return Err(Error::InvalidQuery)}
+            let snapshot = png.lock().map_err(|_|Error::Unavailable)?.snapshot_query(query).map_err(|_|Error::Unavailable)?;
+            if !self.current() {return Err(Error::PermissionDenied)}
+            return Ok(snapshot);
+        }
         self.history
             .snapshot(&self.token, Some(query))
             .map_err(|e| match e {
@@ -137,6 +156,21 @@ mod tests {
             assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 3);
             history.revoke(id).unwrap();
             assert_eq!(own.mutate(&doc, None), Err(Error::PermissionDenied));
+        });
+    }
+
+    #[test]
+    fn reopening_a_grant_does_not_revive_an_old_png_list_scope() {
+        let id = "com.test.owner";
+        with_sample_panel_history(id, |root, history| {
+            super::super::macos_png_store::seed_panel_png_qa(root, id, 1);
+            let scope = PanelHistory::bind_png_qa(history, root, id).unwrap();
+            assert_eq!(scope.list("").unwrap().entries.len(), 1);
+            history.revoke(id).unwrap();
+            history.authorize(id).unwrap();
+            assert_eq!(scope.list(""), Err(Error::PermissionDenied));
+            drop(scope);
+            assert_eq!(PanelHistory::bind_png_qa(history, root, id).unwrap().list("").unwrap().entries.len(), 1);
         });
     }
 

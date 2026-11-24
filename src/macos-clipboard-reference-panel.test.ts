@@ -8,6 +8,7 @@ it('starts the unchanged clipboard reference Panel and updates its actual rows t
   document.body.replaceChildren(...html.body.childNodes)
   const menu = ['src/context-actions-ui.js','src/panel-context-actions.js'].map(file => readFileSync(file,'utf8')).join('\n').replaceAll('export function','function')
   const script = readFileSync('src-tauri/macos-plugin-panel/bootstrap.js','utf8').replace('/*__PANEL_CONTEXT_ACTIONS__*/', () => menu)
+  const imageRow = JSON.parse(readFileSync('src/test-fixtures/macos-history-image-summary.json','utf8'))
   const ops: string[] = []
   const update = {sessionEpoch:'1',requestId:'public-request-0000000000000001',input:'',theme:'dark',data:{}}
   let revision = '1', empty=false
@@ -17,7 +18,7 @@ it('starts the unchanged clipboard reference Panel and updates its actual rows t
     if (op.startsWith('history.copy\n')) return JSON.stringify({outcome:'copied'})
     if (op.startsWith('history.remove\n') || op === 'history.clear') { empty=true; revision=String(Number(revision)+1); return '{}' }
     if (op === 'take') return JSON.stringify(update)
-    if (op.startsWith('history.list\n')) return JSON.stringify({snapshot:{revision,entries:empty ? [] : [{kind:'text',id:revision,capturedAt:'2026-11-24T01:00:00Z',textPreview:'sample '+revision}]}})
+    if (op.startsWith('history.list\n')) return JSON.stringify({snapshot:{revision,entries:empty ? [] : [{kind:'text',id:revision,capturedAt:'2026-11-24T01:00:00Z',textPreview:'sample '+revision},{...imageRow,id:'900'}]}})
     return 'true'
   }}}}})
   new Function('window','document','return (' + script + ')("sample",true)')(window,document)
@@ -25,6 +26,9 @@ it('starts the unchanged clipboard reference Panel and updates its actual rows t
   await import(entry)
   await vi.waitFor(() => expect(document.querySelector('#history-list')?.textContent).toContain('sample 1'))
   await vi.waitFor(() => expect(ops).toContain(JSON.stringify({sessionEpoch:'1',requestId:update.requestId})))
+  const thumbnail = document.querySelector<HTMLImageElement>('img.entry-image')!
+  expect(thumbnail.getAttribute('src')).toBe(imageRow.previewDataUrl)
+  expect(thumbnail.closest('.entry-select')?.getAttribute('aria-label')).toContain('图片')
   expect(ops.some(op => op.startsWith('status\n'))).toBe(true)
   expect(ops.indexOf('keys.ready')).toBeLessThan(ops.indexOf('ready'))
   revision='2'

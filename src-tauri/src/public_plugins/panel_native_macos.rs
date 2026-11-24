@@ -1184,6 +1184,65 @@ mod tests {
     }
 
     #[test]
+    fn reference_clipboard_panel_lists_fifty_reopened_private_pngs_within_native_reply_limit() {
+        use crate::clipboard_history::{seed_panel_png_qa, with_sample_panel_history, PanelHistory};
+        let plugin = "com.uipilot.clipboard-history";
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/public-plugins").join(plugin).join("package").canonicalize().unwrap();
+        let host = Arc::new(ManagementState::default());
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        with_sample_panel_history(plugin, |root, service| {
+            seed_panel_png_qa(root,plugin,50);
+            let attach = |epoch, id: &str| {
+                let mut content = PanelContent::read(&package, false,
+                    &PublicPluginHost::current(PublicPlatform::Windows)).unwrap();
+                content.plugin_id = id.to_owned();
+                content.history = PanelHistory::bind_png_qa(service, root, id).map(Arc::new);
+                let guard = authority.issue(WebViewGuardOwner::Content {
+                    label: "test".into(), plugin_id:id.into(), session_generation:epoch,
+                }).unwrap();
+                complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
+                let doc = host.panels.lock().unwrap()
+                    .attach(content,epoch,1,1,authority.clone(),guard).unwrap();
+                Endpoint {share:None,host:host.clone(),doc}
+            };
+            let current = attach(1,plugin);
+            let reply = current.message(6,b"").unwrap().1;
+            assert!(reply.len() < 2*1024*1024);
+            let snapshot: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+            let rows = snapshot["snapshot"]["entries"].as_array().unwrap();
+            assert_eq!(rows.len(),50);
+            assert_eq!(snapshot["snapshot"]["revision"],"50");
+            for row in rows {
+                assert_eq!(row["kind"],"image");
+                assert_eq!(row.as_object().unwrap().len(),6);
+                assert!(row["previewDataUrl"].as_str().unwrap().len() <= 32*1024+22);
+            }
+            // An escaped 120-scalar text preview costs less than the per-image budget.
+            let mut mixed = snapshot.clone();
+            mixed["snapshot"]["entries"][0] = serde_json::json!({
+                "kind":"text","id":u64::MAX.to_string(),"capturedAt":"2026-11-24T00:00:00Z",
+                "textPreview":"\u{0001}".repeat(120)
+            });
+            assert_eq!(mixed["snapshot"]["entries"].as_array().unwrap().len(),50);
+            assert!(serde_json::to_vec(&mixed).unwrap().len() < 2*1024*1024);
+            assert_eq!(rows.last().unwrap(), &serde_json::from_str::<serde_json::Value>(
+                include_str!("../../../src/test-fixtures/macos-history-image-summary.json")).unwrap());
+            let list = |end:&Endpoint, query:&str|->serde_json::Value {
+                serde_json::from_slice(&end.message(6,query.as_bytes()).unwrap().1).unwrap()
+            };
+            assert_eq!(list(&current,"  ")["snapshot"]["entries"].as_array().unwrap().len(),50);
+            assert_eq!(list(&current,"image")["snapshot"]["entries"],serde_json::json!([]));
+            assert_eq!(list(&current,&"图".repeat(513))["error"],"InvalidQuery");
+            let other = attach(2,"com.test.unrelated");
+            assert_eq!(list(&other,"")["snapshot"]["entries"],serde_json::json!([]));
+            assert_eq!(list(&current,"")["error"],"ExpiredPanelSession");
+            let ungranted = attach(3,"com.test.no-history-grant");
+            assert_eq!(list(&ungranted,"")["error"],"PermissionDenied");
+        });
+    }
+
+    #[test]
     fn reference_clipboard_panel_lists_only_its_granted_document_history() {
         use crate::clipboard_history::{with_sample_panel_history, PanelHistory};
         struct Delivery(std::sync::Mutex<Vec<String>>);

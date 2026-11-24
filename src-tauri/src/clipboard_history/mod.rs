@@ -11,6 +11,8 @@ mod macos_observer;
 mod macos_png_candidate;
 #[cfg(all(target_os = "macos", test))]
 mod macos_png_store;
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use macos_png_store::seed_panel_png_qa;
 #[cfg(target_os = "macos")]
 mod macos_store;
 #[cfg(target_os = "macos")]

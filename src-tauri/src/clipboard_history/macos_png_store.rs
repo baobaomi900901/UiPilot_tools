@@ -29,25 +29,55 @@ struct Record {
     png: String,
 }
 
+// 50 * (32 KiB base64 + bounded metadata) fits the existing 2 MiB WK reply.
+const PANEL_PNG: usize = 24 * 1024;
+fn panel_thumbnail(image: &HistoryImage) -> Result<String> {
+    let source = &image.prepared.thumbnail_data_url;
+    let payload = source
+        .strip_prefix("data:image/png;base64,")
+        .ok_or(StoreError::Corrupt)?;
+    if payload.len() <= PANEL_PNG / 3 * 4 {
+        return Ok(source.clone());
+    }
+    let bytes = STANDARD.decode(payload).map_err(|_| StoreError::Corrupt)?;
+    let mut pixels = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .map_err(|_| StoreError::Corrupt)?
+        .into_rgba8();
+    loop {
+        pixels = image::imageops::resize(
+            &pixels,
+            pixels.width().div_ceil(2),
+            pixels.height().div_ceil(2),
+            image::imageops::FilterType::Nearest,
+        );
+        let mut bytes = Vec::new();
+        super::preview::encode_rgba_png_to(&mut bytes, pixels.width(), pixels.height(), &pixels)
+            .map_err(|_| StoreError::Corrupt)?;
+        if bytes.len() <= PANEL_PNG {
+            return Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
+        }
+    }
+}
+
 struct Entry {
     record: Record,
     fingerprint: String,
     summary: ClipboardHistoryEntrySummary,
 }
 impl Entry {
-    fn new(record: Record, image: &HistoryImage) -> Self {
+    fn new(record: Record, image: &HistoryImage) -> Result<Self> {
         let summary = ClipboardHistoryEntrySummary::Image {
             id: record.id.to_string(),
             captured_at: record.captured_at.clone(),
-            preview_data_url: image.prepared.thumbnail_data_url.clone(),
+            preview_data_url: panel_thumbnail(image)?,
             width: image.width,
             height: image.height,
         };
-        Self {
+        Ok(Self {
             record,
             fingerprint: image.fingerprint.clone(),
             summary,
-        }
+        })
     }
 }
 
@@ -98,7 +128,7 @@ impl PngStore {
             if image.prepared.png != png || !fingerprints.insert(image.fingerprint.clone()) {
                 return Err(StoreError::Corrupt);
             }
-            entries.push(Arc::new(Entry::new(record, &image)));
+            entries.push(Arc::new(Entry::new(record, &image)?));
         }
         Ok(Self {
             file,
@@ -139,7 +169,7 @@ impl PngStore {
             .unwrap_or(Ok(false))
     }
 
-    fn save(&mut self, image: &HistoryImage, at: &str) -> Result<bool> {
+    pub(super) fn save(&mut self, image: &HistoryImage, at: &str) -> Result<bool> {
         self.file.qa_document()?;
         if image.prepared.png.len() > MAX_PNG || !valid_time(at) {
             return Err(StoreError::InvalidInput);
@@ -159,7 +189,7 @@ impl PngStore {
                     png: STANDARD.encode(&image.prepared.png),
                     captured_at: at.to_owned(),
                 };
-                Arc::new(Entry::new(record, image))
+                Arc::new(Entry::new(record, image)?)
             }
         };
         entries.insert(0, entry);
@@ -193,10 +223,18 @@ impl PngStore {
     }
 
     pub(super) fn snapshot(&self) -> Result<ClipboardHistorySnapshot> {
+        self.snapshot_query("")
+    }
+
+    pub(super) fn snapshot_query(&self, query: &str) -> Result<ClipboardHistorySnapshot> {
         self.file.qa_document()?;
         Ok(ClipboardHistorySnapshot {
             revision: self.revision.to_string(),
-            entries: self.entries.iter().map(|e| e.summary.clone()).collect(),
+            entries: if query.trim().is_empty() {
+                self.entries.iter().map(|e| e.summary.clone()).collect()
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -229,6 +267,30 @@ fn valid_time(at: &str) -> bool {
         && time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).is_ok()
 }
 
+/// Synthesizes thumbnails in an actual per-plugin QA store and closes it before binding.
+pub(crate) fn seed_panel_png_qa(root: &Path, plugin: &str, count: u32) {
+    let mut store = PngStore::open(root, plugin).unwrap();
+    for seed in 1..=count {
+        let mut n = seed;
+        let (width, height) = if seed == 1 { (257, 2) } else { (150, 150) };
+        let rgba = image::RgbaImage::from_fn(width, height, |_, _| {
+            n ^= n << 13;
+            n ^= n >> 17;
+            n ^= n << 5;
+            image::Rgba(if seed == 1 {
+                [34, 68, 17, 127]
+            } else {
+                n.to_le_bytes()
+            })
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        rgba.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let Content::Png(img) = candidate(bytes.get_ref()) else {
+            panic!("fixed PNG")
+        };
+        store.save(&img, "2026-11-24T00:00:00Z").unwrap();
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
