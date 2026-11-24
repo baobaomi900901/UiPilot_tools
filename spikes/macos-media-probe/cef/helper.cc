@@ -2,10 +2,19 @@
 #include "include/cef_sandbox_mac.h"
 #include "include/wrapper/cef_library_loader.h"
 
+#ifdef UIPILOT_CEF_ASSETS
+#include "asset_scheme.h"
+#endif
+
 int main(int argc, char** argv) {
   CefScopedSandboxContext sandbox;
   if (!sandbox.Initialize(argc, argv)) return 2;
   CefScopedLibraryLoader loader;
   if (!loader.LoadInHelper()) return 3;
-  return CefExecuteProcess(CefMainArgs(argc, argv), nullptr, nullptr);
+#ifdef UIPILOT_CEF_ASSETS
+  CefRefPtr<CefApp> app = new AssetSchemes;
+#else
+  CefRefPtr<CefApp> app;
+#endif
+  return CefExecuteProcess(CefMainArgs(argc, argv), app, nullptr);
 }

@@ -5,18 +5,7 @@
 #include "include/wrapper/cef_library_loader.h"
 #include "fixture.inc"
 
-@interface ProbeApplication : NSApplication <CefAppProtocol> {
-  BOOL handling_;
-}
-@end
-@implementation ProbeApplication
-- (BOOL)isHandlingSendEvent { return handling_; }
-- (void)setHandlingSendEvent:(BOOL)value { handling_ = value; }
-- (void)sendEvent:(NSEvent*)event {
-  CefScopedSendingEvent scope;
-  [super sendEvent:event];
-}
-@end
+#include "probe_application.h"
 
 static void receipt(const char* state) { puts(state); fflush(stdout); }
 static bool passed = false, strictRefusal = false;

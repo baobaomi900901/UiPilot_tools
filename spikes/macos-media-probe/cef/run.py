@@ -26,7 +26,7 @@ def info(app, name, identifier):
     return macos / name
 
 
-def assemble(cef, wrapper, root):
+def assemble(cef, wrapper, root, assets=False):
     app = root / (NAME+'.app')
     host = info(app, NAME, 'org.uipilot.cef-media-probe')
     folder = app / 'Contents/Frameworks'
@@ -38,7 +38,8 @@ def assemble(cef, wrapper, root):
     (root / 'fixture.inc').write_text('static constexpr char kFixture[] = "data:text/html;base64,'+fixture+'";\n')
     common = ['xcrun', 'clang++', '-arch','arm64','-std=c++20','-mmacosx-version-min=13.0',
               '-DCEF_API_VERSION=CEF_API_VERSION_LAST','-DCEF_USE_SANDBOX','-fno-rtti','-I',cef,'-I',root]
-    for src, dest in [('host.mm', host), ('helper.cc', root/'Helper')]:
+    if assets: common.append('-DUIPILOT_CEF_ASSETS')
+    for src, dest in [('assets.mm' if assets else 'host.mm', host), ('helper.cc', root/'Helper')]:
         subprocess.run([*common,HERE/src,wrapper,'-framework','Cocoa','-o',dest],check=True)
     for suffix in ['', ' (Alerts)', ' (GPU)', ' (Plugin)', ' (Renderer)']:
         name = NAME+' Helper'+suffix
@@ -51,8 +52,8 @@ def assemble(cef, wrapper, root):
     return host
 
 
-def exercise(host, root, diagnostic=False, sound_block=False):
-    mode = 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict'
+def exercise(host, root, diagnostic=False, sound_block=False, assets=False):
+    mode = 'assets' if assets else 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict'
     home = root / (mode + '-home')
     home.mkdir(mode=0o700)
     tmp = home/'tmp'
@@ -60,7 +61,9 @@ def exercise(host, root, diagnostic=False, sound_block=False):
     proc = subprocess.Popen([host],start_new_session=True,env={'HOME':str(home),'CFFIXED_USER_HOME':str(home),
         'CEF_PROBE_DIAGNOSTIC':'1' if diagnostic else '0','CEF_PROBE_SOUND_BLOCK':'1' if sound_block else '0','TMPDIR':str(tmp),'PATH':'/usr/bin:/bin'},stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     try:
-        output,_ = proc.communicate(timeout=40)
+        try: output,_ = proc.communicate(timeout=40)
+        except subprocess.TimeoutExpired as timeout:
+            print((timeout.stdout or b'').decode(),end=''); raise
         print(mode + ':', flush=True)
         print(output.decode(),end='')
         if proc.returncode and not (proc.returncode == 7 and mode == 'strict'):
@@ -84,6 +87,7 @@ def exercise(host, root, diagnostic=False, sound_block=False):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--assets',action='store_true',help='run isolated original package asset loading instead of media probes')
     parser.add_argument('archive',type=Path)
     parser.add_argument('cmake',type=Path)
     args = parser.parse_args()
@@ -99,7 +103,13 @@ def main():
         subprocess.run([args.cmake,'-S',cef,'-B',build,'-G','Unix Makefiles',
                         '-DCMAKE_BUILD_TYPE=Release','-DUSE_SANDBOX=ON'],check=True)
         subprocess.run([args.cmake,'--build',build,'--target','libcef_dll_wrapper','-j','6'],check=True)
-        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root)
+        if args.assets:
+            from assets import export
+            export(root)
+        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets)
+        if args.assets:
+            exercise(host,root,assets=True)
+            return
         exercise(host,root)
         exercise(host,root,True)
         exercise(host,root,sound_block=True)

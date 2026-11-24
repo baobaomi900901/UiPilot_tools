@@ -1,0 +1,17 @@
+assets:
+dist/panel.css text/css 4835
+dist/panel.html text/html 4620
+dist/panel.js text/javascript 17309
+dist/ui/action-panel.js text/javascript 3942
+dist/ui/form.js text/javascript 3320
+dist/ui/ui.css text/css 4339
+dist/ui/ui.js text/javascript 5357
+unknown-path-host-rejected;foreign-stylesheet-blocked;connect-src-enforced
+panel-response-csp-dom-esm-retired
+retired-browser-request-host-rejected
+dist/window.css text/css 914
+dist/window.html text/html 687
+dist/window.js text/javascript 576
+unknown-path-host-rejected;foreign-stylesheet-blocked;connect-src-enforced
+window-response-csp-dom-retired
+retired-browser-request-host-rejected

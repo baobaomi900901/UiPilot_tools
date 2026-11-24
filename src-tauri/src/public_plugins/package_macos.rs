@@ -587,6 +587,44 @@ mod panel_content_tests {
     use super::*;
     use crate::manifest::PublicPlatform;
 
+    // Standalone CEF probe input. Only the pinned public Git objects can produce these bytes.
+    #[test]
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    #[ignore = "explicit CEF content spike"]
+    fn export_cef_reference_surfaces() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let temp = tempfile::tempdir_in("/private/tmp").unwrap();
+        let host = PublicPluginHost::current(PublicPlatform::Windows);
+        for (sample, surface) in [("templates", "panel"), ("win", "window")] {
+            let tree = format!("bccecb134ed06e9692a8322be9d8a9b39e03c4a3:examples/public-plugins/com.uipilot.demo-{sample}/package");
+            let git = |args: &[&str]| {
+                let out = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
+                assert!(out.status.success());
+                out.stdout
+            };
+            let path = temp.path().join(sample);
+            for file in String::from_utf8(git(&["ls-tree","-r","--name-only",&tree])).unwrap().lines() {
+                let destination = path.join(super::super::package_rules::canonical_relative_path(file).unwrap());
+                std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+                std::fs::write(destination, git(&["show",&format!("{tree}/{file}")])).unwrap();
+            }
+            let package = PanelContent::released_fixture(&path, false, &host).unwrap();
+            let panel = (surface == "panel").then(|| PanelContent::from_installed(&package).unwrap());
+            let window = (surface == "window").then(|| WindowContent::from_installed(&package,false,false,1).unwrap());
+            let mut assets = BTreeMap::new();
+            for (name, original) in package.resources() {
+                let asset = panel.as_ref().and_then(|p| p.resource(name))
+                    .or_else(|| window.as_ref().and_then(|w| w.resource(name)));
+                if let Some((mime, bytes)) = asset {
+                    assert_eq!(bytes, original);
+                    assets.insert(name, (mime, STANDARD.encode(bytes)));
+                }
+            }
+            assert!(!assets.contains_key("dist/runtime.js") && !assets.contains_key("plugin.json"));
+            println!("CEF_REFERENCE {}", serde_json::json!({"surface":surface,"assets":assets}));
+        }
+    }
+
     #[test]
     fn content_reads_original_panel_assets_without_admitting_the_windows_package() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

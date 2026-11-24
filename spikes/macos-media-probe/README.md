@@ -106,3 +106,34 @@ python3 spikes/macos-media-probe/cef/run.py /path/to/cef_binary_158.0.3+g8c29be2
 这与 Chromium 在主页面变更时根据请求上下文 SOUND 设置重新决定 tab 静音一致。[Chromium 158.0.8127.18 源码](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.18/chrome/browser/content_settings/sound_content_setting_observer.cc)
 
 实验覆盖了该版本、临时独立 context、受控 data URL 和一次 renderer 替换。两种音频仍强制使用进程级假输出。所有原生读回都是离散采样，尚不能证明任意插件首条脚本、所有导航/媒体通道或物理输出的生产隔离。
+
+### Windows 发布样例的 CEF 资源加载
+
+同一构建脚本可单独运行内容测试。此模式需要仓库包含冻结提交 `bccecb134ed06e9692a8322be9d8a9b39e03c4a3`、可用的 Mac Rust 工具链和离线 Cargo 依赖。
+
+```sh
+python3 spikes/macos-media-probe/cef/run.py --assets /path/to/cef_binary_158.0.3+g8c29be2+chromium-158.0.8127.18_macosarm64_minimal.tar.bz2 /path/to/cmake
+```
+
+Rust 测试 `export_cef_reference_surfaces` 从固定 Git 对象取得 demo-templates 与 demo-win 完整包，经过 Mac 包快照校验，显式采用这两个包声明的 Windows 平台。它调用真实 `PanelContent::from_installed` 和 `WindowContent::from_installed`，逐字节核对可见资源并导出 MIME 和内容。CEF 装配程序把这份只读表编进私有临时宿主。运行期不会按页面传入的 URL 访问磁盘。插件 manifest、Runtime 和其他未列入表的文件不能作为页面资源领取。
+
+主进程和 Helper 都注册 standard、secure、CORS-enabled 自定义 scheme。每个离屏 browser 只使用自己随机生成的主机名、固定入口和持有者标识。主文档只能凭一次性导航许可从空白页进入；同一文档的子资源必须使用 GET，且 CEF 提供的发起 origin 必须匹配。对上下文间共享存储和弹窗均拒绝。会话退役后，排队响应在打开、取头和读取字节时继续核对有效性。测试从 Mac Panel 和原生 Window 响应实现核对 CSP，并在每项成功的 CEF 响应上检查 HTTP 200、MIME、CSP、`no-store` 和 `nosniff`。
+
+在 macOS 15.7.4、CEF 158.0.3 上，实际响应如表。名称均相对包根目录。
+
+| 样例 | 路径 | MIME | 字节 |
+|---|---|---|---:|
+| demo-templates | dist/panel.html | text/html | 4620 |
+| demo-templates | dist/panel.css | text/css | 4835 |
+| demo-templates | dist/panel.js | text/javascript | 17309 |
+| demo-templates | dist/ui/ui.js | text/javascript | 5357 |
+| demo-templates | dist/ui/form.js | text/javascript | 3320 |
+| demo-templates | dist/ui/action-panel.js | text/javascript | 3942 |
+| demo-templates | dist/ui/ui.css | text/css | 4339 |
+| demo-win | dist/window.html | text/html | 687 |
+| demo-win | dist/window.css | text/css | 914 |
+| demo-win | dist/window.js | text/javascript | 576 |
+
+两张页面的真实 DOM 和已解析的 stylesheet 均通过检查。模板页的原始 ES 模块经相对导入创建了四个带原始动作 ID 的按钮。没有注入插件 SDK；模板页和窗口页分别在原始脚本首次调用 `onHostKey` 和 `onUpdate` 时报告接口缺失。SDK 注册、更新、私有 IPC 和正常业务操作均待另验。
+
+每个页面都验证了浏览器请求不存在的同源样式，以及退役后再次请求已知文件时，宿主实际收到并拒绝请求。其他 origin 的样式和同源 fetch 均被浏览器 CSP 拦截。错误 browser 标识、非主 frame、非 GET、带查询串的入口和私有 Runtime 的拒绝另在宿主资源查找函数上核对。探针打印固定的公开资源名与结果，不输出会话主机名。这些证据只覆盖两个冻结样例的资源路径和测试会话；CEF 没有进入 UiPilot 普通版或签名候选的生产门禁。
