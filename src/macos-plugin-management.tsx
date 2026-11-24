@@ -99,8 +99,11 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const [filter, setFilter] = useState('')
   const [filterFocusRequest, setFilterFocusRequest] = useState(0)
   const handledFilterFocus = useRef(0)
+  const requestedTarget = useRef(initialTarget)
+  useLayoutEffect(() => { if (initialTarget) requestedTarget.current = initialTarget }, [initialTarget])
   const handledTarget = useRef<MacPluginCommandTarget | undefined>(undefined)
   const [drafts, setDrafts] = useState<Map<string, string | boolean>>(new Map())
+  const [settingsReview, setSettingsReview] = useState<{ reason: string; unread: boolean } | null>(null)
   const [busy, setBusy] = useState(false); const pending = useRef(false)
   const [notice, setNotice] = useState(''); const [error, setError] = useState('')
   const [folderIssue,setFolderIssue] = useState(false)
@@ -153,8 +156,8 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     catch { invalid = true }
   }
   const settingsDirty = invalid || Object.keys(updates).length > 0
-  const dirty = settingsDirty || commandDraft !== null
-  const clearDrafts = () => { setDrafts(new Map()); setCommandDraft(null) }
+  const dirty = !!settingsReview || settingsDirty || commandDraft !== null
+  const clearDrafts = () => { setDrafts(new Map()); setCommandDraft(null); setSettingsReview(null) }
   useLayoutEffect(() => {
     if (selected) heading.current?.focus()
     else if (previousSelection.current) {
@@ -214,6 +217,42 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       } else { setError(message(e)); setNeedsReview(true) }
     } }
     finally { finish(epoch) }
+  }
+  const saveOrRereadSettings = async (retryRead = false) => {
+    if (!plugin || !snapshot || !client || (retryRead ? !settingsReview?.unread : !canSaveSettings) || !begin()) return
+    const epoch = generation.current
+    const owner = plugin.pluginId
+    const target = requestedTarget.current
+    const current = () => owns(epoch) && detailOwner.current === owner && requestedTarget.current === target
+    let reason = settingsReview?.reason ?? ''
+    try {
+      if (!retryRead) {
+        try {
+          const value = await client.settings({ pluginId: owner, expectedRevision: snapshot.revision, updates })
+          if (current()) { publish(value); setNotice('设置已保存。') }
+          return
+        } catch (e) {
+          if (!current()) return
+          reason = errorCode(e) === 'pluginManagementStale' ? '插件配置已变化。' : '保存未确认，落盘值可能已改变。'
+        }
+      }
+      const value = await client.list()
+      if (!current()) return
+      if (!value.plugins.some(p => p.pluginId === owner)) {
+        publish(value); setError('该插件已不在安装清单中。')
+        return
+      }
+      setSnapshot(value)
+      setNeedsReview(false)
+      setSettingsReview({ reason, unread: false })
+      setError(reason + '已重新读取；请核对草稿并取消修改后重新编辑。')
+    } catch {
+      if (current()) {
+        setNeedsReview(true)
+        setSettingsReview({ reason, unread: true })
+        setError(reason + '无法刷新当前状态，请重新读取普通设置。')
+      }
+    } finally { finish(epoch) }
   }
   const choose = async (kind: 'archive' | 'directory', expectedPluginId?: string, refresh = false) => {
     if (!snapshot || !client || needsReview || !begin()) return
@@ -284,6 +323,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   useEffect(() => {
     if (!live.current || pending.current || needsReview || !snapshot || !initialTarget || handledTarget.current === initialTarget) return
     handledTarget.current = initialTarget
+    clearDrafts()
     setRemoveOpen(null)
     setSecretEdit(null)
     const targetPlugin = snapshot.plugins.find(p => p.pluginId === initialTarget.pluginId)
@@ -303,7 +343,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     input?.focus()
     input?.setSelectionRange(input.value.length, input.value.length)
   }, [filterFocusRequest, selected])
-  const configurationBlocked = needsReview || !snapshot || !client
+  const configurationBlocked = !!settingsReview || needsReview || !snapshot || !client
   const disabled = busy || configurationBlocked
   const settingsHint = mainResults && plugin
     ? plugin.fault ? '插件运行故障，请恢复并启用后保存设置。' : !plugin.enabled ? '插件已停用，请先启用后保存设置。' : ''
@@ -436,7 +476,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
           </div>
         </div>)}
       </section> : null}
-      {plugin.settings.length ? <form className="mac-plugin-settings" aria-label="普通设置" noValidate onSubmit={e => { e.preventDefault(); if (canSaveSettings) void mutate(() => client.settings({ pluginId: plugin.pluginId, expectedRevision: snapshot.revision, updates }), '设置已保存。') }}>
+      {plugin.settings.length || settingsReview ? <form className="mac-plugin-settings" aria-label="普通设置" noValidate onSubmit={e => { e.preventDefault(); void saveOrRereadSettings() }}>
         <h3>普通设置</h3>
         {settingsHint && <p>{settingsHint}</p>}
         {plugin.settings.map((d, index) => {
@@ -451,7 +491,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
               : <Input id={id} aria-label={d.label} aria-invalid={bad} aria-describedby={bad ? "launcher-status-message" : undefined} value={value === undefined ? '' : String(value)} placeholder="输入数字" inputMode="decimal" disabled={settingsReadonly} onChange={e => change(e.target.value)} />}
           </div>
         })}
-        <div className="mac-plugin-form-actions"><Button htmlType="submit" type="primary" disabled={!canSaveSettings}>保存设置</Button><Button disabled={busy || !drafts.size} onClick={() => { clearDrafts(); setNotice('已取消修改') }}>取消修改</Button></div>
+        <div className="mac-plugin-form-actions"><Button htmlType="submit" type="primary" disabled={!canSaveSettings}>保存设置</Button><Button disabled={busy || settingsReview?.unread || !drafts.size} onClick={() => { clearDrafts(); setError(''); setNotice('已取消修改') }}>取消修改</Button>{settingsReview?.unread && <Button disabled={busy} onClick={() => void saveOrRereadSettings(true)}>重新读取普通设置</Button>}</div>
       </form> : null}
       </>}
       <Button danger disabled={disabled || (plugin.cleanupPending && !client.purge)} onClick={() => requestLeave(() => {
