@@ -175,3 +175,11 @@ Mac Panel 和 Window 在更新回调前按宿主主题设置 SDK 的七个颜色
 使用 `--ime` 运行同一 Templates 验收。AppKit 进程创建未显示、未激活的自有 NSWindow，以 `sendEvent:` 将合成的本地 keyDown 交给实际 first responder。测试自供 `NSTextInputClient` 回调。CEF 的 `ImeSetComposition` 接收“中🙂文”（四个 UTF-16 单元）及选区 [1,3]；原页发出可信的 compositionstart/update。失焦后取消，标题框须为空。再次聚焦后，旧组合 ID 与孤立代理项被拒绝，`ImeCommitText` 将“晨间模板 🧪”交给原输入框。成功判据包括可信 input、实际字段值，以及真实保存并重开后的原版列表。compositionend 的可信位会随引擎路径变化，不能单独证明提交。本轮保存后另起预编辑，在退役前取消；向下一页重放旧 epoch 的提交被拒绝。
 
 组合输入只在该专用模式增加固定长度的 UTF-16 记录（最多 24 个单元）；不支持任意周边文本读取或非空 replacement range。正式的系统中文输入法、候选窗口位置、屏幕坐标、可见原生窗口与产品签名仍须另外验证。
+
+### 同一 CEF 宿主中的并发媒体
+
+`--concurrent` 使用同一个 CEF browser 进程和互不共享的临时 request context。每个 context 在创建 browser 前写入并读回独立的 SOUND=BLOCK，空白页设置原生静音，只有静音读回通过才能进入固定页面。页面首个内联脚本直接启动全零 PCM、音量为零的 HTMLMedia 与零增益的 WebAudio，并检查两个网页语音接口均不存在。宿主沿用进程级假输出、禁用音频输入、背景联网限制和 CEF 沙箱。
+
+CLI 先报告 `concurrent-active`。A 与 B 同时播放约 1.5 s，之后关闭 A。B 独自继续约 1.5 s，再与全新 request context 中的 A2 共同播放约 1.5 s。渲染器侧原生 CEF 回调在准确主文档创建时提供 PID，每次时钟采样之前都要从同一 browser、主 frame 和渲染进程重新收到本轮 challenge 的回复。每个等待区间要求 HTMLMedia 和 WebAudio 时钟都前进至少 250 ms。日志包含当前测试进程 PID 与合成时钟，便于独立的只读 OS 采样。
+
+本项检验有序关闭与新建 renderer 时另一页的连续性。音频服务故障后的恢复独立验收；本探针没有终止 AudioService、读取音频设备或验证实际物理声压。普通产品不构建或装载 CEF，NativeMediaProof 仍未放行。

@@ -26,7 +26,7 @@ def info(app, name, identifier):
     return macos / name
 
 
-def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False):
+def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concurrent=False):
     app = root / (NAME+'.app')
     host = info(app, NAME, 'org.uipilot.cef-media-probe')
     folder = app / 'Contents/Frameworks'
@@ -38,6 +38,11 @@ def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False):
     (root / 'fixture.inc').write_text('static constexpr char kFixture[] = "data:text/html;base64,'+fixture+'";\n')
     common = ['xcrun', 'clang++', '-arch','arm64','-std=c++20','-mmacosx-version-min=13.0',
               '-DCEF_API_VERSION=CEF_API_VERSION_LAST','-DCEF_USE_SANDBOX','-fno-rtti','-I',cef,'-I',root]
+    if concurrent:
+        fixture = base64.b64encode((HERE/'concurrent.html').read_bytes()).decode()
+        with (root/'fixture.inc').open('a') as out:
+            out.write('static constexpr char kConcurrent[] = "data:text/html;base64,'+fixture+'";\n')
+        common.append('-DUIPILOT_CEF_CONCURRENT')
     if templates: common.append('-DUIPILOT_CEF_TEMPLATES')
     if sdk: common.append('-DUIPILOT_CEF_SDK')
     if assets: common.append('-DUIPILOT_CEF_ASSETS')
@@ -54,8 +59,8 @@ def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False):
     return host
 
 
-def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=False):
-    mode = 'sdk' if sdk else 'assets' if assets else 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict'
+def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=False, concurrent=False):
+    mode = 'concurrent' if concurrent else 'sdk' if sdk else 'assets' if assets else 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict'
     home = root / (mode + '-home')
     home.mkdir(mode=0o700)
     tmp = home/'tmp'
@@ -70,6 +75,16 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=
         print(output.decode(),end='')
         if proc.returncode and not (proc.returncode == 7 and mode == 'strict'):
             raise SystemExit('CEF exited '+str(proc.returncode))
+        if concurrent:
+            lines=output.decode().splitlines()
+            expected={'A':[1,2], 'B':[1,2,3,4,5], 'A2':[4,5]}
+            for surface, phases in expected.items():
+                observed=[int(line.split()[2].split('=')[1]) for line in lines if line.startswith(f'clock {surface} ')]
+                if observed!=phases: raise SystemExit('missing document clock evidence')
+            marks=[line for line in lines if not line.startswith(('clock ','concurrent-active ','replacement-active '))]
+            if marks!=['both-clocks-advanced-muted','first-closed-second-still-active','survivor-clocks-advanced-muted',
+                       'replacement-and-survivor-clocks-advanced-muted']:
+                raise SystemExit('incomplete concurrent media lifecycle')
         if sdk:
             lines = output.decode().splitlines()
             ops = [line for line in lines if line.startswith('CEF_OP ')]
@@ -100,6 +115,7 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=
 def main():
     parser = argparse.ArgumentParser()
     modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--concurrent',action='store_true',help='run two isolated simultaneous media contexts')
     modes.add_argument('--ime',action='store_true',help='exercise local AppKit composition and CEF UTF-16 input')
     modes.add_argument('--interactive',action='store_true',help='exercise resized OSR, coalesced frames and local-only input')
     modes.add_argument('--frames',action='store_true',help='present two original Templates frames in an isolated offscreen native view')
@@ -125,7 +141,10 @@ def main():
         if args.assets or args.sdk or templates:
             from assets import export
             export(root,args.sdk or templates)
-        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates)
+        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates,concurrent=args.concurrent)
+        if args.concurrent:
+            exercise(host,root,concurrent=True)
+            return
         if templates:
             from templates import driver_binary, exercise as exercise_templates
             exercise_templates(host,root,driver_binary(),frames=args.frames,interactive=args.interactive,ime=args.ime)

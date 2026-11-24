@@ -14,6 +14,16 @@ static void closeLater(CefRefPtr<CefBrowser> browser) {
   dispatch_async(dispatch_get_main_queue(), ^{ browser->GetHost()->CloseBrowser(true); });
 }
 
+static void mediaSwitches(CefRefPtr<CefCommandLine> line) {
+    for (const char* flag : {"disable-audio-output","disable-audio-input","disable-background-networking",
+         "use-fake-device-for-media-stream","deny-permission-prompts","disable-component-update","disable-sync",
+         "disable-extensions","disable-breakpad","disable-crash-reporter","disable-crashpad-for-testing",
+         "no-first-run","use-mock-keychain"}) line->AppendSwitch(flag);
+    line->AppendSwitchWithValue("disable-blink-features","ScriptedSpeechSynthesis");
+    line->AppendSwitchWithValue("autoplay-policy","no-user-gesture-required");
+    line->AppendSwitchWithValue("host-resolver-rules","MAP * ~NOTFOUND");
+    line->AppendSwitchWithValue("proxy-server","127.0.0.1:0");
+}
 class Probe final : public CefApp, public CefBrowserProcessHandler, public CefClient,
                     public CefLifeSpanHandler, public CefRequestHandler, public CefLoadHandler,
                     public CefRequestContextHandler, public CefDisplayHandler, public CefRenderHandler {
@@ -27,14 +37,7 @@ class Probe final : public CefApp, public CefBrowserProcessHandler, public CefCl
   void GetViewRect(CefRefPtr<CefBrowser>, CefRect& rect) override { rect = CefRect(0,0,320,180); }
   void OnPaint(CefRefPtr<CefBrowser>, PaintElementType, const RectList&, const void*, int, int) override {}
   void OnBeforeCommandLineProcessing(const CefString&, CefRefPtr<CefCommandLine> line) override {
-    for (const char* flag : {"disable-audio-output","disable-audio-input","disable-background-networking",
-         "use-fake-device-for-media-stream","deny-permission-prompts","disable-component-update","disable-sync",
-         "disable-extensions","disable-breakpad","disable-crash-reporter","disable-crashpad-for-testing",
-         "no-first-run","use-mock-keychain"}) line->AppendSwitch(flag);
-    line->AppendSwitchWithValue("disable-blink-features","ScriptedSpeechSynthesis");
-    line->AppendSwitchWithValue("autoplay-policy","no-user-gesture-required");
-    line->AppendSwitchWithValue("host-resolver-rules","MAP * ~NOTFOUND");
-    line->AppendSwitchWithValue("proxy-server","127.0.0.1:0");
+    mediaSwitches(line);
   }
   void OnContextInitialized() override {
     auto line = CefCommandLine::GetGlobalCommandLine();
@@ -146,6 +149,10 @@ class Probe final : public CefApp, public CefBrowserProcessHandler, public CefCl
   IMPLEMENT_REFCOUNTING(Probe);
 };
 
+#ifdef UIPILOT_CEF_CONCURRENT
+#include "concurrent.h"
+#endif
+
 int main(int argc, char** argv) {
   if (argc != 1) return 2;
   diagnostic = getenv("CEF_PROBE_DIAGNOSTIC") && !strcmp(getenv("CEF_PROBE_DIAGNOSTIC"),"1");
@@ -162,7 +169,11 @@ int main(int argc, char** argv) {
     settings.command_line_args_disabled = true;
     settings.log_severity = LOGSEVERITY_DISABLE;
     CefString(&settings.root_cache_path) = std::string(getenv("HOME")) + "/cache";
-    CefRefPtr<Probe> app(new Probe);
+#ifdef UIPILOT_CEF_CONCURRENT
+    CefRefPtr<CefApp> app = new Concurrent;
+#else
+    CefRefPtr<CefApp> app = new Probe;
+#endif
     if (!CefInitialize(CefMainArgs(argc,argv),settings,app,nullptr)) return 5;
     CefRunMessageLoop();
     CefShutdown();

@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob:">
+<script>
+// First and only page script. PCM samples, HTML volume, and WebAudio gain are all zero.
+(async () => {
+  if ('speechSynthesis' in window || 'SpeechSynthesisUtterance' in window) throw Error()
+  const rate = 8000, size = 60 * rate * 2
+  const wav = new Uint8Array(44 + size), v = new DataView(wav.buffer)
+  for (const [offset, tag] of [[0,'RIFF'],[8,'WAVE'],[12,'fmt '],[36,'data']])
+    wav.set(new TextEncoder().encode(tag), offset)
+  for (const [offset, n] of [[4,36+size],[16,16],[24,rate],[28,rate*2],[40,size]]) v.setUint32(offset,n,true)
+  for (const [offset, n] of [[20,1],[22,1],[32,2],[34,16]]) v.setUint16(offset,n,true)
+  const media = new Audio(URL.createObjectURL(new Blob([wav], {type:'audio/wav'})))
+  media.volume = 0
+  const context = new AudioContext(), gain = context.createGain(), source = context.createOscillator()
+  gain.gain.value = 0
+  source.connect(gain).connect(context.destination)
+  source.start()
+  await Promise.all([media.play(),context.resume()])
+  let sequence = 0
+  window.sampleClocks = phase => {
+    if (phase <= sequence || media.paused || media.ended || context.state !== 'running')
+      document.title = 'failed'
+    else { sequence = phase; document.title = 'sample:' + phase + ':' + media.currentTime + ':' + context.currentTime }
+  }
+  document.title = 'active'
+})().catch(() => document.title = 'failed')
+</script>
