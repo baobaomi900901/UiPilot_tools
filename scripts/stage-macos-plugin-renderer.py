@@ -49,7 +49,7 @@ def build_marker(exe):
                     name,segment,_,cap,off=struct.unpack_from('<16s16sQQI',data,72+80*i)
                     if name.rstrip(b'\0')==b'__uiprqa' and segment.rstrip(b'\0')==b'__TEXT' and cap==16:
                         f.seek(off)
-                        return f.read(16)==b'UIPILOT-CEF-QA02'
+                        return f.read(16)==b'UIPILOT-CEF-QA03'
             data=data[length:]
     return False
 
@@ -123,6 +123,11 @@ def stage(source, destination, archive, cmake, identity):
         wrapper=build/'libcef_dll_wrapper/libcef_dll_wrapper.a'
         cxx=['/usr/bin/xcrun','clang++','-arch','arm64','-std=c++20','-mmacosx-version-min=15.7.4',
              '-DCEF_API_VERSION=CEF_API_VERSION_LAST','-DCEF_USE_SANDBOX','-fno-rtti','-I',dist]
+        import base64
+        fixture=(ROOT/'spikes/macos-media-probe/cef/concurrent.html').read_bytes()
+        media_url='data:text/html;base64,'+base64.b64encode(fixture).decode('ascii')
+        (work/'media-url.inc').write_text('static constexpr char kMediaUrl[]="'+media_url+'";\n')
+        cxx.extend(['-I',work])
         browser=manifest(component,name,identifier)
         run(*cxx,COMPONENT/'browser.mm',wrapper,'-framework','Cocoa','-framework','Security','-o',browser)
         subprocess_bin=work/'cef-child'
@@ -152,8 +157,8 @@ def stage(source, destination, archive, cmake, identity):
         expected=(3,'blockedSigningIdentity') if identity=='-' else (0,'eligibleNotStarted')
         require(report.returncode==expected[0] and json.loads(report.stdout)=={'status':expected[1],'rendererStarts':0},
                 'staged host did not confirm the expected signing preflight')
-        if identity=='-':
-            denied=subprocess.run([exe,'--plugin-renderer-signed-smoke'],capture_output=True,timeout=90)
+        for mode in (('--plugin-renderer-signed-smoke','--plugin-renderer-signed-media-smoke') if identity=='-' else ()):
+            denied=subprocess.run([exe,mode],capture_output=True,timeout=90)
             require(denied.returncode==3 and json.loads(denied.stdout)=={'status':'blockedSigningIdentity','rendererStarts':0},
                     'ad-hoc smoke should have rejected before process creation')
         rename=ctypes.CDLL(None,use_errno=True).renamex_np

@@ -9,11 +9,12 @@ extern "C" {
         home: *const libc::c_char,
         team: *const libc::c_char,
         hash: *const libc::c_char,
+        media: bool,
         timeout_ms: u32,
         starts: *mut u32,
     ) -> i32;
 }
-pub(super) fn run() -> (&'static str, u32, i32) {
+pub(super) fn run(media: bool) -> (&'static str, u32, i32) {
     let candidate = match super::renderer_preflight::verified() {
         Ok(candidate) => candidate,
         Err(status) => return (status, 0, 3),
@@ -36,6 +37,7 @@ pub(super) fn run() -> (&'static str, u32, i32) {
             dir.as_ptr(),
             team.as_ptr(),
             hash.as_ptr(),
+            media,
             20_000,
             &mut starts,
         )
@@ -44,6 +46,7 @@ pub(super) fn run() -> (&'static str, u32, i32) {
         return ("privateDirectoryCleanupFailed", starts, 3);
     }
     match result {
+        0 if media => ("signedMediaRendererClosed", starts, 0),
         0 => ("signedBlankRendererClosed", starts, 0),
         2 => ("rendererPeerRejected", starts, 3),
         3 => ("rendererDeadline", starts, 3),

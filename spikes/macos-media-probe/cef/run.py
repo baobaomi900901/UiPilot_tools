@@ -26,7 +26,7 @@ def info(app, name, identifier):
     return macos / name
 
 
-def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concurrent=False):
+def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concurrent=False, smoke_client=False):
     app = root / (NAME+'.app')
     host = info(app, NAME, 'org.uipilot.cef-media-probe')
     folder = app / 'Contents/Frameworks'
@@ -46,7 +46,11 @@ def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concu
     if templates: common.append('-DUIPILOT_CEF_TEMPLATES')
     if sdk: common.append('-DUIPILOT_CEF_SDK')
     if assets: common.append('-DUIPILOT_CEF_ASSETS')
-    for src, dest in [('assets.mm' if assets else 'host.mm', host), ('helper.cc', root/'Helper')]:
+    if smoke_client:
+        fixture = base64.b64encode((HERE/'concurrent.html').read_bytes()).decode()
+        (root/'media-url.inc').write_text('static constexpr char kMediaUrl[] = "data:text/html;base64,'+fixture+'";\n')
+    source = 'smoke_client_probe.mm' if smoke_client else 'assets.mm' if assets else 'host.mm'
+    for src, dest in [(source, host), ('helper.cc', root/'Helper')]:
         subprocess.run([*common,HERE/src,wrapper,'-framework','Cocoa','-o',dest],check=True)
     for suffix in ['', ' (Alerts)', ' (GPU)', ' (Plugin)', ' (Renderer)']:
         name = NAME+' Helper'+suffix
@@ -59,13 +63,14 @@ def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concu
     return host
 
 
-def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=False, concurrent=False, crash_first=False):
-    mode = 'concurrent-crash' if crash_first else 'concurrent' if concurrent else 'sdk' if sdk else 'assets' if assets else 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict'
+def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=False, concurrent=False, crash_first=False, client_mode=None):
+    mode = client_mode or ('concurrent-crash' if crash_first else 'concurrent' if concurrent else 'sdk' if sdk else 'assets' if assets else 'context-block' if sound_block else 'diagnostic' if diagnostic else 'strict')
     home = root / (mode + '-home')
     home.mkdir(mode=0o700)
     tmp = home/'tmp'
     tmp.mkdir(mode=0o700)
     proc = subprocess.Popen([host],start_new_session=True,env={'HOME':str(home),'CFFIXED_USER_HOME':str(home),
+        **({'UIPILOT_QA_BLANK_CONTROL':'1'} if client_mode=='blank-control' else {}),
         'CEF_PROBE_CRASH_FIRST':'1' if crash_first else '0',
         'CEF_PROBE_DIAGNOSTIC':'1' if diagnostic else '0','CEF_PROBE_SOUND_BLOCK':'1' if sound_block else '0','TMPDIR':str(tmp),'PATH':'/usr/bin:/bin'},stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     try:
@@ -76,6 +81,9 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=
         print(output.decode(),end='')
         if proc.returncode and not (proc.returncode == 7 and mode == 'strict'):
             raise SystemExit('CEF exited '+str(proc.returncode))
+        if client_mode:
+            expected='blank-closed' if client_mode=='blank-control' else 'fixed-media-clocks-advanced-muted-speech-absent'
+            if output.decode().splitlines()!=[expected]: raise SystemExit('incomplete controller receipt')
         if concurrent:
             lines=output.decode().splitlines()
             expected={'A':[1,2], 'B':[1,2,3,4,5], 'A2':[4,5]}
@@ -121,6 +129,7 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=
 def main():
     parser = argparse.ArgumentParser()
     modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--smoke-client',action='store_true',help='exercise the candidate media controller in an independent CEF test app')
     modes.add_argument('--concurrent-crash',action='store_true',help='crash only the first owned renderer and verify its replacement')
     modes.add_argument('--concurrent',action='store_true',help='run two isolated simultaneous media contexts')
     modes.add_argument('--ime',action='store_true',help='exercise local AppKit composition and CEF UTF-16 input')
@@ -148,7 +157,11 @@ def main():
         if args.assets or args.sdk or templates:
             from assets import export
             export(root,args.sdk or templates)
-        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates,concurrent=args.concurrent or args.concurrent_crash)
+        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates,concurrent=args.concurrent or args.concurrent_crash,smoke_client=args.smoke_client)
+        if args.smoke_client:
+            exercise(host,root,client_mode="blank-control")
+            exercise(host,root,client_mode="media-control")
+            return
         if args.concurrent or args.concurrent_crash:
             exercise(host,root,concurrent=True,crash_first=args.concurrent_crash)
             return

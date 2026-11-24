@@ -185,3 +185,7 @@ python3 scripts/stage-macos-plugin-renderer.py "$source_app" "$new_app" "$offici
 宿主复用上述静态预检，在独立进程组挂起创建内嵌 browser，核对加载的签名、CodeDirectory 哈希和路径后才恢复执行。browser 校验直接父进程签名，在本次私有目录启动 CEF，并核对假音频输出、禁用网页语音、沙箱启动参数、空白主文档的请求上下文、SOUND BLOCK 与静音状态。正常关闭页面和 CEF 后，它在专用匿名 socket 回送固定标签与本轮 16 字节随机数。宿主只在收到完整回执和 EOF、进程正常退出、专用进程组排空、临时目录删除后返回 0 / `signedBlankRendererClosed`。静态预检后子进程阶段共用 20 秒截止，强制终止后的清理最多另等 1 秒。计数 `rendererStarts` 仅表示获准恢复执行的 browser 数。
 
 普通版返回 2 / `acceptanceBuildRequired`；带额外参数返回 2 / `invalidArguments`；完整临时签名包返回 3 / `blockedSigningIdentity`。以上均为零启动。运行 `python3 scripts/test-macos-renderer-smoke.py` 可用真实本地替身进程复验拒绝、成功、故障及清理。本机没有可用 Apple 签名身份，有效签名包的实际正例待签名机复验。该入口只打开固定空白页，插件页面、物理媒体隔离、系统输入与产品 NativeMediaProof 仍需单独验收。
+
+同一签名候选另支持 `--plugin-renderer-signed-media-smoke`。空白主文档通过上下文、SOUND BLOCK 和原生静音检查后，只放行一次编译入包的固定页面。它的首段脚本验证两个语音合成接口均不存在，启动全零 PCM、零音量 HTMLMedia 和零增益 WebAudio；两次抽样间隔 500 ms，两种时钟都须推进超过 100 ms。宿主要求该轮专用回执、正常退出和进程组排空，才返回 `signedMediaRendererClosed`。普通或临时签名版本的结果与空白测试相同。
+
+运行 `python3 spikes/macos-media-probe/cef/run.py --smoke-client "$official_cef_archive" "$cmake"` 可在独立离屏 CEF 测试 App 中复跑同一控制器和同一页面。此项覆盖页面和原生状态，真实签名宿主入口的正例仍待签名机执行；该测试不能证明物理设备静音或插件页面已获生产准入。
