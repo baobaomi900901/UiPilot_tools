@@ -9,6 +9,8 @@ mod document;
 mod macos_observer;
 #[cfg(all(target_os = "macos", any(test, feature = "macos-plugin-runtime-acceptance")))]
 mod macos_history_image;
+#[cfg(all(target_os = "macos", feature = "macos-plugin-runtime-acceptance"))]
+mod macos_history_tiff;
 #[cfg(all(target_os = "macos", test))]
 mod macos_png_candidate;
 #[cfg(all(target_os = "macos", any(test, feature = "macos-plugin-runtime-acceptance")))]

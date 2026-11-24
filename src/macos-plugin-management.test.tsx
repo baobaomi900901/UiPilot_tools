@@ -609,7 +609,7 @@ it('describes read-only history consent as collecting text and PNG', async () =>
   await render(client)
   await select()
   expect(host.textContent).toContain('显示插件面板')
-  expect(host.textContent).toContain('收集并读取最近的文本和 PNG 图片')
+  expect(host.textContent).toContain('收集并读取最近的文本、PNG 和 TIFF 图片')
   expect(host.textContent).not.toContain('允许写入剪贴板')
 })
 
@@ -621,6 +621,6 @@ it('labels history copy as an explicit clipboard write independent from capture'
   ] }] })
   await render(client)
   await select()
-  expect(host.textContent).toContain('收集并读取最近的文本和 PNG 图片')
+  expect(host.textContent).toContain('收集并读取最近的文本、PNG 和 TIFF 图片')
   expect(host.textContent).toContain('将选中的历史文本或图片复制到系统剪贴板')
 })

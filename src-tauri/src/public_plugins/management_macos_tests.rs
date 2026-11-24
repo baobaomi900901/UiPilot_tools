@@ -1353,18 +1353,25 @@ fn management_mixed_purge_drains_admitted_named_png_before_removal() {
 #[test]
 #[ignore = "real AppKit on a unique pasteboard with a temporary installed package"]
 fn signed_history_readonly_management_and_panel_share_native_png() {
-    exercise_signed_history_panel(false)
+    exercise_signed_history_panel(false, false)
 }
 
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[test]
 #[ignore = "unique named AppKit board, synthetic signed candidate and test authorization"]
 fn signed_history_copy_upgrade_panel_publishes_and_rechecks_consent() {
-    exercise_signed_history_panel(true)
+    exercise_signed_history_panel(true, false)
 }
 
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
-fn exercise_signed_history_panel(upgrade_copy: bool) {
+#[test]
+#[ignore = "actual AppKit TIFF-only fixtures, private pasteboard, installed signed-profile Panel"]
+fn signed_history_tiff_only_panel_and_explicit_copy() {
+    exercise_signed_history_panel(true, true)
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool) {
     use super::super::{
         request_contract::PluginRequestContext,
         webview_audio_guard::{
@@ -1624,6 +1631,75 @@ fn exercise_signed_history_panel(upgrade_copy: bool) {
             &["com.uipilot.history-copy", "public.png", "public.tiff"],
             0,
         );
+        if tiff_roundtrip {
+            let straight =
+                include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-sample.tiff");
+            let associated = include_bytes!(
+                "../../../tests/fixtures/macos-history-tiff/appkit-associated-sample.tiff"
+            );
+            for (tiff, expected) in [
+                (straight.as_slice(), [27, 58, 99, 127]),
+                (associated.as_slice(), [26, 58, 98, 127]),
+            ] {
+                assert!(board.replace_fixture_tiff(tiff, None));
+                observed(&["public.tiff"], 1);
+                let snapshot =
+                    serde_json::to_value(host.panel_history(&replacement, "").unwrap()).unwrap();
+                let row = &snapshot["entries"][0];
+                assert_eq!(row["kind"], "image");
+                assert_eq!(row["width"], 5);
+                assert_eq!(row["height"], 3);
+                let encoded = row["previewDataUrl"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("data:image/png;base64,")
+                    .unwrap();
+                use base64::Engine;
+                let preview = base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .unwrap();
+                assert_eq!(
+                    image::load_from_memory(&preview)
+                        .unwrap()
+                        .into_rgba8()
+                        .get_pixel(0, 0)
+                        .0,
+                    expected
+                );
+                let tiff_copy_reply = super::super::panel_native_macos::history_copy_reply(
+                    &host,
+                    &replacement,
+                    row["id"].as_str().unwrap(),
+                );
+                assert_eq!(tiff_copy_reply, json!({"outcome":"copied"}));
+                assert!(board.appkit_reads_image());
+                assert_eq!(
+                    image::load_from_memory(&board.copied_png().unwrap())
+                        .unwrap()
+                        .into_rgba8()
+                        .get_pixel(0, 0)
+                        .0,
+                    expected
+                );
+                observed(
+                    &["com.uipilot.history-copy", "public.png", "public.tiff"],
+                    0,
+                );
+            }
+            let revision = host.panel_history(&replacement, "").unwrap().revision;
+            let p3 =
+                include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-display-p3.tiff");
+            assert!(board.replace_fixture_tiff(p3, None));
+            observed(&["public.tiff"], 0);
+            assert_eq!(
+                host.panel_history(&replacement, "").unwrap().revision,
+                revision
+            );
+            assert!(board.replace_fixture_tiff(straight, Some(png.get_ref())));
+            observed(&["public.png", "public.tiff"], 1);
+            let snap = serde_json::to_value(host.panel_history(&replacement, "").unwrap()).unwrap();
+            assert_eq!(snap["entries"][0]["id"], "2");
+        }
     }
     let rev = host.with(&temp.0, |m| Ok(m.list()?.revision)).unwrap();
     host.with(&temp.0, |m| {

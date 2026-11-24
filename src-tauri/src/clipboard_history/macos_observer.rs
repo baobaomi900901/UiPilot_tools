@@ -363,15 +363,29 @@ impl Source for NativeSource {
     fn read_content(&mut self) -> Content {
         let Some(items) = self.0.pasteboardItems() else { return Content::Unavailable; };
         #[cfg(feature = "macos-plugin-runtime-acceptance")]
-        if items.len()==1 {
-            let item=items.objectAtIndex(0);
-            let types=item.types();
-            let png=NSString::from_str("public.png");
-            let tiff=NSString::from_str("public.tiff");
-            if (1..=2).contains(&types.len()) && types.iter().any(|t| t==png) && types.iter().all(|t| t==png || t==tiff) {
-                let Some(data)=item.dataForType(&png) else {return Content::Unavailable};
-                if data.len()>crate::macos_launcher_image::INPUT {return Content::TooLarge;}
-                return super::macos_history_image::candidate(&data.to_vec());
+        if items.len() == 1 {
+            let item = items.objectAtIndex(0);
+            let types = item.types();
+            let png = NSString::from_str("public.png");
+            let tiff = NSString::from_str("public.tiff");
+            let preferred_png = (1..=2).contains(&types.len())
+                && types.iter().any(|t| t == png)
+                && types.iter().all(|t| t == png || t == tiff);
+            let tiff_only = types.len() == 1 && types.objectAtIndex(0) == tiff;
+            if preferred_png || tiff_only {
+                let kind = if preferred_png { &png } else { &tiff };
+                let Some(data) = item.dataForType(kind) else {
+                    return Content::Unavailable;
+                };
+                if data.len() > crate::macos_launcher_image::INPUT {
+                    return Content::TooLarge;
+                }
+                let bytes = data.to_vec();
+                return if preferred_png {
+                    super::macos_history_image::candidate(&bytes)
+                } else {
+                    super::macos_history_image::from_decoded(super::macos_history_tiff::decode(&bytes))
+                };
             }
         }
         let classification = classify_offer(items.len(), || {

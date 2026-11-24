@@ -17,7 +17,11 @@ pub(super) struct HistoryImage {
 }
 
 pub(super) fn candidate(bytes: &[u8]) -> Content {
-    let rgba = match decode_rgba(bytes, image::ImageFormat::Png) {
+    from_decoded(decode_rgba(bytes, image::ImageFormat::Png))
+}
+
+pub(super) fn from_decoded(result: Result<image::RgbaImage, ImportError>) -> Content {
+    let rgba = match result {
         Ok(rgba) => rgba,
         Err(ImportError::TooLarge) => return Content::TooLarge,
         Err(ImportError::Unsupported) => return Content::Unsupported,

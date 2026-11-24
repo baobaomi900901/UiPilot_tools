@@ -180,6 +180,12 @@ impl PrivatePngBoard {
         tiff: bool,
         marker: bool,
     ) -> bool {
+        self.replace_image_offer(png, tiff.then_some(b"opaque alternate".as_slice()), marker)
+    }
+    pub(crate) fn replace_fixture_tiff(&self, tiff: &[u8], png: Option<&[u8]>) -> bool {
+        self.replace_image_offer(png, Some(tiff), false)
+    }
+    fn replace_image_offer(&self, png: Option<&[u8]>, tiff: Option<&[u8]>, marker: bool) -> bool {
         use objc2::runtime::ProtocolObject;
         use objc2_app_kit::{NSPasteboardItem, NSPasteboardWriting};
         use objc2_foundation::{NSArray, NSData};
@@ -188,7 +194,7 @@ impl PrivatePngBoard {
             item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(kind))
         };
         if png.is_some_and(|data| !put("public.png", data))
-            || (tiff && !put("public.tiff", b"opaque alternate"))
+            || tiff.is_some_and(|data| !put("public.tiff", data))
             || (marker && !put("com.uipilot.history-copy", b"1"))
         {
             return false;
@@ -273,6 +279,20 @@ mod tests {
     use super::*;
     use objc2_foundation::NSData;
     use std::{io::Cursor, sync::mpsc};
+
+    #[cfg(not(feature = "macos-plugin-runtime-acceptance"))]
+    #[test]
+    #[ignore = "default native reader on a unique AppKit pasteboard"]
+    fn tiff_default_native_history_reader_keeps_text_only_contract() {
+        let board = PrivatePngBoard::new();
+        assert!(board.replace_fixture_tiff(
+            include_bytes!("../../../tests/fixtures/macos-history-tiff/appkit-sample.tiff"),
+            None
+        ));
+        let mut source =
+            crate::clipboard_history::macos_observer::NativeSource(board.board.clone());
+        assert!(matches!(source.read_content(), Content::Unsupported));
+    }
 
     fn png() -> Vec<u8> {
         let rgba = image::RgbaImage::from_fn(512, 2, |x, _| {

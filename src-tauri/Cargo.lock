@@ -5322,6 +5322,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
+ "tiff",
  "time",
  "tokio",
  "tokio-native-tls",
