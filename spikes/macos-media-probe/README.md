@@ -155,3 +155,9 @@ The first original Templates document creates a draft, previews a missing variab
 The action fixture accepts 65,792 UTF-8 bytes after the private action prefix, matching the native Panel action request limit. It allows a 64 KiB SDK result plus 4 KiB of response wrapping. These bounds apply to the tested action path. Other SDK operations and production-wide CEF response limits require their own acceptance. Windows-only package admission is supplied by the existing test fixture, and local service invocation exercises the real engine without a launchd XPC connection. Product media admission and the default renderer continue to use their existing paths.
 
 The Templates driver first publishes an isolated launcher result for the installed fixture, then presents its exact request/result IDs, command and argument to the Mac launcher. Mounting requires a current media admission and returns a Panel epoch. The separate first submit executes onCommand for that epoch and queues the update. The driver checks an incorrect row, changed argument, stale query, missing media admission, and a duplicate submit. Production searches continue to mark these surfaces unavailable while no renderer can supply the required native media proof. The signed-candidate main-window handlers are present; ordinary builds omit them. Native positioning, focus, wake delivery to a real visible Panel and launchd XPC remain separate acceptance steps.
+
+### CEF 帧到离屏 AppKit 视图
+
+将上述 `--templates` 命令的开关换为 `--frames`。它运行同一份冻结 Templates 页面、原版桥和宿主 QuickJS 数据操作，另启动一个未创建窗口的原生进程。收到页面完成信号后，CEF 从下一次 `OnPaint(PET_VIEW)` 取固定 480×320、每像素四字节的预乘 BGRA，经过匿名管道发布。接收端将图像赋给 NSView 的 CALayer，用 Quartz 读回原生图层并检查至少 16 种非透明颜色。两次打开分别要求一次绘制和清屏。退出、帧截断和非法帧都清空图层。独立负例覆盖错误 owner、epoch、大小、长度和重复序号。
+
+该 QA 协议在本机 arm64 使用固定 40 字节头，拥有者由启动器生成，序号 1 表示画面，2 表示退役。当前验证每次打开的一张完整帧。连续帧调度、输入转发、窗口实际呈现、签名进程间身份和生产媒体证明仍待验收。

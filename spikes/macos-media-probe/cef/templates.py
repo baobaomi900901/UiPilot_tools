@@ -19,7 +19,7 @@ def driver_binary():
     return binaries[0]
 
 
-def exercise(host, root, driver):
+def exercise(host, root, driver, frames=False):
     home = root/'templates-home'
     tmp = home/'tmp'
     tmp.mkdir(mode=0o700, parents=True)
@@ -30,26 +30,36 @@ def exercise(host, root, driver):
     try:
         # Only the native host inherits these two anonymous pipes. It sets CLOEXEC before CefInitialize.
         response, request = native.stdout.fileno(), native.stdin.fileno()
-        browser = subprocess.Popen([host], start_new_session=True, pass_fds=(response, request),
-            env=env | {'UIPILOT_QA_RESPONSE_FD':str(response),'UIPILOT_QA_REQUEST_FD':str(request)},
-            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
-        try:
-            native.stdin.close()
-            output = browser.communicate(timeout=60)[0].decode().splitlines()
-            for line in output:
-                print(line)
-            expected = ['template-previewed-and-saved','retired-sdk-call-denied',
-                        'late-reply-replayed-before-current','late-reply-rejected',
-                        'template-reopened-loaded-and-previewed','retired-sdk-call-denied']
-            if browser.returncode or output != expected:
-                raise RuntimeError('original Templates browser did not complete the expected interaction')
-            if native.wait(timeout=10):
-                raise RuntimeError('Rust endpoint failed its persistence or lifecycle checks')
-        finally:
-            terminate(browser)
+        from contextlib import ExitStack
+        from osr_view import native_frames
+        with ExitStack() as stack:
+            sink, extra = stack.enter_context(native_frames(root, env)) if frames else (None, {})
+            exercise_browser(host, env | extra, response, request, sink, native)
     finally:
         terminate(native)
         native.stdout.close()
+
+
+def exercise_browser(host, env, response, request, sink, native):
+    fd = (sink.fileno(),) if sink else ()
+    browser = subprocess.Popen([host], start_new_session=True, pass_fds=(response, request, *fd),
+        env=env | {'UIPILOT_QA_RESPONSE_FD':str(response),'UIPILOT_QA_REQUEST_FD':str(request)},
+        stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    try:
+        if sink: sink.close()  # EOF now tracks the CEF browser process, even on a crash.
+        native.stdin.close()
+        output = browser.communicate(timeout=60)[0].decode().splitlines()
+        for line in output:
+            print(line)
+        expected = ['template-previewed-and-saved','retired-sdk-call-denied',
+                    'late-reply-replayed-before-current','late-reply-rejected',
+                    'template-reopened-loaded-and-previewed','retired-sdk-call-denied']
+        if browser.returncode or output != expected:
+            raise RuntimeError('original Templates browser did not complete the expected interaction')
+        if native.wait(timeout=10):
+            raise RuntimeError('Rust endpoint failed its persistence or lifecycle checks')
+    finally:
+        terminate(browser)
 
 
 def terminate(proc):

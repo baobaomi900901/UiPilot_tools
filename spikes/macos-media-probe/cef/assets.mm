@@ -5,6 +5,16 @@
 #ifdef UIPILOT_CEF_TEMPLATES
 #include "templates_port.h"
 static TemplatesEndpoint templatesEndpoint;
+#include "osr_wire.h"
+static int frameFd = -1;
+static uint64_t frameOwner;
+static void sendFrame(int epoch, OSR::Kind kind, const void* buffer) {
+  bool pixels = kind == OSR::pixels;
+  OSR::Header h{frameOwner, OSR::magic, kind, uint32_t(epoch), pixels ? 1u : 2u,
+                pixels ? OSR::width : 0, pixels ? OSR::height : 0, pixels ? OSR::bytes : 0, 0};
+  if (!OSR::transfer(frameFd, &h, sizeof(h), true) ||
+      (pixels && !OSR::transfer(frameFd, const_cast<void*>(buffer), h.length, true))) abort();
+}
 #endif
 #endif
 #include "include/cef_client.h"
@@ -136,7 +146,18 @@ class ContentProbe final : public AssetSchemes,
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
   CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
   void GetViewRect(CefRefPtr<CefBrowser>, CefRect& r) override { r = CefRect(0, 0, 480, 320); }
-  void OnPaint(CefRefPtr<CefBrowser>, PaintElementType, const RectList&, const void*, int, int) override {}
+  void OnPaint(CefRefPtr<CefBrowser> browser, PaintElementType type, const RectList&, const void* buffer,
+               int width, int height) override {
+#ifdef UIPILOT_CEF_TEMPLATES
+    if (!paintPending_ || type != PET_VIEW || bound(browser) != session_) return;
+    if (browser->GetMainFrame()->GetURL() != session_->entry || !browser->GetHost()->IsAudioMuted() ||
+        width != OSR::width || height != OSR::height || !buffer) abort();
+    paintPending_ = false;
+    sendFrame(epoch_, OSR::pixels, buffer);
+    paintDone_ = true;
+    OnTitleChange(browser, "cef-sdk-checked");
+#endif
+  }
   void OnBeforeCommandLineProcessing(const CefString&, CefRefPtr<CefCommandLine> line) override {
     for (const char* flag :
          {"disable-audio-output", "disable-audio-input", "use-fake-device-for-media-stream",
@@ -396,6 +417,15 @@ class ContentProbe final : public AssetSchemes,
 #ifdef UIPILOT_CEF_SDK
     if (title == "cef-sdk-failed" || title == "cef-sdk-stale-accepted") abort();
     if (title == "cef-sdk-checked") {
+#ifdef UIPILOT_CEF_TEMPLATES
+      if (frameFd >= 0 && !paintDone_) {
+        if (!verified_ || !first_.settled || bound(browser) != session_ ||
+            browser->GetMainFrame()->GetURL() != session_->entry) abort();
+        paintPending_ = true;
+        browser->GetHost()->Invalidate(PET_VIEW);
+        return;
+      }
+#endif
       {
         std::lock_guard lock(session_->gate);
         if (!first_.settled || !session_->live || session_->headers.size() != session_->assets.size())
@@ -403,6 +433,10 @@ class ContentProbe final : public AssetSchemes,
         session_->live = false;
       }
 #ifdef UIPILOT_CEF_TEMPLATES
+      if (frameFd >= 0) {
+        sendFrame(epoch_, OSR::retire, nullptr);
+        paintDone_ = false;
+      }
       report(epoch_==1 ? "template-previewed-and-saved" : "template-reopened-loaded-and-previewed");
       browser->GetMainFrame()->ExecuteJavaScript(
           "(()=>{const state=document.getElementById('draft-state');"
@@ -520,6 +554,7 @@ class ContentProbe final : public AssetSchemes,
 #ifdef UIPILOT_CEF_SDK
 #ifdef UIPILOT_CEF_TEMPLATES
   TemplatesPort first_;
+  bool paintPending_ = false, paintDone_ = false;
 #else
   FirstUpdatePort first_;
 #endif
@@ -538,6 +573,14 @@ class ContentProbe final : public AssetSchemes,
 int main(int argc, char** argv) {
   if (argc != 1) return 2;
 #ifdef UIPILOT_CEF_TEMPLATES
+  if (const char* fd = getenv("UIPILOT_QA_FRAME_FD")) {
+    frameFd = atoi(fd);
+    auto owner = getenv("UIPILOT_QA_FRAME_OWNER");
+    if (frameFd < 3 || !owner || !(frameOwner = strtoull(owner, nullptr, 16)) ||
+        fcntl(frameFd, F_SETFD, FD_CLOEXEC) < 0) return 2;
+    unsetenv("UIPILOT_QA_FRAME_OWNER");
+    unsetenv("UIPILOT_QA_FRAME_FD");
+  }
   templatesEndpoint.start();
 #endif
   CefScopedLibraryLoader loader;
