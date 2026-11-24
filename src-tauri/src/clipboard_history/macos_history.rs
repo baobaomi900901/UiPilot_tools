@@ -262,26 +262,28 @@ impl MacHistory {
             effect(&text)
         })
     }
-    pub(super) fn with_copy_access<T>(
-        &self,
-        token: &CopyToken,
-        effect: impl FnOnce(
-            Arc<Mutex<MacTextStore>>,
-        ) -> std::result::Result<T, super::macos_copy::CopyError>,
+    pub(super) fn with_copy_access<T>(&self, token: &CopyToken,
+        effect: impl FnOnce(Arc<Mutex<MacTextStore>>) -> std::result::Result<T, super::macos_copy::CopyError>,
     ) -> std::result::Result<T, super::macos_copy::CopyError> {
         use super::macos_copy::CopyError;
-        self.with_read_access(&token.read, |store| {
-            let _copy = lock(&token.epoch.gate);
-            if !token.epoch.active.load(Ordering::Acquire)
-                || !lock(&self.inner.state)
-                    .copies
-                    .get(&token.read.id)
-                    .is_some_and(|epoch| Arc::ptr_eq(epoch, &token.epoch))
-            {
+        if !Weak::ptr_eq(&token.read.owner, &Arc::downgrade(&self.inner))
+            || !token.read.epoch.active.load(Ordering::Acquire) || !token.epoch.active.load(Ordering::Acquire) {
+            return Err(CopyError::PermissionDenied);
+        }
+        let _read = lock(&token.read.epoch.gate);
+        let _copy = lock(&token.epoch.gate);
+        if !token.read.epoch.active.load(Ordering::Acquire) || !token.epoch.active.load(Ordering::Acquire) {
+            return Err(CopyError::PermissionDenied);
+        }
+        let store = {
+            let state = lock(&self.inner.state);
+            if state.stopped || !state.active.get(&token.read.id).is_some_and(|epoch| Arc::ptr_eq(epoch, &token.read.epoch))
+                || !state.copies.get(&token.read.id).is_some_and(|epoch| Arc::ptr_eq(epoch, &token.epoch)) {
                 return Err(CopyError::PermissionDenied);
             }
-            effect(store)
-        })
+            state.stores.get(&token.read.id).cloned().ok_or(CopyError::RecordUnavailable)?
+        };
+        effect(store)
     }
     pub(super) fn with_read_access<T>(
         &self,
