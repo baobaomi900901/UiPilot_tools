@@ -1009,10 +1009,21 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     let scoped_history=mac_https_candidate && host.platform==PublicPlatform::Macos && is_mac_history_panel(manifest);
-    let scoped_actions=mac_https_candidate && host.platform==PublicPlatform::Macos && manifest.supported_platforms.contains(&PublicPlatform::Macos)
-        && manifest.runtime.result_actions && manifest.window.is_none() && manifest.panel.is_none()
-        && manifest.permissions.iter().all(|p|matches!(p,PublicPermission::ClipboardWrite|PublicPermission::UrlOpen))
-        && manifest.normalized_commands().all(|(_,c)|c.output_mode==PublicOutputMode::MainResult);
+    let has_result_paste = manifest.permissions.contains(&PublicPermission::ClipboardPaste);
+    let scoped_actions = mac_https_candidate
+        && host.platform == PublicPlatform::Macos
+        && manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.runtime.result_actions
+        && manifest.window.is_none()
+        && manifest.panel.is_none()
+        && manifest.permissions.iter().all(|p| matches!(p,
+            PublicPermission::ClipboardWrite | PublicPermission::UrlOpen | PublicPermission::ClipboardPaste))
+        && (!has_result_paste || (manifest.network.is_none() && manifest.share.is_none()))
+        && manifest.normalized_commands().all(|(_, command)| {
+            command.output_mode == PublicOutputMode::MainResult
+                && (!has_result_paste || (command.activation_mode == PublicActivationMode::Submit
+                    && command.input_capabilities.is_empty()))
+        });
     let scoped_https = mac_https_candidate && host.platform == PublicPlatform::Macos
         && manifest.supported_platforms.contains(&PublicPlatform::Macos)
         && manifest.legacy_command().is_some_and(|c| c.activation_mode == PublicActivationMode::Submit && c.output_mode == PublicOutputMode::MainResult)
@@ -1068,7 +1079,7 @@ fn validate_manifest(
         .permissions
         .contains(&PublicPermission::ClipboardPaste)
         && (minimum_host < [0, 14, 0]
-            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_actions)
             || !manifest.runtime.result_actions
             || !manifest
                 .permissions
@@ -1171,7 +1182,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && *permission==PublicPermission::UrlOpen) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
+        .any(|permission| !permission.is_available(host.platform) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }

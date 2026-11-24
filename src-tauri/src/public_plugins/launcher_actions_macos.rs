@@ -92,7 +92,7 @@ impl LauncherRuntime {
         copy: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> bool,
         open: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> bool,
     ) -> Outcome {
-        self.execute_with_paste(root,request,copy,open,|_,_|Err(Code::PasteTargetUnavailable))
+        self.execute_with_paste(root,request,copy,open,|_,_,_|Err(Code::PasteTargetUnavailable))
     }
     pub(crate) fn execute_with_paste(
         &self,
@@ -100,7 +100,7 @@ impl LauncherRuntime {
         request: &action::ExecuteResultActionRequest,
         copy: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> bool,
         open: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> bool,
-        paste: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> ActionResult<()>,
+        paste: impl FnOnce(&str, &mut dyn FnMut() -> bool, &std::cell::OnceCell<crate::panel_effects::EffectLease>) -> ActionResult<()>,
     ) -> Outcome {
         if !self.available() {
             return Outcome::failed(Code::ActionUnavailable, false);
@@ -129,6 +129,8 @@ impl LauncherRuntime {
         ) {
             return Outcome::failed(management_code(error), false);
         }
+        let paste_lease = std::cell::OnceCell::new();
+        let mut source_claimed = false;
         let mut admitted = None;
         let mut admit = || {
             if admitted.is_some() {
@@ -141,10 +143,21 @@ impl LauncherRuntime {
                         &run.management_epoch,
                         &run.identity,
                         &origin,
-                        |_| Ok(self.registry.claim_result_action(&origin, None)),
+                        |_host| {
+                            #[cfg(feature="macos-plugin-runtime-acceptance")]
+                            let lease = if matches!(origin.action, PublicResultAction::PasteText { .. }) {
+                                Some(self.management.paste_authority_at(_host.revision())?)
+                            } else { None };
+                            #[cfg(not(feature="macos-plugin-runtime-acceptance"))]
+                            let lease = None;
+                            let claim = self.registry.claim_result_action(&origin, None);
+                            source_claimed = claim.is_ok();
+                            Ok(claim.map(|_| lease))
+                        },
                     )
                     .map_err(management_code)
-                    .and_then(|a| a),
+                    .and_then(|a| a)
+                    .map(|lease| { if let Some(lease) = lease { let _ = paste_lease.set(lease); } }),
             );
             matches!(admitted, Some(Ok(())))
         };
@@ -165,7 +178,7 @@ impl LauncherRuntime {
                 )
             }
             PublicResultAction::PasteText { text, .. } => {
-                let result=paste(text,&mut admit);
+                let result=paste(text,&mut admit,&paste_lease);
                 (result.is_ok(),Outcome::PasteSent,result.err().unwrap_or(Code::PasteFailed))
             }
             _ => return Outcome::failed(Code::UnknownResult, false),
@@ -175,7 +188,7 @@ impl LauncherRuntime {
             Some(Ok(())) => Outcome::failed(error, true),
             Some(Err(code)) => Outcome::failed(
                 code,
-                matches!(code, Code::ActionAlreadyExecuted | Code::ActionInProgress),
+                source_claimed || matches!(code, Code::ActionAlreadyExecuted | Code::ActionInProgress),
             ),
             None => Outcome::failed(error, false),
         }

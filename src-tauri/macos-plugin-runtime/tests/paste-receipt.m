@@ -42,16 +42,28 @@ int main(void) {
         // First finish rejects the missing history authorization, consuming the handle.
         // A later finish must stop before querying the target or any input/clipboard API.
         UiPasteReceipt *typed=[UiPasteReceipt new];
-        typed.typedHistory=YES;
+        typed.requiresAuthority=YES;
         int rejectedCalls=0;
         uipilot_paste_finish_async((__bridge void *)typed,&rejectedCalls,rejected);
         NSCAssert(typed.consumed,@"first finish consumes receipt");
-        uipilot_history_finish_paste((__bridge void *)typed,&rejectedCalls,neverAuthorize,rejected);
+        uipilot_guarded_paste_finish((__bridge void *)typed,&rejectedCalls,neverAuthorize,rejected);
         NSCAssert(rejectedCalls==2,@"one terminal result per finish attempt");
+        if (getenv("UIPILOT_TEST_PRIVATE_PASTEBOARD")) {
+            NSPasteboard *private=[NSPasteboard pasteboardWithUniqueName];
+            @try {
+                UiPasteReceipt *result=[UiPasteReceipt new];
+                result.nonce=NSUUID.UUID.UUIDString;
+                result.change=writeVerifiedNonce(private,@"  原窗口🙂\n",result.nonce);
+                NSCAssert(result.change>0 && boardMatches(result,private),@"verified named board receipt");
+                NSCAssert([[private stringForType:NSPasteboardTypeString] isEqual:@"  原窗口🙂\n"],@"exact text");
+                result.nonce=NSUUID.UUID.UUIDString;
+                NSCAssert(!boardMatches(result,private),@"different nonce at same sequence");
+            } @finally { [private releaseGlobally]; }
+        }
         MemoryBoard *board=[MemoryBoard new];
-        NSCAssert(writeVerified((NSPasteboard *)board,@"  示例🙂\n")==board.changeCount,@"verified write");
+        NSCAssert(writeVerifiedNonce((NSPasteboard *)board,@"  示例🙂\n",@"nonce")==board.changeCount,@"verified write");
         board.replace=YES;
-        NSCAssert(writeVerified((NSPasteboard *)board,@"candidate")==-1,@"foreign owner");
+        NSCAssert(writeVerifiedNonce((NSPasteboard *)board,@"candidate",@"nonce")==-1,@"foreign owner");
         NSCAssert(board.foreign.textReads==0,@"must not read foreign text");
     }
 }

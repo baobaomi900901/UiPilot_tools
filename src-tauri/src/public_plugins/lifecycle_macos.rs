@@ -877,7 +877,7 @@ fn management_permission(package: &VerifiedPackage, permission: PublicPermission
         PublicPermission::UiPanel | PublicPermission::ClipboardHistoryRead | PublicPermission::ClipboardHistoryCopy | PublicPermission::ClipboardHistoryPaste => {
             super::manifest::is_mac_history_panel(package.manifest())
         }
-        PublicPermission::ClipboardWrite | PublicPermission::UrlOpen | PublicPermission::NetworkHttps
+        PublicPermission::ClipboardWrite | PublicPermission::ClipboardPaste | PublicPermission::UrlOpen | PublicPermission::NetworkHttps
         | PublicPermission::CredentialsYoudaoTranslation => true,
         _ => false,
     }

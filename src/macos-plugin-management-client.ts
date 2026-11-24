@@ -2,8 +2,8 @@ import { installedMacPluginIcon } from './plugin-icon-url'
 import { parsePublicPluginDiagnostics, parseNetworkCredentials, parsePublicSettingView, parseU64Decimal } from './protocol'
 import type { PublicPluginDiagnosticReport, PluginNetworkCredential, PublicSettingDefinition } from './protocol'
 
-export type MacPluginPermission = 'clipboard.history.paste' | 'clipboard.history.copy' | 'ui.panel' | 'clipboard.history.read' | 'url.open' | 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation'
-function permission(v: unknown): v is MacPluginPermission { return v === 'clipboard.history.paste' || v === 'clipboard.history.copy' || v === 'ui.panel' || v === 'clipboard.history.read' || v === 'url.open' || v === 'clipboard.write' || v === 'network.https' || v === 'credentials.youdaoTranslation' }
+export type MacPluginPermission = 'clipboard.paste' | 'clipboard.history.paste' | 'clipboard.history.copy' | 'ui.panel' | 'clipboard.history.read' | 'url.open' | 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation'
+function permission(v: unknown): v is MacPluginPermission { return v === 'clipboard.paste' || v === 'clipboard.history.paste' || v === 'clipboard.history.copy' || v === 'ui.panel' || v === 'clipboard.history.read' || v === 'url.open' || v === 'clipboard.write' || v === 'network.https' || v === 'credentials.youdaoTranslation' }
 export type OrdinarySetting = Exclude<PublicSettingDefinition, { type: 'secret' }>
 export type SettingValues = Readonly<Record<string, string | number | boolean>>
 export interface MacPluginRow {
@@ -68,6 +68,9 @@ function row(v: unknown, previewToken?: string): MacPluginRow | null {
   if (v.permissions.some(p => p.permission === 'clipboard.history.paste') &&
       !['ui.panel','clipboard.history.read'].every(required => (v.permissions as {permission:string}[]).some(p => p.permission === required))) return null
   if (v.permissions.length === 4 && !['ui.panel','clipboard.history.read','clipboard.history.copy','clipboard.history.paste'].every(key => (v.permissions as {permission:string}[]).some(p => p.permission === key))) return null
+  if (v.permissions.some(p => p.permission === 'clipboard.paste') &&
+      (!v.permissions.some(p => p.permission === 'clipboard.write') ||
+       v.permissions.some(p => !['clipboard.write','url.open','clipboard.paste'].includes(p.permission)))) return null
   const hasNetwork = v.permissions.some(p => p.permission === 'network.https')
   if (hasNetwork !== Object.prototype.hasOwnProperty.call(v, 'httpsHosts')) return null
   if (hasNetwork && (!Array.isArray(v.httpsHosts) || !v.httpsHosts.length || v.httpsHosts.length > 8 ||

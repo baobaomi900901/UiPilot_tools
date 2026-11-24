@@ -141,3 +141,12 @@ it('accepts independent routed paste consent and the four-permission history Pan
   expect(parseMacPluginSnapshot({...snapshot,plugins:[{...full,permissions:permissions.slice(2)}]})).toBeNull()
   expect(parseMacPluginSnapshot({...snapshot,plugins:[{...full,permissions:[...permissions.slice(0,3),{permission:'url.open',granted:true}]}]})).toBeNull()
 })
+
+it('requires clipboard.write for main-result paste and previews its separate upgrade consent', () => {
+  const permissions = ['clipboard.write','url.open','clipboard.paste'].map(permission => ({permission, granted:false}))
+  const candidate = {...plugin, permissions}
+  const preview = {token:'result-paste',expectedRevision:'2',plugin:candidate,requiredPermissions:['clipboard.paste']}
+  expect(parseMacPluginPreview(preview)?.requiredPermissions).toEqual(['clipboard.paste'])
+  expect(parseMacPluginPreview({...preview,plugin:{...candidate,permissions:permissions.slice(1)}})).toBeNull()
+  expect(parseMacPluginPreview({...preview,plugin:{...candidate,permissions:[permissions[0],permissions[2],{permission:'ui.panel',granted:false}]}})).toBeNull()
+})

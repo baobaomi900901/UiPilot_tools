@@ -63,6 +63,7 @@ function ConfigurationSwitch({ busy, disabled, onChange, ...props }: SwitchProps
     onChange={(checked, event) => { if (!disabled && !busy) onChange?.(checked, event) }} />
 }
 function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
+  if (permission === 'clipboard.paste') return '将选中的主结果文本写入剪贴板，并粘贴到原窗口'
   if (permission === 'url.open') return '允许通过默认浏览器打开 HTTP 或 HTTPS 链接'
   if (permission === 'clipboard.history.paste') return '在插件面板按回车时，将选中的历史记录粘贴到原窗口'
   if (permission === 'clipboard.history.copy') return '将选中的历史文本或图片复制到系统剪贴板；文件引用另需目录授权'

@@ -12,8 +12,7 @@ extern "C" {
     fn uipilot_paste_ready(show:u64,main:*mut c_void)->bool;
     #[cfg(feature="macos-plugin-runtime-acceptance")]
     fn uipilot_history_adopt_paste(show:u64,main:*mut c_void,sequence:isize)->*mut c_void;
-    #[cfg(feature="macos-plugin-runtime-acceptance")]
-    fn uipilot_history_finish_paste(receipt:*mut c_void,context:*mut c_void,
+    fn uipilot_guarded_paste_finish(receipt:*mut c_void,context:*mut c_void,
         authorize:unsafe extern "C" fn(*mut c_void,unsafe extern "C" fn(*mut c_void)->bool,*mut c_void)->bool,
         complete:unsafe extern "C" fn(*mut c_void,bool));
     fn uipilot_history_paste_write(show:u64,main:*mut c_void,bytes:*const u8,len:usize)->*mut c_void;
@@ -54,19 +53,25 @@ pub(super) async fn execute(window:WebviewWindow,runtime:Arc<LauncherRuntime>,ro
     let (tx,rx)=tokio::sync::oneshot::channel();
     let app=window.app_handle().clone();
     let (finished,completion)=tokio::sync::oneshot::channel::<bool>();
+    type Delivery = (crate::panel_effects::EffectLease, tokio::sync::oneshot::Sender<bool>);
+    unsafe extern "C" fn authorize(ctx:*mut c_void, effect:unsafe extern "C" fn(*mut c_void)->bool, target:*mut c_void)->bool {
+        let delivery=unsafe{&*ctx.cast::<Delivery>()};
+        delivery.0.with_current(||unsafe{effect(target)}).unwrap_or(false)
+    }
     unsafe extern "C" fn complete(context:*mut c_void,sent:bool){
-        let sender=unsafe{Box::from_raw(context.cast::<tokio::sync::oneshot::Sender<bool>>())};
-        let _=sender.send(sent);
+        let delivery=unsafe{Box::from_raw(context.cast::<Delivery>())};
+        let _=delivery.1.send(sent);
     }
     window.run_on_main_thread(move ||{
-        let outcome=runtime.execute_with_paste(&root,&request,|_,_|false,|_,_|false,|text,admit|{
+        let outcome=runtime.execute_with_paste(&root,&request,|_,_|false,|_,_|false,|text,admit,lease|{
             let main=app.get_webview_window("main").and_then(|w|w.ns_window().ok()).ok_or(Code::PasteTargetUnavailable)?;
             transact(||unsafe{uipilot_paste_ready(id,main)},||unsafe{uipilot_paste_keys_released()},admit,
-                ||std::ptr::NonNull::new(unsafe{uipilot_paste_write(id,main,text.as_ptr(),text.len())}).map(|ptr|Receipt(ptr.as_ptr())),
+                ||lease.get()?.with_current(||std::ptr::NonNull::new(unsafe{uipilot_paste_write(id,main,text.as_ptr(),text.len())}).map(|ptr|Receipt(ptr.as_ptr()))).flatten(),
                 ||crate::macos_host::hide_if_current(&app,id).is_ok(),
                 |receipt|{
-                    let context=Box::into_raw(Box::new(finished)).cast();
-                    unsafe{uipilot_paste_finish_async(receipt.0,context,complete)};
+                    let Some(delivery)=lease.get().cloned() else{return false};
+                    let context=Box::into_raw(Box::new((delivery,finished))).cast();
+                    unsafe{uipilot_guarded_paste_finish(receipt.0,context,authorize,complete)};
                     true
                 })
         });
@@ -158,7 +163,7 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
                         }
                         let ctx =
                             Box::into_raw(Box::new((published, paste.history, paste.record_id))).cast();
-                        unsafe { uipilot_history_finish_paste(receipt.0, ctx, authorize, finished) };
+                        unsafe { uipilot_guarded_paste_finish(receipt.0, ctx, authorize, finished) };
                     }
                     PastePayload::Text(text) => {
                         let receipt = paste

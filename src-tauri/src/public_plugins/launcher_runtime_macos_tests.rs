@@ -1421,15 +1421,110 @@ fn released_ocr_document_action_reaches_the_fixed_offline_provider_with_its_orig
 
 #[cfg(feature="macos-plugin-runtime-acceptance")]
 #[test]
+fn scoped_main_result_paste_requires_submit_write_and_exact_surface() {
+    use super::super::manifest::{parse_manifest_profile, PublicPluginHost, PublicPlatform};
+    let host=PublicPluginHost::current(PublicPlatform::Macos);
+    let mut source:Value=serde_json::from_slice(include_bytes!("../../../examples/public-plugins/com.uipilot.text-snippet/package/plugin.json")).unwrap();
+    source["supportedPlatforms"]=json!(["macos"]);
+    let accepts=|manifest:&Value|parse_manifest_profile(&serde_json::to_vec(manifest).unwrap(),&host,true).is_ok();
+    assert!(accepts(&source));
+    let mut legacy=source.clone();
+    let mut first=legacy["commands"][0].clone();
+    first.as_object_mut().unwrap().remove("id");
+    legacy.as_object_mut().unwrap().remove("commands");
+    legacy["command"]=first;
+    assert!(accepts(&legacy));
+    for (ptr,value) in [
+        ("/commands/1/activationMode",json!("live")),
+        ("/commands/0/outputMode",json!("panel")),
+        ("/commands/1/outputMode",json!("window")),
+        ("/permissions",json!(["clipboard.paste"])),
+        ("/permissions",json!(["clipboard.write","clipboard.paste","network.https"])),
+        ("/runtime/resultActions",json!(false)),
+    ] {
+        let mut changed=source.clone();
+        *changed.pointer_mut(ptr).unwrap()=value;
+        assert!(!accepts(&changed),"{ptr}");
+    }
+}
+
+#[cfg(feature="macos-plugin-runtime-acceptance")]
+#[test]
 fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
     let temp=Temp::new();
     let host=Arc::new(ManagementState::default());
     let runtime=LauncherRuntime::local_service(host.clone());
     let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.text-snippet/package").canonicalize().unwrap();
-    let package=super::super::package_macos::PanelContent::released_fixture(&path,false,&crate::manifest::PublicPluginHost::current(crate::manifest::PublicPlatform::Windows)).unwrap();
-    host.with(&temp.0,|m|{m.seed_candidate_panel(package);Ok(())}).unwrap();
+    use std::io::Write;
+    use super::super::manifest::PublicPermission::ClipboardPaste;
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/public-plugins/text-snippet-1.1");
+    let archive = |manifest: &Path, module: &Path, name: &str| {
+        let destination=temp.0.join(format!("{name}.uipilot-plugin"));
+        let mut package=zip::ZipWriter::new(fs::File::create(&destination).unwrap());
+        let mut manifest:Value=serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+        manifest["supportedPlatforms"]=json!(["windows","macos"]);
+        for (name, bytes) in [("plugin.json",serde_json::to_vec(&manifest).unwrap()),
+            ("dist/runtime.js",fs::read(module).unwrap()),("icon.png",fs::read(path.join("icon.png")).unwrap())] {
+            package.start_file(name,zip::write::SimpleFileOptions::default()).unwrap();
+            package.write_all(&bytes).unwrap();
+        }
+        package.finish().unwrap();
+        destination
+    };
+    let base=archive(&old.join("plugin.json"),&old.join("runtime.js"),"base");
+    let upgrade=archive(&path.join("plugin.json"),&path.join("dist/runtime.js"),"upgrade");
+    let prepare=|m:&mut super::super::management_macos::Management,path:&Path|{
+        let revision=m.list()?.revision;
+        let selection=m.reserve(SourceKind::Archive,&revision)?;
+        m.selected(selection,Some(path))
+    };
+    host.with(&temp.0,|m|{
+        assert!(prepare(m,&upgrade).is_err());
+        Ok(())
+    }).unwrap();
+    host.enable_signed_network_candidate();
+    host.with(&temp.0,|m|{
+        let initial=prepare(m,&base)?.unwrap();
+        m.commit(&initial.token,&initial.expected_revision,initial.required_permissions)?;
+        Ok(())
+    }).unwrap();
     start(&runtime,&runtime.registry);
-    let Route::Published(response)=launch(&runtime,&temp.0,1,"/text-snippet https://example.org/a?q=1",true).unwrap() else{panic!("expected action rows")};
+    let Route::Published(before)=launch(&runtime,&temp.0,1,"/text-snippet saved before upgrade",true).unwrap() else {panic!()};
+    let row=&before.items[0];
+    let actions=&row.result_actions.as_ref().unwrap().actions;
+    assert_eq!(actions.len(),2);
+    let save=super::super::result_action::ExecuteResultActionRequest {
+        request_id:before.request_id.clone(),result_id:row.result_id.clone(),action_id:actions[1].action_id.clone()
+    };
+    assert!(matches!(runtime.execute_action(&temp.0,&save,|_,_|panic!(),|_,_|panic!()),super::super::result_action::ResultActionOutcome::ResultsUpdated{..}));
+    drain(&runtime,&host);
+    host.with(&temp.0,|m|{
+        let pending=prepare(m,&upgrade)?.unwrap();
+        assert_eq!(pending.required_permissions,vec![ClipboardPaste]);
+        m.cancel(&pending.token)?;
+        let pending=prepare(m,&upgrade)?.unwrap();
+        assert!(m.commit(&pending.token,&pending.expected_revision,vec![]).is_err());
+        assert_eq!(m.list()?.plugins[0].version,"1.1.0");
+        let pending=prepare(m,&upgrade)?.unwrap();
+        m.commit(&pending.token,&pending.expected_revision,vec![ClipboardPaste])?;
+        Ok(())
+    }).unwrap();
+    drop(runtime);
+    // Simulate a completed app exit. Runtime retirement workers can still own the
+    // original inventory flock after the last test-owned Runtime handle is gone.
+    let deadline=Instant::now()+Duration::from_secs(5);
+    while Arc::strong_count(&host)>1 {
+        assert!(Instant::now()<deadline,"previous host did not finish retirement");
+        thread::yield_now();
+    }
+    drop(Arc::try_unwrap(host).ok().unwrap());
+    let host=Arc::new(ManagementState::default());
+    host.enable_signed_network_candidate();
+    let runtime=LauncherRuntime::local_service(host.clone());
+    start(&runtime,&runtime.registry);
+    let Route::Published(restored)=launch(&runtime,&temp.0,1,"/latest-snippet",true).unwrap() else {panic!()};
+    assert_eq!(restored.items[0].detail.as_deref(),Some("saved before upgrade"));
+    let Route::Published(response)=launch(&runtime,&temp.0,2,"/text-snippet https://example.org/a?q=1",true).unwrap() else{panic!("expected action rows")};
     let row=&response.items[0];
     let menu=row.result_actions.as_ref().unwrap();
     assert_eq!(menu.actions.iter().map(|a|a.title.as_str()).collect::<Vec<_>>(),["复制","保存为最新片段","在浏览器打开","粘贴到原应用"]);
@@ -1444,28 +1539,40 @@ fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
     };
     let paste=select(&response,3);
     assert_eq!(runtime.paste_invocation(&paste),Some(1));
-    let rejected=runtime.execute_with_paste(&temp.0,&paste,|_,_|panic!(),|_,_|panic!(),|_,_|Err(ResultActionErrorCode::PasteInputBusy));
+    let rejected=runtime.execute_with_paste(&temp.0,&paste,|_,_|panic!(),|_,_|panic!(),|_,_,_|Err(ResultActionErrorCode::PasteInputBusy));
     assert!(matches!(rejected,ResultActionOutcome::Failed{code:ResultActionErrorCode::PasteInputBusy,source_consumed:false}));
     let open=select(&response,2);
     assert!(matches!(runtime.execute_action(&temp.0,&open,|_,_|panic!(),|url,admit|{assert_eq!(url,"https://example.org/a?q=1");admit()}),ResultActionOutcome::UrlOpened));
     assert!(matches!(runtime.execute_action(&temp.0,&open,|_,_|panic!(),|_,admit|admit()),ResultActionOutcome::Failed{code:ResultActionErrorCode::ActionAlreadyExecuted,..}));
-    let Route::Published(fresh)=launch(&runtime,&temp.0,2,"/text-snippet save me",true).unwrap() else{panic!()};
+    let Route::Published(fresh)=launch(&runtime,&temp.0,3,"/text-snippet save me",true).unwrap() else{panic!()};
     let save=select(&fresh,1);
     let ResultActionOutcome::ResultsUpdated{response:saved}=runtime.execute_action(&temp.0,&save,|_,_|panic!(),|_,_|panic!()) else{panic!("action failed")};
     assert_ne!(saved.request_id,fresh.request_id);
-    let Route::Published(latest)=launch(&runtime,&temp.0,3,"/latest-snippet",true).unwrap() else{panic!()};
+    let Route::Published(latest)=launch(&runtime,&temp.0,4,"/latest-snippet",true).unwrap() else{panic!()};
     assert_eq!(latest.items[0].detail.as_deref(),Some("save me"));
     let copy=select(&latest,0);
     assert!(matches!(runtime.execute_action(&temp.0,&copy,|text,admit|{assert_eq!(text,"save me");admit()},|_,_|panic!()),ResultActionOutcome::Copied));
-    let Route::Published(to_paste)=launch(&runtime,&temp.0,4,"/text-snippet 再次🙂",true).unwrap() else{panic!()};
+    let Route::Published(to_paste)=launch(&runtime,&temp.0,5,"/text-snippet 再次🙂",true).unwrap() else{panic!()};
     let paste=select(&to_paste,2);
-    let attempt=||runtime.execute_with_paste(&temp.0,&paste,|_,_|panic!(),|_,_|panic!(),|text,claim| {
-        assert_eq!(text,"再次🙂"); if !claim(){return Err(ResultActionErrorCode::StaleRequest);} Ok(())
+    let retained=std::cell::OnceCell::new();
+    let attempt=||runtime.execute_with_paste(&temp.0,&paste,|_,_|panic!(),|_,_|panic!(),|text,claim,lease| {
+        assert_eq!(text,"再次🙂"); if !claim(){return Err(ResultActionErrorCode::StaleRequest);} retained.set(lease.get().unwrap().clone()).ok().unwrap(); Ok(())
     });
     assert!(matches!(attempt(),ResultActionOutcome::PasteSent));
     assert!(matches!(attempt(),ResultActionOutcome::Failed{source_consumed:true,..}));
     runtime.retire_actions(&latest.request_id);
     assert!(matches!(runtime.execute_action(&temp.0,&copy,|_,_|panic!(),|_,_|panic!()),ResultActionOutcome::Failed{code:ResultActionErrorCode::StaleRequest,..}));
+    host.reset_page();
+    let lease=retained.get().unwrap();
+    assert!(lease.valid());
+    for granted in [false,true] {
+        host.with(&temp.0,|m|{
+            let rev=m.list()?.revision;
+            m.permission("com.uipilot.text-snippet",ClipboardPaste,granted,&rev)?;
+            Ok(())
+        }).unwrap();
+        assert!(!lease.valid());
+    }
 
 }
 

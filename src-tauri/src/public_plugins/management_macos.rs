@@ -1032,7 +1032,7 @@ impl ManagementState {
         let result = operation(manager);
         #[cfg(feature="macos-plugin-runtime-acceptance")]
         if manager.host.revision()!=previous_revision || matches!(&result,Err(Error::Storage|Error::CommitUncertain)){
-            self.retire_history_paste();
+            self.retire_paste_authority();
         }
         if let Some(owner) = self.history_owner.get() {
             let grants = if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
@@ -1103,7 +1103,7 @@ impl ManagementState {
         })
     }
     #[cfg(feature="macos-plugin-runtime-acceptance")]
-    fn retire_history_paste(&self) {
+    fn retire_paste_authority(&self) {
         let previous = self
             .paste_inventory
             .lock()
@@ -1114,7 +1114,7 @@ impl ManagementState {
         }
     }
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
-    fn history_paste_at(&self, revision: u64) -> Result<crate::panel_effects::EffectLease> {
+    pub(super) fn paste_authority_at(&self, revision: u64) -> Result<crate::panel_effects::EffectLease> {
         let mut current = self.paste_inventory.lock().map_err(|_| Error::Storage)?;
         let (stored, lease) =
             current.get_or_insert_with(|| (revision, crate::panel_effects::EffectLease::new()));
@@ -1131,7 +1131,7 @@ impl ManagementState {
         if let Ok(mut shares) = self.shares.lock() { shares.reset(); }
     }
     pub(crate) fn reset(&self) {
-        #[cfg(feature="macos-plugin-runtime-acceptance")] self.retire_history_paste();
+        #[cfg(feature="macos-plugin-runtime-acceptance")] self.retire_paste_authority();
         if let Ok(mut windows)=self.windows.lock(){windows.close();}
         self.reset_page();
     }
@@ -1195,7 +1195,7 @@ impl ManagementState {
             let owned_history = self.history_owner.get().and_then(|owner| owner.current(root));
             let mut content = m.host.panel_content(root, history.or(owned_history.as_ref()), &context.plugin_id, context.plugin_generation, revision, session_epoch)?;
             #[cfg(feature="macos-plugin-runtime-acceptance")]
-            if content.history_paste {content.paste_authority=Some(self.history_paste_at(revision)?);}
+            if content.history_paste {content.paste_authority=Some(self.paste_authority_at(revision)?);}
             if content.history.is_none() {
                 content.pending_history = self.history_owner.get().and_then(|owner| owner.panel(root, &context.plugin_id));
             }
