@@ -160,3 +160,20 @@ Notes 原页面在专用测试中创建笔记、关闭后重新打开并读回�
 签名候选可通过正常归档入口安装显式声明 macOS 的 text-snippet 验收包。1.1.0 与 1.2.0 验收包分别采用对应 Windows 版本的原始 Runtime，升级需单独同意新增的 `clipboard.paste`。复制、运行时保存、打开链接与粘贴共享宿主结果句柄；插件无法自选目标或按键。领取粘贴后，写入、激活及投递仍需同一库存修订有效。隐藏启动器保留这一次授权，撤权后重新授权也不能恢复旧收据。普通 Mac 导入和已发布 Windows 包的平台声明保持原约束。真实系统授权和跨应用文字插入待人工验收。
 
 text-snippet 的原包 Runtime 生成的 pasteText 动作已通过私有结果句柄进入候选宿主；合成目标测试验证领取前可重试、领取后消耗同批动作及单次提交顺序。原生适配仅在当前安装有相关授权时绑定显示前的外部应用、窗口、元素；等待触发键释放后校验当前主窗、剪贴板写入标记及序号，返回原应用后仅向绑定 PID 提交固定的 Command+V。测试用内存剪贴板、未向任何应用发送输入。Windows-only 清单未放宽；真实布局、授权、原应用恢复、系统提交以及最终文字插入尚待人工验收。
+
+### CEF renderer 专用签名包预检
+
+普通版不包含 CEF。`macos-plugin-renderer-acceptance` 只添加无界面的宿主命令 `--plugin-renderer-preflight`。使用仓库原有的 arm64 Mac 构建命令创建 UI App 时，在 Tauri build 参数中追加 `--features macos-plugin-renderer-acceptance`。要组合既有 XPC，构建时使用 `--features macos-plugin-renderer-acceptance,macos-plugin-runtime-acceptance`，先按原 XPC 流程将已经启用 Hardened Runtime 的宿主组装为 XPC 候选。既有 XPC 必须已按该宿主配置和签名团队签好。
+
+在签名机运行以下命令。参数分别是上述 App、一个尚不存在的目标、来自官方的 CEF 158.0.3 macOS arm64 minimal 归档和受信任 CMake。脚本需要 Python 3.11+、Apple CLT 和可用的签名身份。SHA‑1 参数标识本地签名证书；归档字节单独按固定 SHA‑256 验证。
+
+```sh
+python3 scripts/stage-macos-plugin-renderer.py "$source_app" "$new_app" "$official_cef_archive" "$cmake" --identity "$certificate_sha1"
+"$new_app/Contents/MacOS/UiPilot_tools" --plugin-renderer-preflight
+```
+
+预检校验宿主、独立 browser、官方版本化 framework、三个动态库、五个 helper 和存在时的 XPC。先校验规范路径、角色签名 ID、Hardened Runtime、权限和 deep/strict 密封，再逐项检查 Apple 签名要求及与宿主相同的团队。Renderer 和 GPU helper 各仅有 allow-jit；其他 CEF 角色无 entitlement。宿主保留原空权限或书签能力，已有 XPC 保留原签名和 app-sandbox。官方签名建议见 [CEF code signing](https://github.com/chromiumembedded/cef/blob/8c29be2/docs/code_signing.md) 和 [Apple Hardened Runtime](https://developer.apple.com/documentation/security/hardened-runtime)。
+
+有效签名及所有检查通过时约定返回 0 / `eligibleNotStarted`。普通版返回 2 / `acceptanceBuildRequired`；结构或角色错误返回 3 / `invalidRendererBundle`；完整临时签名包返回 3 / `blockedSigningIdentity`。四种结果均为 `rendererStarts:0`。使用 `--identity -` 可制作临时签名控制包，运行 `python3 scripts/test-stage-macos-plugin-renderer.py "$new_app"` 验证负例。staging 仅修改新副本，在发布路径上使用原子排他重命名；不会执行任何嵌套 CEF 程序。
+
+嵌套 browser 包仅准备了由同团队、指定 UiPilot 宿主直接启动的固定空白离屏页。当前没有宿主启动调用。真实签名机的静态正例、运行时双向身份与生命周期、实际媒体隔离、系统输入和产品 NativeMediaProof 仍须分别验证。

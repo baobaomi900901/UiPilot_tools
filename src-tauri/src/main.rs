@@ -1,7 +1,20 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(all(target_os = "macos", feature = "macos-plugin-renderer-acceptance"))]
+mod renderer_preflight;
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().skip(1).any(|arg| arg == "--plugin-renderer-preflight") {
+        if std::env::args_os().count() != 2 { std::process::exit(2); }
+        #[cfg(feature = "macos-plugin-renderer-acceptance")]
+        let (status, code) = renderer_preflight::check();
+        #[cfg(not(feature = "macos-plugin-renderer-acceptance"))]
+        let (status, code) = ("acceptanceBuildRequired", 2);
+        println!(r#"{{"status":"{status}","rendererStarts":0}}"#);
+        std::process::exit(code);
+    }
     #[cfg(target_os = "macos")]
     if std::env::args_os().skip(1).any(|arg| arg == "--plugin-runtime-signed-smoke") {
         if std::env::args_os().count() != 2 { std::process::exit(2); }
