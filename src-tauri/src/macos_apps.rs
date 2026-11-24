@@ -863,6 +863,45 @@ mod platform_app_commands {
             id: None, name: "测试搜索".into(), command: "fixture-link".into(), template: "https://example.test/?q={Query}".into(), icon_token: None,
         })?.unwrap())).unwrap()
     }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    #[test]
+    fn signed_display_name_discovery_keeps_the_matching_persisted_quicklink() {
+        use crate::public_plugins::management_macos::SourceKind;
+        use std::fs;
+        let (fixture, mut service, settings) = fixture();
+        service.management = Arc::new(ManagementState::default());
+        service.runtime = LauncherRuntime::local_service_with_registry(service.management.clone(), service.registry.clone(), Duration::from_secs(5));
+        assert!(service.runtime.available());
+        let root = &fixture.0;
+        quicklink_fixture(&service, root);
+        let package = root.join("package");
+        fs::create_dir(&package).unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
+            "../../examples/public-plugins/com.uipilot.demo-settings/package/plugin.json"
+        )).unwrap();
+        manifest["name"] = "Fixture-Link tools".into();
+        fs::write(package.join("plugin.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(package.join("runtime.js"), include_bytes!(
+            "../../examples/public-plugins/com.uipilot.demo-settings/package/runtime.js"
+        )).unwrap();
+        service.management.with(root, |manager| {
+            let revision = manager.list()?.revision;
+            let select = manager.reserve(SourceKind::Directory, &revision)?;
+            let preview = manager.selected(select, Some(&package))?.unwrap();
+            manager.commit(&preview.token, &preview.expected_revision, preview.required_permissions)
+        }).unwrap();
+        let runtime = &service.runtime;
+        runtime.begin_invocation(1);
+        let query = "/fixture-link";
+        assert!(matches!(runtime.route(root, 1, 1, query, InvocationTheme::Light, false, None), Ok(Route::NotHandled)));
+        let plugins = service.management.launcher_entries(root, query, runtime.available()).unwrap();
+        let links = service.management.quicklinks(root).unwrap().list().items;
+        let token = service.registry.begin_query(QueryDomain::Application, "1", 1).unwrap();
+        let response = publish_with_links(&service, &settings, token, query, plugins, &links).unwrap();
+        assert!(matches!(&response.items[0].activation, crate::model::LauncherResultActivation::Completion { completion_text } if completion_text == "/fixture-link "));
+        assert!(matches!(&response.items[1].activation, crate::model::LauncherResultActivation::MainResultActivation {command_label,..} if command_label == "settings-demo"));
+    }
+
     fn publish_quicklink(service: &MacApplications, settings: &SettingsStore, root: &std::path::Path, sequence: u64) -> SearchResponse {
         let links = service.management.quicklinks(root).unwrap().list().items;
         let token = service.registry.begin_query(QueryDomain::Application, "1", sequence).unwrap();

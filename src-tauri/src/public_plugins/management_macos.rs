@@ -1484,18 +1484,12 @@ impl ManagementState {
 
     /// Only an available, explicitly routed command reaches this lazy inventory
     /// read. Revalidate persisted snapshots; never follow original source paths.
-    pub(crate) fn runtime_discovery(
-        &self, appdata: &Path, epoch: &ManagementEpoch, name: &str, include_prefix: bool,
-    ) -> Result<(Option<RuntimeCommand>, Vec<crate::model::ResultItem>)> {
+    pub(crate) fn exact_runtime_command(
+        &self, appdata: &Path, epoch: &ManagementEpoch, name: &str,
+    ) -> Result<Option<RuntimeCommand>> {
         self.with_epoch(appdata, epoch.clone(), |manager| {
-            let snapshot = manager.list()?;
-            let exact = manager.runtime_catalog.iter().find(|c| c.name == name).cloned();
-            let suggestions = if exact.is_none() && include_prefix {
-                command_entries(&snapshot, &format!("/{name}"), &manager.runtime_catalog)
-            } else {
-                Vec::new()
-            };
-            Ok((exact, suggestions))
+            manager.list()?;
+            Ok(manager.runtime_catalog.iter().find(|command| command.name == name).cloned())
         })
     }
     /// Installed metadata only. Never selects a Runtime adapter or opens a request.

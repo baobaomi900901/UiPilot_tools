@@ -266,6 +266,10 @@ impl LauncherRuntime {
     }
     #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
     fn local_service_with_budget(management:Arc<ManagementState>, budget: Duration) -> Arc<Self> {
+        Self::local_service_with_registry(management, crate::result_registry::ResultRegistries::default().main().clone(), budget)
+    }
+    #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
+    pub(crate) fn local_service_with_registry(management: Arc<ManagementState>, registry: ResultRegistry, budget: Duration) -> Arc<Self> {
         struct Local;
         impl RuntimeTransport for Local {
             fn timeout_proof(&self) -> bool { true }
@@ -281,7 +285,7 @@ impl LauncherRuntime {
                 xpc::test_engine_port_measured(i,c).map(|(response,_)|response)
             }
         }
-        Self::with_transport(management,crate::result_registry::ResultRegistries::default().main().clone(),Arc::new(Local),budget)
+        Self::with_transport(management,registry,Arc::new(Local),budget)
     }
     pub(super) fn check_staged(&self, token: &str, graph: &super::runtime_modules::RuntimeModuleGraph, profile: (bool,bool,bool), active: &AtomicBool) -> bool {
         let Some(transport) = self.transport.as_ref().filter(|_| self.available() && active.load(Ordering::Acquire)) else { return false };
@@ -480,23 +484,13 @@ impl LauncherRuntime {
             });
         };
 
-        let (command, suggestions) = match self.management.runtime_discovery(
-            appdata,
-            &epoch,
-            name,
-            origin.is_none()
-                && input.is_empty()
-                && !submit
-                && !host_command_names().any(|command| command.starts_with(name)),
-        ) {
-            Ok(commands) => commands,
+        let command = match self.management.exact_runtime_command(appdata, &epoch, name) {
+            Ok(command) => command,
             Err(super::management_macos::Error::Stale) => return Ok(Route::Stale),
             Err(_) => return Err(Error::Storage),
         };
+        // Discovery must be published with Quicklinks and other launcher entries.
         let Some(command) = command else {
-            if !suggestions.is_empty() && target.is_none() && origin.is_none() {
-                return Ok(self.publish_catalog(&admission, &epoch, invocation, sequence, suggestions, None));
-            }
             return Ok(if origin.is_some() || target.is_some() {
                 Route::Stale
             } else {
