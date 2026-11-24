@@ -1,0 +1,157 @@
+#include "smoke.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <libproc.h>
+#include <limits.h>
+#include <signal.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static uint64_t millis(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/1000000; }
+
+// Security.framework is read-only here. A slow system call cannot resume the child
+// or delay cancellation: its independent result buffer outlives the caller if needed.
+struct identity_job {
+  atomic_uint references;
+  atomic_int verdict;
+  pid_t pid;
+  char *executable,*team,*hash;
+};
+static void release_job(struct identity_job* job) {
+  if(atomic_fetch_sub(&job->references,1)==1) {
+    free(job->executable);free(job->team);free(job->hash);free(job);
+  }
+}
+static void* evaluate_identity(void* pointer) {
+  struct identity_job* job=pointer;
+  bool ok=uipilot_renderer_attest(job->pid,job->executable,job->team,job->hash);
+  atomic_store(&job->verdict,ok?1:-1);
+  release_job(job);
+  return NULL;
+}
+static int authorize_before(pid_t pid,const char* executable,const char* team,const char* hash,uint64_t deadline) {
+  struct identity_job* job=calloc(1,sizeof(*job));
+  if(!job)return 2;
+  job->pid=pid;job->executable=strdup(executable);job->team=strdup(team);job->hash=strdup(hash);
+  atomic_init(&job->references,1);atomic_init(&job->verdict,0);
+  if(!job->executable||!job->team||!job->hash) {release_job(job);return 2;}
+  pthread_t thread;
+  atomic_fetch_add(&job->references,1);
+  if(pthread_create(&thread,NULL,evaluate_identity,job)) {release_job(job);release_job(job);return 2;}
+  pthread_detach(thread);
+  int verdict;
+  while(!(verdict=atomic_load(&job->verdict)) && millis()<deadline) usleep(2000);
+  release_job(job);
+  return millis()>=deadline?3:(verdict==1?0:2);
+}
+
+// Inspect this specific group only. Keep the leader unreaped until the final check
+// so its numeric PID cannot be recycled into an unrelated process group.
+static bool alone(pid_t leader) {
+  pid_t members[64];
+  int bytes=proc_listpids(PROC_PGRP_ONLY,(uint32_t)leader,members,sizeof(members));
+  if(bytes<=0 || bytes==(int)sizeof(members) || bytes%(int)sizeof(pid_t)) return false;
+  for(int i=0;i<bytes/(int)sizeof(pid_t);i++) if(members[i]!=leader) return false;
+  return true;
+}
+
+static bool exited(pid_t pid) {
+  siginfo_t info={0};
+  return !waitid(P_PID,(id_t)pid,&info,WEXITED|WNOWAIT|WNOHANG) && info.si_pid==pid &&
+         (info.si_code==CLD_EXITED || info.si_code==CLD_KILLED || info.si_code==CLD_DUMPED);
+}
+
+static pid_t launch(const char* executable,const char* dir,int socket) {
+  char home[PATH_MAX+24],tmp[PATH_MAX+24],cf[PATH_MAX+24];
+  if(strlen(dir)>=PATH_MAX) return -1;
+  snprintf(home,sizeof(home),"HOME=%s",dir);
+  snprintf(tmp,sizeof(tmp),"TMPDIR=%s",dir);
+  snprintf(cf,sizeof(cf),"CFFIXED_USER_HOME=%s",dir);
+  char* env[]={home,tmp,cf,"PATH=/usr/bin:/bin",NULL};
+  char* argv[]={(char*)executable,"--uipilot-internal-blank",NULL};
+  posix_spawn_file_actions_t actions;
+  posix_spawnattr_t attr;
+  if(posix_spawn_file_actions_init(&actions)) return -1;
+  if(posix_spawnattr_init(&attr)) {posix_spawn_file_actions_destroy(&actions);return -1;}
+  pid_t pid=-1;
+  if(!posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT|POSIX_SPAWN_START_SUSPENDED|POSIX_SPAWN_SETPGROUP) &&
+     !posix_spawnattr_setpgroup(&attr,0) &&
+     !posix_spawn_file_actions_addchdir_np(&actions,dir) &&
+     !posix_spawn_file_actions_adddup2(&actions,socket,UIP_RENDER_FD) &&
+     !posix_spawn_file_actions_addopen(&actions,0,"/dev/null",O_RDONLY,0) &&
+     !posix_spawn_file_actions_addopen(&actions,1,"/dev/null",O_WRONLY,0) &&
+     !posix_spawn_file_actions_addopen(&actions,2,"/dev/null",O_WRONLY,0)) {
+    if(posix_spawn(&pid,executable,&actions,&attr,argv,env)) pid=-1;
+  }
+  posix_spawnattr_destroy(&attr);
+  posix_spawn_file_actions_destroy(&actions);
+  return pid;
+}
+
+int uipilot_renderer_smoke(const char* executable,const char* dir,const char* team,const char* hash,
+                          uint32_t timeout_ms,uint32_t* starts) {
+  *starts=0;
+  int sockets[2], yes=1;
+  if(socketpair(AF_UNIX,SOCK_STREAM,0,sockets)) return 1;
+  if(setsockopt(sockets[0],SOL_SOCKET,SO_NOSIGPIPE,&yes,sizeof(yes))) {
+    close(sockets[0]);close(sockets[1]);return 1;
+  }
+  uint64_t deadline=millis()+timeout_ms;
+  struct uip_render_receipt expected={.tag=UIP_RECEIPT};
+  arc4random_buf(expected.nonce,sizeof(expected.nonce));
+  pid_t pid=launch(executable,dir,sockets[1]);
+  close(sockets[1]);
+  if(pid<1) {close(sockets[0]);return 1;}
+  int result=1;
+  bool normal=false,eof=false;
+  size_t used=0;
+  unsigned char bytes[sizeof(expected)+1];
+  if(getpgid(pid)!=pid) {result=2;goto cleanup;}
+  int auth=authorize_before(pid,executable,team,hash,deadline);
+  if(auth) {result=auth;goto cleanup;}
+  if(millis()>=deadline) {result=3;goto cleanup;}
+  if(send(sockets[0],expected.nonce,sizeof(expected.nonce),MSG_DONTWAIT)!=(ssize_t)sizeof(expected.nonce) ||
+     shutdown(sockets[0],SHUT_WR) || kill(pid,SIGCONT)) goto cleanup;
+  *starts=1;
+  while(millis()<deadline) {
+    if(!eof) {
+      ssize_t n=recv(sockets[0],bytes+used,sizeof(bytes)-used,MSG_DONTWAIT);
+      if(n>0) {
+        used+=(size_t)n;
+        if(used>sizeof(expected) || memcmp(bytes,&expected,used)) goto cleanup;
+      } else if(n==0) {
+        eof=true;
+        if(used!=sizeof(expected)) goto cleanup;
+      } else if(errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR) goto cleanup;
+    }
+    if(eof && exited(pid) && alone(pid)) {normal=millis()<deadline;break;}
+    usleep(5000);
+  }
+  result=normal?0:3;
+cleanup:
+  close(sockets[0]);
+  if(!normal) {
+    // POSIX_SPAWN_SETPGROUP creates the new private group atomically.
+    // Darwin may return EPERM for a group containing only a zombie. The
+    // observable exit/drain, not a second signal, proves cleanup.
+    if(kill(-pid,SIGKILL)<0 && !exited(pid)) (void)kill(pid,SIGKILL);
+    uint64_t cleanup_deadline=millis()+1000;
+    while(millis()<cleanup_deadline && !(exited(pid)&&alone(pid))) usleep(5000);
+    if(!(exited(pid)&&alone(pid))) result=4;
+  }
+  int status;
+  pid_t reaped;
+  int flags=exited(pid)?0:WNOHANG;
+  do {reaped=waitpid(pid,&status,flags);} while(reaped<0 && errno==EINTR);
+  if(reaped!=pid) return 4;
+  if(!result && !(WIFEXITED(status)&&WEXITSTATUS(status)==0)) return 1;
+  return result;
+}

@@ -1,5 +1,5 @@
 // Candidate browser role. Its only document is about:blank and the outer host
-// deliberately has no launch path. Signed-bundle preflight never executes this file.
+// launches it only for an explicitly requested signed smoke. Read-only preflight never executes it.
 #import <Cocoa/Cocoa.h>
 #import <Security/Security.h>
 #include "include/cef_app.h"
@@ -7,6 +7,9 @@
 #include "include/wrapper/cef_library_loader.h"
 #include "../../spikes/macos-media-probe/cef/probe_application.h"
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include "smoke.h"
 
 static bool signedHostParent() {
   SecCodeRef self=nullptr,parent=nullptr;SecStaticCodeRef own=nullptr;
@@ -61,6 +64,12 @@ class Blank final : public CefApp, public CefBrowserProcessHandler, public CefRe
     line->AppendSwitchWithValue("proxy-server","127.0.0.1:0");
   }
   void OnContextInitialized() override {
+    auto line=CefCommandLine::GetGlobalCommandLine();
+    if(!line || !line->HasSwitch("disable-audio-output") || !line->HasSwitch("disable-audio-input") ||
+       line->HasSwitch("no-sandbox") || line->HasSwitch("single-process") ||
+       line->GetSwitchValue("disable-blink-features")!="ScriptedSpeechSynthesis") {
+      CefQuitMessageLoop();return;
+    }
     CefRequestContextSettings s;CefString(&s.cache_path)=cache_+"/blank";
     context_=CefRequestContext::CreateContext(s,this);
     if(!context_) CefQuitMessageLoop();
@@ -102,9 +111,18 @@ int main(int argc,char** argv) {
   if(argc!=2 || strcmp(argv[1],"--uipilot-internal-blank")) return 2;
   @autoreleasepool {
     if(!signedHostParent()) return 3;
-    char cache[]="/private/tmp/uipilot-renderer-blank.XXXXXXXX";
-    if(!mkdtemp(cache)) return 3;
-    NSURL* temp=[NSURL fileURLWithFileSystemRepresentation:cache isDirectory:YES relativeToURL:nil];
+    // This endpoint is private to the authenticated browser process, including
+    // during CefInitialize when Chromium creates helpers.
+    if(fcntl(UIP_RENDER_FD,F_SETFD,FD_CLOEXEC)<0) return 3;
+    uip_render_receipt receipt{};
+    memcpy(receipt.tag,UIP_RECEIPT,sizeof(receipt.tag));
+    if(recv(UIP_RENDER_FD,receipt.nonce,sizeof(receipt.nonce),MSG_WAITALL)!=sizeof(receipt.nonce)) return 3;
+    char extra;
+    if(recv(UIP_RENDER_FD,&extra,1,0)!=0) return 3;
+    const char* home=getenv("HOME");
+    if(!home || !getenv("TMPDIR") || strcmp(home,getenv("TMPDIR")) || !getenv("CFFIXED_USER_HOME") ||
+       strcmp(home,getenv("CFFIXED_USER_HOME"))) return 3;
+    std::string cache=std::string(home)+"/cache";
     CefScopedLibraryLoader loader;
     int result=3;
     if(loader.LoadInMain()) {
@@ -120,7 +138,8 @@ int main(int argc,char** argv) {
         CefShutdown();
       }
     }
-    [[NSFileManager defaultManager] removeItemAtURL:temp error:nil];
+    if(!result && send(UIP_RENDER_FD,&receipt,sizeof(receipt),0)!=sizeof(receipt)) result=3;
+    close(UIP_RENDER_FD);
     return result;
   }
 }

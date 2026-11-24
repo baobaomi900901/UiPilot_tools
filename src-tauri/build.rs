@@ -38,6 +38,13 @@ fn main() {
         for file in ["paste.m","selection.m","speech.m", "timer_audio.m", "notification.m", "host.m", "identity.m", "identity.h", "product.h", "exit_watch.c", "exit_watch.h"] {
             println!("cargo:rerun-if-changed=macos-plugin-runtime/{file}");
         }
+        if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_RENDERER_ACCEPTANCE").is_some() {
+            for path in ["smoke.c","smoke.h","peer.m"] {
+                println!("cargo:rerun-if-changed=macos-plugin-renderer/{path}");
+            }
+            cc::Build::new().file("macos-plugin-renderer/smoke.c").compile("uipilot_renderer_smoke");
+            cc::Build::new().file("macos-plugin-renderer/peer.m").flag("-fobjc-arc").compile("uipilot_renderer_peer");
+        }
         let mut build = cc::Build::new();
         if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_RUNTIME_ACCEPTANCE").is_some() {
             cc::Build::new().file("macos-plugin-runtime/exit_watch.c").compile("uipilot_runtime_exit_watch");

@@ -4,7 +4,23 @@
 #[cfg(all(target_os = "macos", feature = "macos-plugin-renderer-acceptance"))]
 mod renderer_preflight;
 
+#[cfg(all(target_os = "macos", feature = "macos-plugin-renderer-acceptance"))]
+mod renderer_smoke;
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().skip(1).any(|arg| arg == "--plugin-renderer-signed-smoke") {
+        let (status, starts, code) = if std::env::args_os().count() != 2 {
+            ("invalidArguments",0,2)
+        } else {
+            #[cfg(feature = "macos-plugin-renderer-acceptance")]
+            { renderer_smoke::run() }
+            #[cfg(not(feature = "macos-plugin-renderer-acceptance"))]
+            { ("acceptanceBuildRequired",0,2) }
+        };
+        println!(r#"{{"status":"{status}","rendererStarts":{starts}}}"#);
+        std::process::exit(code);
+    }
     #[cfg(target_os = "macos")]
     if std::env::args_os().skip(1).any(|arg| arg == "--plugin-renderer-preflight") {
         if std::env::args_os().count() != 2 { std::process::exit(2); }

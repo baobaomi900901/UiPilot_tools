@@ -10,7 +10,7 @@ use std::{
 
 #[used]
 #[link_section = "__TEXT,__uiprqa"]
-static BUILD_MARKER: [u8; 16] = *b"UIPILOT-CEF-QA01";
+static BUILD_MARKER: [u8; 16] = *b"UIPILOT-CEF-QA02";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -210,22 +210,28 @@ fn inspect(app: &Path, team: Option<&str>) -> bool {
     true
 }
 
-pub(super) fn check() -> (&'static str, i32) {
+pub(super) struct Verified {
+    pub browser: PathBuf,
+    pub team: String,
+    pub hash: String,
+}
+
+pub(super) fn verified() -> Result<Verified, &'static str> {
     std::hint::black_box(&BUILD_MARKER);
     let Some(exe) = std::env::current_exe()
         .ok()
         .and_then(|path| path.canonicalize().ok())
     else {
-        return ("invalidRendererBundle", 3);
+        return Err("invalidRendererBundle");
     };
     let Some(app) = exe.ancestors().nth(3) else {
-        return ("invalidRendererBundle", 3);
+        return Err("invalidRendererBundle");
     };
     if app.extension() != Some(OsStr::new("app"))
         || PathBuf::from(app).join("Contents/MacOS/UiPilot_tools") != exe
         || !inspect(app, None)
     {
-        return ("invalidRendererBundle", 3);
+        return Err("invalidRendererBundle");
     }
     let team = codesign(app, &["-dvvv"])
         .and_then(|out| String::from_utf8(out.stderr).ok())
@@ -234,13 +240,38 @@ pub(super) fn check() -> (&'static str, i32) {
                 .find_map(|line| line.strip_prefix("TeamIdentifier="))
                 .map(str::to_owned)
         });
+    let policy: Layout =
+        serde_json::from_str(include_str!("../macos-plugin-renderer/layout.json")).unwrap();
+    let bundle = app
+        .join("Contents/Helpers")
+        .join(format!("{}.app", policy.name));
+    let hash = codesign(&bundle, &["-dvvv"])
+        .and_then(|out| String::from_utf8(out.stderr).ok())
+        .and_then(|s| {
+            s.lines()
+                .find_map(|line| line.strip_prefix("CDHash="))
+                .map(str::to_owned)
+        })
+        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("invalidRendererBundle")?;
     if !team.as_ref().is_some_and(|s| {
         s.len() == 10
             && s.bytes()
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
     }) || !inspect(app, team.as_deref())
     {
-        return ("blockedSigningIdentity", 3);
+        return Err("blockedSigningIdentity");
     }
-    ("eligibleNotStarted", 0)
+    Ok(Verified {
+        browser: bundle.join("Contents/MacOS").join(&policy.name),
+        team: team.unwrap(),
+        hash,
+    })
+}
+
+pub(super) fn check() -> (&'static str, i32) {
+    match verified() {
+        Ok(_) => ("eligibleNotStarted", 0),
+        Err(status) => (status, 3),
+    }
 }

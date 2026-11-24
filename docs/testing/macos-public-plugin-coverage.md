@@ -176,4 +176,12 @@ python3 scripts/stage-macos-plugin-renderer.py "$source_app" "$new_app" "$offici
 
 有效签名及所有检查通过时约定返回 0 / `eligibleNotStarted`。普通版返回 2 / `acceptanceBuildRequired`；结构或角色错误返回 3 / `invalidRendererBundle`；完整临时签名包返回 3 / `blockedSigningIdentity`。四种结果均为 `rendererStarts:0`。使用 `--identity -` 可制作临时签名控制包，运行 `python3 scripts/test-stage-macos-plugin-renderer.py "$new_app"` 验证负例。staging 仅修改新副本，在发布路径上使用原子排他重命名；不会执行任何嵌套 CEF 程序。
 
-嵌套 browser 包仅准备了由同团队、指定 UiPilot 宿主直接启动的固定空白离屏页。当前没有宿主启动调用。真实签名机的静态正例、运行时双向身份与生命周期、实际媒体隔离、系统输入和产品 NativeMediaProof 仍须分别验证。
+在有效 Apple 签名的验收包上，单独运行以下命令可测试固定的空白离屏页。
+
+```sh
+"$new_app/Contents/MacOS/UiPilot_tools" --plugin-renderer-signed-smoke
+```
+
+宿主复用上述静态预检，在独立进程组挂起创建内嵌 browser，核对加载的签名、CodeDirectory 哈希和路径后才恢复执行。browser 校验直接父进程签名，在本次私有目录启动 CEF，并核对假音频输出、禁用网页语音、沙箱启动参数、空白主文档的请求上下文、SOUND BLOCK 与静音状态。正常关闭页面和 CEF 后，它在专用匿名 socket 回送固定标签与本轮 16 字节随机数。宿主只在收到完整回执和 EOF、进程正常退出、专用进程组排空、临时目录删除后返回 0 / `signedBlankRendererClosed`。静态预检后子进程阶段共用 20 秒截止，强制终止后的清理最多另等 1 秒。计数 `rendererStarts` 仅表示获准恢复执行的 browser 数。
+
+普通版返回 2 / `acceptanceBuildRequired`；带额外参数返回 2 / `invalidArguments`；完整临时签名包返回 3 / `blockedSigningIdentity`。以上均为零启动。运行 `python3 scripts/test-macos-renderer-smoke.py` 可用真实本地替身进程复验拒绝、成功、故障及清理。本机没有可用 Apple 签名身份，有效签名包的实际正例待签名机复验。该入口只打开固定空白页，插件页面、物理媒体隔离、系统输入与产品 NativeMediaProof 仍需单独验收。
