@@ -777,7 +777,7 @@ it.each(['3', '无效'])('guards leaving and other configuration with outstandin
   expect(host.querySelector<HTMLInputElement>('[aria-label="数量"]')?.value).toBe(value)
 })
 
-it('rereads an uncertain save without rewriting and keeps the draft until cancelled', async () => {
+it.each(['重新读取普通设置', '刷新插件列表'])('rereads an uncertain save via %s without rewriting or discarding the draft', async retry => {
   const client = fixture()
   client.settings.mockRejectedValueOnce('pluginManagementCommitUncertain')
   await render(client)
@@ -788,7 +788,8 @@ it('rereads an uncertain save without rewriting and keeps the draft until cancel
   expect(button('取消修改').disabled).toBe(true)
   expect(button('保存设置').disabled).toBe(true)
   client.list.mockResolvedValueOnce({ revision: '14', plugins: [{ ...row, values: { ...row.values, count: 4 } }] })
-  await click('重新读取普通设置')
+  await click(retry)
+  expect(document.body.textContent).not.toContain('放弃未保存修改？')
   const field = host.querySelector<HTMLInputElement>('[aria-label="数量"]')!
   expect(field.value).toBe('3.0')
   expect(field.disabled).toBe(true)
@@ -813,5 +814,22 @@ it('ignores late recovery of a previous management client', async () => {
   await select()
   await act(async () => release({ revision: '15', plugins: [] }))
   expect(host.querySelector<HTMLInputElement>('[aria-label="数量"]')?.value).toBe('2')
+  expect(client.settings).toHaveBeenCalledOnce()
+})
+
+it('retires the failed draft when rereading finds pending cleanup for the same plugin', async () => {
+  const client = { ...fixture(), purge: vi.fn(async () => snapshot) }
+  client.settings.mockRejectedValueOnce('pluginManagementStale')
+  await render(client)
+  await select()
+  client.list.mockResolvedValueOnce({ revision: '13', plugins: [{ ...row, cleanupPending: true }] })
+  await input('数量', '3')
+  await click('保存设置')
+  expect(host.querySelector('form[aria-label="普通设置"]')).toBeNull()
+  expect(button('继续清理').disabled).toBe(false)
+  await click('继续清理')
+  expect(document.body.textContent).toContain('继续清理插件数据')
+  expect(document.body.textContent).not.toContain('放弃未保存修改？')
+  expect(client.purge).not.toHaveBeenCalled()
   expect(client.settings).toHaveBeenCalledOnce()
 })

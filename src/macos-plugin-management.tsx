@@ -238,8 +238,10 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       }
       const value = await client.list()
       if (!current()) return
-      if (!value.plugins.some(p => p.pluginId === owner)) {
-        publish(value); setError('该插件已不在安装清单中。')
+      const latest = value.plugins.find(p => p.pluginId === owner)
+      if (!latest || latest.cleanupPending) {
+        publish(value)
+        setError(latest ? '插件已进入清理流程，请继续清理。' : '该插件已不在安装清单中。')
         return
       }
       setSnapshot(value)
@@ -383,7 +385,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   return <section ref={section} className="mac-plugin-management" aria-label="插件管理" aria-busy={busy}>
     <div className="mac-plugin-toolbar">
       {selected ? <Button aria-label="返回插件列表" icon={<ArrowLeft size={16} />} disabled={busy} onClick={() => requestLeave(() => { clearDrafts(); setSelected(null) })} /> : <h2>插件</h2>}
-      <Button aria-label="刷新插件列表" icon={<RefreshCw size={16} />} disabled={busy || !client} onClick={() => requestLeave(() => { clearDrafts(); void reload() })}>刷新</Button>
+      <Button aria-label="刷新插件列表" icon={<RefreshCw size={16} />} disabled={busy || !client} onClick={() => settingsReview?.unread ? void saveOrRereadSettings(true) : requestLeave(() => { clearDrafts(); void reload() })}>刷新</Button>
       <Button icon={<FolderOpen size={16} />} disabled={disabled} onClick={() => requestLeave(() => void choose('directory', selected ?? undefined))}>{selected ? '从开发目录更新' : '导入开发目录'}</Button>
       <Button type="primary" icon={<Upload size={16} />} disabled={disabled} onClick={() => requestLeave(() => void choose('archive'))}>导入插件包</Button>
     </div>
