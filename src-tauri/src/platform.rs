@@ -131,3 +131,39 @@ pub fn plugin_runtime_signed_smoke() -> (i32, &'static str) {
         Err(phase) => (4, phase.report()),
     }
 }
+
+#[cfg(all(
+    target_os = "macos",
+    feature = "macos-plugin-renderer-acceptance",
+    feature = "macos-plugin-runtime-acceptance"
+))]
+pub struct FixedRendererTemplatesStore(
+    public_plugins::launcher_runtime_macos::signed_smoke::FixedStore,
+);
+
+#[cfg(all(
+    target_os = "macos",
+    feature = "macos-plugin-renderer-acceptance",
+    feature = "macos-plugin-runtime-acceptance"
+))]
+impl FixedRendererTemplatesStore {
+    pub fn prepare(root: &std::path::Path) -> Option<Self> {
+        if !std::env::args_os().skip(1).eq([std::ffi::OsString::from(
+            "--plugin-renderer-signed-templates-runtime-smoke",
+        )]) {
+            return None;
+        }
+        public_plugins::launcher_runtime_macos::signed_smoke::prepare_fixed_store(root).map(Self)
+    }
+    pub fn first(
+        self,
+        module: &[u8],
+        request: &str,
+        peer: std::os::fd::OwnedFd,
+        deadline: std::time::Instant,
+    ) -> Option<Vec<u8>> {
+        public_plugins::launcher_runtime_macos::signed_smoke::frozen_templates_first(
+            self.0, module, request, peer, deadline,
+        )
+    }
+}

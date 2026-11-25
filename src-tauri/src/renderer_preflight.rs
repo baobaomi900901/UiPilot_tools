@@ -10,7 +10,7 @@ use std::{
 
 #[used]
 #[link_section = "__TEXT,__uiprqa"]
-static BUILD_MARKER: [u8; 16] = *b"UIPILOT-CEF-QA05";
+static BUILD_MARKER: [u8; 16] = *b"UIPILOT-CEF-QA06";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

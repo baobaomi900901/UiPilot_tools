@@ -16,7 +16,8 @@ with tempfile.TemporaryDirectory(dir='/private/tmp',prefix='uip-render-process-t
         subprocess.run([*args,'-o',tmp/name],check=True)
     for case,expected in [('ok','0 1'),('media','0 1'),('mediaWrongTag','1 1'),('templates','0 1'),('templatesWrongTag','1 1'),('reject','2 0'),('slowpeer','3 0'),('partial','1 1'),('wrong','1 1'),
                           ('oversize','1 1'),('nonzero','1 1'),('crash','1 1'),('stall','3 1'),
-                          ('descendant','3 1')]:
+                          ('descendant','3 1'),('live','0 1 1'),('live-wrong','1 1 0'),
+                          ('live-reject','2 0 0'),('live-origin','1 1 0'),('live-extra','1 1 0'),('live-no-ready','3 1 0')]:
         work=tmp/case
         work.mkdir(mode=0o700)
         (work/'scenario').write_text(case)
@@ -24,7 +25,7 @@ with tempfile.TemporaryDirectory(dir='/private/tmp',prefix='uip-render-process-t
         result=subprocess.run([tmp/'driver',tmp/'child',work,case],capture_output=True,text=True,
                               env={'UIP_TEST_PARENT_ONLY':'must-not-propagate'},timeout=4,check=True)
         if result.stdout.strip()!=expected: raise RuntimeError(f'{case}: {result.stdout.strip()} != {expected}')
-        if (work/'executed').exists() != expected.endswith('1'):
+        if (work/'executed').exists() != (expected.split()[1]=='1'):
             raise RuntimeError(f'{case}: unexpected entry into child main')
         if case=='slowpeer' and time.monotonic()-started >= 2:
             raise RuntimeError('identity check outlived the cleanup allowance')

@@ -49,7 +49,7 @@ def build_marker(exe):
                     name,segment,_,cap,off=struct.unpack_from('<16s16sQQI',data,72+80*i)
                     if name.rstrip(b'\0')==b'__uiprqa' and segment.rstrip(b'\0')==b'__TEXT' and cap==16:
                         f.seek(off)
-                        return f.read(16)==b'UIPILOT-CEF-QA05'
+                        return f.read(16)==b'UIPILOT-CEF-QA06'
             data=data[length:]
     return False
 
@@ -167,6 +167,11 @@ def stage(source, destination, archive, cmake, identity):
             denied=subprocess.run([exe,mode],capture_output=True,timeout=90)
             require(denied.returncode==3 and json.loads(denied.stdout)=={'status':'blockedSigningIdentity','rendererStarts':0},
                     'ad-hoc smoke should have rejected before process creation')
+        if identity=='-':
+            live=subprocess.run([exe,'--plugin-renderer-signed-templates-runtime-smoke'],capture_output=True,timeout=90)
+            status=json.loads(live.stdout)
+            require((live.returncode,status.get('status')) in ((2,'runtimeAcceptanceBuildRequired'),(3,'blockedSigningIdentity'))
+                    and status.get('rendererStarts')==0,'live Templates acceptance must reject the ad-hoc host')
         rename=ctypes.CDLL(None,use_errno=True).renamex_np
         if rename(os.fsencode(app),os.fsencode(dest),4):
             err=ctypes.get_errno()

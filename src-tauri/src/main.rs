@@ -12,12 +12,13 @@ mod renderer_smoke;
 
 fn main() {
     #[cfg(target_os = "macos")]
-    if std::env::args_os().skip(1).any(|arg| arg == "--plugin-renderer-signed-smoke" || arg == "--plugin-renderer-signed-media-smoke" || arg == "--plugin-renderer-signed-templates-smoke") {
+    if std::env::args_os().skip(1).any(|arg| arg == "--plugin-renderer-signed-smoke" || arg == "--plugin-renderer-signed-media-smoke" || arg == "--plugin-renderer-signed-templates-smoke" || arg == "--plugin-renderer-signed-templates-runtime-smoke") {
         let (status, starts, code) = if std::env::args_os().count() != 2 {
             ("invalidArguments",0,2)
         } else {
             #[cfg(feature = "macos-plugin-renderer-acceptance")]
             { let mode = match std::env::args().nth(1).as_deref() {
+                Some("--plugin-renderer-signed-templates-runtime-smoke") => 3,
                 Some("--plugin-renderer-signed-templates-smoke") => 2,
                 Some("--plugin-renderer-signed-media-smoke") => 1,
                 _ => 0,

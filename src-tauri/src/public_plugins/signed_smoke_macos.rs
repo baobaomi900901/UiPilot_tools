@@ -238,3 +238,22 @@ fn a_failed_second_command_never_completes_the_smoke_check() {
         assert_eq!(calls.load(Ordering::Relaxed), index + 1);
     }
 }
+
+#[cfg(feature = "macos-plugin-renderer-acceptance")]
+pub(crate) use super::super::runtime_data_macos::RuntimeDataHost as FixedStore;
+
+#[cfg(feature = "macos-plugin-renderer-acceptance")]
+pub(crate) fn prepare_fixed_store(root: &Path) -> Option<FixedStore> {
+    super::xpc::prepare_fixed_store(root)
+}
+
+#[cfg(feature = "macos-plugin-renderer-acceptance")]
+pub(crate) fn frozen_templates_first(
+    store: FixedStore,
+    module: &[u8],
+    request: &str,
+    peer: std::os::fd::OwnedFd,
+    deadline: std::time::Instant,
+) -> Option<Vec<u8>> {
+    super::xpc::frozen_templates_first(store, module, request, peer, deadline)
+}

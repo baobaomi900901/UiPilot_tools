@@ -5,6 +5,8 @@
 #include <limits.h>
 #include <signal.h>
 #include <pthread.h>
+#include <arpa/inet.h>
+#include <poll.h>
 #include <stdatomic.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -76,7 +78,7 @@ static pid_t launch(const char* executable,const char* dir,int socket,unsigned m
   snprintf(tmp,sizeof(tmp),"TMPDIR=%s",dir);
   snprintf(cf,sizeof(cf),"CFFIXED_USER_HOME=%s",dir);
   char* env[]={home,tmp,cf,"PATH=/usr/bin:/bin",NULL};
-  char* argv[]={(char*)executable,mode==2?"--uipilot-internal-templates":mode==1?"--uipilot-internal-media":"--uipilot-internal-blank",NULL};
+  char* argv[]={(char*)executable,mode==3?"--uipilot-internal-templates-runtime":mode==2?"--uipilot-internal-templates":mode==1?"--uipilot-internal-media":"--uipilot-internal-blank",NULL};
   posix_spawn_file_actions_t actions;
   posix_spawnattr_t attr;
   if(posix_spawn_file_actions_init(&actions)) return -1;
@@ -96,10 +98,32 @@ static pid_t launch(const char* executable,const char* dir,int socket,unsigned m
   return pid;
 }
 
-int uipilot_renderer_smoke(const char* executable,const char* dir,const char* team,const char* hash,
-                          unsigned mode,uint32_t timeout_ms,uint32_t* starts) {
+static bool ready_for_runtime(int fd,uint64_t until,const unsigned char* nonce,struct uip_live_ready* ready) {
+  size_t used=0;
+  while(used<sizeof(*ready) && millis()<until) {
+    ssize_t n=recv(fd,(unsigned char*)ready+used,sizeof(*ready)-used,MSG_DONTWAIT);
+    if(n>0) {used+=(size_t)n;continue;}
+    if(n<0 && (errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)) {usleep(2000);continue;}
+    return false;
+  }
+  if(used!=sizeof(*ready) || memcmp(ready->tag,"UIREADY1",8) || memcmp(ready->nonce,nonce,UIP_NONCE_BYTES)) return false;
+  for(size_t i=0;i<36;i++) {
+    char c=ready->origin[i];
+    if(i==8||i==13||i==18||i==23) {if(c!='-')return false;}
+    else if(!((c>='a'&&c<='f')||(c>='0'&&c<='9')))return false;
+  }
+  for(size_t i=0;i<16;i++) {
+    char c=ready->request[i];
+    if(!((c>='a'&&c<='f')||(c>='0'&&c<='9')))return false;
+  }
+  struct pollfd peer={fd,POLLIN,0};
+  return millis()<until && poll(&peer,1,0)==0;
+}
+
+int uipilot_renderer_smoke_live(const char* executable,const char* dir,const char* team,const char* hash,
+                          unsigned mode,uint32_t timeout_ms,uint32_t* starts,uip_live_call runtime,const void* owner) {
   *starts=0;
-  if(mode>2) return 1;
+  if(mode>3 || (mode==3 && !runtime)) return 1;
   int sockets[2], yes=1;
   if(socketpair(AF_UNIX,SOCK_STREAM,0,sockets)) return 1;
   if(setsockopt(sockets[0],SOL_SOCKET,SO_NOSIGPIPE,&yes,sizeof(yes))) {
@@ -109,6 +133,7 @@ int uipilot_renderer_smoke(const char* executable,const char* dir,const char* te
   struct uip_render_receipt expected={.tag=UIP_RECEIPT};
   _Static_assert(sizeof(UIP_RECEIPT)==sizeof(UIP_MEDIA_RECEIPT),"fixed receipt size");
   _Static_assert(sizeof(UIP_RECEIPT)==sizeof(UIP_TEMPLATES_RECEIPT),"fixed receipt size");
+  if(mode==3) memcpy(expected.tag,UIP_LIVE_RECEIPT,sizeof(expected.tag));
   if(mode==2) memcpy(expected.tag,UIP_TEMPLATES_RECEIPT,sizeof(expected.tag));
   if(mode==1) memcpy(expected.tag,UIP_MEDIA_RECEIPT,sizeof(expected.tag));
   arc4random_buf(expected.nonce,sizeof(expected.nonce));
@@ -124,8 +149,22 @@ int uipilot_renderer_smoke(const char* executable,const char* dir,const char* te
   if(auth) {result=auth;goto cleanup;}
   if(millis()>=deadline) {result=3;goto cleanup;}
   if(send(sockets[0],expected.nonce,sizeof(expected.nonce),MSG_DONTWAIT)!=(ssize_t)sizeof(expected.nonce) ||
-     shutdown(sockets[0],SHUT_WR) || kill(pid,SIGCONT)) goto cleanup;
+     (mode!=3 && shutdown(sockets[0],SHUT_WR)) || kill(pid,SIGCONT)) goto cleanup;
   *starts=1;
+  if(mode==3) {
+    struct uip_live_ready ready={0};
+    if(!ready_for_runtime(sockets[0],deadline,expected.nonce,&ready)) {result=millis()>=deadline?3:1;goto cleanup;}
+    uint64_t now=millis();
+    if(now>=deadline) {result=3;goto cleanup;}
+    unsigned char output[UIP_LIVE_LIMIT];
+    size_t count=runtime(owner,ready.request,sockets[0],(uint32_t)(deadline-now),output,sizeof(output));
+    struct pollfd peer={sockets[0],POLLIN,0};
+    if(!count || count>sizeof(output) || millis()>=deadline || poll(&peer,1,0)!=0) goto cleanup;
+    uint32_t length=htonl((uint32_t)count);
+    if(send(sockets[0],&ready,sizeof(ready),MSG_DONTWAIT)!=sizeof(ready) ||
+       send(sockets[0],&length,sizeof(length),MSG_DONTWAIT)!=sizeof(length) ||
+       send(sockets[0],output,count,MSG_DONTWAIT)!=(ssize_t)count || shutdown(sockets[0],SHUT_WR)) goto cleanup;
+  }
   while(millis()<deadline) {
     if(!eof) {
       ssize_t n=recv(sockets[0],bytes+used,sizeof(bytes)-used,MSG_DONTWAIT);
@@ -159,4 +198,9 @@ cleanup:
   if(reaped!=pid) return 4;
   if(!result && !(WIFEXITED(status)&&WEXITSTATUS(status)==0)) return 1;
   return result;
+}
+
+int uipilot_renderer_smoke(const char* exe,const char* dir,const char* team,const char* hash,
+                          unsigned mode,uint32_t budget,uint32_t* starts) {
+  return uipilot_renderer_smoke_live(exe,dir,team,hash,mode,budget,starts,NULL,NULL);
 }

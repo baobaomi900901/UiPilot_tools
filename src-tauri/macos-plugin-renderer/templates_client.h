@@ -6,6 +6,7 @@
 #include <mutex>
 #include <set>
 #include <optional>
+#include <functional>
 
 struct Asset {std::string mime,bytes;};
 using Assets=std::map<std::string,Asset>;
@@ -20,6 +21,9 @@ struct TemplatesFirstUpdate {
   virtual std::optional<std::string> dispatch(unsigned step,const std::string&) {
     return step==2?kFixedUpdate:"true";
   }
+  using Deliver=std::function<void(std::optional<std::string>)>;
+  virtual void take(const std::string&,Deliver deliver) {deliver(dispatch(2,"take"));}
+  virtual void revoke() {}
   virtual std::string verifyScript() const {
     return std::string(kFixedVerify)+"("+kFixedUpdate+")";
   }
@@ -32,6 +36,7 @@ class TemplatesClient final : public SmokeClient, public CefResourceRequestHandl
   std::unique_ptr<TemplatesFirstUpdate> endpoint_;
   std::string request_;
   unsigned step_=0;
+  bool awaitingReply_=false;
   bool ownsUpdate(const std::string& wire,bool ack=false) const {
     if(wire.empty() || wire.size()>SdkWire::replyBytes || request_.empty()) return false;
     NSData* bytes=[NSData dataWithBytes:wire.data() length:wire.size()];
@@ -51,6 +56,10 @@ class TemplatesClient final : public SmokeClient, public CefResourceRequestHandl
   bool page(CefRefPtr<CefBrowser> b,CefRefPtr<CefFrame> f) const {
     return !closing_ && current(b) && f && f->IsMain() && f->GetURL()==target() &&
         b->GetMainFrame()->GetURL()==target() && f->GetIdentifier()==b->GetMainFrame()->GetIdentifier();
+  }
+  void finish(CefRefPtr<CefBrowser> browser,bool passed) {
+    if(!passed) endpoint_->revoke();
+    SmokeClient::finish(browser,passed);
   }
   void verify(CefRefPtr<CefBrowser> b) {
     if(checking_ || !loaded_ || step_!=4 || !page(b,b->GetMainFrame())) return;
@@ -113,7 +122,7 @@ class TemplatesClient final : public SmokeClient, public CefResourceRequestHandl
     if(!page(b,f) || args->GetSize()!=2 || args->GetType(0)!=VTYPE_INT || args->GetType(1)!=VTYPE_STRING) return true;
     const int id=args->GetInt(0);
     const std::string wire=args->GetString(1);
-    if(step_>=4 || id!=int(step_+1) || wire.size()>SdkWire::requestBytes || !wire.starts_with(key_+"\n")) {
+    if(awaitingReply_ || step_>=4 || id!=int(step_+1) || wire.size()>SdkWire::requestBytes || !wire.starts_with(key_+"\n")) {
       finish(b,false);return true;
     }
     const std::string body=wire.substr(key_.size()+1);
@@ -125,12 +134,24 @@ class TemplatesClient final : public SmokeClient, public CefResourceRequestHandl
          request->find_first_not_of("0123456789abcdef",15)!=std::string::npos) {finish(b,false);return true;}
       request_=*request;
     }
-    auto result=endpoint_->dispatch(step_,body);
-    if(!result || (step_==2 ? !ownsUpdate(*result) : *result!="true")) {finish(b,false);return true;}
-    auto reply=CefProcessMessage::Create("qa.sdk.reply");
-    auto data=reply->GetArgumentList();
-    data->SetString(0,target());data->SetInt(1,id);data->SetBool(2,true);data->SetString(3,*result);
-    ++step_;f->SendProcessMessage(PID_RENDERER,reply);verify(b);return true;
+    const unsigned step=step_;
+    awaitingReply_=true;
+    CefRefPtr<TemplatesClient> self=this;
+    auto deliver=[self,b,f,id,step](std::optional<std::string> result) {
+      if(self->closing_ || !self->browser_) return;
+      if(!self->awaitingReply_ || !self->page(b,f) || self->step_!=step || !result ||
+         (step==2 ? !self->ownsUpdate(*result) : *result!="true")) {self->finish(b,false);return;}
+      auto reply=CefProcessMessage::Create("qa.sdk.reply");
+      auto data=reply->GetArgumentList();
+      data->SetString(0,self->target());data->SetInt(1,id);data->SetBool(2,true);data->SetString(3,*result);
+      f->SendProcessMessage(PID_RENDERER,reply);
+      self->awaitingReply_=false;
+      ++self->step_;
+      self->verify(b);
+    };
+    if(step==2) endpoint_->take(host_,std::move(deliver));
+    else deliver(endpoint_->dispatch(step,body));
+    return true;
   }
   void OnTitleChange(CefRefPtr<CefBrowser> b,const CefString& title) override {
     if(!page(b,b->GetMainFrame()) || !checking_) return;
@@ -146,7 +167,12 @@ class TemplatesClient final : public SmokeClient, public CefResourceRequestHandl
     {std::lock_guard lock(doc_->gate);complete=doc_->headers.size()==kPanel.size();}
     finish(b,varied && complete);
   }
+  void OnRenderProcessTerminated(CefRefPtr<CefBrowser> b,TerminationStatus status,int code,const CefString& cause) override {
+    endpoint_->revoke();
+    SmokeClient::OnRenderProcessTerminated(b,status,code,cause);
+  }
   void OnBeforeClose(CefRefPtr<CefBrowser> b) override {
+    if(!documentReady_) endpoint_->revoke();
     {std::lock_guard lock(doc_->gate);doc_->live=false;}
     SmokeClient::OnBeforeClose(b);
   }

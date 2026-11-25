@@ -15,18 +15,26 @@ use std::ffi::c_void;
 
 pub(super) struct SignedAcceptance;
 
-extern "C" fn cancelled(owner: *const c_void) -> bool {
-    // Native calls this only while run() owns the borrowed Cancellation.
-    unsafe { &*owner.cast::<Cancellation>() }.is_cancelled()
+#[cfg(feature="macos-plugin-renderer-acceptance")]
+struct FirstRead {
+    peer: std::os::fd::OwnedFd,
+    used: AtomicBool,
 }
-
 struct Port {
+    #[cfg(feature="macos-plugin-renderer-acceptance")]
+    first_read: Option<FirstRead>,
     binding: RuntimeDataBinding,
     cancel: Cancellation,
     deadline: Instant,
 }
 impl Port {
     fn current(&self) -> bool {
+        #[cfg(feature="macos-plugin-renderer-acceptance")]
+        if let Some(first)=&self.first_read {
+            use std::os::fd::AsRawFd;
+            let mut p=libc::pollfd{fd:first.peer.as_raw_fd(),events:libc::POLLIN,revents:0};
+            if unsafe {libc::poll(&mut p,1,0)}!=0 {return false;}
+        }
         !self.cancel.is_cancelled() && Instant::now() < self.deadline
     }
     fn call(&self, bytes: &[u8], send: impl FnOnce(&[u8]) -> bool) -> Option<()> {
@@ -36,6 +44,11 @@ impl Port {
         super::super::storage_document::validate_bounded_mac_json(bytes, VALUE_FRAME)?;
         let call: super::super::runtime_data_macos::DataCall =
             serde_json::from_slice(bytes).ok()?;
+        #[cfg(feature="macos-plugin-renderer-acceptance")]
+        if let Some(first)=&self.first_read {
+            if !matches!(&call.request,DataOperation::StorageGet{key} if key=="templates.catalog-v1") ||
+               first.used.swap(true,Ordering::AcqRel) {return None;}
+        }
         let (request_limit, reply_limit) = match &call.request {
             DataOperation::BaiduOcr { .. } | DataOperation::NetworkRequest { .. } | DataOperation::YoudaoTranslate { .. } => (NETWORK_REQUEST_FRAME, NETWORK_REPLY_FRAME),
             DataOperation::StorageSet { .. } => (VALUE_FRAME, CONTROL_FRAME),
@@ -186,24 +199,27 @@ impl SignedAcceptance {
         if cancel.is_cancelled() { return Err(Error::Unavailable); }
         let frame = request_frame(&input, remaining, end, window_action, result_action)?;
         let port = Arc::new(Port {
+            #[cfg(feature="macos-plugin-renderer-acceptance")]
+            first_read:None,
             binding: input.binding.clone(),
             cancel: cancel.clone(),
             deadline: input.deadline,
         });
-        let mut output = vec![0; 65536];
-        let count = unsafe {
-            uipilot_runtime_submit_until(
-                frame.as_ptr(),
-                frame.len(),
-                remaining, end,
-                cancelled,
-                (&cancel as *const Cancellation).cast(),
-                Arc::as_ptr(&port).cast(),
-                output.as_mut_ptr(),
-                output.len(),
-            )
-        };
-        terminal(output.get(..count).ok_or(Error::Unavailable)?, input.deadline, &cancel)
+        self.submit_port(&frame,remaining,end,&port)
+    }
+    fn submit_port(&self,frame:&[u8],remaining:u32,end:u64,port:&Arc<Port>)->Result<TerminalResult,Error>{
+        extern "C" fn port_stopped(owner:*const c_void)->bool {
+            let port=unsafe{&*owner.cast::<Port>()};
+            #[cfg(feature="macos-plugin-renderer-acceptance")]
+            if port.first_read.is_some() {return !port.current();}
+            // Regular invocations permit their existing bounded timeout proof after expiry.
+            port.cancel.is_cancelled()
+        }
+        let mut output=vec![0;65536];
+        let ptr=Arc::as_ptr(port).cast();
+        let count=unsafe{uipilot_runtime_submit_until(frame.as_ptr(),frame.len(),remaining,end,
+            port_stopped,ptr,ptr,output.as_mut_ptr(),output.len())};
+        terminal(output.get(..count).ok_or(Error::Unavailable)?,port.deadline,&port.cancel)
     }
 }
 
@@ -271,6 +287,8 @@ fn test_engine_mode<I:serde::Serialize>(input:RuntimeInput<I>,cancel:Cancellatio
     let local = Local {
         replies: Default::default(),
         port: Port {
+            #[cfg(feature="macos-plugin-renderer-acceptance")]
+            first_read:None,
             binding: input.binding,
             deadline: input.deadline,
             cancel: cancel.clone(),
@@ -307,4 +325,270 @@ fn grace_accepts_only_the_current_timeout_terminal() {
     assert!(matches!(terminal(PLUGIN_TIMEOUT.as_bytes(), Instant::now() + Duration::from_secs(1), &stop), Err(Error::Unavailable)));
     stop.0.cancelled.store(true, Ordering::Release);
     assert!(matches!(terminal(PLUGIN_TIMEOUT.as_bytes(), deadline, &stop), Err(Error::Unavailable)));
+}
+
+#[cfg(feature = "macos-plugin-renderer-acceptance")]
+pub(super) fn frozen_templates_first(
+    data: super::super::runtime_data_macos::RuntimeDataHost,
+    module: &[u8],
+    id: &str,
+    peer: std::os::fd::OwnedFd,
+    deadline: Instant,
+) -> Option<Vec<u8>> {
+    frozen_templates_with(
+        data,
+        module,
+        id,
+        peer,
+        deadline,
+        |frame, remaining, end, port| SignedAcceptance.submit_port(frame, remaining, end, port),
+    )
+}
+
+#[cfg(feature = "macos-plugin-renderer-acceptance")]
+fn frozen_templates_with(
+    mut data: super::super::runtime_data_macos::RuntimeDataHost,
+    module: &[u8],
+    id: &str,
+    peer: std::os::fd::OwnedFd,
+    deadline: Instant,
+    submit: impl FnOnce(&[u8], u32, u64, &Arc<Port>) -> Result<TerminalResult, Error>,
+) -> Option<Vec<u8>> {
+    use super::super::request_contract::{
+        PluginInvocationTheme, PluginPanelUpdate, PluginRequestContext,
+    };
+    use super::super::runtime_data_macos::{NetworkAccess, ServiceAccess};
+    use sha2::{Digest, Sha256};
+    // This function is a fixed-fixture contract, not a module submission API.
+    if format!("{:x}", Sha256::digest(module))
+        != "93bc233c75db3e65cdf6781710e13a041c6abc95f933b1e152a9384f86e76194"
+    {
+        return None;
+    }
+    let owner = PluginRequestContext {
+        plugin_id: "com.uipilot.templates".into(),
+        plugin_generation: 1,
+        request_id: id.into(),
+    };
+    if !owner.valid_shape() {
+        return None;
+    }
+    let graph = super::super::runtime_modules::RuntimeModuleGraph::new(
+        "dist/runtime.js",
+        [("dist/runtime.js", module)],
+    )
+    .ok()?;
+    let binding = data
+        .open_installed_request(
+            owner.clone(),
+            &[],
+            &Default::default(),
+            NetworkAccess::Undeclared,
+            ServiceAccess::default(),
+            deadline,
+            || Ok(()),
+        )
+        .ok()?;
+    let port = Arc::new(Port {
+        binding,
+        deadline,
+        cancel: Cancellation(Arc::default()),
+        first_read: Some(FirstRead {
+            peer,
+            used: AtomicBool::new(false),
+        }),
+    });
+    let time = super::super::invoked_at_rfc3339();
+    let input = "签名验收";
+    let result = (|| {
+        if !port.current() {
+            return None;
+        }
+        let (remaining, end) = request_budget(deadline).ok()?;
+        let frame=serde_json::to_vec(&json!({"version":1,"owner":owner,"graph":graph,
+            "invocation":{"apiVersion":1,"requestId":id,"input":input,"context":{"platform":"macos","theme":"light","invokedAt":time}},
+            "remainingMs":remaining,"deadlineUptimeNs":end})).ok()?;
+        let response = submit(&frame, remaining, end, &port).ok()?;
+        let terminal: serde_json::Value = serde_json::from_slice(&response.raw).ok()?;
+        if terminal != json!({"requestId":id,"data":{"ok":true,"filter":input,"templates":[]}})
+            || !port.first_read.as_ref()?.used.load(Ordering::Acquire)
+            || !port.current()
+        {
+            return None;
+        }
+        serde_json::to_vec(&PluginPanelUpdate {
+            request_id: id.into(),
+            input: input.into(),
+            platform: "macos",
+            theme: PluginInvocationTheme::Light,
+            invoked_at: time,
+            session_epoch: "1".into(),
+            data: terminal.get("data")?.clone(),
+        })
+        .ok()
+    })();
+    data.close(|| Ok(())).ok()?;
+    result
+}
+
+#[cfg(feature = "macos-plugin-renderer-acceptance")]
+pub(super) fn prepare_fixed_store(
+    root: &std::path::Path,
+) -> Option<super::super::runtime_data_macos::RuntimeDataHost> {
+    use std::os::unix::fs::DirBuilderExt;
+    let storage = root.join("storage");
+    let settings = root.join("settings");
+    for dir in [&storage, &settings] {
+        std::fs::DirBuilder::new().mode(0o700).create(dir).ok()?;
+    }
+    super::super::runtime_data_macos::RuntimeDataHost::load(&storage, &settings).ok()
+}
+
+#[cfg(all(test, feature = "macos-plugin-renderer-acceptance"))]
+#[test]
+fn signed_templates_fixed_command_uses_exact_quickjs_read_and_current_peer() {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    use std::process::Command;
+    let module=Command::new("git").args(["--no-replace-objects","show","bccecb134ed06e9692a8322be9d8a9b39e03c4a3:examples/public-plugins/com.uipilot.demo-templates/package/dist/runtime.js"]).output().unwrap();
+    assert!(module.status.success());
+    let run = |mode: &str, module: &[u8]| {
+        let root = tempfile::tempdir_in("/private/tmp").unwrap();
+        let (peer, mut browser) = UnixStream::pair().unwrap();
+        if mode == "extra" {
+            browser.write_all(b"x").unwrap();
+        }
+        let mut browser = Some(browser);
+        let mut submissions = 0;
+        let dto = frozen_templates_with(
+            prepare_fixed_store(root.path()).unwrap(),
+            module,
+            "public-request-1234567890abcdef",
+            peer.into(),
+            Instant::now() + Duration::from_secs(2),
+            |frame, _, _, port| {
+                submissions += 1;
+                if mode == "denied" {
+                    let owner = port.binding.context();
+                    let raw=serde_json::to_vec(&json!({"context":owner,"callId":1,"request":{"operation":"storageSet","key":"templates.catalog-v1","value":1}})).unwrap();
+                    assert!(port.call(&raw, |_| panic!("unexpected write")).is_none());
+                }
+                let result = frozen_local_submit(frame, port);
+                if mode == "retired" {
+                    drop(browser.take());
+                }
+                result
+            },
+        );
+        (submissions, dto)
+    };
+    for mode in ["current", "denied"] {
+        let (n, result) = run(mode, &module.stdout);
+        assert_eq!(n, 1);
+        let dto: serde_json::Value = serde_json::from_slice(&result.unwrap()).unwrap();
+        assert_eq!(
+            dto["data"],
+            json!({"ok":true,"filter":"签名验收","templates":[]})
+        );
+    }
+    assert_eq!(run("extra", &module.stdout), (0, None));
+    assert_eq!(run("retired", &module.stdout), (1, None));
+    assert_eq!(run("current", b"wrong module"), (0, None));
+}
+
+#[cfg(all(test, feature = "macos-plugin-renderer-acceptance"))]
+fn frozen_local_submit(frame: &[u8], port: &Arc<Port>) -> Result<TerminalResult, Error> {
+    extern "C" fn stopped(owner: *const c_void) -> bool {
+        !unsafe { &*owner.cast::<Port>() }.current()
+    }
+    extern "C" fn exchange(
+        owner: *const c_void,
+        p: *const u8,
+        n: usize,
+        out: *mut u8,
+        cap: usize,
+    ) -> usize {
+        let port = unsafe { &*owner.cast::<Port>() };
+        let mut count = 0;
+        port.call(unsafe { std::slice::from_raw_parts(p, n) }, |reply| {
+            if reply.len() > cap {
+                return false;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(reply.as_ptr(), out, reply.len());
+            }
+            count = reply.len();
+            true
+        })
+        .map_or(0, |_| count)
+    }
+    let mut out = vec![0; 65536];
+    let n = unsafe {
+        uipilot_macos_plugin_service::uipilot_service_evaluate(
+            frame.as_ptr(),
+            frame.len(),
+            out.as_mut_ptr(),
+            out.len(),
+            stopped,
+            exchange,
+            Arc::as_ptr(port).cast(),
+        )
+    };
+    terminal(
+        out.get(..n).ok_or(Error::Unavailable)?,
+        port.deadline,
+        &port.cancel,
+    )
+}
+
+#[cfg(all(test, feature = "macos-plugin-renderer-acceptance"))]
+#[test]
+#[ignore = "isolated signed renderer live controller ABI fixture"]
+fn frozen_templates_abi_dto_for_owned_renderer() {
+    use std::os::unix::net::UnixStream;
+    let suffix = std::env::var("UIPILOT_QA_FIRST_REQUEST").unwrap();
+    assert!(suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+    let material=std::process::Command::new("git").args(["--no-replace-objects","show","bccecb134ed06e9692a8322be9d8a9b39e03c4a3:examples/public-plugins/com.uipilot.demo-templates/package/dist/runtime.js"]).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+    assert!(material.status.success());
+    let (peer, _browser) = UnixStream::pair().unwrap();
+    let root = tempfile::tempdir_in("/private/tmp").unwrap();
+    let dto = frozen_templates_with(
+        prepare_fixed_store(root.path()).unwrap(),
+        &material.stdout,
+        &format!("public-request-{suffix}"),
+        peer.into(),
+        Instant::now() + Duration::from_secs(5),
+        |f, _, _, p| frozen_local_submit(f, p),
+    )
+    .unwrap();
+    println!("FIXED_RUNTIME_DTO {}", std::str::from_utf8(&dto).unwrap());
+}
+
+#[cfg(all(test, feature = "macos-plugin-renderer-acceptance"))]
+#[test]
+fn expired_fixed_worker_cannot_recreate_retired_temporary_storage() {
+    use std::os::unix::net::UnixStream;
+    let temp = tempfile::tempdir_in("/private/tmp").unwrap();
+    let path = temp.path().to_owned();
+    let store = prepare_fixed_store(&path).unwrap();
+    let module=std::process::Command::new("git").args(["--no-replace-objects","show","bccecb134ed06e9692a8322be9d8a9b39e03c4a3:examples/public-plugins/com.uipilot.demo-templates/package/dist/runtime.js"]).output().unwrap();
+    assert!(module.status.success());
+    let (peer, browser) = UnixStream::pair().unwrap();
+    let (send, release) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let deadline = release.recv().unwrap();
+        frozen_templates_with(
+            store,
+            &module.stdout,
+            "public-request-0000000000000001",
+            peer.into(),
+            deadline,
+            |_, _, _, _| panic!("retired worker reached transport"),
+        )
+    });
+    drop(browser);
+    temp.close().unwrap();
+    send.send(Instant::now()).unwrap();
+    assert!(worker.join().unwrap().is_none());
+    assert!(!path.exists());
 }

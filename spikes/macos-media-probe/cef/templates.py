@@ -6,10 +6,10 @@ import signal
 import subprocess
 
 
-def driver_binary():
+def driver_binary(live=False):
     repo = Path(__file__).resolve().parents[3]
     build = subprocess.run(['cargo','test','--locked','--offline','--manifest-path',repo/'src-tauri/Cargo.toml',
-        '--features','macos-plugin-runtime-acceptance','--lib','--no-run','--message-format=json'],
+        '--features',('macos-plugin-runtime-acceptance,macos-plugin-renderer-acceptance' if live else 'macos-plugin-runtime-acceptance'),'--lib','--no-run','--message-format=json'],
         cwd=repo,check=True,stdout=subprocess.PIPE,text=True)
     events = map(json.loads,build.stdout.splitlines())
     binaries = [Path(e['executable']) for e in events if e.get('reason')=='compiler-artifact'

@@ -38,23 +38,24 @@ static bool signedHostParent() {
   return valid;
 }
 
-#include "templates_client.h"
+#include "templates_live.h"
 
 int main(int argc,char** argv) {
   if(argc!=2) return 2;
   bool media=!strcmp(argv[1],"--uipilot-internal-media");
   bool templates=!strcmp(argv[1],"--uipilot-internal-templates");
-  if(!media && !templates && strcmp(argv[1],"--uipilot-internal-blank")) return 2;
+  bool live=!strcmp(argv[1],"--uipilot-internal-templates-runtime");
+  if(!live && !media && !templates && strcmp(argv[1],"--uipilot-internal-blank")) return 2;
   @autoreleasepool {
     if(!signedHostParent()) return 3;
     // This endpoint is private to the authenticated browser process, including
     // during CefInitialize when Chromium creates helpers.
     if(fcntl(UIP_RENDER_FD,F_SETFD,FD_CLOEXEC)<0) return 3;
     uip_render_receipt receipt{};
-    memcpy(receipt.tag,templates?UIP_TEMPLATES_RECEIPT:media?UIP_MEDIA_RECEIPT:UIP_RECEIPT,sizeof(receipt.tag));
+    memcpy(receipt.tag,live?UIP_LIVE_RECEIPT:templates?UIP_TEMPLATES_RECEIPT:media?UIP_MEDIA_RECEIPT:UIP_RECEIPT,sizeof(receipt.tag));
     if(recv(UIP_RENDER_FD,receipt.nonce,sizeof(receipt.nonce),MSG_WAITALL)!=sizeof(receipt.nonce)) return 3;
     char extra;
-    if(recv(UIP_RENDER_FD,&extra,1,0)!=0) return 3;
+    if(!live && recv(UIP_RENDER_FD,&extra,1,0)!=0) return 3;
     const char* home=getenv("HOME");
     if(!home || !getenv("TMPDIR") || strcmp(home,getenv("TMPDIR")) || !getenv("CFFIXED_USER_HOME") ||
        strcmp(home,getenv("CFFIXED_USER_HOME"))) return 3;
@@ -67,7 +68,8 @@ int main(int argc,char** argv) {
       CefSettings s;s.command_line_args_disabled=true;s.windowless_rendering_enabled=true;
       s.log_severity=LOGSEVERITY_DISABLE;CefString(&s.root_cache_path)=cache;
       CefRefPtr<SmokeClient> blank;
-      if(templates) blank=new TemplatesClient(cache); else blank=new SmokeClient(cache,media);
+      if(live) blank=new TemplatesClient(cache,std::make_unique<SignedTemplatesFirstUpdate>(receipt.nonce));
+      else if(templates) blank=new TemplatesClient(cache); else blank=new SmokeClient(cache,media);
       if(CefInitialize(CefMainArgs(argc,argv),s,blank,nullptr)) {
         CefRunMessageLoop();
         result=blank->succeeded()?0:3;

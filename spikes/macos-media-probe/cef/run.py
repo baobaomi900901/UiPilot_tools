@@ -26,7 +26,7 @@ def info(app, name, identifier):
     return macos / name
 
 
-def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concurrent=False, smoke_client=False, templates_client=False, first_endpoint=False):
+def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concurrent=False, smoke_client=False, templates_client=False, first_endpoint=False, live_probe=False):
     app = root / (NAME+'.app')
     host = info(app, NAME, 'org.uipilot.cef-media-probe')
     folder = app / 'Contents/Frameworks'
@@ -46,6 +46,7 @@ def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concu
     if templates: common.append('-DUIPILOT_CEF_TEMPLATES')
     if sdk: common.append('-DUIPILOT_CEF_SDK')
     if assets: common.append('-DUIPILOT_CEF_ASSETS')
+    if live_probe: common.append("-DUIPILOT_SIGNED_LIVE_PROBE")
     if first_endpoint: common.append("-DUIPILOT_FIRST_ENDPOINT_PROBE")
     if templates_client:
         from templates_material import generate
@@ -135,6 +136,7 @@ def exercise(host, root, diagnostic=False, sound_block=False, assets=False, sdk=
 def main():
     parser = argparse.ArgumentParser()
     modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--templates-runtime-client',action='store_true',help='exercise the signed live controller with a fixed local QuickJS service')
     modes.add_argument('--templates-endpoint',action='store_true',help='connect the candidate Templates controller to an isolated real Mac Rust first-update endpoint')
     modes.add_argument('--templates-client',action='store_true',help='verify the signed candidate Templates controller standalone')
     modes.add_argument('--smoke-client',action='store_true',help='exercise the candidate media controller in an independent CEF test app')
@@ -165,7 +167,12 @@ def main():
         if args.assets or args.sdk or templates:
             from assets import export
             export(root,args.sdk or templates)
-        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates,concurrent=args.concurrent or args.concurrent_crash,smoke_client=args.smoke_client,templates_client=args.templates_client or args.templates_endpoint,first_endpoint=args.templates_endpoint)
+        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates,concurrent=args.concurrent or args.concurrent_crash,smoke_client=args.smoke_client,templates_client=args.templates_client or args.templates_endpoint or args.templates_runtime_client,first_endpoint=args.templates_endpoint,live_probe=args.templates_runtime_client)
+        if args.templates_runtime_client:
+            from templates import driver_binary
+            from templates_live_probe import exercise_live
+            exercise_live(host,root,driver_binary(live=True))
+            return
         if args.templates_endpoint:
             from templates import driver_binary, exercise_first_endpoint
             exercise_first_endpoint(host,root,driver_binary())

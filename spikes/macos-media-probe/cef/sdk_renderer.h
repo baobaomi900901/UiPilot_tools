@@ -62,6 +62,15 @@ class RendererPort final : public CefV8Handler {
     result = CefV8Value::CreateUndefined();
     pending_.emplace(id, std::make_pair(args[1], args[2]));
     ctx->GetFrame()->SendProcessMessage(PID_BROWSER, msg);
+#ifdef UIPILOT_SIGNED_LIVE_PROBE
+    // Only the separate QA renderer can inject an out-of-order frame.
+    if(text==key_+"\ntake" && getenv("UIPILOT_QA_EARLY_ACK")) {
+      auto early=CefProcessMessage::Create("qa.sdk.call");
+      early->GetArgumentList()->SetInt(0,id+1);
+      early->GetArgumentList()->SetString(1,key_+"\n{\"sessionEpoch\":\"1\",\"requestId\":\"public-request-0000000000000001\"}");
+      ctx->GetFrame()->SendProcessMessage(PID_BROWSER,early);
+    }
+#endif
     return true;
   }
   bool released(CefRefPtr<CefV8Context> ctx) {

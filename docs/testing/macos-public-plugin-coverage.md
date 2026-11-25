@@ -198,11 +198,16 @@ python3 scripts/stage-macos-plugin-renderer.py "$source_app" "$new_app" "$offici
 
 可在独立离屏程序用 `python3 spikes/macos-media-probe/cef/run.py --templates-client "$official_cef_archive" "$cmake"` 复验同一控制器、编译期资源及 SDK helper。该命令覆盖固定首更和渲染，同时回归使用同一 helper 的空白页和固定媒体页。有效 Apple 签名宿主链的正例须在签名机执行。
 
-独立运行 `python3 spikes/macos-media-probe/cef/run.py --templates-endpoint "$official_cef_archive" "$cmake"` 会将上述 TemplatesClient 的四个首更操作交给真实 Rust Panel Endpoint。LauncherRuntime 通过本地服务 ABI 执行冻结的 QuickJS onCommand，临时私有存储初始为空；浅色空查询和深色「晨间 QA」查询的 Runtime filter、原版页面文字和最终帧分别验证。缺首更、错误 sessionEpoch 或错误 requestId 均应在交给页面前拒绝，Rust 端不能收到 ACK。此程序使用测试专用的 Windows 样例装入与导航替身；签名验收命令继续只发布固定快照。
+独立运行 `python3 spikes/macos-media-probe/cef/run.py --templates-endpoint "$official_cef_archive" "$cmake"` 会将上述 TemplatesClient 的四个首更操作交给真实 Rust Panel Endpoint。LauncherRuntime 通过本地服务 ABI 执行冻结的 QuickJS onCommand，临时私有存储初始为空。该程序验收浅色空查询和深色「晨间 QA」的过滤值、原版页面文字和最终帧。缺首更、错误 sessionEpoch 或错误 requestId 均应在交给页面前拒绝，Rust 端不能收到 ACK。此程序使用测试专用的 Windows 样例装入与导航替身。
 
-QA05 打包时将 Windows 原包的九个文件写入候选 App 的 `Contents/Resources/UiPilotTemplatesAcceptance.bin`。打包核对冻结 Git 树的完整路径集合、类型、长度和 SHA-256。宿主用目录句柄读取固定资源，逐项核对长度和 SHA-256。资源被截断、附加字节、替换或经链接提供时，预检返回 `invalidTemplatesMaterial` 和 `rendererStarts:0`。页面的资源范围是原包的七个页面文件。运行 `cargo test --manifest-path src-tauri/Cargo.toml --features macos-plugin-renderer-acceptance --bin uipilot frozen_templates_snapshot` 可复验读入快照与文件替换的处理。
+打包时将 Windows 原包的九个文件写入候选 App 的 `Contents/Resources/UiPilotTemplatesAcceptance.bin`。打包核对冻结 Git 树的完整路径集合、类型、长度和 SHA-256。宿主用目录句柄读取固定资源，逐项核对长度和 SHA-256。资源被截断、附加字节、替换或经链接提供时，预检返回 `invalidTemplatesMaterial` 和 `rendererStarts:0`。页面的资源范围是原包的七个页面文件。运行 `cargo test --manifest-path src-tauri/Cargo.toml --features macos-plugin-renderer-acceptance --bin uipilot frozen_templates_snapshot` 可复验读入快照与文件替换的处理。
 
-签名端到端验收仍需完成以下两项。
+**签名 Templates Runtime 首更**。构建宿主时同时启用 `macos-plugin-runtime-acceptance` 和 `macos-plugin-renderer-acceptance`。先将同团队签名的 PluginRuntime.xpc 组装进候选包，再组装 renderer 到新的 App。使用以下命令在签名机验收。
 
-- 宿主在通过当前 renderer 和 XPC 两套签名预检后，将本次已验签进程、随机 challenge、特定 CEF 主文档和媒体准入绑定成仅用于这次固定首更的凭据。页面退休、进程退出或超时即撤销。
-- 宿主持有 PanelDocument、请求 ID 和私有验收库存，仅向本轮提供已核验的固定九文件。凭据有效时，签名 CEF 会话可按序执行四个首更操作。首个 onCommand 通过 SignedAcceptance 验证 XPC 对端并取得结果后才交给页面。收到相符的确认和渲染回执、CEF 正常退出后，宿主才能报告成功。
+```sh
+"$new_app/Contents/MacOS/UiPilot_tools" --plugin-renderer-signed-templates-runtime-smoke
+```
+
+此入口要求 CEF 和 XPC 两套签名预检通过。当前 CEF 主文档通过原生静音和上下文检查，原 SDK 按顺序发出 take 后，CEF browser 才从专用 FD3 提交本轮随机数、origin 和请求号。Rust 从宿主已核验的九文件快照取得原样的 onCommand，以固定输入「签名验收」执行。该调用仅能从本轮私有存储读取一次 `templates.catalog-v1`。XPC 调用经对端身份和截止检查，CEF 复核返回的文档身份与更新数据。原页完成 ACK、显示筛选词并交付非空帧后，宿主核对独立终态回执、CEF 正常退出和进程组排空，成功状态为 `signedTemplatesRuntimeRendererClosed`，`rendererStarts` 为 1。会话失效时关闭通道。
+
+可在无签名机运行 `python3 spikes/macos-media-probe/cef/run.py --templates-runtime-client "$official_cef_archive" "$cmake"`，使用相同 CEF 首更控制器和原 QuickJS 服务 ABI 验证正常更新、错误回显、错误请求号、提前 ACK 和断连。另可运行 `python3 scripts/test-macos-renderer-smoke.py` 复验实际挂起的子进程及回执。正式 Apple 签名、launchd XPC 和 CEF 在同一轮贯通仍待签名机验证。
