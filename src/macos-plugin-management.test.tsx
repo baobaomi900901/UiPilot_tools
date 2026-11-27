@@ -538,8 +538,8 @@ it('displays every requested HTTPS host before the user grants network access', 
   const prepare: MacPluginManagementClient['prepare'] = async () => ({ token: 'scope', expectedRevision: '12', plugin, requiredPermissions: ['network.https'] })
   await act(async () => root.render(<MacPluginManagement client={{ ...client, prepare }} />))
   await click('导入插件包')
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('允许通过 HTTPS 访问 api.example.com、new.example.com')
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('将密钥 api-token 以 Bearer 方式发送至 new.example.com（引用 service）')
+  const scopes = [...document.querySelectorAll('[role="dialog"] li')].map(item => item.textContent)
+  expect(scopes).toEqual(expect.arrayContaining(['api.example.com · 新增', 'new.example.com · 新增', 'service · 新增 api-token → new.example.com（Bearer）']))
   expect(client.commit).not.toHaveBeenCalled()
   await click('确认替换')
   expect(client.commit).toHaveBeenCalledWith({ token: 'scope', expectedRevision: '12', approvedPermissions: ['network.https'] })
@@ -832,4 +832,53 @@ it('retires the failed draft when rereading finds pending cleanup for the same p
   expect(document.body.textContent).not.toContain('放弃未保存修改？')
   expect(client.purge).not.toHaveBeenCalled()
   expect(client.settings).toHaveBeenCalledOnce()
+})
+it.each([true, false])('shows retained clipboard consent on same-version reload (granted=%s)', async granted => {
+  const installed = { ...row, permissions: [{ permission: 'clipboard.write' as const, granted }] }
+  const client = { ...fixture(), list: async () => ({ ...snapshot, plugins: [installed] }),
+    prepare: vi.fn<MacPluginManagementClient['prepare']>(async () => ({ token: 'reload', expectedRevision: '12', plugin: row, requiredPermissions: [] })) }
+  await act(async () => root.render(<MacPluginManagement client={client} />))
+  await select()
+  await click('重新载入')
+  const dialog = document.querySelector('[role=dialog]')!
+  expect(dialog.textContent).toContain('本次无需确认新授权')
+  expect(dialog.textContent).toContain('允许写入剪贴板 · 保持' + (granted ? '开启' : '关闭'))
+  expect(dialog.textContent).toContain('替换或降级不会自动转换或恢复数据')
+  await click('取消')
+  expect(client.commit).not.toHaveBeenCalled()
+})
+it('shows newly requested and default-off permissions at first install', async () => {
+  const target: MacPluginRow = { ...row, permissions: [...row.permissions, { permission: 'credentials.youdaoTranslation', granted: false }] }
+  const client = { ...fixture(), list: async () => ({ ...snapshot, plugins: [] }),
+    prepare: vi.fn<MacPluginManagementClient['prepare']>(async () => ({ token: 'install', expectedRevision: '12', plugin: target, requiredPermissions: ['clipboard.write'] })) }
+  await act(async () => root.render(<MacPluginManagement client={client} />))
+  await click('导入插件包')
+  const dialog = document.querySelector('[role=dialog]')!
+  expect(dialog.textContent).toContain('允许写入剪贴板 · 确认后开启')
+  expect(dialog.textContent).toContain('允许宿主使用已启用的有道翻译凭据 · 默认关闭')
+  expect(dialog.textContent).not.toContain('替换或降级')
+  await click('确认安装')
+  expect(client.commit).toHaveBeenCalledWith({ token: 'install', expectedRevision: '12', approvedPermissions: ['clipboard.write'] })
+})
+it('explains a disabled network grant reopening, changed Bearer scope and removals', async () => {
+  const bind = (id: string, settingKey: string, host: string) => ({ id, settingKey, host, type: 'bearer' as const })
+  const installed: MacPluginRow = { ...row, permissions: [...row.permissions, { permission: 'network.https', granted: false }],
+    httpsHosts: ['keep.test','old.test'], networkCredentials: [bind('auth','oldKey','old.test'), bind('expired','unused','keep.test')] }
+  const target: MacPluginRow = { ...installed, permissions: [{ permission: 'network.https', granted: false }],
+    httpsHosts: ['keep.test','new.test'], networkCredentials: [bind('auth','newKey','new.test')] }
+  const client = { ...fixture(), list: async () => ({ ...snapshot, plugins: [installed] }),
+    prepare: vi.fn<MacPluginManagementClient['prepare']>(async () => ({ token: 'scope', expectedRevision: '12', plugin: target, requiredPermissions: ['network.https'] })) }
+  await act(async () => root.render(<MacPluginManagement client={client} mainResults />))
+  await click('导入插件包')
+  const items = [...document.querySelectorAll('[role=dialog] li')].map(li => li.textContent)
+  expect(items).toEqual(expect.arrayContaining(['允许宿主代理访问 HTTPS 服务 · 确认后开启','允许写入剪贴板 · 移除',
+    'keep.test · 保留','new.test · 新增','old.test · 移除','auth · 变更前 oldKey → old.test（Bearer）；变更后 newKey → new.test（Bearer）','expired · 移除 unused → keep.test（Bearer）']))
+})
+it('discards a prepared permission preview from another revision', async () => {
+  const client = fixture()
+  client.prepare.mockResolvedValueOnce({ token: 'stale', expectedRevision: '11', plugin: row, requiredPermissions: [] })
+  await render(client)
+  await click('导入插件包')
+  expect(client.cancel).toHaveBeenCalledWith({ token: 'stale' })
+  expect(document.querySelector('[role=dialog]')).toBeNull()
 })

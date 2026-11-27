@@ -36,3 +36,16 @@
 .mac-plugin-row > .plugin-icon { align-self: center; flex: none; }
 .mac-plugin-row > .plugin-icon + span { flex: 1; }
 .mac-plugin-detail h2 > .plugin-icon { vertical-align: middle; margin-right: 8px; }
+
+.mac-install-confirmation .ant-modal-container {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 32px);
+}
+.mac-install-confirmation .ant-modal-body {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  min-height: 0;
+}
+.mac-install-confirmation .ant-modal-header,
+.mac-install-confirmation .ant-modal-footer { flex: none; }

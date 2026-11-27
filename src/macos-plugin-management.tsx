@@ -83,6 +83,43 @@ function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
   if (permission === 'credentials.youdaoTranslation') return '允许宿主使用已启用的有道翻译凭据'
   return permission === 'network.https' ? `允许通过 HTTPS 访问 ${row.httpsHosts?.join('、') ?? ''}${row.networkCredentials?.map(c => `；将密钥 ${c.settingKey} 以 Bearer 方式发送至 ${c.host}（引用 ${c.id}）`).join('') ?? ''}${row.networkCredentials?.length ? '。目标服务将收到凭据，也可能在响应中返回凭据。' : ''}` : '允许写入剪贴板'
 }
+function InstallPermissions({ prepared, installed }: { prepared: MacPluginPreview; installed?: MacPluginRow }) {
+  const target = prepared.plugin
+  const oldPermissions = installed?.permissions ?? []
+  const removed = oldPermissions.filter(old => !target.permissions.some(p => p.permission === old.permission))
+  const oldHosts = installed?.httpsHosts ?? []
+  const hosts = target.httpsHosts ?? []
+  const oldBindings = installed?.networkCredentials ?? []
+  const bindings = target.networkCredentials ?? []
+  const label = (permission: MacPluginPermission) => permission === 'network.https' ? '允许宿主代理访问 HTTPS 服务' : permissionLabel(permission, target)
+  const scope = (binding: typeof bindings[number]) => <><code>{binding.settingKey}</code> → <code>{binding.host}</code>（Bearer）</>
+  return <>
+    <h4>插件权限</h4>
+    {!prepared.requiredPermissions.length && <p>本次无需确认新授权。</p>}
+    {!target.permissions.length && <p>目标版本未声明额外权限。</p>}
+    <ul>{target.permissions.map(({ permission }) => {
+      const old = oldPermissions.find(p => p.permission === permission)
+      const status = prepared.requiredPermissions.includes(permission) ? '确认后开启' : old ? (old.granted ? '保持开启' : '保持关闭') : '默认关闭，可在插件详情开启'
+      return <li key={permission}>{label(permission)} · {status}</li>
+    })}{removed.map(({ permission }) => <li key={permission}>{label(permission)} · 移除</li>)}</ul>
+    {target.permissions.some(p => p.permission === 'clipboard.history.read') && <p>授权后，插件启用且权限有效期间，UiPilot 会在本机记录该插件可用的剪贴板历史。不会自动识别密码或敏感来源。</p>}
+    {!!(hosts.length || oldHosts.length) && <>
+      <h4>HTTPS 主机</h4>
+      <ul>{hosts.map(host => <li key={host}><code>{host}</code> · {oldHosts.includes(host) ? '保留' : '新增'}</li>)}
+        {oldHosts.filter(host => !hosts.includes(host)).map(host => <li key={host}><code>{host}</code> · 移除</li>)}</ul>
+    </>}
+    {!!(bindings.length || oldBindings.length) && <>
+      <h4>凭据绑定</h4>
+      <ul>{bindings.map(binding => {
+        const old = oldBindings.find(b => b.id === binding.id)
+        const changed = old && (old.host !== binding.host || old.settingKey !== binding.settingKey || old.type !== binding.type)
+        return <li key={binding.id}><code>{binding.id}</code> · {changed ? <>变更前 {scope(old)}；变更后 {scope(binding)}</> : <>{old ? '保留' : '新增'} {scope(binding)}</>}</li>
+      })}{oldBindings.filter(old => !bindings.some(b => b.id === old.id)).map(old => <li key={old.id}><code>{old.id}</code> · 移除 {scope(old)}</li>)}</ul>
+      {!!bindings.length && <p>使用绑定时，目标服务将收到凭据，也可能在响应中返回凭据。</p>}
+    </>}
+    {installed && <p>插件包版本与保存的数据版本独立。替换或降级不会自动转换或恢复数据，请核对兼容性。</p>}
+  </>
+}
 export function MacPluginManagement({ client, ref, onStatusChange, initialTarget, onTargetHandled, commandShortcuts = false, onRecordingPhase, mainResults = false }: { commandShortcuts?: boolean; onRecordingPhase?: (phase:HotkeyRecordingPhase)=>void|Promise<void>; mainResults?: boolean; client?: MacPluginManagementClient; ref?: Ref<MacPluginManagementHandle>; onStatusChange?: (status: MacPluginManagementStatus) => void; initialTarget?: MacPluginCommandTarget; onTargetHandled?: () => void }) {
   const [builtins, setBuiltins] = useState<readonly MacBuiltinRow[]>([])
   const [snapshot, setSnapshot] = useState<MacPluginSnapshot | null>(null)
@@ -262,6 +299,11 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     try {
       const p = await client.prepare({ kind, expectedRevision: snapshot.revision, ...(refresh ? { refreshTarget: expectedPluginId } : {}) })
       if (!owns(epoch)) { if (p) await client.cancel({ token: p.token }); return }
+      if (p && p.expectedRevision !== snapshot.revision) {
+        await client.cancel({ token: p.token })
+        if (owns(epoch)) { setNeedsReview(true); setError('插件清单已变化，请刷新后重试。') }
+        return
+      }
       if (p && expectedPluginId && p.plugin.pluginId !== expectedPluginId) {
         await client.cancel({ token: p.token })
         if (owns(epoch)) setError('所选目录的插件 ID 与当前插件不一致，请重新选择开发目录。')
@@ -294,7 +336,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     finally { finish(epoch) }
   }
   const commit = async () => {
-    if (!prepared || !client || !begin()) return
+    if (!prepared || prepared.expectedRevision !== snapshot?.revision || !client || !begin()) return
     const epoch = generation.current
     const p = prepared; preparedRef.current = null; setPrepared(null)
     try {
@@ -372,7 +414,8 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   }
   const visibleBuiltins = builtins.filter(item => `${item.name} ${item.command}`.toLocaleLowerCase().includes(filter.toLocaleLowerCase()))
   const list = snapshot?.plugins.filter(p => `${p.name} ${p.commands.map(c => c.name).join(' ')}`.toLocaleLowerCase().includes(filter.toLocaleLowerCase())) ?? []
-  const installed = prepared ? snapshot?.plugins.find(p => p.pluginId === prepared.plugin.pluginId) : undefined
+  const previewCurrent = !!prepared && prepared.expectedRevision === snapshot?.revision
+  const installed = previewCurrent ? snapshot?.plugins.find(p => p.pluginId === prepared.plugin.pluginId) : undefined
   const listKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (busy || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
@@ -501,8 +544,8 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       })}>{plugin.cleanupPending ? '继续清理' : '移除插件'}</Button>
     </div> : <p>插件已不在当前安装清单中，请返回列表。</p>}
     <Modal title="放弃未保存修改？" open={!!leave} onCancel={() => setLeave(null)} footer={<><Button onClick={() => setLeave(null)}>取消</Button><Button danger onClick={() => { const action = leave; setLeave(null); clearDrafts(); action?.() }}>放弃修改</Button></>}><p>尚未保存的修改将被放弃。</p></Modal>
-    <Modal title={refreshPreview ? '重新载入开发目录' : installed ? '替换已安装插件' : '安装插件'} open={!!prepared} onCancel={() => void cancel()} closable={!busy} mask={{ closable: !busy }} keyboard={!busy} footer={<><Button disabled={busy} onClick={() => void cancel()}>取消</Button><Button type="primary" disabled={busy} onClick={() => void commit()}>{refreshPreview ? '检查就绪状态' : installed ? '确认替换' : '确认安装'}</Button></>}>
-      {prepared ? <>{refreshPreview && <p>已核对插件标识和版本。提交前需要确认此目录的 Runtime 就绪。</p>}<p><PluginIcon iconUrl={prepared.plugin.iconUrl} size={32} />{prepared.plugin.name}</p>{installed ? <p>当前版本：{installed.version}</p> : null}<p>目标版本：{prepared.plugin.version}</p>{fileWindow(prepared.plugin) ? <p>{windowAvailability}</p> : !mainResults && <p>当前 Mac 暂不能运行此插件。</p>}{prepared.requiredPermissions.length ? <p>{prepared.requiredPermissions.map(p => permissionLabel(p, prepared.plugin)).join('；')}{mainResults ? '。' : '（运行可用后生效）。'}</p> : <p>本次安装没有新增权限。</p>}</> : null}
+    <Modal centered className="public-plugin-confirmation mac-install-confirmation" title={refreshPreview ? '重新载入开发目录' : installed ? '替换已安装插件' : '安装插件'} open={!!prepared} onCancel={() => void cancel()} closable={!busy} mask={{ closable: !busy }} keyboard={!busy} footer={<><Button disabled={busy} onClick={() => void cancel()}>取消</Button><Button type="primary" disabled={busy || !previewCurrent} onClick={() => void commit()}>{refreshPreview ? '检查就绪状态' : installed ? '确认替换' : '确认安装'}</Button></>}>
+      {prepared && !previewCurrent ? <p>插件清单已变化，请取消并重新选择。</p> : prepared ? <>{refreshPreview && <p>已核对插件标识和版本。提交前需要确认此目录的 Runtime 就绪。</p>}<p><PluginIcon iconUrl={prepared.plugin.iconUrl} size={32} />{prepared.plugin.name}</p>{installed ? <p>当前版本：{installed.version}</p> : null}<p>目标版本：{prepared.plugin.version}</p>{fileWindow(prepared.plugin) ? <p>{windowAvailability}</p> : !mainResults && <p>当前 Mac 暂不能运行此插件。</p>}<InstallPermissions prepared={prepared} installed={installed} /></> : null}
     </Modal>
     <Modal title="确认开启权限" open={!!consent} destroyOnHidden onCancel={()=>setConsent(null)} cancelText="取消" okText="确认开启" onOk={()=>{
       if(!client || !consent || currentConsent.current!==consent) return
