@@ -9303,6 +9303,8 @@ describe('real adapter and startup', () => {
       expect(client.listPublicPlugins).not.toHaveBeenCalled()
       expect(client.listBuiltinFeatures).not.toHaveBeenCalled()
       const footer = () => view.host.querySelector<HTMLElement>('.launcher-status-region #launcher-status-message')!
+      expect(footer().textContent).toContain('当前 Mac 插件暂不能运行')
+      await act(async () => view.host.querySelector<HTMLButtonElement>('.public-install-actions [aria-label="刷新"]')!.click())
       expect(footer().textContent).toBe('已刷新')
       await act(async () => view.host.querySelector<HTMLButtonElement>('.mac-plugin-row')!.click())
       await act(async () => {

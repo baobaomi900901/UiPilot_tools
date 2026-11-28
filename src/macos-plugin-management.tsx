@@ -208,15 +208,15 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const begin = () => { if (pending.current || !client) return false; pending.current = true; setBusy(true); setError(''); setNotice(''); return true }
   const finish = (epoch: number) => { if (generation.current === epoch) { pending.current = false; if (live.current) setBusy(false) } }
   const publish = (value: MacPluginSnapshot) => { setSnapshot(value); setSelected(current => value.plugins.some(p => p.pluginId === current) ? current : null); setNeedsReview(false); clearDrafts() }
-  const reload = async () => {
+  const reload = async (showNotice = true) => {
     if (!begin() || !client) return
     const epoch = generation.current
-    try { const value = await client.list(); const features = await client.listBuiltins?.() ?? []; if (owns(epoch)) { publish(value); setBuiltins(features); setNotice('已刷新') } }
+    try { const value = await client.list(); const features = await client.listBuiltins?.() ?? []; if (owns(epoch)) { publish(value); setBuiltins(features); if (showNotice) setNotice('已刷新') } }
     catch (e) { if (owns(epoch)) { setError(message(e)); setNeedsReview(true) } }
     finally { finish(epoch) }
   }
   useEffect(() => {
-    generation.current++; live.current = true; pending.current = false; setBuiltins([]); setSnapshot(null); setSelected(null); clearDrafts(); setPrepared(null); setLeave(null); setRemoveOpen(null); setSecretEdit(null); setNeedsReview(false); void reload()
+    generation.current++; live.current = true; pending.current = false; setBuiltins([]); setSnapshot(null); setSelected(null); clearDrafts(); setPrepared(null); setLeave(null); setRemoveOpen(null); setSecretEdit(null); setNeedsReview(false); void reload(false)
     return () => { generation.current++; live.current = false; const p = preparedRef.current; preparedRef.current = null; if (p) void client?.cancel({ token: p.token }).catch(() => {}) }
     // The client is a stable host-owned instance with a cross-mount operation queue.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -355,10 +355,11 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   }
   const commandName = (commandDraft ?? command?.name ?? '').trim().replace(/^\//, '')
   const invalidCommand = !/^[a-z][a-z0-9-]{0,31}$/.test(commandName)
+  const platformHint = mainResults ? '签名验收模式：可从启动器测试已启用的主结果命令。' : '当前 Mac 插件暂不能运行，启用及授权配置会保存。'
   const feedbackMessage = error || (folderIssue ? '无法确认目录授权，请选择“重新检查目录授权”。' : '') || (!client ? '插件管理暂不可用。' : '') ||
     (busy ? '正在处理…' : '') ||
     (commandDraft !== null && invalidCommand ? '启动名称无效：使用小写字母、数字或短横线，以字母开头，最多 32 个字符。' : '') ||
-    (invalid ? '请检查设置值的类型、范围或选项。' : '') || notice
+    (invalid ? '请检查设置值的类型、范围或选项。' : '') || notice || (selected ? '' : platformHint)
   const feedbackTone: MacPluginManagementStatus['tone'] = error || folderIssue || !client || (!busy && ((commandDraft !== null && invalidCommand) || invalid))
     ? 'error' : !busy && (notice.includes('已保存') || notice.startsWith('插件已停用') || notice === '已刷新' || notice.endsWith('已启用。') || notice.endsWith('已停用，配置已保留。')) ? 'success' : 'default'
   useEffect(() => {
@@ -437,7 +438,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       <Button icon={<FolderOpen size={16} />} disabled={disabled} onClick={() => requestLeave(() => void choose('directory', selected))}>从开发目录更新</Button>
       <Button type="primary" icon={<Upload size={16} />} disabled={disabled} onClick={() => requestLeave(() => void choose('archive'))}>导入插件包</Button>
     </div>}
-    <p className="mac-plugin-runtime-note">{mainResults ? '当前为签名验收模式，已启用的主结果命令可从启动器测试。' : '可管理插件安装、设置和权限配置。当前 Mac 插件暂不能运行，启用及授权配置会保存。'}</p>
+    {selected && <p className="mac-plugin-runtime-note">{platformHint}</p>}
     {!selected ? <>
       <div className="public-plugin-filter"><Input aria-label="搜索插件名称或启动命令" placeholder="搜索插件名称或启动命令" value={filter} onChange={e => setFilter(e.target.value)} allowClear disabled={busy && !snapshot} /></div>
       {snapshot && !snapshot.plugins.length && <div className="plugin-list-state">未安装公开插件</div>}
