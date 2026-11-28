@@ -55,6 +55,7 @@ import protocolSource from './protocol.ts?raw'
 const stylesSource = readFileSync('src/styles.css', 'utf8')
 const uiThemeSource = readFileSync('src/ui-theme.css', 'utf8')
 const publicPluginPanelSource = readFileSync('src/public-plugin-panel.tsx', 'utf8')
+const pluginInventoryViewSource = readFileSync('src/plugin-inventory-view.tsx', 'utf8')
 
 it('provides a browser-only launcher preview outside the production entry', () => {
   expect(existsSync('dev/main-preview.html')).toBe(true)
@@ -8734,8 +8735,10 @@ describe('React view and accessibility', () => {
     expect(launcherViewSource).toContain('uiThemeConfig(colorScheme)')
     expect(launcherViewSource).toContain("from 'lucide-react'")
     expect(launcherViewSource).not.toContain('@ant-design/icons')
-    expect(publicPluginPanelSource).toContain("from 'lucide-react'")
+    expect(publicPluginPanelSource).toContain("from './plugin-inventory-view'")
     expect(publicPluginPanelSource).not.toContain('@ant-design/icons')
+    expect(pluginInventoryViewSource).toContain("from 'lucide-react'")
+    expect(pluginInventoryViewSource).not.toContain('@ant-design/icons')
   })
 
   it('renders public plugins as compact rows and opens advanced details on demand', async () => {
