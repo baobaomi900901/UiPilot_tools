@@ -7286,7 +7286,7 @@ describe('React view and accessibility', () => {
     await mounted.unmount()
   })
   it('uses native app regions without invoking Tauri mouse capture', () => {
-    expect(launcherViewSource).toContain("core.capabilities.platform === 'macos' && <div className=\"launcher-drag-region\"")
+    expect(launcherViewSource).toContain("snapshot.view === 'launcher' && <div className=\"launcher-drag-region\"")
     expect(stylesSource).toMatch(
       /\.launcher-query-region,[\s\S]*\.status-region\s*\{[^}]*app-region:\s*drag;/,
     )
@@ -8003,6 +8003,27 @@ describe('React view and accessibility', () => {
     await mounted.unmount()
   })
 
+  it('gives Mac settings the full native title drag region without covering controls or tabs', async () => {
+    installMatchMedia(false)
+    const fake = fakeClient()
+    vi.mocked(fake.client.loadSettings).mockResolvedValueOnce(settingsFixture)
+    const core = createLauncherCore(fake.client, undefined, { ...previewCapabilities, platform: 'macos' })
+    await core.start()
+    const mounted = await mountLauncherView(core)
+    try {
+      await act(async () => fake.emit(shown('mac-settings-title-drag', 'settings')))
+      const titlebar = mounted.host.querySelector('.settings-header-region')!
+      expect(titlebar.getAttribute('data-tauri-drag-region')).toBe('deep')
+      expect(titlebar.querySelectorAll('button')).toHaveLength(2)
+      expect(titlebar.querySelector('button[data-tauri-drag-region]')).toBeNull()
+      expect(mounted.host.querySelector('.settings-tabs')?.closest('[data-tauri-drag-region]')).toBeNull()
+      expect(mounted.host.querySelector('.launcher-drag-region')).toBeNull()
+    } finally {
+      await mounted.unmount()
+      core.destroy()
+    }
+  })
+
   it('renders ordered snapshot-owned settings tabs, keeps the title unfocusable, and returns on Escape', async () => {
     installMatchMedia(true)
     const fake = fakeClient()
@@ -8014,6 +8035,7 @@ describe('React view and accessibility', () => {
     const header = mounted.host.querySelector<HTMLElement>('header.settings-header')!
     expect(header.parentElement?.tagName).toBe('DIV')
     expect(header.parentElement?.className).toBe('settings-header-region')
+    expect(header.parentElement?.hasAttribute('data-tauri-drag-region')).toBe(false)
     expect(header.parentElement?.parentElement?.matches('section.settings-view')).toBe(true)
     const footer = mounted.host.querySelector('.settings-status-region')!
     expect(footer.querySelector('[role="status"]')?.textContent).toBe('')

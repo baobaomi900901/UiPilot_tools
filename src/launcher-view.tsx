@@ -2423,6 +2423,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       onClear={() => void core.clearMessages()}
     />
   )
+  const settingsTitlebarDragRegion = core.capabilities.platform === 'macos' ? 'deep' : undefined
   const publicPluginDetailView = selectedPublicPlugin || builtinFeatureDetail ? (
     <section
       ref={publicPluginDetailRef}
@@ -2435,7 +2436,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         closePublicPluginDetail()
       }}
     >
-      <div className="settings-header-region">
+      <div className="settings-header-region" data-tauri-drag-region={settingsTitlebarDragRegion}>
         <header className="settings-header">
           <div className="settings-title-group">
             <Tooltip title="返回插件列表">
@@ -2504,7 +2505,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   ) : null
   const settingsView = (
     <section className="settings-view" aria-label="设置" onKeyDown={settingsKeyDown}>
-      <div className="settings-header-region">
+      <div className="settings-header-region" data-tauri-drag-region={settingsTitlebarDragRegion}>
         <header className="settings-header">
           <div className="settings-title-group">
             <Tooltip title="返回主界面">
@@ -2606,7 +2607,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
           data-color-scheme={colorScheme}
           onKeyDownCapture={(event) => { preventBrowserFind(event); launcherTabKeyDown(event) }}
         >
-          {core.capabilities.platform === 'macos' && <div className="launcher-drag-region" data-tauri-drag-region title="拖动窗口" />}
+          {core.capabilities.platform === 'macos' && snapshot.view === 'launcher' && <div className="launcher-drag-region" data-tauri-drag-region title="拖动窗口" />}
           <div className="launcher-region launcher-section-region">
             {snapshot.view === 'launcher' ? (quicklinksPanel ?? panelLauncher ?? filePanel ?? launcher) : (publicPluginDetailView ?? settingsView)}
           </div>
