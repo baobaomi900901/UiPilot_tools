@@ -1,9 +1,10 @@
 import { HistoryFolderSettings } from './macos-history-folder-settings'
+import { PluginInventoryHeader, PluginInventoryRow } from './plugin-inventory-view'
 import { PluginIcon } from './plugin-icon'
 import { HotkeyRecorderInput } from './hotkey-recorder-input'
 import type { HotkeyRecordingPhase } from './launcher-core'
 import { Button, Checkbox, Input, Modal, Select, Switch, type SwitchProps } from 'antd'
-import { ArrowLeft, FolderOpen, RefreshCw, Star, Upload } from 'lucide-react'
+import { ArrowLeft, FolderOpen, Globe, Link, RefreshCw, Star, Upload } from 'lucide-react'
 import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import type { MacBuiltinFeature, MacBuiltinRow, MacPluginPermission, MacPluginManagementClient, MacPluginPreview, MacPluginRow, MacPluginSnapshot, OrdinarySetting, SettingValues } from './macos-plugin-management-client'
 import { formatPublicPluginDiagnostics, type PublicPluginDiagnosticReport } from './protocol'
@@ -412,8 +413,9 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     } catch { if (owns(epoch)) { setError(errors.builtinManagementUnavailable); setNeedsReview(true) } }
     finally { finish(epoch) }
   }
-  const visibleBuiltins = builtins.filter(item => `${item.name} ${item.command}`.toLocaleLowerCase().includes(filter.toLocaleLowerCase()))
-  const list = snapshot?.plugins.filter(p => `${p.name} ${p.commands.map(c => c.name).join(' ')}`.toLocaleLowerCase().includes(filter.toLocaleLowerCase())) ?? []
+  const query = filter.trim().toLocaleLowerCase()
+  const visibleBuiltins = builtins.filter(item => `${item.name} ${item.command}`.toLocaleLowerCase().includes(query))
+  const list = snapshot?.plugins.filter(p => `${p.name} ${p.commands.map(c => '/' + c.name).join(' ')}`.toLocaleLowerCase().includes(query)) ?? []
   const previewCurrent = !!prepared && prepared.expectedRevision === snapshot?.revision
   const installed = previewCurrent ? snapshot?.plugins.find(p => p.pluginId === prepared.plugin.pluginId) : undefined
   const listKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -425,32 +427,39 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))
     event.preventDefault(); event.stopPropagation(); rows[next]?.focus()
   }
-  return <section ref={section} className="mac-plugin-management" aria-label="插件管理" aria-busy={busy}>
-    <div className="mac-plugin-toolbar">
-      {selected ? <Button aria-label="返回插件列表" icon={<ArrowLeft size={16} />} disabled={busy} onClick={() => requestLeave(() => { clearDrafts(); setSelected(null) })} /> : <h2>插件</h2>}
+  return <section ref={section} className={selected ? "mac-plugin-management" : "mac-plugin-management public-plugin-inventory"} aria-label="插件管理" aria-busy={busy}>
+    {!selected ? <PluginInventoryHeader disabled={disabled} refreshDisabled={busy || !client}
+      choosePackage={() => requestLeave(() => void choose('archive'))}
+      chooseDirectory={() => requestLeave(() => void choose('directory'))}
+      refresh={() => requestLeave(() => { clearDrafts(); void reload() })} /> : <div className="mac-plugin-toolbar">
+      <Button aria-label="返回插件列表" icon={<ArrowLeft size={16} />} disabled={busy} onClick={() => requestLeave(() => { clearDrafts(); setSelected(null) })} />
       <Button aria-label="刷新插件列表" icon={<RefreshCw size={16} />} disabled={busy || !client} onClick={() => settingsReview?.unread ? void saveOrRereadSettings(true) : requestLeave(() => { clearDrafts(); void reload() })}>刷新</Button>
-      <Button icon={<FolderOpen size={16} />} disabled={disabled} onClick={() => requestLeave(() => void choose('directory', selected ?? undefined))}>{selected ? '从开发目录更新' : '导入开发目录'}</Button>
+      <Button icon={<FolderOpen size={16} />} disabled={disabled} onClick={() => requestLeave(() => void choose('directory', selected))}>从开发目录更新</Button>
       <Button type="primary" icon={<Upload size={16} />} disabled={disabled} onClick={() => requestLeave(() => void choose('archive'))}>导入插件包</Button>
-    </div>
+    </div>}
     <p className="mac-plugin-runtime-note">{mainResults ? '当前为签名验收模式，已启用的主结果命令可从启动器测试。' : '可管理插件安装、设置和权限配置。当前 Mac 插件暂不能运行，启用及授权配置会保存。'}</p>
     {!selected ? <>
-      <Input aria-label="搜索插件名称或启动命令" placeholder="搜索插件名称或启动命令" value={filter} onChange={e => setFilter(e.target.value)} allowClear />
-      <div className="mac-plugin-list" onKeyDown={listKeyDown}>
-        {visibleBuiltins.length ? <section aria-label="内置功能"><h3>内置功能</h3>{visibleBuiltins.map(item => <div className="mac-plugin-list-item" key={item.feature}>
-          <div className="mac-plugin-row mac-builtin-description"><span><strong>{item.name}</strong><small>{item.command}</small></span><span><small>{item.enabled ? '已启用' : '已停用'}</small></span></div>
-          <ConfigurationSwitch aria-label={`启用内置功能：${item.name}`} checked={item.enabled} busy={busy} disabled={configurationBlocked} onChange={enabled => void setBuiltinEnabled(item.feature, enabled)} />
-        </div>)}</section> : null}
-        {builtins.length && list.length ? <h3>已安装插件</h3> : null}
-        {list.map(p => <div className="mac-plugin-list-item" key={p.pluginId}>
-          <button className="mac-plugin-row" data-plugin-id={p.pluginId} disabled={busy} onClick={() => { setSelected(p.pluginId); setSelectedCommand(null); clearDrafts(); setNotice('') }}>
-          <PluginIcon iconUrl={p.iconUrl} size={28} /><span><strong>{p.name}</strong><small>{p.commands.map(c => `/${c.name}`).join(' · ')}</small></span><span>{p.version}<small>{p.cleanupPending ? '待清理' : p.fault ? '运行故障，已停用' : p.enabled ? '启用配置已保存' : '已停用'}</small></span>
-          </button>
-          <ConfigurationSwitch aria-label={`启用插件：${p.name}`} checked={p.enabled} busy={busy} disabled={configurationBlocked || p.cleanupPending} onChange={enabled => setPluginEnabled(p.pluginId, enabled)} />
-        </div>)}
-        {!list.length && !visibleBuiltins.length && snapshot ? <p className="mac-plugin-empty">{snapshot.plugins.length ? '没有匹配的插件。' : '尚未安装插件，请导入插件包或开发目录。'}</p> : null}
-      </div>
+      <div className="public-plugin-filter"><Input aria-label="搜索插件名称或启动命令" placeholder="搜索插件名称或启动命令" value={filter} onChange={e => setFilter(e.target.value)} allowClear disabled={busy && !snapshot} /></div>
+      {snapshot && !snapshot.plugins.length && <div className="plugin-list-state">未安装公开插件</div>}
+      {snapshot && (snapshot.plugins.length > 0 || builtins.length > 0) && !visibleBuiltins.length && !list.length && <div className="plugin-list-state">未找到匹配插件</div>}
+      {!!(visibleBuiltins.length || list.length) && <div className="public-plugin-list" onKeyDown={listKeyDown}>
+        {visibleBuiltins.map(item => {
+          const Icon = item.feature === 'quicklinks' ? Link : Globe
+          return <article key={item.feature} className="plugin-item public-plugin-item" aria-label={`内置功能：${item.name}`}>
+            <div className="public-plugin-icon-cell builtin-feature-icon"><Icon aria-hidden size={20} strokeWidth={1.8} /></div>
+            <div className="plugin-title-line public-plugin-name"><h3 title={item.name}>{item.name}</h3></div>
+            <div className="public-plugin-command" title={item.command}><code>{item.command}</code></div>
+            <div className="plugin-actions public-plugin-actions"><ConfigurationSwitch size="small" aria-label={`启用内置功能：${item.name}`} checked={item.enabled} busy={busy} disabled={configurationBlocked} onChange={enabled => void setBuiltinEnabled(item.feature, enabled)} /></div>
+          </article>
+        })}
+        {list.map(p => <PluginInventoryRow key={p.pluginId} name={p.name} iconUrl={p.iconUrl} commands={p.commands}
+          status={p.cleanupPending ? '待清理' : p.fault ? '运行故障，已停用' : undefined}
+          toggle={<ConfigurationSwitch size="small" aria-label={`启用插件：${p.name}`} checked={p.enabled} busy={busy} disabled={configurationBlocked || p.cleanupPending} onChange={enabled => setPluginEnabled(p.pluginId, enabled)} />}
+          details={<Button type="link" size="small" className="public-plugin-detail-link mac-plugin-row" aria-label={`查看 ${p.name} 详情`} data-plugin-id={p.pluginId} disabled={busy}
+            onClick={() => { setSelected(p.pluginId); setSelectedCommand(null); clearDrafts(); setNotice('') }}>详情</Button>} />)}
+      </div>}
     </> : plugin && snapshot && client ? <div className="mac-plugin-detail">
-      <h2 ref={heading} tabIndex={-1}><PluginIcon iconUrl={plugin.iconUrl} size={32} />{plugin.name}</h2><p>{plugin.description || '暂无插件说明'}</p><p className="mac-plugin-metadata">{plugin.pluginId} · {plugin.version}</p>
+      <h2 ref={heading} tabIndex={-1}><PluginIcon iconUrl={plugin.iconUrl} size={32} />{plugin.name}</h2><dl className="public-plugin-detail-list"><dt>版本号</dt><dd>{plugin.version}</dd><dt>插件说明</dt><dd className="public-detail-description">{plugin.description || '暂无插件说明'}</dd><dt>插件 ID</dt><dd>{plugin.pluginId}</dd></dl>
       {plugin.fault && <p>插件因连续运行故障已停用。再次启用时会检查 Runtime 是否就绪。</p>}
       {fileWindow(plugin) && <p className="mac-plugin-runtime-note">{windowAvailability}</p>}
       {!plugin.cleanupPending && <Button disabled={disabled} onClick={() => requestLeave(() => void choose('directory', plugin.pluginId, true))}>重新载入</Button>}

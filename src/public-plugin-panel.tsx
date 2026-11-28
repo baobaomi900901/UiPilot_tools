@@ -2,8 +2,8 @@ import { TranslationSelectionHotkey } from './translation-selection-hotkey'
 import { BuiltinFeatureRow, useBuiltinFeatures } from './builtin-feature-panel'
 import { StartupCommandEditor } from './plugin-startup-editor'
 import type { HotkeyRecordingPhase } from './launcher-core'
-import { Button, Checkbox, Input, Modal, Spin, Switch, Tooltip } from 'antd'
-import { FolderOpen, RefreshCw, Upload } from 'lucide-react'
+import { Button, Checkbox, Input, Modal, Spin, Switch } from 'antd'
+import { PluginInventoryHeader, PluginInventoryRow } from './plugin-inventory-view'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { formatPublicPluginDiagnostics, parsePublicPluginDiagnostics, parseU64Decimal } from './protocol'
@@ -120,20 +120,10 @@ function PublicPluginRow({
   }
 
   return (
-    <article className="plugin-item public-plugin-item">
-      <div className="public-plugin-icon-cell">
-        <PluginIcon iconUrl={plugin.iconUrl} size={28} />
-      </div>
-      <div className="plugin-title-line public-plugin-name">
-        <h3 title={plugin.name}>{plugin.name}</h3>
-        {plugin.fault ? <span className="plugin-fault-label">运行故障</span> : null}
-      </div>
-      <div className="public-plugin-command" title={plugin.commands.map((command) => `${command.commandId}: /${command.effectiveName}`).join(' · ')}>
-        {plugin.commands.slice(0, 1).map((command) => <code key={command.commandId}>/{command.effectiveName}</code>)}
-        {plugin.commands.length > 1 ? <span className="public-plugin-command-count">+{plugin.commands.length - 1}</span> : null}
-      </div>
-      <div className="plugin-actions public-plugin-actions">
-        <Switch
+    <PluginInventoryRow name={plugin.name} iconUrl={plugin.iconUrl}
+      commands={plugin.commands.map(c => ({ id: c.commandId, name: c.effectiveName }))}
+      status={plugin.fault ? '运行故障' : undefined} error={error}
+      toggle={<Switch
           size="small"
           aria-label={`启用 ${plugin.name}`}
           checked={plugin.enabled}
@@ -142,11 +132,8 @@ function PublicPluginRow({
             pluginId: plugin.pluginId,
             enabled,
           }))}
-        />
-      </div>
-      <Button className="public-plugin-detail-link" type="link" size="small" aria-label="查看插件详情" onClick={onDetails}>详情</Button>
-      {error ? <div className="plugin-row-error public-plugin-row-error" role="alert">{error}</div> : null}
-    </article>
+        />}
+      details={<Button className="public-plugin-detail-link" type="link" size="small" aria-label="查看插件详情" onClick={onDetails}>详情</Button>} />
   )
 }
 
@@ -783,21 +770,10 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
 
   return (
     <section className="public-plugin-inventory" aria-labelledby="public-plugin-title">
-      <div className="plugin-inventory-header">
-        <h2 id="public-plugin-title">插件</h2>
-        <div className="public-install-actions">
-          <Tooltip title="选择插件包"><Button aria-label="选择插件包" icon={<Upload aria-hidden size={16} strokeWidth={1.8} />} disabled={busy} onClick={(event) => void prepare('archive', event.currentTarget)}><span className="public-install-label">选择插件包</span></Button></Tooltip>
-          <Tooltip title="选择开发目录"><Button aria-label="选择开发目录" icon={<FolderOpen aria-hidden size={16} strokeWidth={1.8} />} disabled={busy} onClick={(event) => void prepare('developmentDirectory', event.currentTarget)}><span className="public-install-label">选择开发目录</span></Button></Tooltip>
-          <Tooltip title="刷新">
-            <Button
-              aria-label="刷新"
-              icon={<RefreshCw aria-hidden size={16} strokeWidth={1.8} />}
-              disabled={busy || loading || builtins.busy}
-              onClick={() => { void reload().catch(() => {}); void builtins.reload() }}
-            />
-          </Tooltip>
-        </div>
-      </div>
+      <PluginInventoryHeader disabled={busy} refreshDisabled={busy || loading || builtins.busy}
+        choosePackage={trigger => void prepare('archive', trigger)}
+        chooseDirectory={trigger => void prepare('developmentDirectory', trigger)}
+        refresh={() => { void reload().catch(() => {}); void builtins.reload() }} />
       <div className="public-plugin-filter">
         <Input
           aria-label="搜索插件名称或启动命令"

@@ -26,7 +26,7 @@ it('lists inactive installed packages without executing them and saves ordinary 
   expect(client.enabled).not.toHaveBeenCalled()
 })
 it('requires explicit installation confirmation with exactly the prepared permission set and revision', async () => {
-  const { client, onStatusChange } = await render(); await click('导入插件包')
+  const { client, onStatusChange } = await render(); await click('选择插件包')
   expect(client.prepare).toHaveBeenCalledWith({ kind: 'archive', expectedRevision: '12' })
   expect(client.commit).not.toHaveBeenCalled(); expect(document.body.textContent).toContain('替换已安装插件')
   expect(document.body.textContent).toContain('当前版本：1.0.0')
@@ -79,18 +79,18 @@ it('moves focus only among visible plugin rows and preserves input method and mo
 })
 it('labels a new install without implying an existing version and cancels without writing', async () => {
   const client = fixture(); client.list.mockResolvedValueOnce({ revision: '12', plugins: [] })
-  await render(client); await click('导入插件包')
+  await render(client); await click('选择插件包')
   expect(document.body.textContent).not.toContain('当前版本：')
   expect(button('确认安装')).toBeDefined()
   await click('取消'); expect(client.commit).not.toHaveBeenCalled()
-  expect(host.textContent).toContain('尚未安装插件')
+  expect(host.textContent).toContain('未安装公开插件')
 })
 it('cancels install tokens explicitly and cancels a late chooser result after unmount', async () => {
-  const client = fixture(); await render(client); await click('导入开发目录'); await click('取消')
+  const client = fixture(); await render(client); await click('选择开发目录'); await click('取消')
   expect(client.cancel).toHaveBeenCalledWith({ token: 'token-1' })
   let resolve!: (v: Awaited<ReturnType<typeof client.prepare>>) => void
   client.prepare.mockImplementationOnce(() => new Promise(r => { resolve = r }))
-  await click('导入插件包'); await act(async () => root.render(null))
+  await click('选择插件包'); await act(async () => root.render(null))
   await act(async () => resolve({ token: 'late', expectedRevision: '12', plugin: row, requiredPermissions: [] }))
   expect(client.cancel).toHaveBeenCalledWith({ token: 'late' }); expect(client.commit).not.toHaveBeenCalled()
 })
@@ -123,7 +123,7 @@ it('describes storage retention accurately and removes only after confirmation',
   expect(client.remove).not.toHaveBeenCalled(); await click('取消'); expect(client.remove).not.toHaveBeenCalled()
   await click('移除插件'); await click('移除安装和设置')
   expect(client.remove).toHaveBeenCalledWith({ pluginId: row.pluginId, expectedRevision: '12' })
-  expect(host.textContent).toContain('尚未安装插件')
+  expect(host.textContent).toContain('未安装公开插件')
 })
 it('keeps optional constructor unset and saves multiline text without flattening it', async () => {
   const client = fixture(); client.list.mockResolvedValueOnce({ ...snapshot, plugins: [{ ...row, settings: [{ type: 'text', key: 'constructor', label: '可选文本' }], values: {} }] })
@@ -139,11 +139,11 @@ it('does not allow a late read from an old client session to replace the new inv
   const next = fixture(); next.list.mockResolvedValueOnce({ revision: '20', plugins: [] })
   await render(next)
   await act(async () => resolve(snapshot))
-  expect(host.textContent).toContain('尚未安装插件')
+  expect(host.textContent).toContain('未安装公开插件')
   expect(host.querySelector('.mac-plugin-row')).toBeNull()
 })
 it('Escape cancels install confirmation and preserves a dirty draft when cancelling discard', async () => {
-  const { client, ref } = await render(); await click('导入插件包')
+  const { client, ref } = await render(); await click('选择插件包')
   const escape = async () => { await act(async () => { document.querySelector<HTMLElement>('.ant-modal-wrap')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true })) }) }
   await escape(); expect(client.cancel).toHaveBeenCalledWith({ token: 'token-1' }); expect(client.commit).not.toHaveBeenCalled()
   await select(); await input('问候', '草稿'); const leave = vi.fn()
@@ -238,7 +238,7 @@ it('does not reopen a command from a late inventory response after leaving the p
   expect(host.textContent).toBe('')
 })
 it('does not steal focus from an installation confirmation with the filter shortcut', async () => {
-  const { client, ref } = await render(); await click('导入插件包')
+  const { client, ref } = await render(); await click('选择插件包')
   const confirm = button('确认替换'); confirm.focus()
   await act(async () => ref.current!.focusFilter())
   expect(document.activeElement).toBe(confirm)
@@ -271,7 +271,8 @@ it('toggles a whole package from the list without opening details or rewriting c
   await act(async () => resolve(current))
   expect(toggle.getAttribute('aria-checked')).toBe('false')
   expect(host.querySelector('.mac-plugin-detail')).toBeNull()
-  expect(host.textContent).toContain('/mac-upper · /demo-lower')
+  expect(host.querySelector('.public-plugin-command')?.textContent).toBe('/mac-upper+1')
+  expect(host.querySelector('.public-plugin-command')?.getAttribute('title')).toBe('upper: /mac-upper · lower: /demo-lower')
   expect(onStatusChange).toHaveBeenLastCalledWith({ message: '插件已停用，命令和设置已保留。', tone: 'success' })
   expect(client.command).not.toHaveBeenCalled()
   expect(client.permission).not.toHaveBeenCalled()
@@ -302,7 +303,7 @@ it('does not optimistically disable a package or repeat a stale list toggle befo
   await act(async () => toggle.click())
   expect(client.enabled).toHaveBeenCalledOnce()
   client.list.mockResolvedValueOnce({ revision: '14', plugins: [{ ...row, enabled: false }] })
-  await click('刷新插件列表')
+  await click('刷新')
   expect(toggle.getAttribute('aria-checked')).toBe('false')
   expect(toggle.disabled).toBe(false)
   expect(client.enabled).toHaveBeenCalledOnce()
@@ -398,7 +399,7 @@ it('does not optimistically toggle or repeat a failed builtin write until an exp
   await act(async () => fail('disk failure'))
   expect(onStatusChange).toHaveBeenLastCalledWith({ message: '无法读取或保存内置功能，请刷新核对。', tone: 'error' })
   expect(toggle.disabled).toBe(true)
-  await click('刷新插件列表')
+  await click('刷新')
   expect(button('启用内置功能：快速链接').disabled).toBe(false)
   expect(client.builtinEnabled).toHaveBeenCalledTimes(1)
 })
@@ -537,7 +538,7 @@ it('displays every requested HTTPS host before the user grants network access', 
   const plugin: MacPluginRow = { ...row, httpsHosts: ['api.example.com', 'new.example.com'], networkCredentials: [{ id: 'service', settingKey: 'api-token', host: 'new.example.com', type: 'bearer' }], permissions: [{ permission: 'network.https', granted: false }] }
   const prepare: MacPluginManagementClient['prepare'] = async () => ({ token: 'scope', expectedRevision: '12', plugin, requiredPermissions: ['network.https'] })
   await act(async () => root.render(<MacPluginManagement client={{ ...client, prepare }} />))
-  await click('导入插件包')
+  await click('选择插件包')
   const scopes = [...document.querySelectorAll('[role="dialog"] li')].map(item => item.textContent)
   expect(scopes).toEqual(expect.arrayContaining(['api.example.com · 新增', 'new.example.com · 新增', 'service · 新增 api-token → new.example.com（Bearer）']))
   expect(client.commit).not.toHaveBeenCalled()
@@ -546,10 +547,10 @@ it('displays every requested HTTPS host before the user grants network access', 
 })
 
 it.each([
-  ['导入插件包','incompatiblePlatform','未声明支持 macOS'],
-  ['导入开发目录','incompatibleApi','宿主版本或插件 API'],
-  ['导入插件包','unsupportedPermission','尚不支持的权限'],
-  ['导入开发目录','pluginManagementInvalidPackage','检查插件包是否完整'],
+  ['选择插件包','incompatiblePlatform','未声明支持 macOS'],
+  ['选择开发目录','incompatibleApi','宿主版本或插件 API'],
+  ['选择插件包','unsupportedPermission','尚不支持的权限'],
+  ['选择开发目录','pluginManagementInvalidPackage','检查插件包是否完整'],
 ])('keeps the picker usable after %s reports %s', async (action, code, detail) => {
   const {client,onStatusChange}=await render()
   client.prepare.mockRejectedValueOnce(code)
@@ -581,10 +582,10 @@ it.each([
   if (!installed) client.list.mockResolvedValueOnce({ revision: '12', plugins: [] })
   client.commit.mockRejectedValue('runtimeNotReady')
   const { onStatusChange } = await render(client)
-  await click('导入插件包')
+  await click('选择插件包')
   await click(confirm)
   expect(onStatusChange.mock.lastCall?.[0].message).toBe(message)
-  expect(button('导入插件包').disabled).toBe(false)
+  expect(button('选择插件包').disabled).toBe(false)
 })
 
 it('binds same-version reloading to the selected plugin and keeps the detail usable after readiness refusal', async () => {
@@ -852,7 +853,7 @@ it('shows newly requested and default-off permissions at first install', async (
   const client = { ...fixture(), list: async () => ({ ...snapshot, plugins: [] }),
     prepare: vi.fn<MacPluginManagementClient['prepare']>(async () => ({ token: 'install', expectedRevision: '12', plugin: target, requiredPermissions: ['clipboard.write'] })) }
   await act(async () => root.render(<MacPluginManagement client={client} />))
-  await click('导入插件包')
+  await click('选择插件包')
   const dialog = document.querySelector('[role=dialog]')!
   expect(dialog.textContent).toContain('允许写入剪贴板 · 确认后开启')
   expect(dialog.textContent).toContain('允许宿主使用已启用的有道翻译凭据 · 默认关闭')
@@ -869,7 +870,7 @@ it('explains a disabled network grant reopening, changed Bearer scope and remova
   const client = { ...fixture(), list: async () => ({ ...snapshot, plugins: [installed] }),
     prepare: vi.fn<MacPluginManagementClient['prepare']>(async () => ({ token: 'scope', expectedRevision: '12', plugin: target, requiredPermissions: ['network.https'] })) }
   await act(async () => root.render(<MacPluginManagement client={client} mainResults />))
-  await click('导入插件包')
+  await click('选择插件包')
   const items = [...document.querySelectorAll('[role=dialog] li')].map(li => li.textContent)
   expect(items).toEqual(expect.arrayContaining(['允许宿主代理访问 HTTPS 服务 · 确认后开启','允许写入剪贴板 · 移除',
     'keep.test · 保留','new.test · 新增','old.test · 移除','auth · 变更前 oldKey → old.test（Bearer）；变更后 newKey → new.test（Bearer）','expired · 移除 unused → keep.test（Bearer）']))
@@ -878,7 +879,21 @@ it('discards a prepared permission preview from another revision', async () => {
   const client = fixture()
   client.prepare.mockResolvedValueOnce({ token: 'stale', expectedRevision: '11', plugin: row, requiredPermissions: [] })
   await render(client)
-  await click('导入插件包')
+  await click('选择插件包')
   expect(client.cancel).toHaveBeenCalledWith({ token: 'stale' })
   expect(document.querySelector('[role=dialog]')).toBeNull()
+})
+it('uses the shared list toolbar and opens details after searching a secondary slash command', async () => {
+  const client = fixture()
+  client.list.mockResolvedValue({ ...snapshot, plugins: [{ ...row, commands: [...row.commands, { ...row.commands[0], id: 'second', name: 'second' }] }] })
+  await render(client)
+  expect([...host.querySelectorAll('.public-install-actions button')].map(b => b.getAttribute('aria-label'))).toEqual(['选择插件包','选择开发目录','刷新'])
+  await input('搜索插件名称或启动命令', '/missing')
+  expect(host.textContent).toContain('未找到匹配插件')
+  await input('搜索插件名称或启动命令', ' /SECOND ')
+  expect(host.querySelector('.public-plugin-item .public-plugin-command')?.textContent).toBe('/settings-demo+1')
+  await click('查看 设置示例 详情')
+  expect(host.querySelector('.public-plugin-detail-list')?.textContent).toContain('版本号1.0.0')
+  await click('返回插件列表')
+  expect(document.activeElement).toBe(button('查看 设置示例 详情'))
 })
