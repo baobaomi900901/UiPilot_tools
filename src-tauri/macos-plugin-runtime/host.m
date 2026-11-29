@@ -119,7 +119,11 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
 #endif
             size_t length = 0;
             const void *data = NULL;
-            if (lease->port && peer && !dataPending && xpc_get_type(event) == XPC_TYPE_DICTIONARY &&
+            bool dataAdmitted = lease->port && peer && !dataPending;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+            dataAdmitted = dataAdmitted && worker->pid > 0 && worker->watcher >= 0;
+#endif
+            if (dataAdmitted && xpc_get_type(event) == XPC_TYPE_DICTIONARY &&
                 xpc_dictionary_get_count(event) == 1) data = xpc_dictionary_get_data(event, "dataCall", &length);
             xpc_object_t response = data && length && length <= uipilot_port_data_limit() ? xpc_dictionary_create_reply(event) : NULL;
             if (!response) {

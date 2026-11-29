@@ -190,6 +190,13 @@ static BOOL liveMatches(pid_t pid, NSURL *bundle, NSString *identifier, NSData *
     return valid;
 }
 
+static BOOL rendererProfile(NSDictionary *info) {
+    NSNumber *flags = info[(__bridge NSString *)kSecCodeInfoFlags];
+    id rights = info[(__bridge NSString *)kSecCodeInfoEntitlementsDict] ?: @{};
+    return [flags isKindOfClass:NSNumber.class] && (flags.unsignedIntValue & kSecCodeSignatureRuntime) &&
+        [rights isKindOfClass:NSDictionary.class] && [rights count] == 0;
+}
+
 bool uipilot_runtime_local_renderer_parent(void) {
     @autoreleasepool {
         NSURL *host = localHostURL();
@@ -203,7 +210,7 @@ bool uipilot_runtime_local_renderer_parent(void) {
         NSDictionary *running = runningIdentity(identifier,NO,YES);
         NSString *key = (__bridge NSString *)kSecCodeInfoUnique;
         pid_t parent = getppid();
-        return h && s && r && running && [running[key] isEqual:r[key]] &&
+        return h && s && r && running && rendererProfile(r) && rendererProfile(running) && [running[key] isEqual:r[key]] &&
             liveMatches(parent,host,@UIPILOT_RUNTIME_HOST,h[key]) && getppid() == parent;
     }
 }
@@ -218,7 +225,7 @@ bool uipilot_runtime_local_renderer_attest(pid_t pid, const char *path) {
         if (!expected || !actual || ![actual isEqual:expected.path]) return false;
         NSString *identifier = @"com.uipilot.launcher.plugin-renderer";
         NSDictionary *r = trusted(renderer,identifier,NO,YES);
-        return r && liveMatches(pid,renderer,identifier,r[(__bridge NSString *)kSecCodeInfoUnique]);
+        return r && rendererProfile(r) && liveMatches(pid,renderer,identifier,r[(__bridge NSString *)kSecCodeInfoUnique]);
     }
 }
 
