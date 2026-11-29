@@ -358,26 +358,39 @@ extern "C" bool uipilot_panel_view_focus(void* handle,void* target) {
 }
 
 // Used only by the focused same-bundle LOCAL launcher smoke.
-extern "C" bool uipilot_cef_smoke_suffix_arrow(void* handle, void* target, bool right) {
-  if (!NSThread.isMainThread || !handle || !target) return false;
-  UiInstalledPanelView* panel=(__bridge UiInstalledPanelView*)handle;
+extern "C" bool uipilot_smoke_wk_arrow(void* target, unsigned short code) {
+  if (!NSThread.isMainThread || !target) return false;
   WKWebView* web=(__bridge WKWebView*)target;
-  NSWindow* window=panel.window;
+  NSWindow* window=web.window;
   NSResponder* responder=window.firstResponder;
-  if (panel.hidden || !window.keyWindow || window.attachedSheet || NSApp.modalWindow ||
+  if (!window.keyWindow || window.attachedSheet || NSApp.modalWindow ||
       web.window!=window || ![responder isKindOfClass:NSView.class] ||
       ![(NSView*)responder isDescendantOf:web]) return false;
-  unichar glyph=right?NSRightArrowFunctionKey:NSLeftArrowFunctionKey;
+  unichar glyph;
+  switch(code) {
+    case 123:glyph=NSLeftArrowFunctionKey;break;
+    case 124:glyph=NSRightArrowFunctionKey;break;
+    case 125:glyph=NSDownArrowFunctionKey;break;
+    case 126:glyph=NSUpArrowFunctionKey;break;
+    default:return false;
+  }
   NSString* characters=[NSString stringWithCharacters:&glyph length:1];
   const NSEventType types[] = {NSEventTypeKeyDown,NSEventTypeKeyUp};
   for (NSEventType type : types) {
     if (window.firstResponder!=responder) return false;
     NSEvent* event=[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:NSEventModifierFlagFunction
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
-        characters:characters charactersIgnoringModifiers:characters isARepeat:NO keyCode:right?124:123];
+        characters:characters charactersIgnoringModifiers:characters isARepeat:NO keyCode:code];
     if (type==NSEventTypeKeyDown) [responder keyDown:event]; else [responder keyUp:event];
   }
   return true;
+}
+
+extern "C" bool uipilot_cef_smoke_suffix_arrow(void* handle, void* target, bool right) {
+  if (!NSThread.isMainThread || !handle || !target) return false;
+  UiInstalledPanelView* panel=(__bridge UiInstalledPanelView*)handle;
+  WKWebView* web=(__bridge WKWebView*)target;
+  return !panel.hidden && panel.window==web.window && uipilot_smoke_wk_arrow(target,right?124:123);
 }
 
 // Only the trusted launcher WKWebView may deliver the host-owned hide event.

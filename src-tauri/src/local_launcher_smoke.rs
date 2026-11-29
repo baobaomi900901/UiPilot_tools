@@ -93,6 +93,29 @@ fn enter(main:&WebviewWindow,prefix:&str)->bool {
     evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true,cancelable:true}}));return true"))
 }
 fn stage(name:&str) {println!("{{\"launcherSmokeStage\":\"{name}\"}}");}
+fn query_arrows(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'static str> {
+    if !active() || locked_ipc() { return Err("queryArrowOwner"); }
+    let invocation = crate::macos_host::visible_invocation(app).ok_or("queryArrowOwner")?;
+    if !input(main,"launcher-query-","demo") { return Err("queryArrowInput"); }
+    let prefix = "const e=document.activeElement;if(!e?.matches('input[id^=launcher-query-]')||e.value!=='demo')return false;";
+    if !wait(|| evaluate(main, &format!("{prefix}const opts=[...document.querySelectorAll('#launcher-results [role=option]')];return opts.length>=2 && opts[0].id===e.getAttribute('aria-activedescendant')"))) {
+        return Err("queryArrowResults");
+    }
+    for (code, caret, index) in [(123,3,0),(124,4,0),(125,4,1),(126,4,0)] {
+        let host = app.clone();
+        let (tx,rx)=std::sync::mpsc::sync_channel(1);
+        main.with_webview(move |web| {
+            unsafe extern "C" { fn uipilot_smoke_wk_arrow(web:*mut std::ffi::c_void, code:u16)->bool; }
+            let current=crate::macos_host::visible_invocation(&host)==Some(invocation);
+            let _=tx.try_send(current && unsafe { uipilot_smoke_wk_arrow(web.inner(),code) });
+        }).map_err(|_|"queryArrowDispatch")?;
+        if rx.recv_timeout(Duration::from_secs(2)).ok()!=Some(true) { return Err("queryArrowDispatch"); }
+        let check=format!("{prefix}const row=document.querySelectorAll('#launcher-results [role=option]')[{index}];return row?.id===e.getAttribute('aria-activedescendant') && e.selectionStart==={caret} && e.selectionEnd==={caret}");
+        if !wait(|| evaluate(main, &check)) { return Err("queryArrowSelection"); }
+    }
+    stage("mainQueryArrows");
+    Ok(())
+}
 fn drive(app:&AppHandle)->Result<(),&'static str>{
     install(app).ok_or("install")?;
     stage("installed");
@@ -112,7 +135,9 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
     for (name,query) in [("return","demo-return"),("panel","demo-panel"),("window","/demo-win QaWindow")] {
-        if !show() || !input(&main,"launcher-query-",query) {return Err("queryInput");}
+        if !show() { return Err("queryInput"); }
+        if name=="return" && !locked_ipc() { query_arrows(app,&main)?; }
+        if !input(&main,"launcher-query-",query) {return Err("queryInput");}
         let command=query.split_whitespace().next().unwrap().trim_start_matches('/');
         let choose=format!("const e=document.querySelector('[role=option][aria-selected=true]');return !!e&&e.textContent.toLowerCase().includes('{command}')");
         if !wait(||evaluate(&main,&choose)) {return Err(match name{"return"=>"returnDiscovery","panel"=>"panelDiscovery",_=>"windowDiscovery"});}
