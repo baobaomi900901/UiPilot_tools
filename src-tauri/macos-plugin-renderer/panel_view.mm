@@ -286,3 +286,19 @@ extern "C" void uipilot_cef_panel_hide(void* handle,void* web,uint64_t epoch,boo
     reply(replyContext,!error && [result isEqual:@YES]);
   }];
 }
+
+extern "C" bool uipilot_cef_smoke_painted(void* handle) {
+  if(!handle || !NSThread.isMainThread) return false;
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  if(view.hidden || !view->lastFrame || !view.layer.contents) return false;
+  CGImageRef image=(__bridge CGImageRef)view.layer.contents;
+  CFDataRef data=CGDataProviderCopyData(CGImageGetDataProvider(image));
+  if(!data) return false;
+  const UInt8* bytes=CFDataGetBytePtr(data);
+  CFIndex length=CFDataGetLength(data);
+  bool varied=false;
+  for(CFIndex i=4;i+3<length;i+=4) {
+    if(bytes[i+3] && memcmp(bytes,bytes+i,4)) {varied=true;break;}
+  }
+  CFRelease(data);return varied;
+}

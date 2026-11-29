@@ -12,6 +12,14 @@ mod renderer_smoke;
 
 fn main() {
     #[cfg(target_os = "macos")]
+    if std::env::args_os().skip(1).any(|arg|arg=="--plugin-local-qa-launcher-smoke") {
+        if std::env::args_os().count()!=2 {std::process::exit(2);}
+        #[cfg(feature="macos-plugin-local-qa")]
+        { std::process::exit(uipilot_lib::local_launcher_smoke()); }
+        #[cfg(not(feature="macos-plugin-local-qa"))]
+        { std::process::exit(2); }
+    }
+    #[cfg(target_os = "macos")]
     if let Some(mode @ ("--plugin-runtime-local-qa-preflight" | "--plugin-runtime-local-qa-smoke" | "--plugin-runtime-local-qa-renderer-smoke")) = std::env::args().nth(1).as_deref() {
         if std::env::args_os().count() != 2 { std::process::exit(2); }
         #[cfg(feature = "macos-plugin-local-qa")]

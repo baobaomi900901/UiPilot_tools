@@ -199,3 +199,8 @@ impl FixedRendererTemplatesStore {
         )
     }
 }
+
+#[cfg(all(target_os="macos",feature="macos-plugin-local-qa",not(feature="macos-g0-validator")))]
+mod local_launcher_smoke;
+#[cfg(all(target_os="macos",feature="macos-plugin-local-qa",not(feature="macos-g0-validator")))]
+pub use local_launcher_smoke::run as local_launcher_smoke;

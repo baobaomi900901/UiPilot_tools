@@ -53,6 +53,7 @@ unsafe extern "C" {
         owner: *const c_void,
         release: unsafe extern "C" fn(*const c_void),
     ) -> *mut c_void;
+    fn uipilot_cef_smoke_painted(view:*mut c_void) -> bool;
     fn uipilot_cef_window_present(handle: *mut c_void) -> bool;
     fn uipilot_renderer_panel_stop(pid: i32) -> bool;
     fn uipilot_panel_view_mapping_size() -> usize;
@@ -737,6 +738,10 @@ impl Owner {
                             break;
                         }
                         let value = state.dispatch(body);
+                        if crate::local_launcher_smoke::active() && value.as_deref()==Some("true") &&
+                            ((window && body.starts_with("ack\n")) || (!window && body.starts_with('{'))) {
+                            if let Ok(mut rows)=SMOKE_ACKS.lock(){rows[window as usize]=Some(Arc::downgrade(&state));}
+                        }
                         if window && body.starts_with("ack\n") && value.as_deref() == Some("true") {
                             acknowledged = true;
                         }
@@ -800,6 +805,18 @@ fn renderer_path() -> Option<PathBuf> {
 
 /// Reuse the production candidate's authenticated, isolated blank-page handshake.
 /// The supervisor reaps only its private child group. No launcher or user store opens.
+static SMOKE_ACKS:Mutex<[Option<std::sync::Weak<Active>>;2]>=Mutex::new([None,None]);
+pub(crate) fn smoke_painted(app:&AppHandle,window:bool)->bool {
+    if !crate::local_launcher_smoke::active(){return false;}
+    let active=SMOKE_ACKS.lock().ok().and_then(|rows|rows[window as usize].as_ref()?.upgrade());
+    let Some(active)=active else{return false};
+    let (send,recv)=std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move ||{
+        let view=active.view.load(Ordering::Acquire);
+        let _=send.try_send(view!=0 && active.current() && unsafe{uipilot_cef_smoke_painted(view as *mut c_void)});
+    }).is_ok() && recv.recv_timeout(Duration::from_secs(2)).ok()==Some(true)
+}
+
 pub(crate) fn probe() -> bool {
     let Some(exe) = renderer_path() else {
         return false;

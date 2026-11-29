@@ -1,0 +1,106 @@
+//! Fixed, user-invoked local-QA driver. No web command reaches this module.
+use crate::public_plugins::management_macos::{ManagementState, SourceKind};
+use std::{fs, path::PathBuf, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
+use tauri::{AppHandle, Manager, WebviewWindow};
+
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+static DIRECTORY: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
+pub(crate) fn active()->bool { ROOT.get().is_some() }
+pub(crate) fn identifier()->Option<&'static str> { ROOT.get()?.file_name()?.to_str() }
+pub(crate) fn cleanup() {
+    if let Some(dir)=DIRECTORY.lock().unwrap().take() { let _=dir.close(); }
+}
+pub fn run()->i32 {
+    if !crate::plugin_runtime_local_qa_preflight() ||
+       !crate::public_plugins::panel_native_macos::cef_launcher::probe() {
+        println!("{{\"status\":\"launcherSmokeRejected\",\"stage\":\"preflight\"}}");return 3;
+    }
+    let Some(home)=std::env::home_dir() else {return 3};
+    let Ok(dir)=tempfile::Builder::new().prefix("com.uipilot.launcher.local-qa.smoke-")
+        .tempdir_in(home.join("Library/Application Support")) else {return 3};
+    if ROOT.set(dir.path().to_owned()).is_err() {return 3;}
+    *DIRECTORY.lock().unwrap()=Some(dir);
+    crate::macos_host::run();
+    cleanup();3
+}
+const PACKAGES:[(&str,&[u8]);3]=[
+ ("com.uipilot.demo-return",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-return-1.0.2-mac-qa.uipilot-plugin")),
+ ("com.uipilot.demo-panel",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-panel-1.0.5-mac-qa.uipilot-plugin")),
+ ("com.uipilot.demo-win",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-win-1.0.4-mac-qa.uipilot-plugin")),
+];
+fn install(app:&AppHandle)->Option<()> {
+    let root=ROOT.get()?;
+    if app.path().app_data_dir().ok()?.canonicalize().ok()?!=root.canonicalize().ok()? {return None;}
+    let host=app.state::<Arc<ManagementState>>();
+    for (plugin,bytes) in PACKAGES {
+        let path=root.join(format!("{plugin}.uipilot-plugin"));
+        fs::write(&path,bytes).ok()?;
+        let preview=host.with(root,|m|{
+            let revision=m.list()?.revision;
+            let select=m.reserve(SourceKind::Archive,&revision)?;
+            m.selected(select,Some(&path))
+        }).ok()??;
+        if preview.plugin.plugin_id!=plugin {return None;}
+        host.commit_install(root,host.epoch().ok()?,&preview.token,&preview.expected_revision,preview.required_permissions).ok()?;
+    }
+    Some(())
+}
+fn wait(mut condition:impl FnMut()->bool)->bool {
+    let deadline=Instant::now()+Duration::from_secs(15);
+    while Instant::now()<deadline {
+        if condition() {return true;}
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    false
+}
+fn evaluate(main:&WebviewWindow, code:&str)->bool {
+    let (tx,rx)=std::sync::mpsc::sync_channel(1);
+    main.eval_with_callback(format!("(()=>{{{code}}})()"),move |value|{let _=tx.try_send(value=="true");}).is_ok() &&
+        rx.recv_timeout(Duration::from_secs(2)).ok()==Some(true)
+}
+fn input(main:&WebviewWindow,prefix:&str,text:&str)->bool {
+    wait(||evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.focus();e.select();return document.execCommand('insertText',false,'{text}')&&e.value==='{text}'")))
+}
+fn enter(main:&WebviewWindow,prefix:&str)->bool {
+    evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true,cancelable:true}}));return true"))
+}
+fn stage(name:&str) {println!("{{\"launcherSmokeStage\":\"{name}\"}}");}
+fn drive(app:&AppHandle)->Result<(),&'static str>{
+    install(app).ok_or("install")?;
+    stage("installed");
+    let main=app.get_webview_window("main").ok_or("main")?;
+    let show=|| {
+        let old=crate::macos_host::visible_invocation(app);
+        crate::macos_host::show(app);
+        wait(||crate::macos_host::visible_invocation(app).is_some_and(|id|Some(id)!=old) &&
+            evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
+    };
+    for (name,query) in [("return","/demo-return"),("panel","/demo-panel"),("window","/demo-win QaWindow")] {
+        if !show() || !input(&main,"launcher-query-",query) {return Err("queryInput");}
+        let command=query.split_whitespace().next().unwrap().trim_start_matches('/');
+        let choose=format!("const e=document.querySelector('[role=option][aria-selected=true]');return !!e&&e.textContent.toLowerCase().includes('{command}')");
+        if !wait(||evaluate(&main,&choose)) {return Err(match name{"return"=>"returnDiscovery","panel"=>"panelDiscovery",_=>"windowDiscovery"});}
+        if !enter(&main,"launcher-query-") {return Err("selection");}
+        match name {
+            "return"=>{
+                if !input(&main,"launcher-main-result-suffix-","QaReturn") || !enter(&main,"launcher-main-result-suffix-")
+                    || !wait(||evaluate(&main,"return Array.from(document.querySelectorAll('[role=option]')).some(e=>e.textContent.includes('QaReturn')&&e.textContent.includes('Demo return result'))")) {return Err("mainResult");}
+            }
+            "panel"|"window"=>{
+                let window=name=="window";
+                if !wait(||crate::public_plugins::panel_native_macos::cef_launcher::smoke_painted(app,window)) {return Err(if window{"windowAckPaint"}else{"panelAckPaint"});}
+            }
+            _=>unreachable!()
+        }
+        stage(name);
+    }
+    Ok(())
+}
+pub(crate) fn start(app:AppHandle) {
+    std::thread::spawn(move ||{
+        let result=drive(&app);
+        match result { Ok(())=>println!("{{\"status\":\"launcherSmokePassed\"}}"),
+            Err(stage)=>println!("{{\"status\":\"launcherSmokeFailed\",\"stage\":\"{stage}\"}}") }
+        app.exit(if result.is_ok(){0}else{3});
+    });
+}

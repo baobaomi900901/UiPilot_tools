@@ -103,7 +103,7 @@ impl Presentation {
 
 }
 
-fn show(app: &AppHandle) {
+pub(crate) fn show(app: &AppHandle) {
     let state = app.state::<Mutex<Presentation>>();
     let id = state.lock().expect("presentation state").request_show();
     if let Some(id) = id { schedule_show(app, id); }
@@ -400,6 +400,13 @@ fn stop_services(app: &AppHandle) {
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature="macos-plugin-local-qa")]
+    if let Some(ident)=crate::local_launcher_smoke::identifier() {
+        let dir=app.path().app_data_dir()?;
+        if dir.file_name().and_then(|s|s.to_str())!=Some(ident) || !dir.is_dir() {
+            return Err("Isolated launcher directory unavailable".into());
+        }
+    }
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let settings = SettingsStore::load(&app.path().app_data_dir()?)?;
     app.manage(settings);
@@ -431,7 +438,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     crate::macos_apps::setup(app);
     let app_handle=app.handle().clone();
     let notifications=crate::public_plugins::notifications_macos::Notifications::new(messages,move |event,name,text| {
-        crate::macos_messages::present(name,text);
+        #[cfg(feature="macos-plugin-local-qa")]
+        let diagnostic=crate::local_launcher_smoke::active();
+        #[cfg(not(feature="macos-plugin-local-qa"))]
+        let diagnostic=false;
+        if !diagnostic {crate::macos_messages::present(name,text);}
         let _=tauri::Emitter::emit_to(&app_handle,"main","message-center://state-changed",event);
     });
     let plugins=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>();
@@ -451,6 +462,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(feature = "macos-find-preview")]
     if crate::host_capabilities::mac_find_enabled() { crate::macos_find_host::setup(app)?; }
+    #[cfg(feature="macos-plugin-local-qa")]
+    if crate::local_launcher_smoke::active() {
+        crate::local_launcher_smoke::start(app.handle().clone());
+        return Ok(());
+    }
     let open = MenuItem::with_id(app, "show", "显示 UiPilot", true, None::<&str>)?;
     app.manage(hotkey::ShowMenu(open.clone()));
     if let Err(error) = app.handle().plugin(ShortcutBuilder::new().with_handler(|app, shortcut, event| {
@@ -487,7 +503,10 @@ pub fn run() {
     #[cfg(feature = "macos-plugin-local-qa")]
     let context = {
         let mut context = context;
-        context.config_mut().identifier = "com.uipilot.launcher.local-qa".into();
+        context.config_mut().identifier = crate::local_launcher_smoke::identifier().unwrap_or("com.uipilot.launcher.local-qa").into();
+        if crate::local_launcher_smoke::active() {
+            for window in &mut context.config_mut().app.windows {window.incognito=true;}
+        }
         context
     };
     tauri::Builder::default()
@@ -613,6 +632,8 @@ pub fn run() {
         .expect("failed to start UiPilot")
         .run(|app, event| {
             match event {
+                #[cfg(feature="macos-plugin-local-qa")]
+                tauri::RunEvent::Exit => crate::local_launcher_smoke::cleanup(),
                 tauri::RunEvent::Reopen { .. } => show(app),
                 tauri::RunEvent::ExitRequested { code, api, .. } => {
                     crate::macos_apps::end_invocation(app);
