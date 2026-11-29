@@ -105,9 +105,9 @@ fn query_arrows(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'static st
         let host = app.clone();
         let (tx,rx)=std::sync::mpsc::sync_channel(1);
         main.with_webview(move |web| {
-            unsafe extern "C" { fn uipilot_smoke_wk_arrow(web:*mut std::ffi::c_void, code:u16)->bool; }
+            unsafe extern "C" { fn uipilot_smoke_wk_key(web:*mut std::ffi::c_void, code:u16)->bool; }
             let current=crate::macos_host::visible_invocation(&host)==Some(invocation);
-            let _=tx.try_send(current && unsafe { uipilot_smoke_wk_arrow(web.inner(),code) });
+            let _=tx.try_send(current && unsafe { uipilot_smoke_wk_key(web.inner(),code) });
         }).map_err(|_|"queryArrowDispatch")?;
         if rx.recv_timeout(Duration::from_secs(2)).ok()!=Some(true) { return Err("queryArrowDispatch"); }
         let check=format!("{prefix}const row=document.querySelectorAll('#launcher-results [role=option]')[{index}];return row?.id===e.getAttribute('aria-activedescendant') && e.selectionStart==={caret} && e.selectionEnd==={caret}");
@@ -196,6 +196,10 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
                         if !wait(|| evaluate(&main, &check)) { return Err("panelSuffixArrowCaret"); }
                     }
                     stage("panelSuffixArrows");
+                    if !crate::public_plugins::panel_native_macos::cef_launcher::smoke_menu_submit(app, epoch) {
+                        return Err("panelMenuSubmit");
+                    }
+                    stage("panelMenuSubmit");
                 }
             }
             _=>unreachable!()

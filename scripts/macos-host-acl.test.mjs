@@ -13,7 +13,7 @@ test('Mac production enables only a local main capability and its core commands'
   assert.deepEqual(acl.permissions.toSorted(), [
     'allow-list-quicklinks', 'allow-save-quicklink', 'allow-delete-quicklink', 'allow-choose-quicklink-icon',
     'allow-get-host-capabilities', 'allow-hide-launcher', 'allow-set-settings-pinned', 'allow-load-settings', 'allow-set-theme-preference',
-    'allow-search-apps', 'allow-open-plugin-panel', 'allow-plugin-panel-focus-host-input-ack', 'allow-plugin-panel-host-key-enqueue', 'allow-set-plugin-panel-bounds', 'allow-commit-plugin-window-transfer', 'allow-submit-plugin-panel', 'allow-close-plugin-panel', 'allow-execute-result', 'allow-execute-result-action', 'allow-retire-result-actions', 'allow-set-web-search-engine', 'allow-save-hotkey', 'allow-set-hotkey-recording',
+    'allow-search-apps', 'allow-open-plugin-panel', 'allow-plugin-panel-focus-host-input-ack', 'allow-plugin-panel-host-key-enqueue', 'allow-set-plugin-panel-bounds', 'allow-commit-plugin-window-transfer', 'allow-open-plugin-panel-actions', 'allow-submit-plugin-panel', 'allow-close-plugin-panel', 'allow-execute-result', 'allow-execute-result-action', 'allow-retire-result-actions', 'allow-set-web-search-engine', 'allow-save-hotkey', 'allow-set-hotkey-recording',
     'allow-get-macos-login-item', 'allow-set-macos-login-item', 'allow-open-macos-login-item-settings',
     'allow-list-macos-builtin-features', 'allow-set-macos-builtin-enabled',
     'allow-list-credentials', 'allow-add-credential', 'allow-delete-credential', 'allow-set-credential-enabled', 'allow-save-credential',
@@ -29,6 +29,16 @@ test('Mac production enables only a local main capability and its core commands'
     'core:app:allow-version', 'core:event:allow-listen', 'core:event:allow-unlisten',
   ].toSorted());
   assert.ok(read('capabilities/main.json').permissions.includes('allow-get-host-capabilities'));
+});
+
+test('Panel menu submission is private to the active Panel and its outstanding ticket', () => {
+  for (const name of ['plugin-runtime', 'plugin-panel-content', 'plugin-window-content', 'plugin-window-shell']) {
+    assert.ok(!read('capabilities/' + name + '.json').permissions.includes('allow-open-plugin-panel-actions'));
+  }
+  const owner = readFileSync(new URL('../src-tauri/src/public_plugins/cef_launcher_panel_macos.rs', import.meta.url), 'utf8');
+  const dispatch = owner.slice(owner.indexOf('fn dispatch(self:'), owner.indexOf('if body == "host.focus"'));
+  assert.match(dispatch, /DocumentPort::Window[\s\S]+?else \{\s*return None;[\s\S]+?return window::basic_renderer_call/);
+  assert.match(dispatch, /pending\.as_deref\(\)!=Some\(ticket\) \|\| !self\.current\(\)[\s\S]+?pending\.take\(\)[\s\S]+?emit_to/);
 });
 
 test('diagnostic preview and copy are restricted to the trusted Mac main webview', () => {

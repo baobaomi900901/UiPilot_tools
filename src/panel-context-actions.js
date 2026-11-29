@@ -1,5 +1,5 @@
 // Host-only adapter, injected alongside the shared menu into the Panel document.
-export function installPanelContextActions({ document, window, getEpoch, invoke, createMenu, getShare, primaryModifier = 'ctrl' }) {
+export function installPanelContextActions({ document, window, getEpoch, invoke, createMenu, getShare, restoreHostSelection, onHostMenuReady, primaryModifier = 'ctrl' }) {
   let provider = null
   let revision = 0
   const reportError = () => { void window.uipilotPluginPanel.setStatus({ message: '操作未完成，请重试', tone: 'error' }).catch(() => {}) }
@@ -32,11 +32,12 @@ export function installPanelContextActions({ document, window, getEpoch, invoke,
         await window.uipilotPluginPanel.focusHostInput()
         if (sessionEpoch === getEpoch() && captured === revision) await invoke('plugin_panel_actions_submit', { sessionEpoch, ticket })
       } })
-      if (source === 'content' && typeof window.uipilotPluginPanel.focusHostInput === 'function' && !global.some(action => action.shortcut === 'Ctrl+F')) global.push({ id: 'host-input', title: '返回主输入框', shortcut: 'Ctrl+F', icon: 'search', run: () => window.uipilotPluginPanel.focusHostInput() })
+      if (source === 'content' && typeof window.uipilotPluginPanel.focusHostInput === 'function' && !global.some(action => action.shortcut === 'Ctrl+F' || primaryModifier === 'meta' && action.shortcut === '⌘F')) global.push({ id: 'host-input', title: '返回主输入框', shortcut: primaryModifier === 'meta' ? '⌘F' : 'Ctrl+F', icon: 'search', run: () => window.uipilotPluginPanel.focusHostInput() })
       menu.open({ context, global }, {
         origin, primaryModifier, requireTrustedShare: !!getShare,
-        restoreFocus: source === 'hostInput' ? () => { void window.uipilotPluginPanel.focusHostInput().catch(reportError) } : undefined,
+        restoreFocus: source === 'hostInput' ? () => { void (restoreHostSelection ? restoreHostSelection(sessionEpoch, ticket) : window.uipilotPluginPanel.focusHostInput()).catch(reportError) } : undefined,
       })
+      if (menu.isOpen && source === 'hostInput') onHostMenuReady?.(sessionEpoch, ticket)
     } catch { reportError() }
   }
   Object.defineProperty(window, '__UIPILOT_PLUGIN_PANEL_ACTIONS__', { value: open, configurable: false })

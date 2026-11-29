@@ -10,6 +10,7 @@ class InstalledPanel final : public TemplatesClient {
   unsigned width_=480,height_=320;
   bool leftDown_=false;
   bool mounted_=false;
+  bool windowMode_;
   bool nativeFocused_=false;
   bool retiring_=false;
   int lastCall_=0;
@@ -19,6 +20,16 @@ class InstalledPanel final : public TemplatesClient {
     const char16_t glyphs[]={NSLeftArrowFunctionKey,NSUpArrowFunctionKey,NSRightArrowFunctionKey,NSDownArrowFunctionKey};
     key.native_key_code=nativeArrows[code-37];
     key.character=key.unmodified_character=glyphs[code-37];
+  }
+  static void editingKey(CefKeyEvent& key, int code) {
+    switch (code) {
+      case 8: key.native_key_code=51; key.character=0x7f; break;
+      case 9: key.native_key_code=48; key.character='\t'; break;
+      case 13: key.native_key_code=36; key.character='\r'; break;
+      case 27: key.native_key_code=53; key.character=27; break;
+      default: return;
+    }
+    key.unmodified_character=key.character;
   }
   void retire() {
     if(retiring_) return;
@@ -150,6 +161,7 @@ class InstalledPanel final : public TemplatesClient {
         arrowKey(key,code);
         if(native!=key.native_key_code) return false;
       }
+      editingKey(key,code);
       if(code >= 'A' && code <= 'Z') {
         key.unmodified_character = code + ('a' - 'A');
         key.character = mods & 1 ? code : key.unmodified_character;
@@ -184,13 +196,26 @@ class InstalledPanel final : public TemplatesClient {
       }
       return true;
     }
-    if([op isEqual:@"key"] && packet.count==3) {
+    if([op isEqual:@"key"] && (packet.count==3 || (packet.count==4 && [packet[@"repeat"] isKindOfClass:NSNumber.class]))) {
       int code=[packet[@"key"] intValue];
       if(code!=8 && code!=9 && code!=13 && (code<37 || code>40)) return false;
       CefKeyEvent key;key.windows_key_code=code;key.type=KEYEVENT_RAWKEYDOWN;
       if(code>=37 && code<=40) arrowKey(key,code);
+      editingKey(key,code);
+      if ([packet[@"repeat"] boolValue]) key.modifiers|=EVENTFLAG_IS_REPEAT;
       browser_->GetHost()->SendKeyEvent(key);
       key.type=KEYEVENT_KEYUP;browser_->GetHost()->SendKeyEvent(key);return true;
+    }
+    if([op isEqual:@"actions"] && !windowMode_ && packet.count==5) {
+      NSString* source=packet[@"source"], *ticket=packet[@"ticket"], *epoch=packet[@"sessionEpoch"];
+      if(![epoch isKindOfClass:NSString.class] || ![ticket isKindOfClass:NSString.class] || ticket.length>64 ||
+         !([source isEqual:@"hostInput"] || [source isEqual:@"content"])) return false;
+      NSDictionary* payload=@{@"source":source,@"ticket":ticket,@"sessionEpoch":epoch};
+      NSData* bytes=[NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+      NSString* json=[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+      if(!json) return false;
+      NSString* script=[NSString stringWithFormat:@"window.__UIPILOT_PLUGIN_PANEL_ACTIONS__?.(%@)",json];
+      frame->ExecuteJavaScript(script.UTF8String,target(),0);return true;
     }
     if([op isEqual:@"keys"] && packet.count==3) {
       // AppKit responder transitions own DOM focus. Key delivery never acquires it.
@@ -214,7 +239,7 @@ class InstalledPanel final : public TemplatesClient {
     return true;
   }
  public:
-  explicit InstalledPanel(std::string cache,bool independent=false):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{},independent),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)) { close(UIP_PANEL_PIXEL_FD); }
+  explicit InstalledPanel(std::string cache,bool independent=false):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{},independent),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)),windowMode_(independent) { close(UIP_PANEL_PIXEL_FD); }
   ~InstalledPanel() override {if(pixels_) munmap(pixels_,sizeof(*pixels_));}
   void OnLoadEnd(CefRefPtr<CefBrowser> b,CefRefPtr<CefFrame> f,int) override {
     if(!pixels_ || !current(b) || !f->IsMain() || b->GetMainFrame()->GetIdentifier()!=f->GetIdentifier()) {retire();return;}

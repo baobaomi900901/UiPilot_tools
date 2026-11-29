@@ -577,6 +577,7 @@ pub fn run() {
             #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::plugin_panel_host_key_enqueue,
             #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::set_plugin_panel_bounds,
             #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::submit_plugin_panel,
+            #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::open_plugin_panel_actions,
             #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::close_plugin_panel,
             crate::macos_apps::search_apps, crate::macos_apps::execute_result,
             crate::macos_apps::execute_result_action,crate::macos_apps::retire_result_actions,

@@ -368,19 +368,25 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const [operationsOpen, setOperationsOpen] = useState(false)
   const [operationsError, setOperationsError] = useState('')
   const panelActionSource = useRef<'hostInput' | 'content'>('hostInput')
-  const panelMenuTicket = useRef<{ ticket: string; sessionEpoch: string; suffix: string } | null>(null)
+  const panelMenuTicket = useRef<{ ticket: string; sessionEpoch: string; suffix: string; selection?: [number, number, "forward" | "backward" | "none"] } | null>(null)
   useEffect(() => {
     const blur = () => { panelActionSource.current = 'content'; operationsMenu.current?.close(false) }
     window.addEventListener('blur', blur)
     let alive = true
     let unlisten: (() => void) | undefined
     if (snapshot.panel) void core.client.listenPluginPanelActionsSubmit?.((payload) => {
-      const record = payload as { sessionEpoch?: unknown; ticket?: unknown } | null
+      const record = payload as { sessionEpoch?: unknown; ticket?: unknown; restore?: unknown } | null
       const pending = panelMenuTicket.current
       const current = core.getSnapshot()
       if (!alive || !pending || !record || record.sessionEpoch !== pending.sessionEpoch || record.ticket !== pending.ticket ||
           current.view !== 'launcher' || current.panel?.sessionEpoch !== pending.sessionEpoch || current.panel.suffix !== pending.suffix || current.panel.closePending) return
       panelMenuTicket.current = null
+      if (record.restore === true) {
+        const input = panelInputRef.current
+        if (pending.selection && input && document.activeElement === input) input.setSelectionRange(...pending.selection)
+        return
+      }
+      if (record.restore !== undefined && record.restore !== false) return
       core.keyDown('Enter', false)
     }).then((dispose) => { if (alive) unlisten = dispose; else dispose() }).catch(() => { if (alive) setOperationsError('操作面板暂不可用') })
     return () => { alive = false; unlisten?.(); window.removeEventListener('blur', blur); operationsMenu.current?.close(false) }
@@ -954,7 +960,12 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const openOperations = () => {
     if (panel) {
       const ticket = window.crypto.randomUUID()
-      panelMenuTicket.current = { ticket, sessionEpoch: panel.sessionEpoch, suffix: panel.suffix }
+      const input = panelInputRef.current
+      const pending: NonNullable<typeof panelMenuTicket.current> = { ticket, sessionEpoch: panel.sessionEpoch, suffix: panel.suffix }
+      if (panelActionSource.current === 'hostInput' && input && input.selectionStart !== null && input.selectionEnd !== null) {
+        pending.selection = [input.selectionStart, input.selectionEnd, input.selectionDirection ?? 'none']
+      }
+      panelMenuTicket.current = pending
       if (!core.client.openPluginPanelActions) { setOperationsError('操作面板暂不可用'); return }
       void core.client.openPluginPanelActions({ sessionEpoch: panel.sessionEpoch, source: panelActionSource.current, ticket })
         .catch(() => setOperationsError('操作面板暂不可用'))

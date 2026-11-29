@@ -36,7 +36,7 @@ def exercise(browser_path, root, theme, frame_dir, early_theme=False, shortcut_c
     rows = [dict(path='dist/panel.'+ext, mime=mime, policy=policy, cache='no-store', options='nosniff',
                  content=base64.b64encode((source / ('panel.'+ext)).read_bytes()).decode())
             for ext,mime in [('html','text/html'),('css','text/css'),('js','text/javascript')]]
-    if shortcut_case:
+    if shortcut_case and shortcut_case != "menu":
         # Use a disposable synthetic observer only in this separate keyboard test.
         js = base64.b64decode(rows[2]['content']).decode()
         if shortcut_case != 'demo':
@@ -153,6 +153,27 @@ field.setSelectionRange(1,1)
                     assert not focus_dot(), 'the host input initially owns focus'
                     send(op='focus')
                     wait(lambda _:focus_dot())
+                    if shortcut_case == 'menu':
+                        def expect_call(body):
+                            packet = recv(client)
+                            assert packet['body'] == body, packet
+                            send(op='reply', id=packet['id'], ok=True, value='null')
+                        ticket = '028f7e44-ab4b-4627-92e0-2be7229dfefe'
+                        send(op='shortcut', key=75, native=40, mods=8)
+                        send(op='key', key=13)
+                        expect_call('host.focus')
+                        for cancel in (True, False):
+                            send(op='actions', source='hostInput', sessionEpoch='1', ticket=ticket)
+                            expect_call('actions.ready\n'+ticket)
+                            if cancel:
+                                send(op='shortcut', key=27, native=53, mods=0)
+                            else:
+                                send(op='key', key=13, repeat=True)
+                                send(op='key', key=13)
+                            expect_call('host.focus')
+                            expect_call(('actions.restore' if cancel else 'actions.submit') + '\n' + ticket)
+                        print(theme, 'contentEnter=true hostCancel=true hostEnter=true', flush=True)
+                        return
                     if shortcut_case == 'arrows':
                         for key, native, name, caret in [(39,124,'ArrowRight',2),(40,125,'ArrowDown',5),
                                                          (38,126,'ArrowUp',2),(37,123,'ArrowLeft',1)]:
@@ -234,7 +255,7 @@ if __name__=='__main__':
     parser.add_argument('browser',type=Path)
     parser.add_argument('--frames',type=Path,help='Existing directory for initial light and dark PNGs')
     parser.add_argument('--early-theme',action='store_true',help='Require visible static text before supplying any Runtime result')
-    parser.add_argument('--shortcut-case',choices=['demo','local','fallback','arrows'])
+    parser.add_argument('--shortcut-case',choices=['demo','local','fallback','arrows','menu'])
     args=parser.parse_args()
     for theme in ('light','dark'):
         exercise(args.browser.resolve(strict=True),'/private/tmp',theme,args.frames,args.early_theme or bool(args.shortcut_case),args.shortcut_case)

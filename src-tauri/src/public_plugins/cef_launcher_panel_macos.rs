@@ -261,6 +261,9 @@ struct Active {
     focus: Mutex<Option<(u64, std::sync::mpsc::SyncSender<bool>)>>,
     focus_seq: AtomicU64,
     smoke_focus_ack: AtomicU64,
+    smoke_menu_ready: AtomicBool,
+    smoke_updates: AtomicU64,
+    menu_ticket: Mutex<Option<String>>,
     hide: Mutex<Option<(u64,std::time::Instant,bool)>>,
 }
 impl Active {
@@ -412,6 +415,20 @@ impl Active {
             }
         };
         if body.starts_with("host.hide.") {return self.hide_control(body);}
+        if let Some(ticket) = body.strip_prefix("actions.ready\n") {
+            if self.menu_ticket.lock().ok()?.as_deref() != Some(ticket) { return None; }
+            if crate::local_launcher_smoke::active() { self.smoke_menu_ready.store(true, Ordering::Release); }
+            return Some("null".into());
+        }
+        if let Some(ticket) = body.strip_prefix("actions.submit\n").or_else(|| body.strip_prefix("actions.restore\n")) {
+            let mut pending=self.menu_ticket.lock().ok()?;
+            if pending.as_deref()!=Some(ticket) || !self.current() { return None; }
+            pending.take();
+            drop(pending);
+            self.app.emit_to("main","uipilot-plugin-panel-actions-submit",
+                json!({"sessionEpoch":self.epoch.to_string(),"ticket":ticket,"restore":body.starts_with("actions.restore\n")})).ok()?;
+            return Some("null".into());
+        }
         if body == "host.focus" {
             return self.focus();
         }
@@ -597,6 +614,21 @@ impl PanelPresentation for Owner {
             s.stop();
         }
     }
+    fn open_actions(&self, session: u64, source: &str, ticket: &str) -> bool {
+        let Some(panel) = self.get(session) else { return false };
+        let view = panel.view.load(Ordering::Acquire) as *mut c_void;
+        if view.is_null() || !panel.current() || !unsafe { uipilot_panel_view_focus(view, std::ptr::null_mut()) } {
+            return false;
+        }
+        let Ok(mut pending) = panel.menu_ticket.lock() else { return false };
+        panel.smoke_menu_ready.store(false, Ordering::Release);
+        *pending = (source == "hostInput").then(|| ticket.to_owned());
+        if panel.send(json!({"op":"actions","sessionEpoch":session.to_string(),"source":source,"ticket":ticket})) {
+            return true;
+        }
+        pending.take();
+        false
+    }
     fn wake(&self, id: u64) -> bool {
         self.get(id).is_some_and(|s| s.send(json!({"op":"wake"})))
     }
@@ -720,6 +752,9 @@ impl Owner {
             focus: Mutex::new(None),
             focus_seq: AtomicU64::new(0),
             smoke_focus_ack: AtomicU64::new(0),
+            smoke_menu_ready: AtomicBool::new(false),
+            smoke_updates: AtomicU64::new(0),
+            menu_ticket: Default::default(),
             hide: Mutex::new(None),
         });
         let admitted = (|| {
@@ -873,6 +908,7 @@ impl Owner {
                         }
                         if crate::local_launcher_smoke::active() && value.as_deref()==Some("true") &&
                             ((window && body.starts_with("ack\n")) || (!window && body.starts_with('{'))) {
+                            state.smoke_updates.fetch_add(1, Ordering::Release);
                             if let Ok(mut rows)=SMOKE_ACKS.lock(){rows[window as usize]=Some(Arc::downgrade(&state));}
                         }
                         let panel_ack = !window && !acknowledged && body.starts_with('{')
@@ -987,6 +1023,39 @@ pub(crate) fn smoke_suffix_arrow(app: &AppHandle, epoch: u64, right: bool) -> bo
             unsafe { uipilot_cef_smoke_suffix_arrow(view, web.inner(), right) };
         let _ = tx.try_send(sent);
     }).is_ok() && rx.recv_timeout(Duration::from_secs(2)).ok() == Some(true)
+}
+
+pub(crate) fn smoke_menu_submit(app: &AppHandle, epoch: u64) -> bool {
+    if !crate::local_launcher_smoke::active() { return false; }
+    let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade()) else { return false };
+    let Some(main) = app.get_webview_window("main") else { return false };
+    let before = panel.smoke_updates.load(Ordering::Acquire);
+    let owner = panel.clone();
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    if main.with_webview(move |web| {
+        unsafe extern "C" { fn uipilot_smoke_wk_key(web: *mut c_void, code: u16) -> bool; }
+        let sent = owner.epoch == epoch && owner.current() && unsafe { uipilot_smoke_wk_key(web.inner(), 40) };
+        let _ = send.try_send(sent);
+    }).is_err() || receive.recv_timeout(Duration::from_secs(2)).ok() != Some(true) { return false; }
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut entered = false;
+    while panel.current() && std::time::Instant::now() < deadline {
+        let pending = panel.menu_ticket.lock().is_ok_and(|ticket| ticket.is_some());
+        if !entered && pending && panel.smoke_menu_ready.load(Ordering::Acquire) {
+            let owner = panel.clone();
+            let (send, receive) = std::sync::mpsc::sync_channel(1);
+            if app.run_on_main_thread(move || {
+                unsafe extern "C" { fn uipilot_cef_smoke_menu_enter(view: *mut c_void) -> bool; }
+                let view = owner.view.load(Ordering::Acquire) as *mut c_void;
+                let _ = send.try_send(owner.current() && unsafe { uipilot_cef_smoke_menu_enter(view) });
+            }).is_err() || receive.recv_timeout(Duration::from_secs(2)).ok() != Some(true) { return false; }
+            entered = true;
+        } else if entered && !pending && panel.smoke_updates.load(Ordering::Acquire) > before {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
 }
 
 pub(crate) fn smoke_paint_state(app:&AppHandle, window:bool) {

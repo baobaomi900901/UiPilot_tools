@@ -149,7 +149,7 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   if((flags&(NSEventModifierFlagControl|NSEventModifierFlagCommand)) && c>='A' && c<='Z') key=c;
   else if(c==0x19 || c=='\t') key=9;
   else if(c==27) key=27;
-  if (!self.shell && key=='F' && (flags&NSEventModifierFlagCommand) &&
+  if (!self.shell && (key=='F' || key=='K') && (flags&NSEventModifierFlagCommand) &&
       !(flags&(NSEventModifierFlagControl|NSEventModifierFlagShift|NSEventModifierFlagOption))) {
     if (!self.window.isKeyWindow || self.window.attachedSheet || NSApp.modalWindow) return NO;
     if (event.isARepeat) return YES;
@@ -171,6 +171,11 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   if (!self.hasMarkedText && self.window && event.window==self.window &&
       self.window.firstResponder==self && !self.window.attachedSheet) {
     int key=0;
+    if (!self.shell && (event.keyCode==36 || event.keyCode==76) &&
+        !(event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagControl|NSEventModifierFlagShift))) {
+      [self send:@{@"op":@"key",@"key":@13,@"repeat":@(event.isARepeat)}];
+      return;
+    }
     switch(event.keyCode) {
       case 123:key=37;break; case 126:key=38;break;
       case 124:key=39;break; case 125:key=40;break;
@@ -358,7 +363,7 @@ extern "C" bool uipilot_panel_view_focus(void* handle,void* target) {
 }
 
 // Used only by the focused same-bundle LOCAL launcher smoke.
-extern "C" bool uipilot_smoke_wk_arrow(void* target, unsigned short code) {
+extern "C" bool uipilot_smoke_wk_key(void* target, unsigned short code) {
   if (!NSThread.isMainThread || !target) return false;
   WKWebView* web=(__bridge WKWebView*)target;
   NSWindow* window=web.window;
@@ -368,6 +373,7 @@ extern "C" bool uipilot_smoke_wk_arrow(void* target, unsigned short code) {
       ![(NSView*)responder isDescendantOf:web]) return false;
   unichar glyph;
   switch(code) {
+    case 40:glyph='k';break;
     case 123:glyph=NSLeftArrowFunctionKey;break;
     case 124:glyph=NSRightArrowFunctionKey;break;
     case 125:glyph=NSDownArrowFunctionKey;break;
@@ -378,7 +384,7 @@ extern "C" bool uipilot_smoke_wk_arrow(void* target, unsigned short code) {
   const NSEventType types[] = {NSEventTypeKeyDown,NSEventTypeKeyUp};
   for (NSEventType type : types) {
     if (window.firstResponder!=responder) return false;
-    NSEvent* event=[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:NSEventModifierFlagFunction
+    NSEvent* event=[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:(code==40?NSEventModifierFlagCommand:NSEventModifierFlagFunction)
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
         characters:characters charactersIgnoringModifiers:characters isARepeat:NO keyCode:code];
     if (type==NSEventTypeKeyDown) [responder keyDown:event]; else [responder keyUp:event];
@@ -386,11 +392,24 @@ extern "C" bool uipilot_smoke_wk_arrow(void* target, unsigned short code) {
   return true;
 }
 
+extern "C" bool uipilot_cef_smoke_menu_enter(void* handle) {
+  if (!NSThread.isMainThread || !handle) return false;
+  UiInstalledPanelView* panel=(__bridge UiInstalledPanelView*)handle;
+  NSWindow* window=panel.window;
+  if (!window.keyWindow || window.attachedSheet || NSApp.modalWindow || panel.hidden ||
+      window.firstResponder!=panel || panel.hasMarkedText || panel.shell) return false;
+  NSEvent* event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+      timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+      characters:@"\r" charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36];
+  [panel keyDown:event];
+  return true;
+}
+
 extern "C" bool uipilot_cef_smoke_suffix_arrow(void* handle, void* target, bool right) {
   if (!NSThread.isMainThread || !handle || !target) return false;
   UiInstalledPanelView* panel=(__bridge UiInstalledPanelView*)handle;
   WKWebView* web=(__bridge WKWebView*)target;
-  return !panel.hidden && panel.window==web.window && uipilot_smoke_wk_arrow(target,right?124:123);
+  return !panel.hidden && panel.window==web.window && uipilot_smoke_wk_key(target,right?124:123);
 }
 
 // Only the trusted launcher WKWebView may deliver the host-owned hide event.

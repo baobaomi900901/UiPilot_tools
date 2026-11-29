@@ -3180,6 +3180,17 @@ describe('shown and search ownership', () => {
       await act(async () => receive(first))
       expect(client.submitPluginPanel).not.toHaveBeenCalled()
       await act(async () => trigger.click())
+      const input = mounted.host.querySelector<HTMLInputElement>('.panel-suffix-input')!
+      input.focus()
+      input.setSelectionRange(1, 4, 'backward')
+      await act(async () => trigger.click())
+      const cancelled = vi.mocked(client.openPluginPanelActions).mock.lastCall![0]
+      input.setSelectionRange(input.value.length, input.value.length)
+      await act(async () => receive({ ...cancelled, restore: true }))
+      expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([1, 4, 'backward'])
+      await act(async () => receive(cancelled))
+      expect(client.submitPluginPanel).not.toHaveBeenCalled()
+      await act(async () => trigger.click())
       const second = vi.mocked(client.openPluginPanelActions).mock.lastCall![0]
       await act(async () => { receive(second); receive(second) })
       expect(client.submitPluginPanel).toHaveBeenCalledOnce()

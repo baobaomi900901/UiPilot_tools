@@ -228,7 +228,17 @@
           if (active && id === settledRequest && !parse(await post('share.choose\n' + id))) throw historyError('ExpiredPanelSession')
         }}
     } : undefined,
-    invoke: () => Promise.reject(historyError('ExpiredPanelSession')),
+    onHostMenuReady: (epoch, ticket) => {
+      if (active && epoch === sessionEpoch) void post('actions.ready\n' + ticket).catch(() => {})
+    },
+    restoreHostSelection: async (epoch, ticket) => {
+      if (!active || epoch !== sessionEpoch) throw historyError('ExpiredPanelSession')
+      await window.uipilotPluginPanel.focusHostInput()
+      if (active && epoch === sessionEpoch) await post('actions.restore\n' + ticket)
+    },
+    invoke: (name,args) => active && name === 'plugin_panel_actions_submit' &&
+      args.sessionEpoch === sessionEpoch && typeof args.ticket === 'string' && args.ticket.length <= 64
+      ? post('actions.submit\n'+args.ticket) : Promise.reject(historyError('ExpiredPanelSession')),
   })
   const menuKeys = new WeakSet()
   const modalOpen = () => !!document.querySelector('dialog[open], [aria-modal="true"]')

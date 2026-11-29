@@ -20,6 +20,7 @@
     "allow-plugin-panel-host-key-enqueue",
     "allow-set-plugin-panel-bounds",
     "allow-commit-plugin-window-transfer",
+    "allow-open-plugin-panel-actions",
     "allow-submit-plugin-panel",
     "allow-close-plugin-panel",
     "allow-execute-result",

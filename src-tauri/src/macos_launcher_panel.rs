@@ -8,6 +8,7 @@ pub(crate) trait PanelPresentation: Send + Sync {
     fn open(&self, ticket: PanelLaunch) -> Option<PanelIdentity>;
     fn current(&self, session: u64) -> bool;
     fn wake(&self, session: u64) -> bool;
+    fn open_actions(&self, session:u64, source:&str, ticket:&str) -> bool;
     fn close(&self, session: u64);
     fn bounds(&self, session: u64, bounds: Bounds) -> bool;
     fn key(&self, session: u64, key: HostKeyEnqueueInput) -> KeyOutcome;
@@ -90,6 +91,27 @@ fn not_ready() -> Error {
         code: "windowFailed",
         message: "此 Mac 版本暂不能打开插件面板",
     }
+}
+
+#[tauri::command]
+pub(crate) async fn open_plugin_panel_actions(window: WebviewWindow, session_epoch: String, source: String, ticket: String) -> Result<(), Error> {
+    require_main(&window).map_err(|_| Error::caller())?;
+    let epoch = number(&session_epoch)?;
+    let app = window.app_handle();
+    let invocation = crate::macos_host::visible_invocation(app).ok_or_else(Error::stale)?;
+    let uuid = ticket.len() == 36 && ticket.bytes().enumerate().all(|(i, b)| {
+        if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_digit() || (b'a'..=b'f').contains(&b) }
+    });
+    if !uuid || !matches!(source.as_str(), "hostInput" | "content") { return Err(Error::stale()); }
+    let owner = app.try_state::<Presenter>().ok_or_else(not_ready)?.inner().clone();
+    let host = app.clone();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let admitted = crate::macos_host::visible_invocation(&host) == Some(invocation) && owner.ready()
+            && owner.open_actions(epoch, &source, &ticket);
+        let _ = send.send(admitted);
+    }).map_err(|_| Error::unavailable())?;
+    receive.await.unwrap_or(false).then_some(()).ok_or_else(Error::stale)
 }
 
 #[tauri::command]
