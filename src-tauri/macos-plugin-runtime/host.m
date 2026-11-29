@@ -23,6 +23,14 @@ bool uipilot_runtime_local_qa_host_preflight(void) {
 #import <xpc/connection.h>
 #import <xpc/xpc.h>
 
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+// Only this fixed launcher smoke prints operation-independent timing; no request
+// bytes, plugin identifiers, paths or host-call arguments are logged.
+#define WINDOW_XPC_STAGE(stage) do { if (traceWindow) fprintf(stderr,     "{\"windowXpc\":\"%s\",\"elapsedUs\":%llu}\n", stage,     (unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-now)/1000)); } while (0)
+#else
+#define WINDOW_XPC_STAGE(stage) ((void)0)
+#endif
+
 typedef bool (*Cancelled)(const void *owner);
 
 // Rust owns the non-forgeable installed request binding. Native work retains
@@ -80,7 +88,10 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
             !cancelled || !budgetMs || budgetMs > 30000 || cancelled(owner))
             return 0;
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
+        NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+        const bool traceWindow = args.count == 2 && [args[1] isEqual:@"--plugin-local-qa-launcher-smoke"];
         UiRuntimeAdmission *admission=uipilot_runtime_local_admission();
+        WINDOW_XPC_STAGE(admission ? "hostAdmitted" : "hostRejected");
         if (!admission) return 0;
 #else
         if (!uipilot_runtime_host_preflight()) return 0;
@@ -107,6 +118,7 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
             xpc_object_t workerPid = xpc_get_type(event) == XPC_TYPE_DICTIONARY ? xpc_dictionary_get_value(event,"workerPid") : NULL;
             if (peer && workerPid && xpc_dictionary_get_count(event) == 1 && xpc_get_type(workerPid) == XPC_TYPE_UINT64) {
+                WINDOW_XPC_STAGE("brokerWorker");
                 uint64_t child = xpc_dictionary_get_uint64(event,"workerPid");
                 xpc_object_t reply = xpc_dictionary_create_reply(event);
                 bool admitted = !worker->pid && child > 0 && child <= INT_MAX && reply &&
@@ -115,6 +127,7 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
                     worker->watcher = uipilot_watch_exit((pid_t)child);
                     admitted = worker->watcher >= 0;
                 }
+                WINDOW_XPC_STAGE(admitted ? "workerAdmitted" : "workerRejected");
                 if (admitted) worker->pid = (pid_t)child;
                 if (reply) {
                     xpc_dictionary_set_bool(reply,"workerAdmitted",admitted);
@@ -138,6 +151,7 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
                 dispatch_semaphore_signal(done);
                 return;
             }
+            WINDOW_XPC_STAGE("dataCall");
             dataPending = YES;
             NSData *request = [NSData dataWithBytes:data length:length];
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -148,6 +162,7 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
                             if (!terminal && dataPending && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < end) {
                                 xpc_dictionary_set_data(response, "dataReply", body, size);
                                 xpc_connection_send_message(peer, response);
+                                WINDOW_XPC_STAGE("dataReplied");
                                 dataPending = NO;
                                 sent = true;
                             }
@@ -185,8 +200,10 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
         xpc_object_t frame = xpc_dictionary_create_empty();
         xpc_dictionary_set_uint64(frame, "version", 1);
         xpc_dictionary_set_data(frame, "request", bytes, count);
+        WINDOW_XPC_STAGE("sendRequest");
         xpc_connection_send_message_with_reply(connection, frame, queue, ^(xpc_object_t reply) {
             if (terminal) return;
+            WINDOW_XPC_STAGE("resultReply");
             terminal = YES;
             if (!dataPending && xpc_get_type(reply) == XPC_TYPE_DICTIONARY && xpc_dictionary_get_count(reply) == 2 &&
                 xpc_dictionary_get_uint64(reply, "version") == 1) {
@@ -233,6 +250,7 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
         xpc_object_t finish = xpc_dictionary_create_empty();
         xpc_dictionary_set_uint64(finish, "finish", 1);
         xpc_connection_send_message_with_reply(connection, finish, queue, ^(xpc_object_t reply) {
+            WINDOW_XPC_STAGE("finishReply");
             acknowledged = xpc_get_type(reply) == XPC_TYPE_DICTIONARY &&
                 xpc_dictionary_get_count(reply) == 1 && xpc_dictionary_get_uint64(reply, "ending") == 1;
             dispatch_semaphore_signal(ending);
@@ -250,6 +268,7 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
                 break;
             }
         }
+        WINDOW_XPC_STAGE(valid ? "normalExit" : "exitUnproved");
         close(watcher);
         xpc_connection_cancel(connection);
         if (!valid || cancelled(owner) || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= finishEnd) return 0;
