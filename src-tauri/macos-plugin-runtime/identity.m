@@ -58,6 +58,24 @@ static void appendBytes(NSMutableData *out, const void *bytes, size_t length) {
     [out appendBytes:&size length:sizeof(size)];
     [out appendBytes:bytes length:length];
 }
+// Large code files dominate the independently verified host and broker scans.
+// Hash four ordered disjoint ranges on the same pinned fd. Each range
+// consumes every byte even on a cache hit; the file size fixes its boundaries.
+static BOOL hashRange(int fd, off_t start, off_t end, NSMutableData *scratch, unsigned char *digest) {
+    if (!scratch.length) return NO;
+    CC_SHA256_CTX hash;
+    CC_SHA256_Init(&hash);
+    while (start < end) {
+        size_t size = MIN((uint64_t)(end - start), scratch.length);
+        ssize_t n = pread(fd, scratch.mutableBytes, size, start);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return NO;
+        CC_SHA256_Update(&hash, scratch.bytes, (CC_LONG)n);
+        start += n;
+    }
+    CC_SHA256_Final(digest, &hash);
+    return YES;
+}
 // A dirty, unflushed MAP_SHARED page can change bytes while APFS reports
 // identical timestamps. Inspect the bytes through the exact opened object.
 static BOOL appendFileDigest(NSMutableData *out, FTSENT *node, NSMutableData *scratch) {
@@ -67,25 +85,44 @@ static BOOL appendFileDigest(NSMutableData *out, FTSENT *node, NSMutableData *sc
     const struct stat *expected=node->fts_statp;
     BOOL valid=fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_dev==expected->st_dev &&
         st.st_ino==expected->st_ino && st.st_size==expected->st_size;
-    CC_SHA256_CTX hash;
-    CC_SHA256_Init(&hash);
-    off_t remaining=valid ? st.st_size : 0;
-    while (valid && remaining>0) {
-        size_t size=MIN((uint64_t)remaining,scratch.length);
-        ssize_t n=read(fd,scratch.mutableBytes,size);
-        if (n<0 && errno==EINTR) continue;
-        if (n<=0) {valid=NO; break;}
-        CC_SHA256_Update(&hash,scratch.bytes,(CC_LONG)n);
-        remaining-=n;
+    unsigned lanes = valid && st.st_size >= 16 * 1024 * 1024 ? 4 : 1;
+    struct Lane { unsigned char digest[CC_SHA256_DIGEST_LENGTH]; BOOL valid; };
+    struct Lane results[4] = {};
+    struct Lane *lanesOut = results;
+    if (valid && lanes == 1) {
+        valid = hashRange(fd, 0, st.st_size, scratch, results[0].digest);
+    } else if (valid) {
+        off_t length = st.st_size;
+        dispatch_apply(lanes, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+            @autoreleasepool {
+                NSMutableData *buffer = i == 0 ? scratch : [NSMutableData dataWithLength:scratch.length];
+                lanesOut[i].valid = hashRange(fd, length * i / lanes, length * (i + 1) / lanes,
+                                              buffer, lanesOut[i].digest);
+            }
+        });
+        for (unsigned i = 0; i < lanes; ++i) valid = valid && results[i].valid;
     }
     if (valid) valid=fstat(fd,&st)==0 && st.st_size==expected->st_size &&
         st.st_ctimespec.tv_sec==expected->st_ctimespec.tv_sec &&
         st.st_ctimespec.tv_nsec==expected->st_ctimespec.tv_nsec;
     close(fd);
     if (!valid) return NO;
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(digest,&hash);
-    [out appendBytes:digest length:sizeof(digest)];
+    if (lanes == 1) {
+        [out appendBytes:results[0].digest length:sizeof(results[0].digest)];
+    } else {
+        CC_SHA256_CTX file;
+        CC_SHA256_Init(&file);
+        for (unsigned i = 0; i < lanes; ++i) {
+            uint64_t start = (uint64_t)st.st_size * i / lanes;
+            uint64_t end = (uint64_t)st.st_size * (i + 1) / lanes;
+            uint64_t scope[] = {i, start, end - start};
+            CC_SHA256_Update(&file, scope, sizeof(scope));
+            CC_SHA256_Update(&file, results[i].digest, sizeof(results[i].digest));
+        }
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256_Final(digest, &file);
+        [out appendBytes:digest length:sizeof(digest)];
+    }
     return YES;
 }
 static NSData *localTreeStamp(NSURL *host) {

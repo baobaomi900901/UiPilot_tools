@@ -32,6 +32,9 @@ with tempfile.TemporaryDirectory(dir=Path.home() / "Library/Caches") as director
     resources = host / "Contents/Resources"
     resources.mkdir()
     (resources / "sentinel").write_bytes(b"synthetic test resource")
+    for size in [0, (16 << 20) - 1, 16 << 20, (16 << 20) + 19]:
+        with (resources / f"range-{size}").open("wb") as file:
+            file.truncate(size)
     profile = work / "service.plist"
     profile.write_bytes(plistlib.dumps({
         "com.apple.security.app-sandbox": True,

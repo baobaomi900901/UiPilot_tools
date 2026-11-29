@@ -36,6 +36,29 @@ int main(void) {
         close(fd);
         assert(validate());
 
+        const size_t length = (16 << 20) + 19;
+        NSURL *large = [resources URLByAppendingPathComponent:[NSString stringWithFormat:@"range-%zu", length]];
+        fd = open(large.fileSystemRepresentation, O_RDWR|O_NOFOLLOW);
+        assert(fd >= 0);
+        page = mmap(NULL,length,PROT_WRITE|PROT_READ,MAP_SHARED,fd,0);
+        assert(page != MAP_FAILED);
+        for (unsigned i = 0; i < 4; ++i) {
+            size_t ends[] = {length*i/4, length*(i+1)/4-1};
+            for (unsigned j = 0; j < 2; ++j) {
+                before = stamp();
+                assert(before && validate());
+                page[ends[j]] ^= 1;
+                assert(![before isEqual:stamp()] && !validate());
+                page[ends[j]] ^= 1;
+            }
+        }
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+        assert(!hashRange(fd,length-1,length+1,[NSMutableData dataWithLength:32],digest));
+        assert(munmap(page,length)==0);
+        close(fd);
+        assert(validate());
+        puts("fourRangeStartEndMutationsRejected=true shortReadRejected=true");
+
         NSURL *link=[resources URLByAppendingPathComponent:@"link"];
         before=stamp();
         assert(symlink("sentinel",link.fileSystemRepresentation)==0);
