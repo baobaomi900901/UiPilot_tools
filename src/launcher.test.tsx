@@ -3740,7 +3740,7 @@ describe('shown and search ownership', () => {
     }
   })
 
-  it.each([1, 1.5, 1.8])('syncs physical panel bounds at pixel ratio %s and cleans up observers', async (pixelRatio) => {
+  it.each([1, 1.5, 1.8, 2])('syncs initial physical panel bounds before any animation frame at pixel ratio %s and cleans up observers', async (pixelRatio) => {
     const originalRatio = window.devicePixelRatio
     Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: pixelRatio })
     const physical = (value: { x: number; y: number; width: number; height: number }) => Object.fromEntries(Object.entries(value).map(([key, number]) => [key, number * pixelRatio]))
@@ -3820,7 +3820,7 @@ describe('shown and search ownership', () => {
       const region = mounted.host.querySelector<HTMLElement>('.panel-host-region')!
       const observer = resizeObservers.find((candidate) => candidate.observed.includes(region))
       expect(observer).toBeDefined()
-      await flushFrames()
+      // No requestAnimationFrame callback has run; native first layout is ready.
       expect(client.setPluginPanelBounds).toHaveBeenCalledWith({
         sessionEpoch: '1',
         bounds: physical({ x: 12, y: 64, width: 696, height: 320 }),

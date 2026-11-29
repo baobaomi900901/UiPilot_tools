@@ -758,7 +758,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     const observer = new ResizeObserver(schedule)
     observer.observe(host)
     window.addEventListener('resize', schedule)
-    schedule()
+    // Mount the native child immediately; background WebViews can suspend rAF.
+    measure()
     return () => {
       disposed = true
       observer.disconnect()
