@@ -11,6 +11,18 @@ it('keeps management independent from execution and privilege settings', () => {
   expect(parseHostCapabilities({ ...host, pluginManagement: 'yes' })).toBeNull()
   expect(parseHostCapabilities(previewCapabilities)).not.toBeNull()
 })
+
+it.each(['macPluginPanels', 'macPluginWindows'] as const)('requires an explicit Mac host declaration for %s', (capability) => {
+  const host = { ...previewCapabilities, platform: 'macos' as const, plugins: false, pluginManagement: true }
+  expect(parseHostCapabilities(host)).not.toBeNull()
+  expect(parseHostCapabilities({ ...host, [capability]: true })).not.toBeNull()
+  for (const invalid of [
+    { ...host, [capability]: 'true' },
+    { ...host, [capability]: true, platform: 'windows' },
+    { ...host, [capability]: true, plugins: true },
+    { ...host, [capability]: true, pluginManagement: false },
+  ]) expect(parseHostCapabilities(invalid)).toBeNull()
+})
 it('validates bounded management replies without coercing revisions or exposing secrets', () => {
   expect(parseMacPluginSnapshot(snapshot)).toEqual(snapshot)
   for (const bad of [ { ...snapshot, revision: 1 }, { ...snapshot, revision: '18446744073709551616' }, { ...snapshot, plugins: [plugin, plugin] }, { ...snapshot, extra: true }, { ...snapshot, plugins: [{ ...plugin, values: { secret: 'hidden' } }] }, { ...snapshot, plugins: [{ ...plugin, settings: [{ type: 'secret', key: 'token', label: 'Token' }], values: {} }] } ]) expect(parseMacPluginSnapshot(bad)).toBeNull()

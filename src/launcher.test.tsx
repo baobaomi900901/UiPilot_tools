@@ -12215,3 +12215,94 @@ it('submits the selected Mac image receiver and exposes only its registered resu
     await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'image-request', resultId: 'ocr-copy' }))
   } finally { await view.unmount(); bind.mockRestore(); core.destroy() }
 })
+
+// Mac presentations are advertised independently of the full Windows plugin host.
+describe('Mac launcher plugin presentation capabilities', () => {
+  const host = { ...previewCapabilities, platform: 'macos' as const, plugins: false, pluginManagement: true, builtinFeatures: false }
+  const panel: ResultItem = {
+    resultId: 'mac-panel-row', title: '/demo-panel', hasDefaultAction: false,
+    activation: { kind: 'panelActivation', pluginId: 'com.uipilot.demo-panel', commandId: 'default', initialArgument: '中文 🧪', favorite: false },
+  }
+  const window: ResultItem = {
+    resultId: 'mac-window-row', title: '/demo-win', hasDefaultAction: false,
+    activation: { kind: 'windowActivation', pluginId: 'com.uipilot.demo-win', commandId: 'default', commandLabel: 'demo-win', initialArgument: '中文 🧪', favorite: false },
+  }
+
+  it('admits each presentation only with its own capability and matching installed icon', () => {
+    for (const [row, capability] of [[panel, 'macPluginPanels'], [window, 'macPluginWindows']] as const) {
+      expect(resultAvailable(host, row.activation, row)).toBe(false)
+      const enabled = { ...host, [capability]: true }
+      expect(resultAvailable(enabled, row.activation, row)).toBe(true)
+      expect(resultAvailable(enabled, row.activation, { ...row, pluginIconUrl: 'uipilot-public-plugin://localhost/__uipilot_icon/installed/com.other.plugin/1/icon.png' })).toBe(false)
+      expect(resultAvailable(enabled, row.activation, { ...row, hasDefaultAction: true })).toBe(false)
+      expect(resultAvailable(enabled, row.activation, { ...row, iconKind: 'screenshot' })).toBe(false)
+      expect(resultAvailable(enabled, row.activation, { ...row, actions: [{ actionId: 'copy', title: 'Copy' }] })).toBe(false)
+    }
+    expect(resultAvailable({ ...host, macPluginWindows: true }, panel.activation, panel)).toBe(false)
+    expect(resultAvailable({ ...host, macPluginPanels: true }, window.activation, window)).toBe(false)
+  })
+
+  it('opens and submits a Mac Panel through the current launcher result identity', async () => {
+    const fake = fakeClient()
+    vi.mocked(fake.client.searchApps).mockResolvedValue({ requestId: 'mac-panel-catalog', items: [panel], replaceLocalResults: true })
+    const core = createLauncherCore(fake.client, undefined, { ...host, macPluginPanels: true })
+    try {
+      await core.start()
+      fake.emit(shown('91'))
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+      const sequence = core.getSnapshot().querySequence
+      core.activateResult(0)
+      await vi.waitFor(() => expect(core.getSnapshot().panel?.pluginId).toBe('com.uipilot.demo-panel'))
+      expect(fake.client.openPluginPanel).toHaveBeenCalledExactlyOnceWith({
+        pluginId: 'com.uipilot.demo-panel', commandId: 'default', argument: '中文 🧪',
+        invocationId: '91', querySequence: sequence, requestId: 'mac-panel-catalog', resultId: panel.resultId,
+      })
+      expect(fake.client.submitPluginPanel).toHaveBeenCalledExactlyOnceWith({ sessionEpoch: '1', argument: '中文 🧪', uiIntentEpoch: expect.any(Number) })
+      expect(fake.client.listenPluginPanelFocusHostInput).toHaveBeenCalledOnce()
+      expect(fake.client.listenPluginPanelError).toHaveBeenCalledOnce()
+      expect(fake.client.listenPluginPanelStatus).toHaveBeenCalledOnce()
+      expect(fake.client.listenPluginPanelReset).toHaveBeenCalledOnce()
+      expect(fake.client.executeResult).not.toHaveBeenCalled()
+    } finally { core.destroy() }
+  })
+
+  it('retires a late Mac Panel open after a newer launcher invocation', async () => {
+    const fake = fakeClient()
+    const pending = deferred<PluginPanelCommandResult>()
+    vi.mocked(fake.client.searchApps).mockResolvedValue({ requestId: 'mac-panel-catalog', items: [panel], replaceLocalResults: true })
+    vi.mocked(fake.client.openPluginPanel).mockReturnValueOnce(pending.promise)
+    const core = createLauncherCore(fake.client, undefined, { ...host, macPluginPanels: true })
+    try {
+      await core.start()
+      fake.emit(shown('91'))
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+      core.activateResult(0)
+      fake.emit(shown('92'))
+      pending.resolve({ sessionEpoch: parseU64Decimal('41')!, pluginId: 'com.uipilot.demo-panel', commandLabel: 'demo-panel', hostKeys: [] })
+      await vi.waitFor(() => expect(fake.client.closePluginPanel).toHaveBeenCalledWith({ sessionEpoch: '41' }))
+      expect(fake.client.submitPluginPanel).not.toHaveBeenCalled()
+      expect(core.getSnapshot().panel).toBeUndefined()
+    } finally { core.destroy() }
+  })
+
+  it('commits a Mac Window transfer once through the normal submit search', async () => {
+    const fake = fakeClient()
+    vi.mocked(fake.client.searchApps)
+      .mockResolvedValueOnce({ requestId: 'mac-window-catalog', items: [window], replaceLocalResults: true })
+      .mockResolvedValueOnce({ requestId: 'mac-window-dispatch', items: [], windowTransferToken: 'mac-window-transfer' })
+    const core = createLauncherCore(fake.client, undefined, { ...host, macPluginWindows: true })
+    try {
+      await core.start()
+      fake.emit(shown('93'))
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+      core.activateResult(0)
+      await vi.waitFor(() => expect(fake.client.commitPluginWindowTransfer).toHaveBeenCalledExactlyOnceWith({ transferToken: 'mac-window-transfer' }))
+      expect(fake.client.searchApps).toHaveBeenLastCalledWith({
+        query: '/demo-win 中文 🧪', invocationId: '93', querySequence: expect.any(Number), submit: true,
+        completionOrigin: { phase: 'commit', pluginId: 'com.uipilot.demo-win', commandId: 'default' },
+      })
+      expect(fake.client.executeResult).not.toHaveBeenCalled()
+      expect(fake.client.openPluginPanel).not.toHaveBeenCalled()
+    } finally { core.destroy() }
+  })
+})

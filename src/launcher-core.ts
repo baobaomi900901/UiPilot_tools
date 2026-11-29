@@ -935,6 +935,8 @@ function projectSnapshot(model: Model): LauncherSnapshot {
 
 export function createLauncherCore(client: LauncherClient, maximumQuerySequence = Number.MAX_SAFE_INTEGER,
   capabilities: HostCapabilities = previewCapabilities): LauncherCore {
+  const pluginPanelsAvailable = capabilities.plugins || (capabilities.platform === 'macos' && capabilities.macPluginPanels === true)
+  const pluginWindowsAvailable = capabilities.plugins || (capabilities.platform === 'macos' && capabilities.macPluginWindows === true)
   const messageCenter = createMessageCenterCore(client)
   const model: Model = {
     view: 'launcher',
@@ -2149,7 +2151,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     if (!ownsSearch(captured)) return
     settleCompletionCommit(captured)
     const transferToken = response?.windowTransferToken
-    if (capabilities.plugins && transferToken !== undefined) {
+    if (pluginWindowsAvailable && transferToken !== undefined) {
       let pending: Promise<void>
       try {
         pending = client.commitPluginWindowTransfer({ transferToken })
@@ -3387,7 +3389,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function preparePanelHostInputFocusListener(): Promise<boolean> {
-    if (!capabilities.plugins) return Promise.resolve(true)
+    if (!pluginPanelsAvailable) return Promise.resolve(true)
     if (panelFocusListenerRegistration) return panelFocusListenerRegistration
     panelFocusListenerRegistration = (async () => {
       let registered: (() => void) | undefined
@@ -4359,7 +4361,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       registered = await client.listenShown(shown)
       hiddenRegistered = await client.listenHidden(hidden)
       if (capabilities.builtinFeatures) builtinFeaturesChangedRegistered = await client.listenBuiltinFeaturesChanged?.(builtinFeaturesChanged)
-      if (capabilities.plugins) {
+      if (pluginPanelsAvailable) {
         panelErrorsRegistered = await client.listenPluginPanelError(handlePanelError)
         panelStatusRegistered = await client.listenPluginPanelStatus?.(handlePanelStatus)
         panelResetsRegistered = await client.listenPluginPanelReset(handlePanelReset)

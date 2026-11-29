@@ -12,6 +12,8 @@ export type HostCapabilities = Readonly<{
   macPluginCommandShortcutSettings?: boolean
   macSelectionShortcutSettings?: boolean
   macPluginMainResults?: boolean
+  macPluginPanels?: boolean
+  macPluginWindows?: boolean
   quicklinks?: boolean
 } & Record<typeof flags[number], boolean>>
 
@@ -30,6 +32,10 @@ export function parseHostCapabilities(value: unknown): HostCapabilities | null {
   if (snapshot.pluginManagement !== undefined && typeof snapshot.pluginManagement !== 'boolean') return null
   if (snapshot.macPluginMainResults !== undefined && typeof snapshot.macPluginMainResults !== 'boolean') return null
   if (snapshot.macPluginMainResults === true && (snapshot.platform !== 'macos' || snapshot.plugins !== false || snapshot.pluginManagement !== true)) return null
+  const presentationFlags = ['macPluginPanels', 'macPluginWindows'] as const
+  if (presentationFlags.some(key => snapshot[key] !== undefined && typeof snapshot[key] !== 'boolean')) return null
+  if (presentationFlags.some(key => snapshot[key] === true) &&
+      (snapshot.platform !== 'macos' || snapshot.plugins !== false || snapshot.pluginManagement !== true)) return null
   if (snapshot.macPluginPermissions !== undefined && (typeof snapshot.macPluginPermissions !== 'boolean' ||
       (snapshot.macPluginPermissions && (snapshot.platform!=='macos' || snapshot.pluginManagement!==true)))) return null
   if (snapshot.macPluginCommandShortcutSettings !== undefined && (typeof snapshot.macPluginCommandShortcutSettings !== 'boolean' ||
@@ -53,6 +59,13 @@ export function settingsTabAvailable(host: HostCapabilities, tab: string): boole
 
 export function resultAvailable(host: HostCapabilities, activation: LauncherResultActivation, item: ResultItem, mainResultPluginId?: string): boolean {
   if (activation.kind === 'unavailablePlugin') return host.platform === 'macos' && host.pluginManagement === true && !host.plugins && !item.actions && (!item.pluginIconUrl || installedMacPluginIcon(item.pluginIconUrl, activation.pluginId)) && !item.iconKind && item.hasDefaultAction === false
+  if (host.platform === 'macos' && host.pluginManagement === true && !host.plugins &&
+      ((activation.kind === 'panelActivation' && host.macPluginPanels === true) ||
+       (activation.kind === 'windowActivation' && host.macPluginWindows === true))) {
+    return !item.actions && !item.iconKind && item.hasDefaultAction === false &&
+      (!item.pluginIconUrl || installedMacPluginIcon(item.pluginIconUrl, activation.pluginId)) &&
+      (!item.favorite || item.favorite.target.kind === 'publicPlugin')
+  }
   if (host.platform === 'macos' && host.macPluginMainResults && item.pluginIconUrl && mainResultPluginId &&
       installedMacPluginIcon(item.pluginIconUrl, mainResultPluginId) && !item.favorite && !item.iconKind &&
       (activation.kind === 'executeResult' || (activation.kind === 'informational' && !item.actions && item.hasDefaultAction === false))) return true
