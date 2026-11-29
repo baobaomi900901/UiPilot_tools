@@ -4,12 +4,55 @@ use super::*;
 use crate::public_plugins::launcher_runtime_macos::panel::launcher::{PanelIdentity, PanelLaunch};
 
 pub(crate) trait PanelPresentation: Send + Sync {
+    fn ready(&self) -> bool;
     fn open(&self, ticket: PanelLaunch) -> Option<PanelIdentity>;
     fn current(&self, session: u64) -> bool;
     fn wake(&self, session: u64) -> bool;
     fn close(&self, session: u64);
+    fn bounds(&self, session: u64, bounds: Bounds) -> bool;
+    fn key(&self, session: u64, key: HostKeyEnqueueInput) -> KeyOutcome;
+    fn focus_ack(&self, session: u64, request: u64, focused: bool);
+
 }
-type Presenter = Arc<dyn PanelPresentation>;
+pub(crate) type Presenter = Arc<dyn PanelPresentation>;
+
+use crate::public_plugins::launcher_runtime_macos::panel::{
+    WindowLaunch, transfer::{WindowTransfers, TRANSFER_LIFETIME},
+};
+
+pub(super) fn panel_ready(app: &AppHandle) -> bool {
+    app.try_state::<Presenter>().is_some_and(|owner| owner.ready())
+}
+pub(super) fn window_ready(app: &AppHandle) -> bool {
+    app.try_state::<Arc<WindowTransfers>>().is_some_and(|owner| owner.ready())
+}
+
+pub(super) async fn prepare_window(app: &AppHandle, ticket: WindowLaunch, id: u64) -> Result<SearchResponse, Error> {
+    let unavailable = || Error { code: "pluginQueryFailed", message: "此 Mac 版本暂不能打开插件窗口" };
+    let owner = app.try_state::<Arc<WindowTransfers>>().ok_or_else(unavailable)?.inner().clone();
+    if crate::macos_host::visible_invocation(app) != Some(id) { return Err(Error::stale()); }
+    let runtime = app.state::<Arc<MacApplications>>().runtime.clone();
+    let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
+    let worker = owner.clone();
+    let response = tauri::async_runtime::spawn_blocking(move || worker.prepare(&runtime, &root, id, ticket))
+        .await.map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+    let token = response.window_transfer_token.clone().ok_or_else(unavailable)?;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(TRANSFER_LIFETIME).await;
+        owner.discard(&token);
+    });
+    Ok(response)
+}
+
+#[tauri::command]
+pub(crate) async fn commit_plugin_window_transfer(window: WebviewWindow, transfer_token: String) -> Result<(), Error> {
+    require_main(&window).map_err(|_| Error::caller())?;
+    let app = window.app_handle();
+    let id = crate::macos_host::visible_invocation(app).ok_or_else(Error::stale)?;
+    let owner = app.try_state::<Arc<WindowTransfers>>().ok_or_else(Error::stale)?.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || owner.commit(id, &transfer_token))
+        .await.map_err(|_| Error::unavailable())?.then_some(()).ok_or_else(Error::stale)
+}
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -61,7 +104,7 @@ pub(crate) async fn open_plugin_panel(
         return Err(Error::stale());
     }
     let runtime = app.state::<Arc<MacApplications>>().runtime.clone();
-    if !runtime.available() {
+    if !runtime.available() || !panel_ready(app) {
         return Err(not_ready());
     }
     let root = app
@@ -112,7 +155,7 @@ pub(crate) async fn submit_plugin_panel(
         window.theme().ok(),
     );
     tauri::async_runtime::spawn_blocking(move || {
-        if !owner.current(session) {
+        if !owner.ready() || !owner.current(session) {
             return Err(Error::stale());
         }
         let (identity, _) = runtime
@@ -138,6 +181,76 @@ pub(crate) fn close_plugin_panel(window: WebviewWindow, input: Close) -> Result<
     let session = number(&input.session_epoch)?;
     if let Some(owner) = window.try_state::<Presenter>() {
         owner.close(session);
+    }
+    Ok(())
+}
+
+
+use crate::public_plugins::panel_keys::{HostKeyEnqueueInput, PluginPanelHostKey};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Bounds {
+    pub x: f64, pub y: f64, pub width: f64, pub height: f64,
+}
+
+impl Bounds {
+    fn clamped(self, width: u32, height: u32) -> Option<Self> {
+        if width == 0 || height == 0 || ![self.x, self.y, self.width, self.height].iter().all(|n| n.is_finite())
+            || self.width <= 0.0 || self.height <= 0.0 { return None; }
+        let x = self.x.clamp(0.0, f64::from(width - 1));
+        let y = self.y.clamp(0.0, f64::from(height - 1));
+        Some(Self { x, y, width: self.width.clamp(1.0, f64::from(width) - x),
+            height: self.height.clamp(1.0, f64::from(height) - y) })
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+pub(crate) struct SetBounds { session_epoch: String, bounds: Bounds }
+
+#[tauri::command]
+pub(crate) fn set_plugin_panel_bounds(window: WebviewWindow, input: SetBounds) -> Result<(), Error> {
+    require_main(&window).map_err(|_| Error::caller())?;
+    let session = number(&input.session_epoch)?;
+    let owner = window.try_state::<Presenter>().ok_or_else(not_ready)?;
+    let size = window.inner_size().map_err(|_| not_ready())?;
+    let bounds = input.bounds.clamped(size.width, size.height).ok_or_else(Error::stale)?;
+    owner.bounds(session, bounds).then_some(()).ok_or_else(Error::stale)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+pub(crate) struct Key {
+    session_epoch: String, client_sequence: String,
+    declaration: crate::manifest::PanelHostKeyDeclaration, key: PluginPanelHostKey,
+    ctrl_key: bool, meta_key: bool, shift_key: bool, alt_key: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag="outcome", rename_all="camelCase", rename_all_fields="camelCase")]
+pub(crate) enum KeyOutcome {
+    Enqueued { route_sequence: String }, DroppedQueueFull, Noop, ProtocolViolation,
+}
+
+#[tauri::command]
+pub(crate) fn plugin_panel_host_key_enqueue(window: WebviewWindow, input: Key) -> Result<KeyOutcome, Error> {
+    require_main(&window).map_err(|_| Error::caller())?;
+    let session = number(&input.session_epoch)?;
+    let key = HostKeyEnqueueInput {
+        client_sequence: number(&input.client_sequence)?, declaration: input.declaration, key: input.key,
+        ctrl_key: input.ctrl_key, meta_key: input.meta_key, shift_key: input.shift_key, alt_key: input.alt_key,
+    };
+    if !key.valid_chord() { return Ok(KeyOutcome::ProtocolViolation); }
+    Ok(window.try_state::<Presenter>().filter(|owner| owner.ready()).map_or(KeyOutcome::Noop, |owner| owner.key(session, key)))
+}
+
+#[tauri::command]
+pub(crate) fn plugin_panel_focus_host_input_ack(window: WebviewWindow, session_epoch: String,
+    focus_request_id: String, focused: bool) -> Result<(), Error> {
+    require_main(&window).map_err(|_| Error::caller())?;
+    if let (Some(owner), Ok(session), Ok(request)) = (window.try_state::<Presenter>(), number(&session_epoch), number(&focus_request_id)) {
+        owner.focus_ack(session, request, focused);
     }
     Ok(())
 }

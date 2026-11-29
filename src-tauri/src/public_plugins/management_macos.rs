@@ -115,6 +115,8 @@ pub(crate) struct PermissionRow {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CommandRow {
     #[serde(skip)]
+    surface: Option<PublicOutputMode>,
+    #[serde(skip)]
     summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) hotkey_active: Option<bool>,
@@ -223,6 +225,15 @@ fn row(
         commands: manifest
             .normalized_commands()
             .map(|(id, cmd)| CommandRow {
+                surface: if cmd.activation_mode != PublicActivationMode::Submit { None } else {
+                    match cmd.output_mode {
+                        PublicOutputMode::Panel if manifest.panel.is_some() && !manifest.is_multi_command()
+                            && grants.contains(&PublicPermission::UiPanel) => Some(PublicOutputMode::Panel),
+                        PublicOutputMode::Window if manifest.window.is_some()
+                            && grants.contains(&PublicPermission::UiWindow) => Some(PublicOutputMode::Window),
+                        _ => None,
+                    }
+                },
                 summary: cmd.summary.clone(),
                 hotkey_active: None,
                 hotkey: None,
@@ -1591,12 +1602,15 @@ impl ManagementState {
         self.launcher_catalog(appdata,query,main_results).map(|(_,items)|items)
     }
     pub(crate) fn launcher_catalog(&self,appdata:&Path,query:&str,main_results:bool)->Result<(u64,Vec<crate::model::ResultItem>)> {
+        self.launcher_surface_catalog(appdata, query, main_results, false, false)
+    }
+    pub(crate) fn launcher_surface_catalog(&self,appdata:&Path,query:&str,main_results:bool,panels:bool,windows:bool)->Result<(u64,Vec<crate::model::ResultItem>)> {
         if !appdata.join("plugin-management-v1").try_exists().map_err(|_| Error::Storage)? {
             return Ok((0,Vec::new()));
         }
         self.with(appdata, |manager| {
             let snapshot = manager.list()?;
-            Ok((revision(&snapshot.revision)?,command_entries(&snapshot, query, if main_results { &manager.runtime_catalog } else { &[] })))
+            Ok((revision(&snapshot.revision)?,surface_entries(&snapshot, query, if main_results { &manager.runtime_catalog } else { &[] }, panels, windows)))
         })
     }
     pub(super) fn with_selected_panel<T>(&self,root:&Path,epoch:&ManagementEpoch,context:&super::request_contract::PluginRequestContext,revision:u64,session:u64,
@@ -1771,11 +1785,15 @@ impl ManagementState {
 #[path = "management_macos_tests.rs"]
 mod tests;
 
+#[cfg(test)]
 fn command_entries(
     snapshot: &Snapshot,
     query: &str,
     runtime_catalog: &[RuntimeCommand],
 ) -> Vec<crate::model::ResultItem> {
+    surface_entries(snapshot, query, runtime_catalog, false, false)
+}
+fn surface_entries(snapshot: &Snapshot, query: &str, runtime_catalog: &[RuntimeCommand], panels: bool, windows: bool) -> Vec<crate::model::ResultItem> {
     use crate::model::{LauncherResultActivation, ResultFavorite, ResultItem};
     let query = query.trim();
     if query.len() > 65_536 || query.contains('\0') {
@@ -1837,6 +1855,16 @@ fn command_entries(
                         r.favorite,
                     )
                 });
+            let activation = activation.or_else(|| {
+                let argument = if slash.is_some() { argument.trim() } else { "" }.to_owned();
+                match command.surface {
+                    Some(PublicOutputMode::Panel) if panels => LauncherResultActivation::panel_activation(
+                        plugin.plugin_id.clone(), command.id.clone(), argument, command.favorite),
+                    Some(PublicOutputMode::Window) if windows => LauncherResultActivation::window_activation(
+                        plugin.plugin_id.clone(), command.id.clone(), command.name.clone(), argument, command.favorite),
+                    _ => None,
+                }
+            });
             let mut subtitle = format!("{} · {}", plugin.name, command.id);
             if let Some(summary) = &command.summary {
                 subtitle.push_str(" · ");

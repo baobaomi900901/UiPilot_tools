@@ -75,6 +75,18 @@ pub(crate) fn plugin_main_results_available(window: &WebviewWindow) -> bool {
     window.try_state::<Arc<MacApplications>>().is_some_and(|service| service.runtime.available())
 }
 
+pub(crate) fn panel_presentation_available(app: &AppHandle) -> bool {
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    { command_runtime_available(app) && launcher_panel::panel_ready(app) }
+    #[cfg(not(feature="macos-plugin-runtime-acceptance"))]
+    { let _ = app; false }
+}
+pub(crate) fn window_presentation_available(app: &AppHandle) -> bool {
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    { command_runtime_available(app) && launcher_panel::window_ready(app) }
+    #[cfg(not(feature="macos-plugin-runtime-acceptance"))]
+    { let _ = app; false }
+}
 pub(crate) fn setup(app: &mut tauri::App) {
     let registries = Arc::new(ResultRegistries::default());
     let management = app.state::<Arc<ManagementState>>().inner().clone();
@@ -202,8 +214,9 @@ pub(crate) async fn search_apps(
         match route {
             Route::Published(response) => return Ok(Some(response)),
             Route::Stale => return Ok(None),
-            // No native view can currently reserve a media-attested destination.
-            // Refuse the owned submission before onCommand can issue notifications or other effects.
+            #[cfg(feature="macos-plugin-runtime-acceptance")]
+            Route::Window(ticket) => return launcher_panel::prepare_window(app, ticket, id).await.map(Some),
+            #[cfg(not(feature="macos-plugin-runtime-acceptance"))]
             Route::Window(_) => return Err(Error { code: "pluginQueryFailed", message: "此 Mac 版本暂不能打开插件窗口" }),
             Route::NotHandled => {},
         }
@@ -225,10 +238,12 @@ pub(crate) async fn search_apps(
     if let Some(response) = quick_query(&service, token, &query) { return Ok(response); }
     let plugins = {
         let available = service.runtime.available();
+        let panels = panel_presentation_available(app);
+        let windows = window_presentation_available(app);
         let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
         let management = service.management.clone();
         let catalog_query = query.clone();
-        tauri::async_runtime::spawn_blocking(move || management.launcher_catalog(&root, &catalog_query, available))
+        tauri::async_runtime::spawn_blocking(move || management.launcher_surface_catalog(&root, &catalog_query, available, panels, windows))
             .await.map_err(|_| Error::unavailable())?
             .map_err(|_| Error { code: "searchUnavailable", message: "无法读取插件命令，请在设置中刷新插件列表" })?
     };
@@ -335,20 +350,23 @@ fn publish_catalog_with_links(service: &MacApplications, settings: &SettingsStor
     }
     entries.extend(crate::macos_quicklinks::entries(&settings.snapshot(), query, links));
     if let Some(entry) = web_command_entry(settings, query) { entries.push(entry); }
-    entries.extend(plugins.into_iter().map(|item| {
-        #[cfg(feature="macos-plugin-runtime-acceptance")]
-        if let crate::model::LauncherResultActivation::PanelActivation { plugin_id, command_id, initial_argument, .. }=&item.activation {
-            let action=ResultAction::MacPanelEntry {plugin:plugin_id.clone(),command:command_id.clone(),argument:initial_argument.clone(),revision:_revision};
-            return (item,Some(action));
-        }
-        (item,None)
-    }));
+    entries.extend(plugins.into_iter().map(|item| catalog_entry(item, _revision)));
     if let Some(entry) = web_entry(settings, query) { entries.push(entry); }
     service.registry.publish_if_latest(token, entries, || true, |id, items| {
         let mut response = search_response(id, items);
         response.replace_local_results = command;
         response
     })
+}
+
+pub(crate) fn catalog_entry(item: crate::model::ResultItem, _revision: u64) -> (crate::model::ResultItem, Option<ResultAction>) {
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    if let crate::model::LauncherResultActivation::PanelActivation { plugin_id, command_id, initial_argument, .. } = &item.activation {
+        let action = ResultAction::MacPanelEntry { plugin: plugin_id.clone(), command: command_id.clone(),
+            argument: initial_argument.clone(), revision: _revision };
+        return (item, Some(action));
+    }
+    (item, None)
 }
 
 fn plugin_query_error(error: crate::public_plugins::launcher_runtime_macos::Error) -> Error {

@@ -162,6 +162,12 @@ pub(in crate::public_plugins) struct WindowDestination {
     alive: std::sync::Weak<()>,
 }
 impl WindowDestination {
+    #[cfg(test)]
+    pub(in crate::public_plugins) fn for_test(
+        authority: Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>,
+        guard: crate::public_plugins::webview_audio_guard::WebViewGuardHandle, session: u64, alive: &Arc<()>,
+    ) -> Self { Self { authority, guard, session, alive: Arc::downgrade(alive) } }
+
     pub(in crate::public_plugins) fn current(&self, plugin: &str) -> bool {
         self.alive.upgrade().is_some() && self.authority.guarded_content(&self.guard, plugin, self.session)
     }

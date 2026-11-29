@@ -87,32 +87,18 @@ impl Opened {
         } else {
             PluginInvocationTheme::Dark
         };
-        // The synthetic renderer admission supplies the same typed result that a qualified native owner would publish.
-        let token = registry
-            .begin_query(crate::result_registry::QueryDomain::Application, "1", 1)
-            .unwrap();
-        let revision = host
-            .with(root, |m| m.list())
-            .unwrap()
-            .revision
-            .parse()
-            .unwrap();
-        let (request, item) = registry
-            .publish_if_latest(
-                token,
-                vec![(
-                    (),
-                    Some(crate::result_registry::ResultAction::MacPanelEntry {
-                        plugin: plugin.into(),
-                        command: "default".into(),
-                        argument: input.into(),
-                        revision,
-                    }),
-                )],
-                || true,
-                |id, rows| (id, rows.into_iter().next().unwrap().0),
-            )
-            .unwrap();
+        let query = format!("/{} {}", if demo { "demo-panel" } else { "templates" }, input);
+        let query = query.trim_end();
+        let (_, disabled) = host.launcher_surface_catalog(root, query, true, false, false).unwrap();
+        assert_eq!(disabled.len(), 1);
+        assert!(matches!(disabled[0].activation, crate::model::LauncherResultActivation::UnavailablePlugin { .. }));
+        let (revision, items) = host.launcher_surface_catalog(root, query, true, true, false).unwrap();
+        assert_eq!(items.len(), 1);
+        let token = registry.begin_query(crate::result_registry::QueryDomain::Application, "1", 1).unwrap();
+        let (request, item) = registry.publish_if_latest(
+            token, items.into_iter().map(|item| crate::macos_apps::catalog_entry(item, revision)).collect(),
+            || true, |id, rows| (id, rows.into_iter().next().unwrap().0),
+        ).unwrap();
         for (seq, argument, id) in [
             (2, "", item.as_str()),
             (1, "other", item.as_str()),

@@ -132,19 +132,79 @@ pub(super) fn demo_window_updates(package: &VerifiedPackage, root: &Path) {
         move |_, _, content| sink.lock().unwrap().push(content.to_owned()));
     assert!(host.notifications.set(notices.clone()).is_ok());
     host.with(root, |manager| { manager.seed_candidate_panel(package.clone()); Ok(()) }).unwrap();
-    let runtime = LauncherRuntime::local_service(host.clone());
+    let registry = crate::result_registry::ResultRegistries::default().main().clone();
+    let runtime = LauncherRuntime::local_service_with_registry(host.clone(), registry.clone(), Duration::from_secs(30));
     let plugin = &package.manifest().plugin_id;
+    use super::super::{
+        launcher_runtime_macos::{Route, panel::{WindowInitialization, transfer::{ReservedWindow, WindowRenderer, WindowTransfers}}},
+        panel_native_macos::window::WindowDestination,
+        webview_audio_guard::WebViewGuardHandle, window_document_macos::WindowDocument,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    #[derive(Default)]
+    struct Sink {
+        ready: AtomicBool,
+        session: AtomicU64,
+        current: Mutex<Option<Arc<WindowDocument>>>,
+    }
+    struct View {
+        sink: Arc<Sink>, session: u64, authority: Arc<WebViewGuardAuthority>,
+        guard: WebViewGuardHandle, destination: WindowDestination, _alive: Arc<()>,
+    }
+    impl ReservedWindow for View {
+        fn destination(&self) -> &WindowDestination { &self.destination }
+        fn present(self: Box<Self>, init: WindowInitialization) -> bool {
+            let Some(doc) = init.attach(self.session, self.authority, self.guard) else { return false };
+            self.sink.current.lock().unwrap().replace(doc);
+            true
+        }
+    }
+    struct Renderer(Arc<Sink>);
+    impl WindowRenderer for Renderer {
+        fn ready(&self) -> bool { self.0.ready.load(Ordering::Acquire) }
+        fn reserve(&self, plugin: &str) -> Option<Box<dyn ReservedWindow>> {
+            let session = self.0.session.fetch_add(1, Ordering::AcqRel) + 1;
+            let authority = Arc::new(WebViewGuardAuthority::default());
+            let guard = authority.issue(WebViewGuardOwner::Content {
+                label: "cef-demo-window".into(), plugin_id: plugin.into(), session_generation: session,
+            }).unwrap();
+            complete_bootstrap(&authority, &guard, &mut TestNavigation).unwrap();
+            let alive = Arc::new(());
+            let destination = WindowDestination::for_test(authority.clone(), guard.clone(), session, &alive);
+            Some(Box::new(View { sink: self.0.clone(), session, authority, guard, destination, _alive: alive }))
+        }
+    }
+    let sink = Arc::new(Sink::default());
+    let transfers = WindowTransfers::new(Arc::new(Renderer(sink.clone())));
+    let mut seq = 0;
     for epoch in 1..=2 {
+        // First attempt: even a valid installed Window cannot execute before the backend is ready.
+        let invocation: u64 = epoch;
+        registry.on_show(invocation.to_string());
+        runtime.begin_invocation(invocation);
         let input = format!("窗口 {epoch} 🧪");
+        let query = format!("/demo-win {input}");
         let theme = if epoch == 1 { PluginInvocationTheme::Light } else { PluginInvocationTheme::Dark };
-        let initialization = runtime.initialize_window(root, &host.epoch().unwrap(),
-            plugin, "default", 1, &input, theme, 1).unwrap();
-        let authority = Arc::new(WebViewGuardAuthority::default());
-        let guard = authority.issue(WebViewGuardOwner::Content {
-            label: "cef-demo-window".into(), plugin_id: plugin.clone(), session_generation: epoch,
-        }).unwrap();
-        complete_bootstrap(&authority, &guard, &mut TestNavigation).unwrap();
-        let doc = initialization.attach(epoch, authority, guard).unwrap();
+        let mut route = || {
+            seq += 1;
+            let Route::Window(ticket) = runtime.route(root, invocation, seq, &query, theme, true, None).unwrap()
+                else { panic!("expected installed Window route") };
+            ticket
+        };
+        sink.ready.store(false, Ordering::Release);
+        assert!(transfers.prepare(&runtime, root, invocation, route()).is_none());
+        notices.deliver_due(Instant::now() + Duration::from_secs(11));
+        assert_eq!(delivered.lock().unwrap().len(), (epoch-1) as usize);
+        sink.ready.store(true, Ordering::Release);
+        let (_, rows) = host.launcher_surface_catalog(root, &query, true, false, transfers.ready()).unwrap();
+        assert!(matches!(&rows[0].activation, crate::model::LauncherResultActivation::WindowActivation{plugin_id, initial_argument, ..} if plugin_id==plugin && initial_argument==&input));
+        let response = transfers.prepare(&runtime, root, invocation, route()).unwrap();
+        let token = response.window_transfer_token.unwrap();
+        assert!(!transfers.commit(invocation, "wrong-token"));
+        assert!(transfers.commit(invocation, &token));
+        assert!(!transfers.commit(invocation, &token));
+        let doc = sink.current.lock().unwrap().take().unwrap();
         let update = doc.take().unwrap();
         notices.deliver_due(Instant::now() + Duration::from_secs(11));
         let records = delivered.lock().unwrap();

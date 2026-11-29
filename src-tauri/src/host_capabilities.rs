@@ -12,6 +12,8 @@ pub(crate) struct HostCapabilities {
     mac_plugin_command_shortcut_settings: bool,
     mac_selection_shortcut_settings: bool,
     mac_plugin_main_results: bool,
+    mac_plugin_panels: bool,
+    mac_plugin_windows: bool,
     files: bool,
     screenshot: bool,
     messages: bool,
@@ -88,12 +90,21 @@ pub(crate) fn get_host_capabilities(window: WebviewWindow) -> Result<HostCapabil
     let mac_plugin_main_results = crate::macos_apps::plugin_main_results_available(&window);
     #[cfg(not(target_os = "macos"))]
     let mac_plugin_main_results = false;
+    #[cfg(target_os = "macos")]
+    let surfaces = {
+        use tauri::Manager;
+        let app = window.app_handle();
+        (crate::macos_apps::panel_presentation_available(app), crate::macos_apps::window_presentation_available(app))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let surfaces = (false, false);
     Ok(HostCapabilities {
         version: 1, platform: if windows { "windows" } else { "macos" },
         mac_plugin_permissions: cfg!(target_os = "macos"),
         mac_plugin_command_shortcut_settings: cfg!(target_os = "macos"),
         mac_selection_shortcut_settings: cfg!(target_os = "macos"),
         mac_plugin_main_results,
+        mac_plugin_panels: surfaces.0, mac_plugin_windows: surfaces.1,
         plugin_management: cfg!(target_os = "macos"),
         plugins: windows, files: windows || mac_find_enabled(), screenshot: windows, messages: windows || cfg!(target_os = "macos"), credentials: windows || cfg!(target_os = "macos"),
         login_items: cfg!(all(target_os = "macos", feature = "macos-login-item-preview")),

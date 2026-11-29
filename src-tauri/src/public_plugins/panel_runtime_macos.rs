@@ -572,3 +572,7 @@ impl LauncherRuntime {
         result
     }
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[path = "launcher_window_transfer_macos.rs"]
+pub(crate) mod transfer;
