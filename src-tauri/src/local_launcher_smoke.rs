@@ -77,8 +77,16 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
     let main=app.get_webview_window("main").ok_or("main")?;
     let show=|| {
         let old=crate::macos_host::visible_invocation(app);
-        crate::macos_host::show(app);
+        let host = app.clone();
+        if app.run_on_main_thread(move || {
+            let Some(thread) = objc2::MainThreadMarker::new() else { return; };
+            let own = objc2_app_kit::NSApplication::sharedApplication(thread);
+            #[allow(deprecated)]
+            own.activateIgnoringOtherApps(true);
+            crate::macos_host::show(&host);
+        }).is_err() { return false; }
         wait(||crate::macos_host::visible_invocation(app).is_some_and(|id|Some(id)!=old) &&
+            main.is_visible().unwrap_or(false) && main.is_focused().unwrap_or(false) &&
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
     for (name,query) in [("return","demo-return"),("panel","demo-panel"),("window","/demo-win QaWindow")] {
@@ -96,6 +104,9 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
                 if !enter(&main,"launcher-main-result-suffix-") {return Err("returnSubmit");}
                 stage("returnSubmit");
                 if !wait(||evaluate(&main,"return Array.from(document.querySelectorAll('[role=option]')).some(e=>e.textContent.includes('QaReturn')&&e.textContent.includes('Demo return result'))")) {
+                    println!("{{\"returnWindow\":true,\"visible\":{},\"focused\":{},\"invocation\":{}}}",
+                        main.is_visible().unwrap_or(false), main.is_focused().unwrap_or(false),
+                        crate::macos_host::visible_invocation(app).is_some());
                     let flags=[
                         ("capsule", "return !!document.querySelector('[id^=launcher-main-result-suffix-]')"),
                         ("argument","return document.querySelector('[id^=launcher-main-result-suffix-]')?.value==='QaReturn'"),
