@@ -79,6 +79,12 @@ int main(int argc,char** argv) {
       [ProbeApplication sharedApplication];
       [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
       CefSettings s;s.command_line_args_disabled=true;s.windowless_rendering_enabled=true;
+      // This authenticated browser is itself nested in the launcher. CEF's
+      // default top-level bundle belongs to the launcher, not to this role.
+      NSBundle* role=NSBundle.mainBundle;
+      CefString(&s.main_bundle_path)=role.bundlePath.UTF8String;
+      CefString(&s.framework_dir_path)=[role.privateFrameworksPath
+          stringByAppendingPathComponent:@"Chromium Embedded Framework.framework"].UTF8String;
       s.log_severity=LOGSEVERITY_DISABLE;CefString(&s.root_cache_path)=cache;
       CefRefPtr<SmokeClient> blank;
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
