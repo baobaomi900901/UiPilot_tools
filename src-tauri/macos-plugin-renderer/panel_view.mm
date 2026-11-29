@@ -162,3 +162,12 @@ extern "C" bool uipilot_cef_window_present(void* handle) {
   if(!view.shell || !view.superview || !view->input) return false;
   [view.shell center];[view.shell makeKeyAndOrderFront:nil];return view.shell.isVisible;
 }
+
+extern "C" bool uipilot_panel_view_focus(void* handle,void* target) {
+  if(!NSThread.isMainThread || !handle) return false;
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  NSWindow* window=view.window;
+  NSView* destination=target?(__bridge NSView*)target:view;
+  return !view.hidden && window.isKeyWindow && !window.attachedSheet &&
+         destination.window==window && [window makeFirstResponder:destination];
+}

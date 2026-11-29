@@ -62,6 +62,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn uipilot_panel_view_bounds(view: *mut c_void, x: f64, y: f64, w: f64, h: f64) -> bool;
     fn uipilot_panel_view_close(view: *mut c_void);
+    fn uipilot_panel_view_focus(view: *mut c_void, target: *mut c_void) -> bool;
 }
 
 pub(super) fn peer_live(pipe: &UnixStream) -> bool {
@@ -100,8 +101,10 @@ struct Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         let _ = self.pipe.shutdown(Shutdown::Both);
-        unsafe {
-            uipilot_renderer_panel_stop(self.pid);
+        if self.pid > 0 {
+            unsafe {
+                uipilot_renderer_panel_stop(self.pid);
+            }
         }
     }
 }
@@ -269,7 +272,22 @@ impl Active {
             });
         }
     }
-    fn focus(&self) -> Option<String> {
+    fn focus(self: &Arc<Self>) -> Option<String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let owner = self.clone();
+        self.app
+            .get_webview_window("main")?
+            .with_webview(move |webview| {
+                let view = owner.view.load(Ordering::SeqCst);
+                let ok = view != 0
+                    && owner.current()
+                    && unsafe { uipilot_panel_view_focus(view as *mut c_void, webview.inner()) };
+                let _ = tx.try_send(ok);
+            })
+            .ok()?;
+        if !rx.recv_timeout(Duration::from_secs(2)).ok()? {
+            return None;
+        }
         let req = self
             .focus_seq
             .fetch_add(1, Ordering::Relaxed)
@@ -287,7 +305,7 @@ impl Active {
         self.focus.lock().ok()?.take();
         (focused && self.current()).then(|| "null".into())
     }
-    fn dispatch(&self, body: &str) -> Option<String> {
+    fn dispatch(self: &Arc<Self>, body: &str) -> Option<String> {
         if !self.current() {
             return None;
         }
@@ -465,19 +483,40 @@ impl PanelPresentation for Owner {
         let Some(s) = self.get(id) else {
             return KeyOutcome::Noop;
         };
-        let route = (|| {
+        let delivery = (|| {
             let mut panels = self.host.panels.lock().ok()?;
             let DocumentPort::Panel(ep) = &s.endpoint else {
                 return None;
             };
-            panels.queue_key(&ep.doc, key)?;
-            panels.last_key_route(&ep.doc)
+            let focus = panels.queue_key(&ep.doc, key)?;
+            Some((panels.last_key_route(&ep.doc)?, focus))
         })();
-        if let Some(route_sequence) = route.filter(|_| s.send(json!({"op":"keys"}))) {
-            KeyOutcome::Enqueued { route_sequence }
-        } else {
-            KeyOutcome::Noop
+        let Some((route_sequence, focus)) = delivery else {
+            return KeyOutcome::Noop;
+        };
+        if focus {
+            let app = self.app.clone();
+            if app
+                .run_on_main_thread(move || {
+                    let view = s.view.load(Ordering::SeqCst);
+                    if !s.current()
+                        || view == 0
+                        || !unsafe {
+                            uipilot_panel_view_focus(view as *mut c_void, std::ptr::null_mut())
+                        }
+                        || !s.send(json!({"op":"keys","focus":true}))
+                    {
+                        s.stop();
+                    }
+                })
+                .is_err()
+            {
+                return KeyOutcome::Noop;
+            }
+        } else if !s.send(json!({"op":"keys","focus":false})) {
+            return KeyOutcome::Noop;
         }
+        KeyOutcome::Enqueued { route_sequence }
     }
     fn focus_ack(&self, id: u64, req: u64, focused: bool) {
         if let Some(s) = self.get(id) {
@@ -688,18 +727,40 @@ impl Owner {
         state_for_wait.current().then_some(())
     }
 }
+fn renderer_path() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    Some(
+        executable
+            .parent()?
+            .parent()?
+            .join("Helpers/UiPilot Plugin Renderer.app/Contents/MacOS/UiPilot Plugin Renderer"),
+    )
+}
+
+/// Reuse the production candidate's authenticated, isolated blank-page handshake.
+/// The supervisor reaps only its private child group. No launcher or user store opens.
+pub(crate) fn probe() -> bool {
+    let Some(exe) = renderer_path() else {
+        return false;
+    };
+    for independent in [false, true] {
+        let Some(mut browser) = Browser::open(&exe, independent) else {
+            return false;
+        };
+        let _ = browser.pipe.shutdown(Shutdown::Both);
+        let pid = std::mem::replace(&mut browser.pid, -1);
+        if !unsafe { uipilot_renderer_panel_stop(pid) } {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc<ManagementState>) {
     let Some(root) = app.path().app_data_dir().ok() else {
         return;
     };
-    let Some(contents) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent()?.parent().map(Path::to_owned))
-    else {
-        return;
-    };
-    let exe =
-        contents.join("Helpers/UiPilot Plugin Renderer.app/Contents/MacOS/UiPilot Plugin Renderer");
+    let Some(exe) = renderer_path() else { return };
     // A missing or mismatched component must not advertise effective presentation.
     let Some(browser) = Browser::open(&exe, false) else {
         return;

@@ -119,7 +119,8 @@ class InstalledPanel final : public TemplatesClient {
       browser_->GetHost()->SendKeyEvent(key);
       key.type=KEYEVENT_KEYUP;browser_->GetHost()->SendKeyEvent(key);return true;
     }
-    if([op isEqual:@"keys"] && packet.count==2) {
+    if([op isEqual:@"keys"] && packet.count==3) {
+      if([packet[@"focus"] boolValue]) browser_->GetHost()->SetFocus(true);
       frame->ExecuteJavaScript("window.__UIPILOT_PANEL_KEYS__?.()",target(),0);return true;
     }
     if([packet[@"op"] isEqual:@"wake"] && packet.count==2) {
