@@ -75,6 +75,8 @@ def exercise(browser_path, root, theme, frame_dir, early_theme=False):
                                     width,height=struct.unpack_from('II',pixels,16)
                                     surface=pixels[24:24+width*height*4]
                                     if surface[:4]==bg and surface.count(fg)>16:
+                                        if frame_dir:
+                                            save_frame(frame_dir / f'demo-panel-static-{theme}.png',pixels)
                                         print(f'{theme} staticTextPaintedBeforeRuntime=true')
                                         break
                                     if time.monotonic()>=limit:
