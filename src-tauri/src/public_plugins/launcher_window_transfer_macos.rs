@@ -5,6 +5,13 @@ use crate::model::{search_response, SearchResponse};
 use crate::public_plugins::panel_native_macos::window::WindowDestination;
 use std::{path::Path, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
+#[cfg(feature = "macos-plugin-local-qa")]
+fn smoke_timing(stage: &str, start: Instant) {
+    if crate::local_launcher_smoke::active() {
+        println!("{{\"windowTiming\":\"{stage}\",\"elapsedUs\":{}}}", start.elapsed().as_micros());
+    }
+}
+
 pub(crate) const TRANSFER_LIFETIME: Duration = Duration::from_secs(5);
 
 pub(in crate::public_plugins) trait ReservedWindow: Send {
@@ -42,8 +49,14 @@ impl WindowTransfers {
     pub(crate) fn prepare(&self, runtime: &Arc<LauncherRuntime>, root: &Path, invocation: u64,
         ticket: WindowLaunch) -> Option<SearchResponse> {
         if !self.ready() { return None; }
+        #[cfg(feature = "macos-plugin-local-qa")]
+        let start = Instant::now();
         let view = self.renderer.reserve(&ticket.plugin)?;
+        #[cfg(feature = "macos-plugin-local-qa")]
+        smoke_timing("reserved", start);
         let init = ticket.initialize(runtime, root, view.destination())?;
+        #[cfg(feature = "macos-plugin-local-qa")]
+        smoke_timing("runtimeReady", start);
         let request = init.context.request_id.clone();
         let token = format!("window-transfer-{request}");
         let (owner_runtime, owner, destination) = init.origin.as_ref()?;

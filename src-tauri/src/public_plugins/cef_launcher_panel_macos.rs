@@ -490,12 +490,12 @@ enum SpareState<T> {
     Ready(T),
 }
 
-struct PanelSpare<T> {
+struct RendererSpare<T> {
     state: Mutex<SpareState<T>>,
     finished: std::sync::Condvar,
 }
 
-impl<T: Send + 'static> PanelSpare<T> {
+impl<T: Send + 'static> RendererSpare<T> {
     fn ready(value: T) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(SpareState::Ready(value)),
@@ -530,7 +530,7 @@ impl<T: Send + 'static> PanelSpare<T> {
         }
         *state = SpareState::Starting;
         let weak = Arc::downgrade(self);
-        let job = std::thread::Builder::new().name("uipilot-panel-spare".into()).spawn(move || {
+        let job = std::thread::Builder::new().name("uipilot-renderer-spare".into()).spawn(move || {
             let browser = open();
             if let Some(pool) = weak.upgrade() {
                 if let Ok(mut state) = pool.state.lock() {
@@ -553,7 +553,7 @@ struct Owner {
     runtime: Arc<LauncherRuntime>,
     host: Arc<ManagementState>,
     next: AtomicU64,
-    warm: Arc<PanelSpare<Browser>>,
+    warm: Arc<RendererSpare<Browser>>,
     active: Mutex<Option<Arc<Active>>>,
 }
 impl Owner {
@@ -1162,13 +1162,13 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
         runtime,
         host,
         next: AtomicU64::new(1),
-        warm: PanelSpare::ready(browser),
+        warm: RendererSpare::ready(browser),
         active: Mutex::new(None),
     });
     if let Some(window) = Browser::open(&owner.exe, true) {
         app.manage(Arc::new(WindowTransfers::new(Arc::new(WindowOwner {
             owner: owner.clone(),
-            warm: Mutex::new(Some(window)),
+            warm: RendererSpare::ready(window),
         }))));
     }
     app.manage(owner as Presenter);
@@ -1176,7 +1176,22 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
 
 struct WindowOwner {
     owner: Arc<Owner>,
-    warm: Mutex<Option<Browser>>,
+    warm: Arc<RendererSpare<Browser>>,
+}
+
+// Start another authenticated Window blank after this reservation is shown or
+// discarded. An already mounted document never goes back in the pool.
+struct RefillWindowBlank {
+    pool: std::sync::Weak<RendererSpare<Browser>>,
+    executable: PathBuf,
+}
+impl Drop for RefillWindowBlank {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.upgrade() {
+            let executable = self.executable.clone();
+            pool.replenish(move || Browser::open(&executable, true));
+        }
+    }
 }
 struct WindowReservation {
     owner: Arc<Owner>,
@@ -1186,18 +1201,22 @@ struct WindowReservation {
     guard: crate::public_plugins::webview_audio_guard::WebViewGuardHandle,
     session: u64,
     _alive: Arc<()>,
+    _refill: RefillWindowBlank,
 }
 impl WindowRenderer for WindowOwner {
     fn ready(&self) -> bool {
         self.owner.runtime.available()
     }
     fn reserve(&self, plugin: &str) -> Option<Box<dyn ReservedWindow>> {
-        let browser = self
-            .warm
-            .lock()
-            .ok()?
-            .take()
-            .or_else(|| Browser::open(&self.owner.exe, true))?;
+        // A rapid reopen may arrive before the preceding reservation has
+        // finished. Join the existing producer instead of starting a second one.
+        let executable = self.owner.exe.clone();
+        self.warm.replenish(move || Browser::open(&executable, true));
+        let browser = self.warm.take().ok()??;
+        let refill = RefillWindowBlank {
+            pool: Arc::downgrade(&self.warm),
+            executable: self.owner.exe.clone(),
+        };
         let session = self
             .owner
             .next
@@ -1230,6 +1249,7 @@ impl WindowRenderer for WindowOwner {
             guard,
             session,
             _alive: alive,
+            _refill: refill,
         }))
     }
 }
@@ -1277,12 +1297,24 @@ impl ReservedWindow for WindowReservation {
 
 #[cfg(test)]
 mod panel_spare_tests {
-    use super::PanelSpare;
+    use super::RendererSpare;
     use std::sync::mpsc;
 
     #[test]
+    fn window_checkout_never_uses_panel_blank_and_failed_refill_retries_on_demand() {
+        let panel = RendererSpare::ready("panel");
+        let window = RendererSpare::ready("window-1");
+        assert_eq!(window.take().unwrap(), Some("window-1"));
+        window.replenish(|| None);
+        assert_eq!(window.take().unwrap(), None);
+        window.replenish(|| Some("window-2"));
+        assert_eq!(window.take().unwrap(), Some("window-2"));
+        assert_eq!(panel.take().unwrap(), Some("panel"));
+    }
+
+    #[test]
     fn spare_is_fresh_single_use_and_coalesces_pending_refills() {
-        let pool = PanelSpare::ready(1);
+        let pool = RendererSpare::ready(1);
         assert_eq!(pool.take().unwrap(), Some(1));
         let (release, wait) = mpsc::channel();
         pool.replenish(move || wait.recv().ok());
