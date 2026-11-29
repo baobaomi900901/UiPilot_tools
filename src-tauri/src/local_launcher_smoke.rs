@@ -75,7 +75,7 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
         wait(||crate::macos_host::visible_invocation(app).is_some_and(|id|Some(id)!=old) &&
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
-    for (name,query) in [("return","/demo-return"),("panel","/demo-panel"),("window","/demo-win QaWindow")] {
+    for (name,query) in [("return","demo-return"),("panel","demo-panel"),("window","/demo-win QaWindow")] {
         if !show() || !input(&main,"launcher-query-",query) {return Err("queryInput");}
         let command=query.split_whitespace().next().unwrap().trim_start_matches('/');
         let choose=format!("const e=document.querySelector('[role=option][aria-selected=true]');return !!e&&e.textContent.toLowerCase().includes('{command}')");
