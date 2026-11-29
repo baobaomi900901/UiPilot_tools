@@ -22,6 +22,34 @@ static bool observe(const void* owner,const uint8_t* bytes,size_t count) {
   return true;
 }
 static void release(const void*) {}
+@interface UnorderedLauncher : NSWindow
+@end
+@implementation UnorderedLauncher
+- (BOOL)isKeyWindow {return YES;} // fixture owns the window without showing it
+@end
+static void testHide(int fd) {
+  NSWindow* window=[[UnorderedLauncher alloc] initWithContentRect:NSMakeRect(0,0,300,140)
+      styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+  window.releasedWhenClosed=NO;
+  WKWebViewConfiguration* config=[WKWebViewConfiguration new];
+  config.websiteDataStore=WKWebsiteDataStore.nonPersistentDataStore;
+  WKWebView* web=[[WKWebView alloc] initWithFrame:window.contentView.bounds configuration:config];
+  [window.contentView addSubview:web];
+  [web loadHTMLString:@"<input id='launcher-panel-suffix-x' data-panel-epoch='7'><script>window.hides=0;document.querySelector('input').onfocus=()=>{};document.addEventListener('uipilot-panel-hide',()=>{});document.querySelector('input').addEventListener('uipilot-panel-hide',e=>{hides++;e.preventDefault()})</script>" baseURL:nil];
+  NSDate* until=[NSDate dateWithTimeIntervalSinceNow:5];
+  while(web.loading && until.timeIntervalSinceNow>0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  Receipt receipt;void* handle=uipilot_panel_view_open((__bridge void*)window,fd,observe,&receipt,release);
+  assert(handle && uipilot_panel_view_bounds(handle,0,0,100,100));
+  auto check=[&](uint64_t epoch,bool commit) {
+    int value=-1;
+    uipilot_cef_panel_hide(handle,(__bridge void*)web,epoch,commit,&value,[](const void* p,bool ok){*static_cast<int*>(const_cast<void*>(p))=ok;});
+    NSDate* end=[NSDate dateWithTimeIntervalSinceNow:3];
+    while(value<0 && end.timeIntervalSinceNow>0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert(value>=0);return value;
+  };
+  assert(!check(8,true) && check(7,false) && check(7,true) && !window.visible);
+  uipilot_panel_view_close(handle);[window close];
+}
 int main() { @autoreleasepool {
   [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];
   FILE* temp=tmpfile();assert(temp && !ftruncate(fileno(temp),sizeof(ui_panel_pixels)));
@@ -49,6 +77,6 @@ int main() { @autoreleasepool {
   [shell close];assert(shell.retired && b.closes==1 && a.closes==0 && other.closes==0);
   assert(!((__bridge UiPluginShell*)second).retired);
   uipilot_panel_view_close(replacement);uipilot_cef_window_release(next);
-  uipilot_panel_view_close(unrelated);uipilot_cef_window_release(second);fclose(temp);
+  uipilot_panel_view_close(unrelated);uipilot_cef_window_release(second);testHide(fileno(temp));fclose(temp);
   puts("twoHiddenShells samePluginReused pinPreserved scopedShortcut explicitClose");
 } }

@@ -65,6 +65,8 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn uipilot_panel_view_bounds(view: *mut c_void, x: f64, y: f64, w: f64, h: f64) -> bool;
     fn uipilot_panel_view_close(view: *mut c_void);
+    fn uipilot_cef_panel_hide(view:*mut c_void,web:*mut c_void,epoch:u64,commit:bool,
+        owner:*const c_void,reply:unsafe extern "C" fn(*const c_void,bool));
     fn uipilot_panel_view_focus(view: *mut c_void, target: *mut c_void) -> bool;
 }
 
@@ -237,6 +239,7 @@ struct Active {
     sender: std::sync::mpsc::SyncSender<Value>,
     focus: Mutex<Option<(u64, std::sync::mpsc::SyncSender<bool>)>>,
     focus_seq: AtomicU64,
+    hide: Mutex<Option<(u64,std::time::Instant,bool)>>,
 }
 impl Active {
     fn current(&self) -> bool {
@@ -308,6 +311,56 @@ impl Active {
         self.focus.lock().ok()?.take();
         (focused && self.current()).then(|| "null".into())
     }
+    fn launcher_hide(&self, owner:Arc<Self>,commit:bool)->Option<()> {
+        unsafe extern "C" fn reply(context:*const c_void,ok:bool) {
+            let sender=unsafe {Box::from_raw(context as *mut std::sync::mpsc::SyncSender<bool>)};
+            let _=sender.try_send(ok);
+        }
+        let (sender,recv)=std::sync::mpsc::sync_channel(1);
+        self.app.get_webview_window("main")?.with_webview(move |web| {
+            let view=owner.view.load(Ordering::Acquire);
+            if view==0 || !owner.current() {return;}
+            unsafe {uipilot_cef_panel_hide(view as *mut c_void,web.inner(),owner.epoch,commit,
+                Box::into_raw(Box::new(sender)).cast(),reply)};
+        }).ok()?;
+        (recv.recv_timeout(Duration::from_secs(2)).ok()? && self.current()).then_some(())
+    }
+    fn hide_control(self:&Arc<Self>,body:&str)->Option<String> {
+        if body=="host.hide.admit" {
+            self.launcher_hide(self.clone(),false)?;
+            let mut pending=self.hide.lock().ok()?;
+            if pending.is_some_and(|(_,at,_)|at.elapsed()<Duration::from_secs(30)) {
+                return Some("null".into());
+            }
+            let ticket=self.focus_seq.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|n|n.checked_add(1)).ok()?+1;
+            *pending=Some((ticket,std::time::Instant::now(),false));
+            return Some(format!("\"{ticket}\""));
+        }
+        let (op,value)=body.split_once('\n')?;
+        let ticket=value.parse::<u64>().ok()?;
+        let mut pending=self.hide.lock().ok()?;
+        let Some((id,at,observed))=pending.as_mut() else {return Some("null".into())};
+        if *id!=ticket || at.elapsed()>=Duration::from_secs(30) {return Some("null".into())}
+        match op {
+            "host.hide.observed" if !*observed=>{
+                *observed=true;
+                let owner=Arc::downgrade(self);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if let Some(owner)=owner.upgrade() {
+                        let _=owner.hide_control(&format!("host.hide.commit\n{ticket}"));
+                    }
+                });
+            }
+            "host.hide.observed"=>{}
+            "host.hide.commit" if *observed=>{
+                pending.take();drop(pending);
+                self.launcher_hide(self.clone(),true)?;
+            }
+            _=>return None
+        }
+        Some("null".into())
+    }
     fn dispatch(self: &Arc<Self>, body: &str) -> Option<String> {
         if !self.current() {
             return None;
@@ -332,6 +385,7 @@ impl Active {
                 );
             }
         };
+        if body.starts_with("host.hide.") {return self.hide_control(body);}
         if body == "host.focus" {
             return self.focus();
         }
@@ -547,6 +601,7 @@ impl Owner {
             sender: tx,
             focus: Mutex::new(None),
             focus_seq: AtomicU64::new(0),
+            hide: Mutex::new(None),
         });
         let admitted = (|| {
             let rows = state.endpoint.assets()?;

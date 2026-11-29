@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <WebKit/WebKit.h>
 #include "panel_pixels.h"
 #include <cmath>
 
@@ -265,4 +266,23 @@ extern "C" bool uipilot_panel_view_focus(void* handle,void* target) {
   NSView* destination=target?(__bridge NSView*)target:view;
   return !view.hidden && window.isKeyWindow && !window.attachedSheet &&
          destination.window==window && [window makeFirstResponder:destination];
+}
+
+// Only the trusted launcher WKWebView may deliver the host-owned hide event.
+// The content process supplies neither script nor selector nor window identity.
+extern "C" void uipilot_cef_panel_hide(void* handle,void* web,uint64_t epoch,bool commit,
+    const void* replyContext,void (*reply)(const void*,bool)) {
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  WKWebView* launcher=(__bridge WKWebView*)web;
+  if(!NSThread.isMainThread || !view || !view->input || view.hidden ||
+     !view.window.isKeyWindow || view.window.attachedSheet || launcher.window!=view.window) {
+    reply(replyContext,false);return;
+  }
+  NSString* check=@"const input=document.querySelector('input[id^=launcher-panel-suffix-]');"
+      "if(!input || !input.isConnected || input.disabled || input.dataset.panelEpoch!==epoch)return false;";
+  NSString* effect=commit?@"return !input.dispatchEvent(new Event('uipilot-panel-hide',{cancelable:true}));":@"return true;";
+  [launcher callAsyncJavaScript:[check stringByAppendingString:effect] arguments:@{@"epoch":@(epoch).stringValue}
+      inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result,NSError* error) {
+    reply(replyContext,!error && [result isEqual:@YES]);
+  }];
 }
