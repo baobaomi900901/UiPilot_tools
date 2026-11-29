@@ -14,6 +14,8 @@ typedef bool (*PanelInput)(const void*, const uint8_t*,size_t);
   void (*releaseOwner)(const void*);
   const void* owner;
 }
+@property(strong) NSWindow* shell;
+@property(strong) id closingObserver;
 @property(copy) NSString* mark;
 @property NSRange selection;
 @property(strong) NSTimer* poller;
@@ -124,9 +126,39 @@ extern "C" void uipilot_panel_view_close(void* handle) {
   if(!NSThread.isMainThread || !handle) return;
   UiInstalledPanelView* view=(__bridge_transfer UiInstalledPanelView*)handle;
   [view.poller invalidate];view.poller=nil;view->input=nullptr;
+  if(view.closingObserver) { [NSNotificationCenter.defaultCenter removeObserver:view.closingObserver];view.closingObserver=nil; }
+  NSWindow* shell=view.shell;view.shell=nil;
   if(view.window.firstResponder==view) [view.window makeFirstResponder:nil];
-  view.layer.contents=nil;[view removeFromSuperview];
+  view.layer.contents=nil;[view removeFromSuperview];[shell close];
   munmap(view->slot,sizeof(*view->slot));view->slot=nullptr;view->releaseOwner(view->owner);
 }
 
 extern "C" size_t uipilot_panel_view_mapping_size() {return sizeof(ui_panel_pixels);}
+
+extern "C" void* uipilot_cef_window_open(const char* title,int fd,PanelInput input,const void* owner,void (*releaseOwner)(const void*)) {
+  if(!NSThread.isMainThread || !title) return nullptr;
+  NSString* name=[NSString stringWithUTF8String:title];
+  if(!name || !name.length) return nullptr;
+  NSWindow* shell=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,600,420)
+      styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable
+      backing:NSBackingStoreBuffered defer:YES];
+  shell.releasedWhenClosed=NO;shell.title=name;
+  void* handle=uipilot_panel_view_open((__bridge void*)shell,fd,input,owner,releaseOwner);
+  if(!handle) {[shell close];return nullptr;}
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  view.shell=shell;view.frame=shell.contentView.bounds;view.hidden=NO;
+  __weak UiInstalledPanelView* weak=view;
+  view.closingObserver=[NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:shell queue:nil usingBlock:^(NSNotification*){
+    UiInstalledPanelView* active=weak;
+    if(!active || !active->input) return;
+    static const char signal[]="{\"op\":\"shellClosed\"}";
+    active->input(active->owner,(const uint8_t*)signal,sizeof(signal)-1);
+  }];
+  return handle;
+}
+extern "C" bool uipilot_cef_window_present(void* handle) {
+  if(!NSThread.isMainThread || !handle) return false;
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  if(!view.shell || !view.superview || !view->input) return false;
+  [view.shell center];[view.shell makeKeyAndOrderFront:nil];return view.shell.isVisible;
+}

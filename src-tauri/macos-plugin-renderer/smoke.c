@@ -78,7 +78,7 @@ static pid_t launch(const char* executable,const char* dir,int socket,unsigned m
   snprintf(tmp,sizeof(tmp),"TMPDIR=%s",dir);
   snprintf(cf,sizeof(cf),"CFFIXED_USER_HOME=%s",dir);
   char* env[]={home,tmp,cf,"PATH=/usr/bin:/bin",NULL};
-  char* argv[]={(char*)executable,mode==4?"--uipilot-internal-installed-panel":mode==3?"--uipilot-internal-templates-runtime":mode==2?"--uipilot-internal-templates":mode==1?"--uipilot-internal-media":"--uipilot-internal-blank",NULL};
+  char* argv[]={(char*)executable,mode==5?"--uipilot-internal-installed-window":mode==4?"--uipilot-internal-installed-panel":mode==3?"--uipilot-internal-templates-runtime":mode==2?"--uipilot-internal-templates":mode==1?"--uipilot-internal-media":"--uipilot-internal-blank",NULL};
   posix_spawn_file_actions_t actions;
   posix_spawnattr_t attr;
   if(posix_spawn_file_actions_init(&actions)) return -1;
@@ -212,7 +212,7 @@ extern bool uipilot_runtime_local_renderer_attest(pid_t, const char*);
 // Called on a blocking host worker. A successful caller owns both the socket
 // and the unreaped group leader. No plugin code runs before the host transmits
 // the mounted document following the browser's isolated blank-page handshake.
-int uipilot_renderer_panel_start(const char* executable, const char* dir, int pixels, pid_t* leader) {
+int uipilot_renderer_panel_start(const char* executable, const char* dir, int pixels, bool independent, pid_t* leader) {
   if (!leader || pixels<5) return -1;
   *leader = -1;
   int channel[2], yes = 1;
@@ -221,7 +221,7 @@ int uipilot_renderer_panel_start(const char* executable, const char* dir, int pi
       fcntl(channel[0], F_SETFD, FD_CLOEXEC) < 0) {
     close(channel[0]); close(channel[1]); return -1;
   }
-  pid_t child = launch(executable, dir, channel[1], 4, pixels);
+  pid_t child = launch(executable, dir, channel[1], independent ? 5 : 4, pixels);
   close(channel[1]);
   if (child < 1) { close(channel[0]); return -1; }
   if (getpgid(child) == child && uipilot_runtime_local_renderer_attest(child, executable) &&

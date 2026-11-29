@@ -64,7 +64,7 @@ class InstalledPanel final : public TemplatesClient {
         if(!assets.emplace(path.UTF8String,Asset{mime.UTF8String,
             std::string(data.length?static_cast<const char*>(data.bytes):"",data.length)}).second) return false;
       }
-      auto entry=assets.find("dist/panel.html");
+      auto entry=assets.find(doc_->entry.substr(doc_->origin.size()));
       if(entry==assets.end() || entry->second.mime!="text/html") return false;
       {std::lock_guard lock(doc_->gate);doc_->assets.swap(assets);doc_->entryTicket=true;}
       mounted_=true;navigationIssued_=true;frame->LoadURL(target());return true;
@@ -140,7 +140,7 @@ class InstalledPanel final : public TemplatesClient {
     return true;
   }
  public:
-  explicit InstalledPanel(std::string cache):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{}),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)) { close(UIP_PANEL_PIXEL_FD); }
+  explicit InstalledPanel(std::string cache,bool independent=false):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{},independent),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)) { close(UIP_PANEL_PIXEL_FD); }
   ~InstalledPanel() override {if(pixels_) munmap(pixels_,sizeof(*pixels_));}
   void OnLoadEnd(CefRefPtr<CefBrowser> b,CefRefPtr<CefFrame> f,int) override {
     if(!pixels_ || !current(b) || !f->IsMain() || b->GetMainFrame()->GetIdentifier()!=f->GetIdentifier()) {retire();return;}

@@ -121,8 +121,12 @@ class SdkRenderer final : public AssetSchemes, public CefRenderProcessHandler {
     const std::string key = info->GetString("key"), entry = info->GetString("entry");
     if (key.size() != 36 || key.find_first_not_of("0123456789abcdef-") != std::string::npos) return;
 #ifdef UIPILOT_SIGNED_TEMPLATES
-    if (!entry.starts_with("uipilot-panel://") || !entry.ends_with("/dist/panel.html") ||
-        entry.size()!=16+36+16 || entry.substr(16,36).find_first_not_of("0123456789abcdef-")!=std::string::npos) return;
+    const bool panel=entry.starts_with("uipilot-panel://") && entry.ends_with("/dist/panel.html") && entry.size()==16+36+16;
+    bool window=false;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+    window=entry.starts_with("uipilot-window://") && entry.ends_with("/dist/window.html") && entry.size()==17+36+17;
+#endif
+    if ((!panel && !window) || entry.substr(panel?16:17,36).find_first_not_of("0123456789abcdef-")!=std::string::npos) return;
 #endif
     ports_.emplace(b->GetIdentifier(), new RendererPort(entry, key, entry.starts_with("uipilot-panel://")));
   }

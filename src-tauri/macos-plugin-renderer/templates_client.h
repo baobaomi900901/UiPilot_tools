@@ -49,7 +49,7 @@ class TemplatesClient : public SmokeClient, public CefResourceRequestHandler {
   bool loaded_=false,checking_=false,paint_=false;
   std::string target() const override {return doc_->entry;}
   CefRefPtr<CefDictionaryValue> browserInfo(CefRefPtr<CefRequestContext> ctx) override {
-    if(!ctx->RegisterSchemeHandlerFactory("uipilot-panel",host_,new Factory(doc_))) return nullptr;
+    if(!ctx->RegisterSchemeHandlerFactory(doc_->origin.substr(0,doc_->origin.find(':')),host_,new Factory(doc_))) return nullptr;
     auto info=CefDictionaryValue::Create();
     info->SetString("entry",target());info->SetString("key",key_);
     return info;
@@ -68,8 +68,8 @@ class TemplatesClient : public SmokeClient, public CefResourceRequestHandler {
     b->GetMainFrame()->ExecuteJavaScript(endpoint_->verifyScript(),target(),0);
   }
  public:
-  explicit TemplatesClient(std::string cache,std::unique_ptr<TemplatesFirstUpdate> endpoint=std::make_unique<TemplatesFirstUpdate>(),const Assets& assets=kPanel)
-      :SmokeClient(std::move(cache),false),doc_(std::make_shared<Session>(assets,"uipilot-panel://"+host_+"/","dist/panel.html")),endpoint_(std::move(endpoint)){}
+  explicit TemplatesClient(std::string cache,std::unique_ptr<TemplatesFirstUpdate> endpoint=std::make_unique<TemplatesFirstUpdate>(),const Assets& assets=kPanel,bool independent=false)
+      :SmokeClient(std::move(cache),false),doc_(std::make_shared<Session>(assets,(independent?"uipilot-window://":"uipilot-panel://")+host_+"/",independent?"dist/window.html":"dist/panel.html")),endpoint_(std::move(endpoint)){}
   void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
     SmokeClient::OnAfterCreated(b);
     std::lock_guard lock(doc_->gate);
@@ -96,7 +96,7 @@ class TemplatesClient : public SmokeClient, public CefResourceRequestHandler {
       if(nav && r->GetURL()==target() && (initiator.empty()||initiator=="null") && doc_->entryStarted && !doc_->entryConsumed) {
         doc_->entryConsumed=true;return this;
       }
-      if(!nav && doc_->entryConsumed && r->GetURL()!=target() && initiator=="uipilot-panel://"+host_) return this;
+      if(!nav && doc_->entryConsumed && r->GetURL()!=target() && initiator==doc_->origin.substr(0,doc_->origin.size()-1)) return this;
     }
     disableDefault=true;return new Reject;
   }

@@ -224,6 +224,10 @@ pub(super) struct WindowContent {
     assets:ViewAssets,
 }
 impl WindowContent {
+    #[cfg(feature="macos-plugin-local-qa")]
+    pub(super) fn renderer_paths(&self)->impl Iterator<Item=&str>{
+        self.assets.0.keys().map(String::as_str)
+    }
     pub(super) fn from_installed(package:&VerifiedPackage,files_granted:bool,timer_granted:bool,generation:u64)->Result<Self>{
         let manifest=package.manifest();
         let window=manifest.window.as_ref().ok_or(PublicPackageError::UnsupportedPermission)?;

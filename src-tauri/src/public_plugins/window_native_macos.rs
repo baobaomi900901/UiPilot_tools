@@ -61,6 +61,17 @@ struct WindowEndpoint {
     doc: Arc<WindowDocument>,
     picker: Box<dyn Picker>,
 }
+#[cfg(feature="macos-plugin-local-qa")]
+pub(super) fn basic_renderer_call(host:Arc<ManagementState>,doc:Arc<WindowDocument>,op:u32,data:&[u8])->Option<String>{
+    struct NoPicker;
+    impl Picker for NoPicker {
+        fn choose(&self)->Result<Option<PathBuf>,FileOpenError>{Err(FileOpenError::FileOpenFailedError)}
+        fn finish(&self,_:bool){}
+    }
+    if !matches!(op,3|4|28) || data.len()>WindowEndpoint::limit(op){return None;}
+    let (kind,bytes)=WindowEndpoint{host,doc,picker:Box::new(NoPicker)}.route(op,data)?;
+    (kind==1).then(||String::from_utf8(bytes).ok()).flatten()
+}
 impl PrivateEndpoint for WindowEndpoint {
     fn limit(op: u32) -> usize {
         match op {
@@ -160,15 +171,25 @@ pub(in crate::public_plugins) struct WindowDestination {
     guard: crate::public_plugins::webview_audio_guard::WebViewGuardHandle,
     session: u64,
     alive: std::sync::Weak<()>,
+    #[cfg(feature="macos-plugin-local-qa")]
+    channel: Option<Arc<std::os::unix::net::UnixStream>>,
 }
 impl WindowDestination {
+    #[cfg(feature="macos-plugin-local-qa")]
+    pub(in crate::public_plugins) fn for_authenticated_renderer(
+        authority:Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>,
+        guard:crate::public_plugins::webview_audio_guard::WebViewGuardHandle,session:u64,alive:&Arc<()>,channel:std::os::unix::net::UnixStream,
+    )->Self {Self{authority,guard,session,alive:Arc::downgrade(alive),channel:Some(Arc::new(channel))}}
+
     #[cfg(test)]
     pub(in crate::public_plugins) fn for_test(
         authority: Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>,
         guard: crate::public_plugins::webview_audio_guard::WebViewGuardHandle, session: u64, alive: &Arc<()>,
-    ) -> Self { Self { authority, guard, session, alive: Arc::downgrade(alive) } }
+    ) -> Self { Self { authority, guard, session, alive: Arc::downgrade(alive),#[cfg(feature="macos-plugin-local-qa")]channel:None } }
 
     pub(in crate::public_plugins) fn current(&self, plugin: &str) -> bool {
+        #[cfg(feature="macos-plugin-local-qa")]
+        if self.channel.as_ref().is_some_and(|pipe|!super::cef_launcher::peer_live(pipe)) {return false;}
         self.alive.upgrade().is_some() && self.authority.guarded_content(&self.guard, plugin, self.session)
     }
     pub(in crate::public_plugins) fn matches(&self, session:u64, authority:&Arc<crate::public_plugins::webview_audio_guard::WebViewGuardAuthority>,
@@ -195,7 +216,7 @@ impl PrivateWindow {
         if self.endpoint.is_some() || !proof.instance.ptr_eq(&Rc::downgrade(&self.instance))
             || unsafe { uipilot_panel_view(self.port.as_ptr()) } != proof.view.as_ptr() { return None; }
         Some(WindowDestination { authority, guard: proof.guard.clone(), session,
-            alive: Arc::downgrade(&self.lifetime) })
+            alive: Arc::downgrade(&self.lifetime),#[cfg(feature="macos-plugin-local-qa")]channel:None })
     }
     /// Reserve on the main thread; only the returned job may initialize this submitted command.
     pub(in crate::public_plugins) fn prepare_submission(
@@ -465,7 +486,7 @@ mod tests {
                 .unwrap();
             complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
             let live = Arc::new(());
-            let destination = WindowDestination { guard:guard.clone(), authority:authority.clone(), session:n, alive:Arc::downgrade(&live) };
+            let destination = WindowDestination { guard:guard.clone(), authority:authority.clone(), session:n, alive:Arc::downgrade(&live),#[cfg(feature="macos-plugin-local-qa")]channel:None };
             let old = ticket();
             let active = ticket();
             assert!(old.initialize(&runtime,root,&destination).is_none());
@@ -488,7 +509,7 @@ mod tests {
                 plugin_id:id.into(),session_generation:9}).unwrap();
             complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
             let life = Arc::new(());
-            let destination = WindowDestination {guard:guard.clone(),authority:authority.clone(),session:9,alive:Arc::downgrade(&life)};
+            let destination = WindowDestination {guard:guard.clone(),authority:authority.clone(),session:9,alive:Arc::downgrade(&life),#[cfg(feature="macos-plugin-local-qa")]channel:None};
             let pending = ticket().initialize(&runtime,root,&destination).unwrap();
             let retire = runtime.clone();
             crate::public_plugins::window_document_macos::BEFORE_WINDOW_SWAP.with(|hook|

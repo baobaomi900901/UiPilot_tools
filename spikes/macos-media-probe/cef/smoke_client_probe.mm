@@ -7,6 +7,11 @@
 #include "../../../src-tauri/macos-plugin-renderer/templates_live.h"
 #include <fcntl.h>
 #endif
+#ifdef UIPILOT_INSTALLED_PROBE
+#include "../../../src-tauri/macos-plugin-renderer/smoke.h"
+#include "../../../src-tauri/macos-plugin-renderer/installed_panel.h"
+#include <fcntl.h>
+#endif
 #ifdef UIPILOT_FIRST_ENDPOINT_PROBE
 #include "templates_first_probe.h"
 #endif
@@ -29,6 +34,13 @@ int main(int argc,char** argv) {
     unsetenv("UIPILOT_QA_CHALLENGE_FD");
     unsigned char nonce[UIP_NONCE_BYTES];
     if(recv(UIP_RENDER_FD,nonce,sizeof(nonce),MSG_WAITALL)!=sizeof(nonce)) return 3;
+#endif
+#ifdef UIPILOT_INSTALLED_PROBE
+    const char* control=getenv("UIPILOT_QA_CTL");const char* pixels=getenv("UIPILOT_QA_PIXELS");
+    if(!control || !pixels) return 4;
+    int a=fcntl(atoi(control),F_DUPFD_CLOEXEC,16), b=fcntl(atoi(pixels),F_DUPFD_CLOEXEC,16);
+    if(a<0 || b<0 || dup2(a,3)<0 || dup2(b,4)<0) return 4;
+    close(a);close(b);fcntl(3,F_SETFD,FD_CLOEXEC);fcntl(4,F_SETFD,FD_CLOEXEC);
 #endif
     CefScopedLibraryLoader loader;
     if(!loader.LoadInMain() || !getenv("HOME")) return 3;
@@ -55,6 +67,9 @@ int main(int argc,char** argv) {
       receipt="templates-first-update-painted";
     }
 #endif
+#ifdef UIPILOT_INSTALLED_PROBE
+    client=new InstalledPanel(root,getenv("UIPILOT_QA_WINDOW")!=nullptr);
+#endif
     if(!client) client=new SmokeClient(root,!blank);
     if(!CefInitialize(CefMainArgs(argc,argv),settings,client,nullptr)) return 3;
     CefRunMessageLoop();
@@ -69,6 +84,10 @@ int main(int argc,char** argv) {
       return 0;
     }
     receipt="candidate-runtime-first-update-painted";
+#endif
+#ifdef UIPILOT_INSTALLED_PROBE
+    // The host verifies the ACK and image before requesting termination by EOF.
+    return 0;
 #endif
     if(ok) puts(receipt);
     return ok?0:3;

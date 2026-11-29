@@ -4,7 +4,7 @@
 
 inline void registerAssetSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {
   constexpr int options=CEF_SCHEME_OPTION_STANDARD | CEF_SCHEME_OPTION_SECURE | CEF_SCHEME_OPTION_CORS_ENABLED;
-#ifdef UIPILOT_SIGNED_TEMPLATES
+#if defined(UIPILOT_SIGNED_TEMPLATES) && !defined(UIPILOT_RUNTIME_LOCAL_QA)
   constexpr const char* schemes[]={"uipilot-panel"};
 #else
   constexpr const char* schemes[]={"uipilot-panel","uipilot-window"};

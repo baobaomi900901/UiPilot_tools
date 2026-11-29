@@ -1,7 +1,15 @@
 //! Local acceptance host only. Each installed Panel has a separately attested
 //! browser process, anonymous socket and pixel file. No page chooses a path.
+use super::window::WindowDestination;
 use super::*;
 use crate::macos_apps::launcher_panel::{Bounds, KeyOutcome, PanelPresentation, Presenter};
+use crate::public_plugins::{
+    launcher_runtime_macos::panel::{
+        transfer::{ReservedWindow, WindowRenderer, WindowTransfers},
+        WindowInitialization,
+    },
+    window_document_macos::WindowDocument,
+};
 use crate::public_plugins::{
     launcher_runtime_macos::{
         panel::launcher::{PanelIdentity, PanelLaunch},
@@ -10,6 +18,7 @@ use crate::public_plugins::{
     panel_keys::HostKeyEnqueueInput,
     webview_audio_guard::{WebViewGuardAuthority, WebViewGuardOwner},
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
     ffi::CString,
@@ -31,8 +40,17 @@ unsafe extern "C" {
         exe: *const i8,
         dir: *const i8,
         pixels: i32,
+        independent: bool,
         pid: *mut i32,
     ) -> i32;
+    fn uipilot_cef_window_open(
+        title: *const i8,
+        fd: i32,
+        input: unsafe extern "C" fn(*const c_void, *const u8, usize) -> bool,
+        owner: *const c_void,
+        release: unsafe extern "C" fn(*const c_void),
+    ) -> *mut c_void;
+    fn uipilot_cef_window_present(handle: *mut c_void) -> bool;
     fn uipilot_renderer_panel_stop(pid: i32) -> bool;
     fn uipilot_panel_view_mapping_size() -> usize;
     fn uipilot_panel_view_open(
@@ -46,6 +64,32 @@ unsafe extern "C" {
     fn uipilot_panel_view_close(view: *mut c_void);
 }
 
+pub(super) fn peer_live(pipe: &UnixStream) -> bool {
+    let mut event = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let status = unsafe { libc::poll(&mut event, 1, 0) };
+    if status < 0 || event.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+        return false;
+    }
+    if event.revents & libc::POLLIN != 0 {
+        let mut byte = 0u8;
+        let n = unsafe {
+            libc::recv(
+                pipe.as_raw_fd(),
+                (&mut byte as *mut u8).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if n == 0 {
+            return false;
+        }
+    }
+    true
+}
 struct Browser {
     pid: i32,
     pipe: UnixStream,
@@ -73,7 +117,7 @@ fn receive(mut pipe: &UnixStream) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 impl Browser {
-    fn open(executable: &Path) -> Option<Self> {
+    fn open(executable: &Path, independent: bool) -> Option<Self> {
         let home = tempfile::tempdir().ok()?;
         let pixels = tempfile::tempfile_in(home.path()).ok()?;
         pixels
@@ -92,6 +136,7 @@ impl Browser {
                 exe.as_ptr(),
                 dir.as_ptr(),
                 inherited.as_raw_fd(),
+                independent,
                 &mut pid,
             )
         };
@@ -132,9 +177,51 @@ impl Browser {
         Some(child)
     }
 }
+enum DocumentPort {
+    Panel(Endpoint),
+    Window(Arc<ManagementState>, Arc<WindowDocument>),
+}
+impl DocumentPort {
+    fn current(&self) -> bool {
+        match self {
+            Self::Panel(ep) => ep
+                .host
+                .panels
+                .lock()
+                .is_ok_and(|p| p.attached_entry(&ep.doc).is_some()),
+            Self::Window(_, doc) => doc.current(),
+        }
+    }
+    fn close(&self) {
+        match self {
+            Self::Panel(ep) => {
+                if let Ok(mut panels) = ep.host.panels.lock() {
+                    panels.close_document(&ep.doc);
+                }
+            }
+            Self::Window(_, doc) => doc.close(),
+        }
+    }
+    fn assets(&self) -> Option<Vec<Value>> {
+        match self {
+        Self::Panel(ep)=>ep.host.panels.lock().ok()?.renderer_assets(&ep.doc),
+        Self::Window(_,doc)=>doc.content.renderer_paths().map(|path|{
+            let (mime,body)=doc.resource(path)?;
+            Some(json!({"path":path,"mime":mime,"policy":crate::public_plugins::panel_document_macos::CSP,
+                "cache":"no-store","options":"nosniff","content":STANDARD.encode(body)}))
+        }).collect(),
+    }
+    }
+    fn shell(&self) -> Option<&str> {
+        match self {
+            Self::Window(_, doc) => Some(&doc.content.title),
+            _ => None,
+        }
+    }
+}
 struct Active {
     epoch: u64,
-    endpoint: Endpoint,
+    endpoint: DocumentPort,
     app: AppHandle,
     view: AtomicUsize,
     origin: String,
@@ -148,12 +235,8 @@ struct Active {
 impl Active {
     fn current(&self) -> bool {
         !self.stopped.load(Ordering::Acquire)
-            && self
-                .endpoint
-                .host
-                .panels
-                .lock()
-                .is_ok_and(|p| p.attached_entry(&self.endpoint.doc).is_some())
+            && peer_live(&self.shutdown)
+            && self.endpoint.current()
     }
     fn send(&self, message: Value) -> bool {
         self.current() && self.sender.try_send(message).is_ok()
@@ -178,9 +261,7 @@ impl Active {
             return;
         }
         let _ = self.shutdown.shutdown(Shutdown::Both);
-        if let Ok(mut panels) = self.endpoint.host.panels.lock() {
-            panels.close_document(&self.endpoint.doc);
-        }
+        self.endpoint.close();
         let view = self.view.swap(0, Ordering::SeqCst);
         if view != 0 {
             let _ = self.app.run_on_main_thread(move || unsafe {
@@ -210,6 +291,26 @@ impl Active {
         if !self.current() {
             return None;
         }
+        let ep = match &self.endpoint {
+            DocumentPort::Panel(ep) => ep,
+            DocumentPort::Window(host, doc) => {
+                let (operation, data) = if body == "take" {
+                    (3, "")
+                } else if let Some(id) = body.strip_prefix("ack\n") {
+                    (4, id)
+                } else if let Some(call) = body.strip_prefix("storage\n") {
+                    (28, call)
+                } else {
+                    return None;
+                };
+                return window::basic_renderer_call(
+                    host.clone(),
+                    doc.clone(),
+                    operation,
+                    data.as_bytes(),
+                );
+            }
+        };
         if body == "host.focus" {
             return self.focus();
         }
@@ -227,7 +328,7 @@ impl Active {
         if data.len() > Endpoint::limit(op) {
             return None;
         }
-        let (kind, out) = self.endpoint.route(op, data.as_bytes())?;
+        let (kind, out) = ep.route(op, data.as_bytes())?;
         (kind == 1 && self.current())
             .then(|| String::from_utf8(out).ok())
             .flatten()
@@ -239,9 +340,15 @@ unsafe extern "C" fn input(owner: *const c_void, bytes: *const u8, len: usize) -
     }
     let active = unsafe { &*owner.cast::<Active>() };
     let input = unsafe { std::slice::from_raw_parts(bytes, len) };
-    serde_json::from_slice(input)
+    serde_json::from_slice::<Value>(input)
         .ok()
-        .is_some_and(|packet| active.send(packet))
+        .is_some_and(|packet| {
+            if packet["op"] == "shellClosed" && active.endpoint.shell().is_some() {
+                active.stop();
+                return true;
+            }
+            active.send(packet)
+        })
 }
 struct Owner {
     app: AppHandle,
@@ -284,7 +391,7 @@ impl PanelPresentation for Owner {
             .lock()
             .ok()?
             .take()
-            .or_else(|| Browser::open(&self.exe))?;
+            .or_else(|| Browser::open(&self.exe, false))?;
         let authority = Arc::new(WebViewGuardAuthority::default());
         let guard = authority
             .issue(WebViewGuardOwner::Content {
@@ -304,155 +411,15 @@ impl PanelPresentation for Owner {
             session: epoch,
         };
         let (doc, identity) = self.runtime.mount_panel(&self.root, ticket, &destination)?;
-        let (tx, rx) = std::sync::mpsc::sync_channel(32);
-        let state = Arc::new(Active {
+        self.attach_browser(
             epoch,
-            endpoint: Endpoint {
+            browser,
+            DocumentPort::Panel(Endpoint {
                 doc,
                 host: self.host.clone(),
                 share: None,
-            },
-            app: self.app.clone(),
-            view: AtomicUsize::new(0),
-            origin: browser.origin.clone(),
-            writer: Mutex::new(browser.pipe.try_clone().ok()?),
-            shutdown: browser.pipe.try_clone().ok()?,
-            stopped: AtomicBool::new(false),
-            sender: tx,
-            focus: Mutex::new(None),
-            focus_seq: AtomicU64::new(0),
-        });
-        let admitted = (|| {
-            let rows = self
-                .host
-                .panels
-                .lock()
-                .ok()?
-                .renderer_assets(&state.endpoint.doc)?;
-            if !state.write(json!({"op":"mount","resources":rows})) {
-                return None;
-            }
-            let pixels = browser.pixels.try_clone().ok()?;
-            let (created, wait) = std::sync::mpsc::sync_channel(1);
-            let owner = state.clone();
-            let app = self.app.clone();
-            self.app
-                .run_on_main_thread(move || {
-                    let view = app
-                        .get_webview_window("main")
-                        .and_then(|w| w.ns_window().ok())
-                        .map_or(0, |win| {
-                            let p = Arc::into_raw(owner.clone()).cast::<c_void>();
-                            let view = unsafe {
-                                uipilot_panel_view_open(
-                                    win.cast(),
-                                    pixels.as_raw_fd(),
-                                    input,
-                                    p,
-                                    release_owner,
-                                )
-                            };
-                            if view.is_null() {
-                                unsafe { release_owner(p) };
-                            }
-                            view as usize
-                        });
-                    if view != 0 {
-                        owner.view.store(view, Ordering::SeqCst);
-                    }
-                    if created.send(view != 0).is_err() && view != 0 {
-                        let close = owner.view.swap(0, Ordering::SeqCst);
-                        if close != 0 {
-                            unsafe { uipilot_panel_view_close(close as *mut c_void) };
-                        }
-                    }
-                })
-                .ok()?;
-            if !wait.recv_timeout(Duration::from_secs(2)).ok()? {
-                return None;
-            }
-            let previous = {
-                let mut active = self.active.lock().ok()?;
-                if !state.current() || active.as_ref().is_some_and(|row| row.epoch >= epoch) {
-                    return None;
-                }
-                active.replace(state.clone())
-            };
-            if let Some(old) = previous {
-                old.stop();
-            }
-            Some(())
-        })();
-        if admitted.is_none() {
-            state.stop();
-            return None;
-        }
-        let worker = Arc::downgrade(&state);
-        std::thread::spawn(move || loop {
-            let Some(active) = worker.upgrade() else {
-                break;
-            };
-            if !active.current() {
-                active.stop();
-                break;
-            }
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(packet) if !active.write(packet.clone()) => {
-                    active.stop();
-                    break;
-                }
-                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (),
-                Err(_) => break,
-            }
-        });
-        let (confirmed, result) = std::sync::mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            let mut confirmed = Some(confirmed);
-            let mut sequence = 0u64;
-            loop {
-                if !state.current() {
-                    break;
-                }
-                let mut poll = libc::pollfd {
-                    fd: browser.pipe.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                if unsafe { libc::poll(&mut poll, 1, 100) } == 0 {
-                    continue;
-                }
-                let Some(packet) = receive(&browser.pipe) else {
-                    break;
-                };
-                if packet["origin"] != state.origin {
-                    break;
-                }
-                match packet["op"].as_str() {
-                    Some("loaded") if confirmed.is_some() => {
-                        let _ = confirmed.take().unwrap().send(());
-                    }
-                    Some("call") if packet["id"].as_u64() == sequence.checked_add(1) => {
-                        sequence += 1;
-                        let Some(body) = packet["body"].as_str() else {
-                            break;
-                        };
-                        let value = state.dispatch(body);
-                        if !state.send(json!({"op":"reply","id":sequence,"ok":value.is_some(),"value":value.unwrap_or_default()})){break;}
-                    }
-                    _ => break,
-                }
-            }
-            state.stop();
-            let _ = state.app.emit_to(
-                "main",
-                "uipilot-plugin-panel-reset",
-                json!({"sessionEpoch":epoch.to_string()}),
-            );
-        });
-        if result.recv_timeout(Duration::from_secs(8)).is_err() {
-            self.close(epoch);
-            return None;
-        }
+            }),
+        )?;
         self.current(epoch).then_some(identity)
     }
     fn current(&self, id: u64) -> bool {
@@ -500,8 +467,11 @@ impl PanelPresentation for Owner {
         };
         let route = (|| {
             let mut panels = self.host.panels.lock().ok()?;
-            panels.queue_key(&s.endpoint.doc, key)?;
-            panels.last_key_route(&s.endpoint.doc)
+            let DocumentPort::Panel(ep) = &s.endpoint else {
+                return None;
+            };
+            panels.queue_key(&ep.doc, key)?;
+            panels.last_key_route(&ep.doc)
         })();
         if let Some(route_sequence) = route.filter(|_| s.send(json!({"op":"keys"}))) {
             KeyOutcome::Enqueued { route_sequence }
@@ -519,6 +489,205 @@ impl PanelPresentation for Owner {
         }
     }
 }
+impl Owner {
+    fn attach_browser(&self, epoch: u64, browser: Browser, endpoint: DocumentPort) -> Option<()> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(32);
+        let state = Arc::new(Active {
+            epoch,
+            endpoint,
+            app: self.app.clone(),
+            view: AtomicUsize::new(0),
+            origin: browser.origin.clone(),
+            writer: Mutex::new(browser.pipe.try_clone().ok()?),
+            shutdown: browser.pipe.try_clone().ok()?,
+            stopped: AtomicBool::new(false),
+            sender: tx,
+            focus: Mutex::new(None),
+            focus_seq: AtomicU64::new(0),
+        });
+        let admitted = (|| {
+            let rows = state.endpoint.assets()?;
+            if !state.write(json!({"op":"mount","resources":rows})) {
+                return None;
+            }
+            let pixels = browser.pixels.try_clone().ok()?;
+            let (created, wait) = std::sync::mpsc::sync_channel(1);
+            let owner = state.clone();
+            let app = self.app.clone();
+            self.app
+                .run_on_main_thread(move || {
+                    let view = app
+                        .get_webview_window("main")
+                        .and_then(|w| w.ns_window().ok())
+                        .map_or(0, |win| {
+                            let p = Arc::into_raw(owner.clone()).cast::<c_void>();
+                            let view = unsafe {
+                                match owner.endpoint.shell() {
+                                    Some(title) => {
+                                        CString::new(title).ok().map_or(std::ptr::null_mut(), |t| {
+                                            uipilot_cef_window_open(
+                                                t.as_ptr(),
+                                                pixels.as_raw_fd(),
+                                                input,
+                                                p,
+                                                release_owner,
+                                            )
+                                        })
+                                    }
+                                    None => uipilot_panel_view_open(
+                                        win.cast(),
+                                        pixels.as_raw_fd(),
+                                        input,
+                                        p,
+                                        release_owner,
+                                    ),
+                                }
+                            };
+                            if view.is_null() {
+                                unsafe { release_owner(p) };
+                            }
+                            view as usize
+                        });
+                    if view != 0 {
+                        owner.view.store(view, Ordering::SeqCst);
+                    }
+                    if created.send(view != 0).is_err() && view != 0 {
+                        let close = owner.view.swap(0, Ordering::SeqCst);
+                        if close != 0 {
+                            unsafe { uipilot_panel_view_close(close as *mut c_void) };
+                        }
+                    }
+                })
+                .ok()?;
+            if !wait.recv_timeout(Duration::from_secs(2)).ok()? {
+                return None;
+            }
+            if state.endpoint.shell().is_none() {
+                let previous = {
+                    let mut active = self.active.lock().ok()?;
+                    if !state.current() || active.as_ref().is_some_and(|row| row.epoch >= epoch) {
+                        return None;
+                    }
+                    active.replace(state.clone())
+                };
+                if let Some(old) = previous {
+                    old.stop();
+                }
+            }
+            Some(())
+        })();
+        if admitted.is_none() {
+            state.stop();
+            return None;
+        }
+        let worker = Arc::downgrade(&state);
+        std::thread::spawn(move || loop {
+            let Some(active) = worker.upgrade() else {
+                break;
+            };
+            if !active.current() {
+                active.stop();
+                break;
+            }
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(packet) if !active.write(packet.clone()) => {
+                    active.stop();
+                    break;
+                }
+                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (),
+                Err(_) => break,
+            }
+        });
+        let (confirmed, result) = std::sync::mpsc::sync_channel(1);
+        let state_for_wait = state.clone();
+        std::thread::spawn(move || {
+            let window = state.endpoint.shell().is_some();
+            let mut loaded = false;
+            let mut acknowledged = false;
+            let mut confirmed = Some(confirmed);
+            let mut sequence = 0u64;
+            loop {
+                if !state.current() {
+                    break;
+                }
+                let mut poll = libc::pollfd {
+                    fd: browser.pipe.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                if unsafe { libc::poll(&mut poll, 1, 100) } == 0 {
+                    continue;
+                }
+                let Some(packet) = receive(&browser.pipe) else {
+                    break;
+                };
+                if packet["origin"] != state.origin {
+                    break;
+                }
+                match packet["op"].as_str() {
+                    Some("loaded") if !loaded => {
+                        loaded = true;
+                    }
+                    Some("call") if packet["id"].as_u64() == sequence.checked_add(1) => {
+                        sequence += 1;
+                        let Some(body) = packet["body"].as_str() else {
+                            break;
+                        };
+                        if window && body == "close" {
+                            break;
+                        }
+                        let value = state.dispatch(body);
+                        if window && body.starts_with("ack\n") && value.as_deref() == Some("true") {
+                            acknowledged = true;
+                        }
+                        if !state.send(json!({"op":"reply","id":sequence,"ok":value.is_some(),"value":value.unwrap_or_default()})){break;}
+                    }
+                    _ => break,
+                }
+                if loaded && (!window || acknowledged) && confirmed.is_some() {
+                    if window {
+                        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                        let current = state.clone();
+                        if state
+                            .app
+                            .run_on_main_thread(move || {
+                                let view = current.view.load(Ordering::SeqCst);
+                                let _ = tx.send(
+                                    current.current()
+                                        && view != 0
+                                        && unsafe {
+                                            uipilot_cef_window_present(view as *mut c_void)
+                                        },
+                                );
+                            })
+                            .is_err()
+                            || rx.recv_timeout(Duration::from_secs(2)).ok() != Some(true)
+                        {
+                            break;
+                        }
+                        if !state.send(json!({"op":"resize","width":600,"height":420})) {
+                            break;
+                        }
+                    }
+                    let _ = confirmed.take().unwrap().send(());
+                }
+            }
+            state.stop();
+            if !window {
+                let _ = state.app.emit_to(
+                    "main",
+                    "uipilot-plugin-panel-reset",
+                    json!({"sessionEpoch":epoch.to_string()}),
+                );
+            }
+        });
+        if result.recv_timeout(Duration::from_secs(8)).is_err() {
+            state_for_wait.stop();
+            return None;
+        }
+        state_for_wait.current().then_some(())
+    }
+}
 pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc<ManagementState>) {
     let Some(root) = app.path().app_data_dir().ok() else {
         return;
@@ -532,10 +701,10 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
     let exe =
         contents.join("Helpers/UiPilot Plugin Renderer.app/Contents/MacOS/UiPilot Plugin Renderer");
     // A missing or mismatched component must not advertise effective presentation.
-    let Some(browser) = Browser::open(&exe) else {
+    let Some(browser) = Browser::open(&exe, false) else {
         return;
     };
-    let owner: Presenter = Arc::new(Owner {
+    let owner = Arc::new(Owner {
         app: app.clone(),
         root,
         exe,
@@ -545,5 +714,89 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
         warm: Mutex::new(Some(browser)),
         active: Mutex::new(None),
     });
-    app.manage(owner);
+    if let Some(window) = Browser::open(&owner.exe, true) {
+        app.manage(Arc::new(WindowTransfers::new(Arc::new(WindowOwner {
+            owner: owner.clone(),
+            warm: Mutex::new(Some(window)),
+        }))));
+    }
+    app.manage(owner as Presenter);
+}
+
+struct WindowOwner {
+    owner: Arc<Owner>,
+    warm: Mutex<Option<Browser>>,
+}
+struct WindowReservation {
+    owner: Arc<Owner>,
+    browser: Browser,
+    destination: WindowDestination,
+    authority: Arc<WebViewGuardAuthority>,
+    guard: crate::public_plugins::webview_audio_guard::WebViewGuardHandle,
+    session: u64,
+    _alive: Arc<()>,
+}
+impl WindowRenderer for WindowOwner {
+    fn ready(&self) -> bool {
+        self.owner.runtime.available()
+    }
+    fn reserve(&self, plugin: &str) -> Option<Box<dyn ReservedWindow>> {
+        let browser = self
+            .warm
+            .lock()
+            .ok()?
+            .take()
+            .or_else(|| Browser::open(&self.owner.exe, true))?;
+        let session = self
+            .owner
+            .next
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
+            .ok()?;
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        let guard = authority
+            .issue(WebViewGuardOwner::Content {
+                label: format!("cef-window-{session}"),
+                plugin_id: plugin.into(),
+                session_generation: session,
+            })
+            .ok()?;
+        if !authority.admit_renderer_navigation(&guard) {
+            return None;
+        }
+        let alive = Arc::new(());
+        let destination = WindowDestination::for_authenticated_renderer(
+            authority.clone(),
+            guard.clone(),
+            session,
+            &alive,
+            browser.pipe.try_clone().ok()?,
+        );
+        Some(Box::new(WindowReservation {
+            owner: self.owner.clone(),
+            browser,
+            destination,
+            authority,
+            guard,
+            session,
+            _alive: alive,
+        }))
+    }
+}
+impl ReservedWindow for WindowReservation {
+    fn destination(&self) -> &WindowDestination {
+        &self.destination
+    }
+    fn present(self: Box<Self>, init: WindowInitialization) -> bool {
+        let Some(doc) = init.attach(self.session, self.authority.clone(), self.guard.clone())
+        else {
+            return false;
+        };
+        self.owner
+            .attach_browser(
+                self.session,
+                self.browser,
+                DocumentPort::Window(self.owner.host.clone(), doc),
+            )
+            .is_some()
+    }
 }

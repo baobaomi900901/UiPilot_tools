@@ -190,6 +190,16 @@ pub(crate) fn revision(value: &str) -> Result<u64> {
     }
     value.parse().map_err(|_| Error::Stale)
 }
+fn presented_surface(manifest:&PublicManifestV1,mode:PublicOutputMode)->bool {
+    if !cfg!(feature="macos-plugin-local-qa"){return true;}
+    if super::manifest::basic_mac_surface(manifest)!=Some(mode){return false;}
+    match mode {
+        PublicOutputMode::Panel=>manifest.panel.as_ref().is_some_and(|p|p.entry=="dist/panel.html"),
+        PublicOutputMode::Window=>manifest.window.as_ref().is_some_and(|w|w.entry=="dist/window.html"),
+        _=>false,
+    }
+}
+
 fn row(
     manifest: &PublicManifestV1,
     enabled: bool,
@@ -228,11 +238,10 @@ fn row(
                 surface: if cmd.activation_mode != PublicActivationMode::Submit { None } else {
                     match cmd.output_mode {
                         PublicOutputMode::Panel if manifest.panel.is_some() && !manifest.is_multi_command()
-                            && (!cfg!(feature="macos-plugin-local-qa") || (
-                                super::manifest::basic_mac_surface(manifest)==Some(PublicOutputMode::Panel)
-                                && manifest.panel.as_ref().is_some_and(|p|p.entry=="dist/panel.html")))
+                            && presented_surface(manifest,PublicOutputMode::Panel)
                             && grants.contains(&PublicPermission::UiPanel) => Some(PublicOutputMode::Panel),
                         PublicOutputMode::Window if manifest.window.is_some()
+                            && presented_surface(manifest,PublicOutputMode::Window)
                             && grants.contains(&PublicPermission::UiWindow) => Some(PublicOutputMode::Window),
                         _ => None,
                     }
@@ -1438,6 +1447,7 @@ impl ManagementState {
             let (public_revision,rows)=m.host.management_snapshot()?;
             for row in rows {
                 if row.manifest.plugin_id!=plugin || row.cleanup_pending || !row.enabled || row.fault.is_some()
+                    || !presented_surface(&row.manifest,PublicOutputMode::Panel)
                     || !row.grants.contains(&PublicPermission::UiPanel){continue;}
                 let Some(panel)=&row.manifest.panel else {continue};
                 // The installed macOS Panel profile accepts only the legacy default command.
@@ -1584,6 +1594,7 @@ impl ManagementState {
             let (revision, rows) = manager.host.management_snapshot()?;
             for row in rows {
                 if !row.enabled || row.fault.is_some() || row.cleanup_pending || row.manifest.window.is_none()
+                    || !presented_surface(&row.manifest,PublicOutputMode::Window)
                     || !row.grants.contains(&PublicPermission::UiWindow) { continue; }
                 for (id, command) in row.manifest.normalized_commands() {
                     let effective = row.commands.get(id).map_or(command.default_name.as_str(),

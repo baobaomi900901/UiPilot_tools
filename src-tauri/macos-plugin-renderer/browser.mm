@@ -47,9 +47,10 @@ extern "C" bool uipilot_runtime_local_renderer_parent(void);
 
 int main(int argc,char** argv) {
   if(argc!=2) return 2;
-  bool installed=false;
+  bool installed=false,independent=false;
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
-  installed=!strcmp(argv[1],"--uipilot-internal-installed-panel");
+  independent=!strcmp(argv[1],"--uipilot-internal-installed-window");
+  installed=independent || !strcmp(argv[1],"--uipilot-internal-installed-panel");
 #endif
   bool media=!strcmp(argv[1],"--uipilot-internal-media");
   bool templates=!strcmp(argv[1],"--uipilot-internal-templates");
@@ -81,7 +82,7 @@ int main(int argc,char** argv) {
       s.log_severity=LOGSEVERITY_DISABLE;CefString(&s.root_cache_path)=cache;
       CefRefPtr<SmokeClient> blank;
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
-      if(installed) blank=new InstalledPanel(cache);
+      if(installed) blank=new InstalledPanel(cache,independent);
       else
 #endif
       if(live) blank=new TemplatesClient(cache,std::make_unique<SignedTemplatesFirstUpdate>(receipt.nonce));
