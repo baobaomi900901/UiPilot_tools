@@ -143,9 +143,23 @@ impl WindowLaunch {
     #[cfg(feature="macos-plugin-runtime-acceptance")]
     pub(in crate::public_plugins) fn initialize(self, runtime: &Arc<LauncherRuntime>, root: &Path,
         destination: &super::super::panel_native_macos::window::WindowDestination) -> Option<WindowInitialization> {
+        #[cfg(feature="macos-plugin-local-qa")]
+        if crate::local_launcher_smoke::active() {
+            let lane = runtime.lane.lock().ok()?;
+            println!("{{\"windowInit\":\"beforeCommand\",\"invocation\":{},\"admission\":{},\"epoch\":{},\"destination\":{}}}",
+                lane.invocation.is_some(), Arc::ptr_eq(&lane.admission, &self.admission),
+                runtime.management.runtime_epoch_current(&self.epoch), destination.current(&self.plugin));
+        }
         if !destination.current(&self.plugin) || !runtime.current(&self.admission, &self.epoch) { return None; }
         let (context, revision, invoked_at, data) = runtime.run_content_command(root, &self.epoch,
             CommandDocument::LauncherWindow(&self, destination), &self.input, self.theme)?;
+        #[cfg(feature="macos-plugin-local-qa")]
+        if crate::local_launcher_smoke::active() {
+            let lane = runtime.lane.lock().ok()?;
+            println!("{{\"windowInit\":\"afterCommand\",\"invocation\":{},\"admission\":{},\"epoch\":{},\"destination\":{}}}",
+                lane.invocation.is_some(), Arc::ptr_eq(&lane.admission, &self.admission),
+                runtime.management.runtime_epoch_current(&self.epoch), destination.current(&self.plugin));
+        }
         if !destination.current(&self.plugin) || !runtime.current(&self.admission, &self.epoch) { return None; }
         let update = super::super::window_document_macos::WindowUpdate {
             request_id: context.request_id.clone(), input: self.input, platform:"macos",
@@ -228,6 +242,10 @@ impl LauncherRuntime {
 
             #[cfg(feature="macos-plugin-local-qa")]
             if matches!(target, CommandDocument::MountedPanel(_)) { crate::local_launcher_smoke::panel_timing("submit"); }
+            #[cfg(feature="macos-plugin-local-qa")]
+            let window_trace = matches!(target, CommandDocument::LauncherWindow(..)) && crate::local_launcher_smoke::active();
+            #[cfg(feature="macos-plugin-local-qa")]
+            let started = Instant::now();
             let transport = self.transport.as_ref().filter(|_| self.available())?;
             let number = NEXT_REQUEST
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -284,7 +302,12 @@ impl LauncherRuntime {
                 CommandDocument::LauncherWindow(ticket, _) => self.management.open_window_command(root,epoch,
                     &ticket.plugin,&ticket.command,ticket.revision,&id,owner.clone(),binding),
                 CommandDocument::Window {plugin, command, revision} => self.management.open_window_command(root,epoch,plugin,command,revision,&id,owner.clone(),binding),
-            }.ok()?;
+            }.inspect_err(|_e| {
+                #[cfg(feature="macos-plugin-local-qa")]
+                if window_trace { println!("{{\"windowInit\":\"bindingRejected\",\"reason\":\"{_e:?}\"}}"); }
+            }).ok()?;
+            #[cfg(feature="macos-plugin-local-qa")]
+            if window_trace { println!("{{\"windowInit\":\"bindingReady\",\"elapsedUs\":{}}}", started.elapsed().as_micros()); }
             let invoked_at =
                 crate::public_plugins::invoked_at_rfc3339();
             let fault = std::cell::Cell::new(None);
@@ -323,6 +346,8 @@ impl LauncherRuntime {
                 let modules = package.runtime_modules().ok()?;
             #[cfg(feature="macos-plugin-local-qa")]
             if matches!(target, CommandDocument::MountedPanel(_)) { crate::local_launcher_smoke::panel_timing("transportStart"); }
+                #[cfg(feature="macos-plugin-local-qa")]
+                if window_trace { println!("{{\"windowInit\":\"transportStart\",\"elapsedUs\":{}}}", started.elapsed().as_micros()); }
                 let reply = transport
                     .run(
                         RuntimeInput {
@@ -360,6 +385,12 @@ impl LauncherRuntime {
             let recorded = current() && (result.is_some() || fault.get().is_some())
                 && self.management.record_execution(&owner, &installed, result.is_some(), current).is_ok();
             let valid = recorded && current();
+            #[cfg(feature="macos-plugin-local-qa")]
+            if window_trace {
+                println!("{{\"windowInit\":\"execution\",\"elapsedUs\":{},\"data\":{},\"fault\":\"{:?}\",\"recorded\":{},\"cancelled\":{},\"deadlineExpired\":{},\"epoch\":{}}}",
+                    started.elapsed().as_micros(),result.is_some(),fault.get(),recorded,
+                    permit.control.cancelled.load(Ordering::Acquire),Instant::now()>=deadline,self.management.runtime_epoch_current(epoch));
+            }
             self.management.close_runtime(&owner).ok()?;
             if !valid || !self.management.runtime_epoch_current(epoch) {
                 return None;
