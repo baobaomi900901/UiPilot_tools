@@ -259,6 +259,10 @@ pub(super) struct PanelContent {
     files: ViewAssets,
 }
 impl PanelContent {
+    #[cfg(feature="macos-plugin-local-qa")]
+    pub(super) fn renderer_paths(&self) -> impl Iterator<Item=&str> {
+        self.files.0.keys().map(String::as_str)
+    }
     // Only the host's inventory can provide an installed, immutable package.
     pub(super) fn from_installed(package: &VerifiedPackage) -> Result<Self> {
         let manifest = package.manifest();

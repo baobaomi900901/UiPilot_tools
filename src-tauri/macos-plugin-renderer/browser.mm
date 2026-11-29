@@ -40,22 +40,34 @@ static bool signedHostParent() {
 
 #include "templates_live.h"
 
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#include "installed_panel.h"
+extern "C" bool uipilot_runtime_local_renderer_parent(void);
+#endif
+
 int main(int argc,char** argv) {
   if(argc!=2) return 2;
+  bool installed=false;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+  installed=!strcmp(argv[1],"--uipilot-internal-installed-panel");
+#endif
   bool media=!strcmp(argv[1],"--uipilot-internal-media");
   bool templates=!strcmp(argv[1],"--uipilot-internal-templates");
   bool live=!strcmp(argv[1],"--uipilot-internal-templates-runtime");
-  if(!live && !media && !templates && strcmp(argv[1],"--uipilot-internal-blank")) return 2;
+  if(!installed && !live && !media && !templates && strcmp(argv[1],"--uipilot-internal-blank")) return 2;
   @autoreleasepool {
-    if(!signedHostParent()) return 3;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+    if(installed && !uipilot_runtime_local_renderer_parent()) return 3;
+#endif
+    if(!installed && !signedHostParent()) return 3;
     // This endpoint is private to the authenticated browser process, including
     // during CefInitialize when Chromium creates helpers.
     if(fcntl(UIP_RENDER_FD,F_SETFD,FD_CLOEXEC)<0) return 3;
     uip_render_receipt receipt{};
     memcpy(receipt.tag,live?UIP_LIVE_RECEIPT:templates?UIP_TEMPLATES_RECEIPT:media?UIP_MEDIA_RECEIPT:UIP_RECEIPT,sizeof(receipt.tag));
-    if(recv(UIP_RENDER_FD,receipt.nonce,sizeof(receipt.nonce),MSG_WAITALL)!=sizeof(receipt.nonce)) return 3;
+    if(!installed && recv(UIP_RENDER_FD,receipt.nonce,sizeof(receipt.nonce),MSG_WAITALL)!=sizeof(receipt.nonce)) return 3;
     char extra;
-    if(!live && recv(UIP_RENDER_FD,&extra,1,0)!=0) return 3;
+    if(!installed && !live && recv(UIP_RENDER_FD,&extra,1,0)!=0) return 3;
     const char* home=getenv("HOME");
     if(!home || !getenv("TMPDIR") || strcmp(home,getenv("TMPDIR")) || !getenv("CFFIXED_USER_HOME") ||
        strcmp(home,getenv("CFFIXED_USER_HOME"))) return 3;
@@ -68,6 +80,10 @@ int main(int argc,char** argv) {
       CefSettings s;s.command_line_args_disabled=true;s.windowless_rendering_enabled=true;
       s.log_severity=LOGSEVERITY_DISABLE;CefString(&s.root_cache_path)=cache;
       CefRefPtr<SmokeClient> blank;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+      if(installed) blank=new InstalledPanel(cache);
+      else
+#endif
       if(live) blank=new TemplatesClient(cache,std::make_unique<SignedTemplatesFirstUpdate>(receipt.nonce));
       else if(templates) blank=new TemplatesClient(cache); else blank=new SmokeClient(cache,media);
       if(CefInitialize(CefMainArgs(argc,argv),s,blank,nullptr)) {
@@ -77,7 +93,7 @@ int main(int argc,char** argv) {
         CefShutdown();
       }
     }
-    if(!result && send(UIP_RENDER_FD,&receipt,sizeof(receipt),0)!=sizeof(receipt)) result=3;
+    if(!installed && !result && send(UIP_RENDER_FD,&receipt,sizeof(receipt),0)!=sizeof(receipt)) result=3;
     close(UIP_RENDER_FD);
     return result;
   }

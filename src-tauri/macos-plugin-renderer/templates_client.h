@@ -29,10 +29,11 @@ struct TemplatesFirstUpdate {
   }
 };
 
-class TemplatesClient final : public SmokeClient, public CefResourceRequestHandler {
+class TemplatesClient : public SmokeClient, public CefResourceRequestHandler {
+ protected:
   const std::string host_=NSUUID.UUID.UUIDString.lowercaseString.UTF8String;
   const std::string key_=NSUUID.UUID.UUIDString.lowercaseString.UTF8String;
-  const std::shared_ptr<Session> doc_=std::make_shared<Session>(kPanel,"uipilot-panel://"+host_+"/","dist/panel.html");
+  const std::shared_ptr<Session> doc_;
   std::unique_ptr<TemplatesFirstUpdate> endpoint_;
   std::string request_;
   unsigned step_=0;
@@ -67,8 +68,8 @@ class TemplatesClient final : public SmokeClient, public CefResourceRequestHandl
     b->GetMainFrame()->ExecuteJavaScript(endpoint_->verifyScript(),target(),0);
   }
  public:
-  explicit TemplatesClient(std::string cache,std::unique_ptr<TemplatesFirstUpdate> endpoint=std::make_unique<TemplatesFirstUpdate>())
-      :SmokeClient(std::move(cache),false),endpoint_(std::move(endpoint)){}
+  explicit TemplatesClient(std::string cache,std::unique_ptr<TemplatesFirstUpdate> endpoint=std::make_unique<TemplatesFirstUpdate>(),const Assets& assets=kPanel)
+      :SmokeClient(std::move(cache),false),doc_(std::make_shared<Session>(assets,"uipilot-panel://"+host_+"/","dist/panel.html")),endpoint_(std::move(endpoint)){}
   void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
     SmokeClient::OnAfterCreated(b);
     std::lock_guard lock(doc_->gate);

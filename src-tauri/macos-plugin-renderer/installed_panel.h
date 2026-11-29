@@ -1,0 +1,182 @@
+#pragma once
+#include "panel_channel.h"
+#include "panel_pixels.h"
+
+// One browser process, one authenticated socket, one local Panel document.
+// The initial blank page owns no package resources or Runtime capability.
+class InstalledPanel final : public TemplatesClient {
+  PanelChannel channel_;
+  ui_panel_pixels* pixels_;
+  unsigned width_=480,height_=320;
+  bool mounted_=false;
+  bool retiring_=false;
+  int lastCall_=0;
+  std::set<int> calls_;
+  void retire() {
+    if(retiring_) return;
+    retiring_=true;
+    channel_.retire();
+    if(browser_) finish(browser_,false);
+  }
+  void checkMedia() {
+    CefRefPtr<InstalledPanel> self=this;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+      if(self->retiring_) return;
+      if(!self->browser_ || !self->current(self->browser_)) {self->retire();return;}
+      self->checkMedia();
+    });
+  }
+  void readNext() {
+    CefRefPtr<InstalledPanel> self=this;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+      @autoreleasepool {
+        NSDictionary* packet=self->channel_.readObject();
+        dispatch_async(dispatch_get_main_queue(),^{
+          if(self->retiring_) return;
+          if(!packet || !self->receive(packet)) {self->retire();return;}
+          self->readNext();
+        });
+      }
+    });
+  }
+  bool receive(NSDictionary* packet) {
+    if(!browser_ || !current(browser_) || ![packet[@"origin"] isEqual:@(host_.c_str())]) return false;
+    auto frame=browser_->GetMainFrame();
+    if(!mounted_) {
+      if(![packet[@"op"] isEqual:@"mount"] || packet.count!=3 || frame->GetURL()!="about:blank") return false;
+      NSArray* rows=packet[@"resources"];
+      if(![rows isKindOfClass:NSArray.class] || !rows.count || rows.count>256) return false;
+      Assets assets;
+      size_t total=0;
+      for(id row in rows) {
+        if(![row isKindOfClass:NSDictionary.class] || [row count]!=6 ||
+           ![row[@"policy"] isEqual:@(kPolicy)] || ![row[@"cache"] isEqual:@"no-store"] ||
+           ![row[@"options"] isEqual:@"nosniff"]) return false;
+        NSString *path=row[@"path"],*mime=row[@"mime"],*encoded=row[@"content"];
+        if(![path isKindOfClass:NSString.class] || !path.length || path.length>512 ||
+           ![mime isKindOfClass:NSString.class] || ![encoded isKindOfClass:NSString.class]) return false;
+        for(NSString* part in [path componentsSeparatedByString:@"/"])
+          if(!part.length || [part isEqual:@"."] || [part isEqual:@".."]) return false;
+        if([path rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"\\?#:%"]].location!=NSNotFound) return false;
+        if(![mime isEqual:@"text/html"] && ![mime isEqual:@"text/javascript"] && ![mime isEqual:@"text/css"]) return false;
+        NSData* data=[[NSData alloc] initWithBase64EncodedString:encoded options:0];
+        if(!data || (total+=data.length)>5*1024*1024) return false;
+        if(!assets.emplace(path.UTF8String,Asset{mime.UTF8String,
+            std::string(data.length?static_cast<const char*>(data.bytes):"",data.length)}).second) return false;
+      }
+      auto entry=assets.find("dist/panel.html");
+      if(entry==assets.end() || entry->second.mime!="text/html") return false;
+      {std::lock_guard lock(doc_->gate);doc_->assets.swap(assets);doc_->entryTicket=true;}
+      mounted_=true;navigationIssued_=true;frame->LoadURL(target());return true;
+    }
+    if(!page(browser_,frame)) return false;
+    if([packet[@"op"] isEqual:@"resize"] && packet.count==4) {
+      NSNumber *width=packet[@"width"], *height=packet[@"height"];
+      if(![width isKindOfClass:NSNumber.class] || ![height isKindOfClass:NSNumber.class] ||
+         !ui_panel_dimensions(width.unsignedIntValue,height.unsignedIntValue)) return false;
+      width_=width.unsignedIntValue;height_=height.unsignedIntValue;
+      browser_->GetHost()->WasResized();return true;
+    }
+    NSString* op=packet[@"op"];
+    if([op isEqual:@"mouse"] && packet.count==5) {
+      int x=[packet[@"x"] intValue], y=[packet[@"y"] intValue];
+      if(x<0 || y<0 || unsigned(x)>=width_ || unsigned(y)>=height_) return false;
+      CefMouseEvent event;event.x=x;event.y=y;
+      browser_->GetHost()->SetFocus(true);
+      browser_->GetHost()->SendMouseClickEvent(event,MBT_LEFT,![packet[@"down"] boolValue],1);
+      return true;
+    }
+    if([op isEqual:@"blur"] || [op isEqual:@"cancel"] || [op isEqual:@"unmark"]) {
+      if(packet.count!=2) return false;
+      if([op isEqual:@"unmark"]) browser_->GetHost()->ImeFinishComposingText(false);
+      else browser_->GetHost()->ImeCancelComposition();
+      if([op isEqual:@"blur"]) browser_->GetHost()->SetFocus(false);
+      return true;
+    }
+    if([op isEqual:@"mark"] || [op isEqual:@"insert"]) {
+      NSString* text=packet[@"text"];
+      if(![text isKindOfClass:NSString.class] || text.length>1024) return false;
+      std::u16string units(text.length,0);
+      [text getCharacters:reinterpret_cast<unichar*>(units.data()) range:NSMakeRange(0,text.length)];
+      CefString value(units);
+      if([op isEqual:@"insert"]) {
+        if(packet.count!=3) return false;
+        browser_->GetHost()->ImeCommitText(value,CefRange::InvalidRange(),0);
+      } else {
+        unsigned start=[packet[@"start"] unsignedIntValue],end=[packet[@"end"] unsignedIntValue];
+        if(packet.count!=5 || start>end || end>units.size() ||
+           (start<units.size() && units[start]>=0xdc00 && units[start]<=0xdfff) ||
+           (end<units.size() && units[end]>=0xdc00 && units[end]<=0xdfff)) return false;
+        CefCompositionUnderline underline;underline.range=CefRange(0,units.size());
+        browser_->GetHost()->ImeSetComposition(value,{underline},CefRange::InvalidRange(),CefRange(start,end));
+      }
+      return true;
+    }
+    if([op isEqual:@"key"] && packet.count==3) {
+      int code=[packet[@"key"] intValue];
+      if(code!=8 && code!=9 && code!=13 && (code<37 || code>40)) return false;
+      CefKeyEvent key;key.windows_key_code=code;key.type=KEYEVENT_RAWKEYDOWN;
+      browser_->GetHost()->SendKeyEvent(key);
+      key.type=KEYEVENT_KEYUP;browser_->GetHost()->SendKeyEvent(key);return true;
+    }
+    if([op isEqual:@"keys"] && packet.count==2) {
+      frame->ExecuteJavaScript("window.__UIPILOT_PANEL_KEYS__?.()",target(),0);return true;
+    }
+    if([packet[@"op"] isEqual:@"wake"] && packet.count==2) {
+      frame->ExecuteJavaScript("window.__UIPILOT_PANEL_TAKE__?.()",target(),0);return true;
+    }
+    if(![packet[@"op"] isEqual:@"reply"] || packet.count!=5) return false;
+    NSNumber* number=packet[@"id"];
+    NSString* value=packet[@"value"];
+    if(![number isKindOfClass:NSNumber.class] || ![value isKindOfClass:NSString.class] ||
+       !packet[@"ok"] || CFGetTypeID((__bridge CFTypeRef)packet[@"ok"])!=CFBooleanGetTypeID() ||
+       [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>SdkWire::replyBytes ||
+       !calls_.erase(number.intValue)) return false;
+    auto reply=CefProcessMessage::Create("qa.sdk.reply");
+    auto args=reply->GetArgumentList();
+    args->SetString(0,target());args->SetInt(1,number.intValue);args->SetBool(2,[packet[@"ok"] boolValue]);
+    args->SetString(3,value.UTF8String);
+    frame->SendProcessMessage(PID_RENDERER,reply);
+    return true;
+  }
+ public:
+  explicit InstalledPanel(std::string cache):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{}),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)) { close(UIP_PANEL_PIXEL_FD); }
+  ~InstalledPanel() override {if(pixels_) munmap(pixels_,sizeof(*pixels_));}
+  void OnLoadEnd(CefRefPtr<CefBrowser> b,CefRefPtr<CefFrame> f,int) override {
+    if(!pixels_ || !current(b) || !f->IsMain() || b->GetMainFrame()->GetIdentifier()!=f->GetIdentifier()) {retire();return;}
+    if(f->GetURL()=="about:blank" && !started_) {
+      started_=true;
+      if(!channel_.sendObject(@{@"op":@"blank",@"origin":@(host_.c_str())})) {retire();return;}
+      checkMedia();readNext();return;
+    }
+    if(!mounted_ || !page(b,f) ||
+       !channel_.sendObject(@{@"op":@"loaded",@"origin":@(host_.c_str())})) retire();
+  }
+  void OnTitleChange(CefRefPtr<CefBrowser>,const CefString&) override {}
+  void GetViewRect(CefRefPtr<CefBrowser>,CefRect& rect) override {rect=CefRect(0,0,width_,height_);}
+  void OnPaint(CefRefPtr<CefBrowser> b,PaintElementType type,const RectList&,const void* pixels,int w,int h) override {
+    if(retiring_ || !mounted_ || type!=PET_VIEW) return;
+    if(!current(b)) { retire();return; }
+    if(page(b,b->GetMainFrame()) && w==int(width_) && h==int(height_))
+      ui_panel_paint(pixels_,width_,height_,pixels);
+  }
+  bool OnProcessMessageReceived(CefRefPtr<CefBrowser> b,CefRefPtr<CefFrame> f,CefProcessId sender,CefRefPtr<CefProcessMessage> message) override {
+    if(sender!=PID_RENDERER || message->GetName()!="qa.sdk.call") return false;
+    auto args=message->GetArgumentList();
+    if(!page(b,f) || args->GetSize()!=2 || args->GetType(0)!=VTYPE_INT || args->GetType(1)!=VTYPE_STRING) {retire();return true;}
+    int id=args->GetInt(0);std::string wire=args->GetString(1);
+    if(lastCall_==INT_MAX || id!=lastCall_+1 || calls_.size()>=8 ||
+       wire.size()>SdkWire::requestBytes || !wire.starts_with(key_+"\n")) {retire();return true;}
+    calls_.insert(id);lastCall_=id;
+    auto body=wire.substr(key_.size()+1);
+    NSString* text=[[NSString alloc] initWithBytes:body.data() length:body.size() encoding:NSUTF8StringEncoding];
+    if(!text || !channel_.sendObject(@{@"op":@"call",@"origin":@(host_.c_str()),@"id":@(id),@"body":text})) retire();
+    return true;
+  }
+  void OnBeforeClose(CefRefPtr<CefBrowser> b) override {
+    retiring_=true;channel_.retire();TemplatesClient::OnBeforeClose(b);
+  }
+ private:
+  bool started_=false;
+  IMPLEMENT_REFCOUNTING(InstalledPanel);
+};

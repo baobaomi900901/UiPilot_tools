@@ -207,6 +207,11 @@ impl WebViewGuardAuthority {
         current.remove(&instance.label).map(|record| record.owner)
     }
 
+    #[cfg(all(target_os="macos",feature="macos-plugin-local-qa"))]
+    pub(super) fn admit_renderer_navigation(&self, guard:&WebViewGuardHandle)->bool {
+        self.authorize_navigation(guard)
+    }
+
     fn authorize_navigation(&self, guard: &WebViewGuardHandle) -> bool {
         let Ok(mut current) = self.current_by_label.lock() else {
             return false;

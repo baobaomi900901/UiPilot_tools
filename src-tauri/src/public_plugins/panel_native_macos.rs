@@ -1709,3 +1709,7 @@ mod tests {
 #[cfg(all(test, feature = "macos-plugin-runtime-acceptance"))]
 #[path = "cef_templates_action_tests.rs"]
 mod cef_templates_action_tests;
+
+#[cfg(feature="macos-plugin-local-qa")]
+#[path="cef_launcher_panel_macos.rs"]
+pub(crate) mod cef_launcher;

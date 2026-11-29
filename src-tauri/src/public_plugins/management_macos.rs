@@ -228,6 +228,9 @@ fn row(
                 surface: if cmd.activation_mode != PublicActivationMode::Submit { None } else {
                     match cmd.output_mode {
                         PublicOutputMode::Panel if manifest.panel.is_some() && !manifest.is_multi_command()
+                            && (!cfg!(feature="macos-plugin-local-qa") || (
+                                super::manifest::basic_mac_surface(manifest)==Some(PublicOutputMode::Panel)
+                                && manifest.panel.as_ref().is_some_and(|p|p.entry=="dist/panel.html")))
                             && grants.contains(&PublicPermission::UiPanel) => Some(PublicOutputMode::Panel),
                         PublicOutputMode::Window if manifest.window.is_some()
                             && grants.contains(&PublicPermission::UiWindow) => Some(PublicOutputMode::Window),

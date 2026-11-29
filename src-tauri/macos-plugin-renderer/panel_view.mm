@@ -1,0 +1,132 @@
+#import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+#include "panel_pixels.h"
+#include <cmath>
+
+// All AppKit entry points are main-thread only. A unique pixel mapping belongs
+// to this view until it is detached. The renderer cannot choose the NSWindow.
+typedef bool (*PanelInput)(const void*, const uint8_t*,size_t);
+@interface UiInstalledPanelView : NSView <NSTextInputClient> {
+@public
+  ui_panel_pixels* slot;
+  uint64_t lastFrame;
+  PanelInput input;
+  void (*releaseOwner)(const void*);
+  const void* owner;
+}
+@property(copy) NSString* mark;
+@property NSRange selection;
+@property(strong) NSTimer* poller;
+@end
+@implementation UiInstalledPanelView
+- (BOOL)isFlipped {return YES;}
+- (BOOL)acceptsFirstResponder {return YES;}
+- (void)displayLatest {
+  if(!slot || __atomic_exchange_n(&slot->busy,1,__ATOMIC_ACQUIRE)) return;
+  uint64_t sequence=slot->sequence;
+  uint32_t w=slot->width,h=slot->height;
+  NSData* data=nil;
+  if(sequence>lastFrame && !slot->reserved && ui_panel_dimensions(w,h) &&
+     w==ceil(self.bounds.size.width) && h==ceil(self.bounds.size.height))
+    data=[NSData dataWithBytes:slot->bytes length:(size_t)w*h*4];
+  __atomic_store_n(&slot->busy,0,__ATOMIC_RELEASE);
+  if(!data) return;
+  CGDataProviderRef provider=CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+  CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGImageRef image=CGImageCreate(w,h,8,32,w*4,space,kCGBitmapByteOrder32Little|kCGImageAlphaPremultipliedFirst,provider,NULL,false,kCGRenderingIntentDefault);
+  CGColorSpaceRelease(space);CGDataProviderRelease(provider);
+  if(image) { self.layer.contents=(__bridge id)image; CGImageRelease(image);lastFrame=sequence; }
+}
+- (BOOL)send:(NSDictionary*)packet {
+  if(!input || !self.window || self.window.firstResponder!=self) return NO;
+  NSData* bytes=[NSJSONSerialization dataWithJSONObject:packet options:0 error:nil];
+  return bytes && bytes.length<=8192 && input(owner,(const uint8_t*)bytes.bytes,bytes.length);
+}
+- (void)mouseDown:(NSEvent*)e {
+  if(e.window!=self.window || ![self.window makeFirstResponder:self]) return;
+  [self mouse:e down:YES];
+}
+- (void)mouseUp:(NSEvent*)e {[self mouse:e down:NO];}
+- (void)mouse:(NSEvent*)event down:(BOOL)down {
+  NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
+  if(event.window!=self.window || !NSPointInRect(p,self.bounds)) return;
+  [self send:@{@"op":@"mouse",@"x":@((int)p.x),@"y":@((int)p.y),@"down":@(down)}];
+}
+- (void)keyDown:(NSEvent*)event {
+  if(event.window==self.window && self.window.firstResponder==self)
+    [self interpretKeyEvents:@[event]];
+}
+- (BOOL)hasMarkedText {return self.mark.length!=0;}
+- (NSRange)markedRange {return self.mark?NSMakeRange(0,self.mark.length):NSMakeRange(NSNotFound,0);}
+- (NSRange)selectedRange {return self.selection;}
+- (NSArray*)validAttributesForMarkedText {return @[];}
+- (void)setMarkedText:(id)value selectedRange:(NSRange)range replacementRange:(NSRange)replacement {
+  NSString* text=[value isKindOfClass:NSAttributedString.class]?[value string]:value;
+  if(![text isKindOfClass:NSString.class] || text.length>1024 || replacement.location!=NSNotFound ||
+     range.location>text.length || range.length>text.length-range.location) return;
+  if(!text.length) {[self cancelMark];return;}
+  if([self send:@{@"op":@"mark",@"text":text,@"start":@(range.location),@"end":@(NSMaxRange(range))}]) {
+    self.mark=text;self.selection=range;
+  }
+}
+- (void)insertText:(id)value replacementRange:(NSRange)replacement {
+  NSString* text=[value isKindOfClass:NSAttributedString.class]?[value string]:value;
+  if(replacement.location==NSNotFound && [text isKindOfClass:NSString.class] && text.length<=1024 &&
+     [self send:@{@"op":@"insert",@"text":text}]) {self.mark=nil;self.selection=NSMakeRange(NSNotFound,0);}
+}
+- (void)cancelMark {
+  if(self.mark) [self send:@{@"op":@"cancel"}];
+  self.mark=nil;self.selection=NSMakeRange(NSNotFound,0);
+}
+- (void)unmarkText {
+  if(self.mark) [self send:@{@"op":@"unmark"}];
+  self.mark=nil;self.selection=NSMakeRange(NSNotFound,0);
+}
+- (BOOL)resignFirstResponder {[self cancelMark];[self send:@{@"op":@"blur"}];return [super resignFirstResponder];}
+- (void)doCommandBySelector:(SEL)selector {
+  NSDictionary* names=@{@"deleteBackward:":@8,@"insertNewline:":@13,@"insertTab:":@9,@"moveLeft:":@37,@"moveRight:":@39,@"moveUp:":@38,@"moveDown:":@40};
+  NSNumber* key=names[NSStringFromSelector(selector)];
+  if(key) [self send:@{@"op":@"key",@"key":key}];
+}
+- (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual {return nil;}
+- (NSUInteger)characterIndexForPoint:(NSPoint)point {return NSNotFound;}
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+  return [self.window convertRectToScreen:[self convertRect:NSMakeRect(0,self.bounds.size.height,1,1) toView:nil]];
+}
+@end
+
+extern "C" void* uipilot_panel_view_open(void* handle,int fd,PanelInput input,const void* owner,void (*releaseOwner)(const void*)) {
+  if(!NSThread.isMainThread || !handle || !input || !releaseOwner) return nullptr;
+  NSWindow* window=(__bridge NSWindow*)handle;
+  if(!window.contentView) return nullptr;
+  ui_panel_pixels* slot=ui_panel_mapping(fd);
+  if(!slot) return nullptr;
+  UiInstalledPanelView* view=[[UiInstalledPanelView alloc] initWithFrame:NSZeroRect];
+  view->releaseOwner=releaseOwner;view->slot=slot;view->input=input;view->owner=owner;view.wantsLayer=YES;view.hidden=YES;
+  view.selection=NSMakeRange(NSNotFound,0);
+  [window.contentView addSubview:view positioned:NSWindowAbove relativeTo:nil];
+  __weak UiInstalledPanelView* weak=view;
+  view.poller=[NSTimer timerWithTimeInterval:1.0/30 repeats:YES block:^(NSTimer*){[weak displayLatest];}];
+  [NSRunLoop.mainRunLoop addTimer:view.poller forMode:NSRunLoopCommonModes];
+  return (__bridge_retained void*)view;
+}
+extern "C" bool uipilot_panel_view_bounds(void* handle,double x,double y,double w,double h) {
+  if(!NSThread.isMainThread || !handle || !std::isfinite(x+y+w+h) ||
+     x<0 || y<0 || w<1 || h<1 || w>UIP_PANEL_MAX_W || h>UIP_PANEL_MAX_H) return false;
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  NSView* root=view.superview;
+  if(!root) return false;
+  NSRect r=NSMakeRect(x,root.isFlipped?y:root.bounds.size.height-y-h,w,h);
+  if(!NSContainsRect(root.bounds,r)) return false;
+  view.frame=r;view.hidden=NO;return true;
+}
+extern "C" void uipilot_panel_view_close(void* handle) {
+  if(!NSThread.isMainThread || !handle) return;
+  UiInstalledPanelView* view=(__bridge_transfer UiInstalledPanelView*)handle;
+  [view.poller invalidate];view.poller=nil;view->input=nullptr;
+  if(view.window.firstResponder==view) [view.window makeFirstResponder:nil];
+  view.layer.contents=nil;[view removeFromSuperview];
+  munmap(view->slot,sizeof(*view->slot));view->slot=nullptr;view->releaseOwner(view->owner);
+}
+
+extern "C" size_t uipilot_panel_view_mapping_size() {return sizeof(ui_panel_pixels);}

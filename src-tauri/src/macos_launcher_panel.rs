@@ -216,6 +216,9 @@ pub(crate) fn set_plugin_panel_bounds(window: WebviewWindow, input: SetBounds) -
     let owner = window.try_state::<Presenter>().ok_or_else(not_ready)?;
     let size = window.inner_size().map_err(|_| not_ready())?;
     let bounds = input.bounds.clamped(size.width, size.height).ok_or_else(Error::stale)?;
+    let scale = window.scale_factor().map_err(|_|not_ready())?;
+    if !scale.is_finite() || scale<=0.0 {return Err(Error::stale());}
+    let bounds=Bounds{x:bounds.x/scale, y:bounds.y/scale, width:bounds.width/scale, height:bounds.height/scale};
     owner.bounds(session, bounds).then_some(()).ok_or_else(Error::stale)
 }
 

@@ -460,6 +460,15 @@ impl PanelDocuments {
             )
     }
 
+    #[cfg(feature="macos-plugin-local-qa")]
+    pub(super) fn renderer_assets(&self, doc:&Document) -> Option<Vec<serde_json::Value>> {
+        if self.attached_entry(doc)? != "dist/panel.html" { return None; }
+        self.active.as_ref()?.content.renderer_paths().map(|p| self.renderer_resource(doc,p)).collect()
+    }
+    #[cfg(feature="macos-plugin-local-qa")]
+    pub(super) fn last_key_route(&self, doc:&Document)->Option<String> {
+        self.current(doc).then(||self.active.as_ref().map(|row|row.route_sequence.to_string())).flatten()
+    }
     /// Transfer a single validated response to the browser process. The package path
     /// is relative to this exact document and can never identify a host file.
     #[cfg(feature = "macos-plugin-runtime-acceptance")]

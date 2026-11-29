@@ -71,14 +71,14 @@ static bool exited(pid_t pid) {
          (info.si_code==CLD_EXITED || info.si_code==CLD_KILLED || info.si_code==CLD_DUMPED);
 }
 
-static pid_t launch(const char* executable,const char* dir,int socket,unsigned mode) {
+static pid_t launch(const char* executable,const char* dir,int socket,unsigned mode,int pixel_fd) {
   char home[PATH_MAX+24],tmp[PATH_MAX+24],cf[PATH_MAX+24];
   if(strlen(dir)>=PATH_MAX) return -1;
   snprintf(home,sizeof(home),"HOME=%s",dir);
   snprintf(tmp,sizeof(tmp),"TMPDIR=%s",dir);
   snprintf(cf,sizeof(cf),"CFFIXED_USER_HOME=%s",dir);
   char* env[]={home,tmp,cf,"PATH=/usr/bin:/bin",NULL};
-  char* argv[]={(char*)executable,mode==3?"--uipilot-internal-templates-runtime":mode==2?"--uipilot-internal-templates":mode==1?"--uipilot-internal-media":"--uipilot-internal-blank",NULL};
+  char* argv[]={(char*)executable,mode==4?"--uipilot-internal-installed-panel":mode==3?"--uipilot-internal-templates-runtime":mode==2?"--uipilot-internal-templates":mode==1?"--uipilot-internal-media":"--uipilot-internal-blank",NULL};
   posix_spawn_file_actions_t actions;
   posix_spawnattr_t attr;
   if(posix_spawn_file_actions_init(&actions)) return -1;
@@ -88,6 +88,7 @@ static pid_t launch(const char* executable,const char* dir,int socket,unsigned m
      !posix_spawnattr_setpgroup(&attr,0) &&
      !posix_spawn_file_actions_addchdir_np(&actions,dir) &&
      !posix_spawn_file_actions_adddup2(&actions,socket,UIP_RENDER_FD) &&
+     (pixel_fd<0 || !posix_spawn_file_actions_adddup2(&actions,pixel_fd,4)) &&
      !posix_spawn_file_actions_addopen(&actions,0,"/dev/null",O_RDONLY,0) &&
      !posix_spawn_file_actions_addopen(&actions,1,"/dev/null",O_WRONLY,0) &&
      !posix_spawn_file_actions_addopen(&actions,2,"/dev/null",O_WRONLY,0)) {
@@ -137,7 +138,7 @@ int uipilot_renderer_smoke_live(const char* executable,const char* dir,const cha
   if(mode==2) memcpy(expected.tag,UIP_TEMPLATES_RECEIPT,sizeof(expected.tag));
   if(mode==1) memcpy(expected.tag,UIP_MEDIA_RECEIPT,sizeof(expected.tag));
   arc4random_buf(expected.nonce,sizeof(expected.nonce));
-  pid_t pid=launch(executable,dir,sockets[1],mode);
+  pid_t pid=launch(executable,dir,sockets[1],mode,-1);
   close(sockets[1]);
   if(pid<1) {close(sockets[0]);return 1;}
   int result=1;
@@ -204,3 +205,47 @@ int uipilot_renderer_smoke(const char* exe,const char* dir,const char* team,cons
                           unsigned mode,uint32_t budget,uint32_t* starts) {
   return uipilot_renderer_smoke_live(exe,dir,team,hash,mode,budget,starts,NULL,NULL);
 }
+
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+extern bool uipilot_runtime_local_renderer_attest(pid_t, const char*);
+
+// Called on a blocking host worker. A successful caller owns both the socket
+// and the unreaped group leader. No plugin code runs before the host transmits
+// the mounted document following the browser's isolated blank-page handshake.
+int uipilot_renderer_panel_start(const char* executable, const char* dir, int pixels, pid_t* leader) {
+  if (!leader || pixels<5) return -1;
+  *leader = -1;
+  int channel[2], yes = 1;
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, channel)) return -1;
+  if (setsockopt(channel[0], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) ||
+      fcntl(channel[0], F_SETFD, FD_CLOEXEC) < 0) {
+    close(channel[0]); close(channel[1]); return -1;
+  }
+  pid_t child = launch(executable, dir, channel[1], 4, pixels);
+  close(channel[1]);
+  if (child < 1) { close(channel[0]); return -1; }
+  if (getpgid(child) == child && uipilot_runtime_local_renderer_attest(child, executable) &&
+      kill(child, SIGCONT) == 0) {
+    *leader = child;
+    return channel[0];
+  }
+  close(channel[0]);
+  (void)kill(child, SIGKILL);
+  while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+  return -1;
+}
+
+// This function is the sole reaper for an admitted group. Keep its PID pinned
+// until all descendants have gone. Never signal a PID supplied by the page.
+bool uipilot_renderer_panel_stop(pid_t child) {
+  if (child <= 1 || getpgid(child) != child) return false;
+  (void)kill(-child, SIGKILL);
+  uint64_t deadline = millis() + 1000;
+  while (!(exited(child) && alone(child)) && millis() < deadline) usleep(2000);
+  bool drained = exited(child) && alone(child);
+  int status;
+  pid_t reaped;
+  do { reaped = waitpid(child, &status, WNOHANG); } while (reaped < 0 && errno == EINTR);
+  return drained && reaped == child;
+}
+#endif

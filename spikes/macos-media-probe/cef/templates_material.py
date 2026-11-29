@@ -54,7 +54,7 @@ def generate(out, package=None):
     compact=lambda data: json.dumps(data,ensure_ascii=False,separators=(',',':'))
     for name,value in [('kFixedUpdate',compact(update)),('kFixedAck',compact({k:update[k] for k in ('sessionEpoch','requestId')})),
                        ('kFixedVerify',(HERE/'sdk-verify.js').read_text())]:
-        data.append(f'constexpr char {name}[]='+json.dumps(value)+';')
+        data.append(f'constexpr char {name}[]='+json.dumps(value,ensure_ascii=False)+';')
     (out/'templates-assets.inc').write_text('\n'.join(data)+'\n')
     panel,_=bootstrap_sources(ROOT)
-    (out/'sdk.inc').write_text('#pragma once\nconstexpr char kPanelBootstrap[]='+json.dumps(panel)+';\nconstexpr char kWindowBootstrap[]="";\n')
+    (out/'sdk.inc').write_text('#pragma once\nconstexpr char kPanelBootstrap[]='+json.dumps(panel,ensure_ascii=False)+';\nconstexpr char kWindowBootstrap[]="";\n')
