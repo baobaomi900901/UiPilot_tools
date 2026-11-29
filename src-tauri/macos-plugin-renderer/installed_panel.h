@@ -10,6 +10,7 @@ class InstalledPanel final : public TemplatesClient {
   unsigned width_=480,height_=320;
   bool leftDown_=false;
   bool mounted_=false;
+  bool nativeFocused_=false;
   bool retiring_=false;
   int lastCall_=0;
   std::set<int> calls_;
@@ -68,7 +69,21 @@ class InstalledPanel final : public TemplatesClient {
       auto entry=assets.find(doc_->entry.substr(doc_->origin.size()));
       if(entry==assets.end() || entry->second.mime!="text/html") return false;
       {std::lock_guard lock(doc_->gate);doc_->assets.swap(assets);doc_->entryTicket=true;}
-      mounted_=true;navigationIssued_=true;frame->LoadURL(target());return true;
+      mounted_=true;navigationIssued_=true;browser_->GetHost()->SetFocus(false);frame->LoadURL(target());return true;
+    }
+    if ([packet[@"op"] isEqual:@"focus"] && packet.count==2) {
+      nativeFocused_=true;
+      browser_->GetHost()->SetFocus(true);
+      return true;
+    }
+    if ([packet[@"op"] isEqual:@"blur"] && packet.count==2) {
+      nativeFocused_=false;
+      auto host=browser_->GetHost();
+      host->ImeCancelComposition();
+      if(leftDown_) host->SendCaptureLostEvent();
+      leftDown_=false;
+      host->SetFocus(false);
+      return true;
     }
     if(!page(browser_,frame)) return false;
     if([packet[@"op"] isEqual:@"resize"] && packet.count==4) {
@@ -107,7 +122,6 @@ class InstalledPanel final : public TemplatesClient {
         if(packet.count!=5 || !boolean(packet[@"down"])) return false;
         bool down=[packet[@"down"] boolValue];
         if(down==leftDown_ || (down && !inside)) return false;
-        if(down) host->SetFocus(true);
         leftDown_=down;
         event.modifiers=down ? EVENTFLAG_LEFT_MOUSE_BUTTON : 0;
         host->SendMouseClickEvent(event,MBT_LEFT,!down,1);
@@ -131,15 +145,10 @@ class InstalledPanel final : public TemplatesClient {
       key.type=KEYEVENT_RAWKEYDOWN;browser_->GetHost()->SendKeyEvent(key);
       key.type=KEYEVENT_KEYUP;browser_->GetHost()->SendKeyEvent(key);return true;
     }
-    if([op isEqual:@"blur"] || [op isEqual:@"cancel"] || [op isEqual:@"unmark"]) {
+    if([op isEqual:@"cancel"] || [op isEqual:@"unmark"]) {
       if(packet.count!=2) return false;
       if([op isEqual:@"unmark"]) browser_->GetHost()->ImeFinishComposingText(false);
       else browser_->GetHost()->ImeCancelComposition();
-      if([op isEqual:@"blur"]) {
-        if(leftDown_) browser_->GetHost()->SendCaptureLostEvent();
-        leftDown_=false;
-        browser_->GetHost()->SetFocus(false);
-      }
       return true;
     }
     if([op isEqual:@"mark"] || [op isEqual:@"insert"]) {
@@ -169,7 +178,7 @@ class InstalledPanel final : public TemplatesClient {
       key.type=KEYEVENT_KEYUP;browser_->GetHost()->SendKeyEvent(key);return true;
     }
     if([op isEqual:@"keys"] && packet.count==3) {
-      if([packet[@"focus"] boolValue]) browser_->GetHost()->SetFocus(true);
+      // AppKit responder transitions own DOM focus. Key delivery never acquires it.
       frame->ExecuteJavaScript("window.__UIPILOT_PANEL_KEYS__?.()",target(),0);return true;
     }
     if([packet[@"op"] isEqual:@"wake"] && packet.count==2) {
@@ -199,6 +208,7 @@ class InstalledPanel final : public TemplatesClient {
       if(!channel_.sendObject(@{@"op":@"blank",@"origin":@(host_.c_str())})) {retire();return;}
       checkMedia();readNext();return;
     }
+    if(mounted_ && page(b,f)) b->GetHost()->SetFocus(nativeFocused_);
     if(!mounted_ || !page(b,f) ||
        !channel_.sendObject(@{@"op":@"loaded",@"origin":@(host_.c_str())})) retire();
   }

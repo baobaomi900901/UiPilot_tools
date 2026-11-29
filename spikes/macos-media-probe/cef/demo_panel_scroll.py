@@ -117,6 +117,17 @@ def exercise(browser_path, root, theme, frame_dir, early_theme=False):
                 background=bytes((10,8,7,255) if theme=='dark' else (248,247,247,255))
                 initial=wait(lambda t:t and t[0]<=6 and pixels[24:28]==background)
                 if frame_dir: save_frame(frame_dir / f"demo-panel-{theme}.png",pixels)
+                if early_theme:
+                    green = bytes([0x4a,0xa3,0x16,0xff])
+                    def focus_dot():
+                        width,height=struct.unpack_from('II',pixels,16)
+                        return pixels[24:24+width*height*4].count(green)>12
+                    assert not focus_dot(), 'the host input initially owns focus'
+                    send(op='focus')
+                    wait(lambda _:focus_dot())
+                    send(op='blur')
+                    wait(lambda _:not focus_dot())
+                    print(f'{theme} originalFocusIndicator=host/content/host')
                 x=473
                 def click(y,down): send(op='mouse',x=x,y=y,down=down)
                 def move(y,drag): send(op='move',x=x,y=y,drag=drag,leave=False)

@@ -29,6 +29,7 @@ typedef bool (*PanelInput)(const void*, const uint8_t*,size_t);
 @property(strong) UiPluginShell* shell;
 @property(strong) id closingObserver;
 @property(strong) id blurObserver;
+@property(strong) id keyObserver;
 @property(strong) NSTrackingArea* pointerArea;
 @property BOOL draggingPointer;
 @property(copy) NSString* mark;
@@ -191,7 +192,21 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   if(self.mark) [self send:@{@"op":@"unmark"}];
   self.mark=nil;self.selection=NSMakeRange(NSNotFound,0);
 }
-- (BOOL)resignFirstResponder {[self cancelPointer];[self cancelMark];[self send:@{@"op":@"blur"}];return [super resignFirstResponder];}
+- (void)loseContentFocus {
+  [self cancelPointer];
+  [self cancelMark];
+  [self sendPointer:@{@"op":@"blur"}];
+}
+- (BOOL)becomeFirstResponder {
+  if (![super becomeFirstResponder]) return NO;
+  if (self.window.isKeyWindow) [self sendPointer:@{@"op":@"focus"}];
+  return YES;
+}
+- (BOOL)resignFirstResponder {
+  if (![super resignFirstResponder]) return NO;
+  [self loseContentFocus];
+  return YES;
+}
 - (void)doCommandBySelector:(SEL)selector {
   NSDictionary* names=@{@"deleteBackward:":@8,@"insertNewline:":@13,@"insertTab:":@9,@"moveLeft:":@37,@"moveRight:":@39,@"moveUp:":@38,@"moveDown:":@40};
   NSNumber* key=names[NSStringFromSelector(selector)];
@@ -216,7 +231,12 @@ extern "C" void* uipilot_panel_view_open(void* handle,int fd,PanelInput input,co
   [window.contentView addSubview:view positioned:NSWindowAbove relativeTo:nil];
   __weak UiInstalledPanelView* weak=view;
   view.blurObserver=[NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification
-      object:window queue:nil usingBlock:^(NSNotification*){[weak cancelPointer];}];
+      object:window queue:nil usingBlock:^(NSNotification*){[weak loseContentFocus];}];
+  view.keyObserver=[NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification
+      object:window queue:nil usingBlock:^(NSNotification*){
+        UiInstalledPanelView* current=weak;
+        if(current && current.window.firstResponder==current) [current sendPointer:@{@"op":@"focus"}];
+      }];
   view.poller=[NSTimer timerWithTimeInterval:1.0/30 repeats:YES block:^(NSTimer*){[weak displayLatest];}];
   [NSRunLoop.mainRunLoop addTimer:view.poller forMode:NSRunLoopCommonModes];
   return (__bridge_retained void*)view;
@@ -237,6 +257,8 @@ extern "C" void uipilot_panel_view_close(void* handle) {
   [view cancelPointer];
   [NSNotificationCenter.defaultCenter removeObserver:view.blurObserver];
   view.blurObserver=nil;
+  [NSNotificationCenter.defaultCenter removeObserver:view.keyObserver];
+  view.keyObserver=nil;
   [view.poller invalidate];view.poller=nil;view->input=nullptr;
   if(view.closingObserver) { [NSNotificationCenter.defaultCenter removeObserver:view.closingObserver];view.closingObserver=nil; }
   UiPluginShell* shell=view.shell;view.shell=nil;

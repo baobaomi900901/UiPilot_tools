@@ -24,10 +24,12 @@
 - (CGFloat)scrollingDeltaX {return 0;}
 - (BOOL)hasPreciseScrollingDeltas {return YES;}
 @end
-struct Receipt { int closes=0; int shortcuts=0; int mods=0; __strong NSMutableArray* pointer=[NSMutableArray new]; };
+struct Receipt { int focuses=0; int blurs=0; int closes=0; int shortcuts=0; int mods=0; __strong NSMutableArray* pointer=[NSMutableArray new]; };
 static bool observe(const void* owner,const uint8_t* bytes,size_t count) {
   auto& r=*static_cast<Receipt*>(const_cast<void*>(owner));
   NSDictionary* packet=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:count] options:0 error:nil];
+  if([packet[@"op"] isEqual:@"focus"]) ++r.focuses;
+  if([packet[@"op"] isEqual:@"blur"]) ++r.blurs;
   if([packet[@"op"] isEqual:@"shellClosed"]) ++r.closes;
   if([packet[@"op"] isEqual:@"shortcut"]) {++r.shortcuts;r.mods=[packet[@"mods"] intValue];}
   if([@[@"mouse",@"move",@"wheel",@"captureLost"] containsObject:packet[@"op"]]) [r.pointer addObject:packet];
@@ -52,6 +54,16 @@ static void testHide(int fd) {
   while(web.loading && until.timeIntervalSinceNow>0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
   Receipt receipt;void* handle=uipilot_panel_view_open((__bridge void*)window,fd,observe,&receipt,release);
   assert(handle && uipilot_panel_view_bounds(handle,0,0,100,100));
+  auto view=(__bridge UiInstalledPanelView*)handle;
+  assert(!receipt.focuses && [window makeFirstResponder:view] && receipt.focuses==1);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:window];
+  assert(receipt.blurs==1 && window.firstResponder==view);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification object:window];
+  assert(receipt.focuses==2);
+  [window makeFirstResponder:web];
+  assert(receipt.blurs==2);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification object:window];
+  assert(receipt.focuses==2);
   auto check=[&](uint64_t epoch,bool commit) {
     int value=-1;
     uipilot_cef_panel_hide(handle,(__bridge void*)web,epoch,commit,&value,[](const void* p,bool ok){*static_cast<int*>(const_cast<void*>(p))=ok;});
