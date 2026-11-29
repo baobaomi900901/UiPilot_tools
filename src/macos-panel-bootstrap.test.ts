@@ -17,6 +17,7 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
     return payload === 'take' ? take() : payload === 'ready' ? readyReply : ack(payload)
   })
   const events = new Map<string, () => void>()
+  const capture = vi.fn()
   const window = {
     webkit: { messageHandlers: { uipilotPanel: { postMessage: post } } },
     addEventListener: (key: string, fn: () => void) => events.set(key, fn),
@@ -37,8 +38,8 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
       onReady(callback: (value: unknown) => void): void
     }
   }
-  runInNewContext(`(${script.replace('/*__MACOS_THEME__*/', () => themeSource)})('fixed-synthetic-key',${keys},${receives},${offers},null,${actions})`, { window, TextEncoder, setTimeout, document: {addEventListener:vi.fn(), documentElement:{style}, querySelector:modal, hasFocus} })
-  return { window, events, post, style, modal, hasFocus }
+  runInNewContext(`(${script.replace('/*__MACOS_THEME__*/', () => themeSource)})('fixed-synthetic-key',${keys},${receives},${offers},null,${actions})`, { window, TextEncoder, setTimeout, document: {addEventListener:capture, documentElement:{style}, querySelector:modal, hasFocus} })
+  return { window, events, post, style, modal, hasFocus, capture }
 }
 
 it('delivers one frozen update to its own document and acknowledges only after its handler finishes', async () => {
@@ -408,4 +409,32 @@ it('allows Cmd+F after native ready acceptance even while the first update is pe
   expect(requests()).toBe(0)
   send(key)
   await vi.waitFor(() => expect(requests()).toBe(1))
+})
+
+it('only hides for an unclaimed Escape from the current focused Panel document', async () => {
+  const p = documentPort(async () => 'null', async body => body === 'host.hide.admit' ? '"17"' : 'true')
+  p.window.uipilotPluginPanel.onUpdate(vi.fn())
+  await vi.waitFor(() => expect(p.post).toHaveBeenCalledWith('fixed-synthetic-key\ntake'))
+  const keydown = p.capture.mock.calls.find(([name]) => name === 'keydown')![1]
+  const key = {key:'Escape', isTrusted:true}
+  for (const extra of [{repeat:true},{isComposing:true},{keyCode:229},{isTrusted:false},
+    {ctrlKey:true},{metaKey:true},{shiftKey:true},{altKey:true}]) keydown({...key,...extra})
+  p.modal.mockReturnValue(true)
+  keydown(key)
+  p.modal.mockReturnValue(false)
+  const claimed = {...key, defaultPrevented:false}
+  keydown(claimed)
+  claimed.defaultPrevented = true
+  keydown(key)
+  p.hasFocus.mockReturnValue(false)
+  await new Promise(resolve => setTimeout(resolve,10))
+  const hides = () => p.post.mock.calls.filter(([body]) => body.endsWith('host.hide.admit')).length
+  expect(hides()).toBe(0)
+  p.hasFocus.mockReturnValue(true)
+  keydown(key)
+  await vi.waitFor(() => expect(p.post).toHaveBeenCalledWith('fixed-synthetic-key\nhost.hide.commit\n17'))
+  keydown(key)
+  p.events.get('pagehide')!()
+  await new Promise(resolve => setTimeout(resolve,10))
+  expect(hides()).toBe(1)
 })

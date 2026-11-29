@@ -243,7 +243,19 @@
   const menuKeys = new WeakSet()
   const modalOpen = () => !!document.querySelector('dialog[open], [aria-modal="true"]')
   document.addEventListener('keydown', event => {
-    if (active && sessionEpoch && actions.handleKey(event)) menuKeys.add(event)
+    if (active && sessionEpoch && actions.handleKey(event)) {
+      menuKeys.add(event)
+      return
+    }
+    if (!active || !readyAccepted || !event.isTrusted || event.key !== 'Escape' ||
+        event.repeat || event.isComposing || event.keyCode === 229 || event.metaKey ||
+        event.ctrlKey || event.altKey || event.shiftKey || modalOpen() || !document.hasFocus()) return
+    const epoch = sessionEpoch
+    // Package handlers, including later window listeners, may consume this key.
+    setTimeout(() => {
+      if (active && epoch === sessionEpoch && document.hasFocus() && !modalOpen() && !event.defaultPrevented)
+        void api.requestHide().catch(() => {})
+    }, 0)
   }, true)
   window.addEventListener('keydown', event => {
     if (!active || !readyAccepted || !event.isTrusted || !event.metaKey || event.ctrlKey ||

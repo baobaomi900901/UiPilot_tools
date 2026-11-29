@@ -5,6 +5,7 @@ import json
 import mmap
 from pathlib import Path
 import re
+import select
 import socket
 import struct
 import subprocess
@@ -36,7 +37,7 @@ def exercise(browser_path, root, theme, frame_dir, early_theme=False, shortcut_c
     rows = [dict(path='dist/panel.'+ext, mime=mime, policy=policy, cache='no-store', options='nosniff',
                  content=base64.b64encode((source / ('panel.'+ext)).read_bytes()).decode())
             for ext,mime in [('html','text/html'),('css','text/css'),('js','text/javascript')]]
-    if shortcut_case and shortcut_case != "menu":
+    if shortcut_case and shortcut_case not in ("menu", "claimed-escape"):
         # Use a disposable synthetic observer only in this separate keyboard test.
         js = base64.b64decode(rows[2]['content']).decode()
         if shortcut_case != 'demo':
@@ -62,6 +63,17 @@ field.addEventListener('keydown',e=>setTimeout(()=>void window.uipilotPluginPane
   message:JSON.stringify([e.key,e.code,e.isTrusted,field.value,field.selectionStart])
 }),0))
 field.setSelectionRange(1,1)
+"""
+        rows[2]['content'] = base64.b64encode(js.encode()).decode()
+    if shortcut_case == 'claimed-escape':
+        # Disposable page handler models a plugin consuming Escape at the end of dispatch.
+        js = base64.b64decode(rows[2]['content']).decode() + """
+window.addEventListener('keydown', function claim(e) {
+  if (e.key !== 'Escape') return
+  window.removeEventListener('keydown', claim)
+  e.preventDefault()
+  void window.uipilotPluginPanel.setStatus({message:'claimed-escape'})
+})
 """
         rows[2]['content'] = base64.b64encode(js.encode()).decode()
     with tempfile.TemporaryDirectory(dir=root) as home, tempfile.TemporaryFile(dir=root) as slot:
@@ -153,11 +165,19 @@ field.setSelectionRange(1,1)
                     assert not focus_dot(), 'the host input initially owns focus'
                     send(op='focus')
                     wait(lambda _:focus_dot())
+                    if shortcut_case == 'claimed-escape':
+                        send(op='shortcut', key=27, native=53, mods=0)
+                        receipt=recv(client)
+                        assert receipt['body'].startswith('status\n') and 'claimed-escape' in receipt['body']
+                        send(op='reply', id=receipt['id'], ok=True, value='null')
+                        assert not select.select([client], [], [], 0.15)[0], 'consumed Escape hid Panel'
+                        print(theme, 'pluginPreventDefault=true', flush=True)
+                        return
                     if shortcut_case == 'menu':
-                        def expect_call(body):
+                        def expect_call(body, value='null'):
                             packet = recv(client)
                             assert packet['body'] == body, packet
-                            send(op='reply', id=packet['id'], ok=True, value='null')
+                            send(op='reply', id=packet['id'], ok=True, value=value)
                         ticket = '028f7e44-ab4b-4627-92e0-2be7229dfefe'
                         send(op='shortcut', key=75, native=40, mods=8)
                         send(op='key', key=13)
@@ -172,7 +192,11 @@ field.setSelectionRange(1,1)
                                 send(op='key', key=13)
                             expect_call('host.focus')
                             expect_call(('actions.restore' if cancel else 'actions.submit') + '\n' + ticket)
-                        print(theme, 'contentEnter=true hostCancel=true hostEnter=true', flush=True)
+                        send(op='shortcut', key=27, native=53, mods=0)
+                        expect_call('host.hide.admit', '"17"')
+                        expect_call('host.hide.observed\n17')
+                        expect_call('host.hide.commit\n17')
+                        print(theme, 'contentEnter=true hostCancel=true hostEnter=true bareEscapeHide=true', flush=True)
                         return
                     if shortcut_case == 'arrows':
                         for key, native, name, caret in [(39,124,'ArrowRight',2),(40,125,'ArrowDown',5),
@@ -255,7 +279,7 @@ if __name__=='__main__':
     parser.add_argument('browser',type=Path)
     parser.add_argument('--frames',type=Path,help='Existing directory for initial light and dark PNGs')
     parser.add_argument('--early-theme',action='store_true',help='Require visible static text before supplying any Runtime result')
-    parser.add_argument('--shortcut-case',choices=['demo','local','fallback','arrows','menu'])
+    parser.add_argument('--shortcut-case',choices=['demo','local','fallback','arrows','menu','claimed-escape'])
     args=parser.parse_args()
     for theme in ('light','dark'):
         exercise(args.browser.resolve(strict=True),'/private/tmp',theme,args.frames,args.early_theme or bool(args.shortcut_case),args.shortcut_case)
