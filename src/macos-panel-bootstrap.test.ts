@@ -7,7 +7,7 @@ const script = readFileSync(new URL('../src-tauri/macos-plugin-panel/bootstrap.j
 const themeSource = readFileSync(new URL('../src-tauri/macos-plugin-panel/theme.js', import.meta.url), 'utf8')
 const update = { sessionEpoch: '7', requestId: 'public-request-0000000000000001', data: { note: '示例' } }
 
-function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false, receives = false, offers = false, actions = false, readyReply = 'true') {
+function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false, receives = false, offers = false, actions = false, readyReply: string | Promise<string> = 'true') {
   const style = {setProperty: vi.fn()}
   const post = vi.fn(async (message: string) => {
     expect(message.startsWith('fixed-synthetic-key\n')).toBe(true)
@@ -336,3 +336,20 @@ it.each([['"dark"', '#07080a'], ['"light"', '#f7f7f8'], ['true', null], ['"unkno
     expect(post).toHaveBeenCalledTimes(2)
   },
 )
+
+it('retains the theme of a delivered update when the initial ready reply arrives late', async () => {
+  let resolveReady!: (reply: string) => void
+  const pending = new Promise<string>(resolve => { resolveReady = resolve })
+  const take = vi.fn()
+    .mockResolvedValueOnce(JSON.stringify({...update, theme:'dark'}))
+    .mockResolvedValue('null')
+  const {window, style} = documentPort(take, undefined, false, false, false, false, pending)
+  const received = vi.fn()
+  window.uipilotPluginPanel.onUpdate(received)
+  await window.__UIPILOT_PANEL_TAKE__()
+  resolveReady('"light"')
+  await vi.waitFor(() => expect(take).toHaveBeenCalledTimes(2))
+  expect(received).toHaveBeenCalledOnce()
+  expect(style.setProperty).toHaveBeenCalledWith('--uipilot-color-background', '#07080a')
+  expect(style.setProperty).not.toHaveBeenCalledWith('--uipilot-color-background', '#f7f7f8')
+})
