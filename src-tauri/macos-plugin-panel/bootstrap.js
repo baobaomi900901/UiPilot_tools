@@ -230,18 +230,19 @@
     invoke: () => Promise.reject(historyError('ExpiredPanelSession')),
   })
   const menuKeys = new WeakSet()
+  const modalOpen = () => !!document.querySelector('dialog[open], [aria-modal="true"]')
   document.addEventListener('keydown', event => {
     if (active && sessionEpoch && actions.handleKey(event)) menuKeys.add(event)
   }, true)
   window.addEventListener('keydown', event => {
     if (!active || !sessionEpoch || !event.isTrusted || !event.metaKey || event.ctrlKey ||
         event.shiftKey || event.altKey || event.repeat || event.isComposing ||
-        event.keyCode === 229 || event.key.toLowerCase() !== 'f' || menuKeys.has(event)) return
+        event.keyCode === 229 || event.key.toLowerCase() !== 'f' || menuKeys.has(event) || modalOpen()) return
     const epoch = sessionEpoch
     // Package handlers registered later can claim the shortcut for their own search.
     setTimeout(() => {
       if (active && epoch === sessionEpoch && !event.defaultPrevented && document.hasFocus() &&
-          !document.querySelector('dialog[open], [aria-modal="true"]')) {
+          !modalOpen()) {
         void api.focusHostInput().catch(() => {})
       }
     }, 0)

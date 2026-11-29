@@ -8,6 +8,8 @@ const themeSource = readFileSync(new URL('../src-tauri/macos-plugin-panel/theme.
 const update = { sessionEpoch: '7', requestId: 'public-request-0000000000000001', data: { note: '示例' } }
 
 function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false, receives = false, offers = false, actions = false, readyReply: string | Promise<string> = 'true') {
+  const modal = vi.fn(() => false)
+  const hasFocus = vi.fn(() => true)
   const style = {setProperty: vi.fn()}
   const post = vi.fn(async (message: string) => {
     expect(message.startsWith('fixed-synthetic-key\n')).toBe(true)
@@ -35,8 +37,8 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
       onReady(callback: (value: unknown) => void): void
     }
   }
-  runInNewContext(`(${script.replace('/*__MACOS_THEME__*/', () => themeSource)})('fixed-synthetic-key',${keys},${receives},${offers},null,${actions})`, { window, TextEncoder, setTimeout, document: {addEventListener:vi.fn(), documentElement:{style}} })
-  return { window, events, post, style }
+  runInNewContext(`(${script.replace('/*__MACOS_THEME__*/', () => themeSource)})('fixed-synthetic-key',${keys},${receives},${offers},null,${actions})`, { window, TextEncoder, setTimeout, document: {addEventListener:vi.fn(), documentElement:{style}, querySelector:modal, hasFocus} })
+  return { window, events, post, style, modal, hasFocus }
 }
 
 it('delivers one frozen update to its own document and acknowledges only after its handler finishes', async () => {
@@ -352,4 +354,41 @@ it('retains the theme of a delivered update when the initial ready reply arrives
   expect(received).toHaveBeenCalledOnce()
   expect(style.setProperty).toHaveBeenCalledWith('--uipilot-color-background', '#07080a')
   expect(style.setProperty).not.toHaveBeenCalledWith('--uipilot-color-background', '#f7f7f8')
+})
+
+it('checks Panel shortcut eligibility at keydown and again after dispatch', async () => {
+  let next: unknown = update
+  const port = documentPort(async () => JSON.stringify(next))
+  port.window.uipilotPluginPanel.onUpdate(() => {})
+  await vi.waitFor(() => expect(port.post.mock.calls.some(([wire]) => wire.includes(update.requestId))).toBe(true))
+  next = null
+  const send = port.events.get('keydown') as unknown as (event: object) => void
+  const key = {key:'f', metaKey:true, isTrusted:true}
+  for (const extra of [{ctrlKey:true},{shiftKey:true},{altKey:true},{repeat:true},{isComposing:true},
+    {keyCode:229},{metaKey:false},{isTrusted:false},{defaultPrevented:true}]) send({...key,...extra})
+  port.modal.mockReturnValue(true)
+  send(key)
+  port.modal.mockReturnValue(false)
+  const consumed = {...key, defaultPrevented:false}
+  send(consumed)
+  consumed.defaultPrevented = true
+  await new Promise(resolve => setTimeout(resolve,10))
+  const requests = () => port.post.mock.calls.filter(([wire]) => wire.endsWith('host.focus')).length
+  expect(requests()).toBe(0)
+  send(key)
+  port.modal.mockReturnValue(true)
+  await new Promise(resolve => setTimeout(resolve,10))
+  expect(requests()).toBe(0)
+  port.modal.mockReturnValue(false)
+  send(key)
+  port.hasFocus.mockReturnValue(false)
+  await new Promise(resolve => setTimeout(resolve,10))
+  expect(requests()).toBe(0)
+  port.hasFocus.mockReturnValue(true)
+  send(key)
+  await vi.waitFor(() => expect(requests()).toBe(1))
+  send(key)
+  port.events.get('pagehide')!()
+  await new Promise(resolve => setTimeout(resolve,10))
+  expect(requests()).toBe(1)
 })
