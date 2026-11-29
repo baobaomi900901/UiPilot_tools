@@ -168,6 +168,21 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
 }
 - (void)keyDown:(NSEvent*)event {
   if([self routeShortcut:event]) return;
+  if (!self.hasMarkedText && self.window && event.window==self.window &&
+      self.window.firstResponder==self && !self.window.attachedSheet) {
+    int key=0;
+    switch(event.keyCode) {
+      case 123:key=37;break; case 126:key=38;break;
+      case 124:key=39;break; case 125:key=40;break;
+    }
+    if(key) {
+      NSEventModifierFlags flags=event.modifierFlags;
+      int mods=((flags&NSEventModifierFlagShift)?1:0)|((flags&NSEventModifierFlagControl)?2:0)|
+               ((flags&NSEventModifierFlagOption)?4:0)|((flags&NSEventModifierFlagCommand)?8:0);
+      [self send:@{@"op":@"shortcut",@"key":@(key),@"native":@(event.keyCode),@"mods":@(mods)}];
+      return;
+    }
+  }
   if(event.window==self.window && self.window.firstResponder==self)
     [self interpretKeyEvents:@[event]];
 }

@@ -57,6 +57,18 @@ describe('Mac single-line navigation', () => {
     expect(press(input, 'a').defaultPrevented).toBe(false)
     expect(press(input, 'ArrowLeft').defaultPrevented).toBe(true)
   })
+  it('offers normalized Panel directions to the declared host route before moving the caret', () => {
+    const input = field('A🐱中', 3)
+    dispose?.()
+    const seen: string[] = []
+    dispose = bindMacTextNavigation(input, key => { seen.push(key); return key === 'ArrowUp' })
+    press(input, '\uf700')
+    expect(input.selectionStart).toBe(3)
+    press(input, '\uf702')
+    expect(input.selectionStart).toBe(1)
+    expect(seen).toEqual(['ArrowUp', 'ArrowLeft'])
+    expect(input.value).toBe('A🐱中')
+  })
   it('blocks only navigation fallback characters and detaches cleanly', () => {
     const input = field('link')
     press(input, '\uf702'); expect(input.selectionStart).toBe(3)

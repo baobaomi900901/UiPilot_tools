@@ -574,14 +574,26 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       setQuicklinksStatus(null)
     }, QUICKLINKS_STATUS_DURATION_MS)
   }, [])
+  const panelNavigation = useRef<(() => void) | undefined>(undefined)
   const reportPanelBound = useCallback((input: HTMLInputElement) => {
     panelInputRef.current = input
+    panelNavigation.current?.()
+    if (core.capabilities.platform === 'macos') {
+      panelNavigation.current = bindMacTextNavigation(input, (key, event) => core.routePanelHostKey({
+        key, repeat:event.repeat, ctrlKey:event.ctrlKey, metaKey:event.metaKey,
+        shiftKey:event.shiftKey, altKey:event.altKey, isComposing:false, platform:'macos',
+      }))
+    }
     input.focus()
     const caret = input.value.length
     input.setSelectionRange(caret, caret)
-  }, [panel?.sessionEpoch, panel?.suffixControl])
+  }, [core, panel?.sessionEpoch, panel?.suffixControl])
   const reportPanelUnbound = useCallback((input: HTMLInputElement) => {
-    if (panelInputRef.current === input) panelInputRef.current = null
+    if (panelInputRef.current === input) {
+      panelNavigation.current?.()
+      panelNavigation.current = undefined
+      panelInputRef.current = null
+    }
   }, [])
   const reportQuicklinksBound = useCallback((input: HTMLInputElement) => {
     quicklinksInputRef.current = input
@@ -710,6 +722,9 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     if (input?.isConnected) {
       input.focus()
       focused = document.activeElement === input
+      if (focused && core.capabilities.platform === 'macos') {
+        input.setSelectionRange(input.value.length, input.value.length)
+      }
     }
     core.settlePanelHostInputFocus({
       sessionEpoch: panel.sessionEpoch,

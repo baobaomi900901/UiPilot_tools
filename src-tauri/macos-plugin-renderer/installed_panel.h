@@ -14,6 +14,12 @@ class InstalledPanel final : public TemplatesClient {
   bool retiring_=false;
   int lastCall_=0;
   std::set<int> calls_;
+  static void arrowKey(CefKeyEvent& key, int code) {
+    const int nativeArrows[]={123,126,124,125};
+    const char16_t glyphs[]={NSLeftArrowFunctionKey,NSUpArrowFunctionKey,NSRightArrowFunctionKey,NSDownArrowFunctionKey};
+    key.native_key_code=nativeArrows[code-37];
+    key.character=key.unmodified_character=glyphs[code-37];
+  }
   void retire() {
     if(retiring_) return;
     retiring_=true;
@@ -138,8 +144,12 @@ class InstalledPanel final : public TemplatesClient {
     }
     if([op isEqual:@"shortcut"] && packet.count==5) {
       int code=[packet[@"key"] intValue],mods=[packet[@"mods"] intValue],native=[packet[@"native"] intValue];
-      if((code!=9 && code!=27 && (code<65 || code>90)) || mods<0 || mods>15 || native<0 || native>127) return false;
+      if((code!=9 && code!=27 && (code<37 || code>40) && (code<65 || code>90)) || mods<0 || mods>15 || native<0 || native>127) return false;
       CefKeyEvent key;key.windows_key_code=code;key.native_key_code=native;
+      if(code>=37 && code<=40) {
+        arrowKey(key,code);
+        if(native!=key.native_key_code) return false;
+      }
       if(code >= 'A' && code <= 'Z') {
         key.unmodified_character = code + ('a' - 'A');
         key.character = mods & 1 ? code : key.unmodified_character;
@@ -178,6 +188,7 @@ class InstalledPanel final : public TemplatesClient {
       int code=[packet[@"key"] intValue];
       if(code!=8 && code!=9 && code!=13 && (code<37 || code>40)) return false;
       CefKeyEvent key;key.windows_key_code=code;key.type=KEYEVENT_RAWKEYDOWN;
+      if(code>=37 && code<=40) arrowKey(key,code);
       browser_->GetHost()->SendKeyEvent(key);
       key.type=KEYEVENT_KEYUP;browser_->GetHost()->SendKeyEvent(key);return true;
     }

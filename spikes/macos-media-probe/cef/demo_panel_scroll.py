@@ -51,6 +51,18 @@ window.addEventListener('keydown', event => {
   })})
 })
 """.replace('CLAIM', 'true' if shortcut_case == 'local' else 'false')
+        if shortcut_case == 'arrows':
+            js = base64.b64decode(rows[2]['content']).decode() + """
+const field=document.createElement('textarea')
+field.value='ab\\ncd'
+field.style.cssText='position:fixed;left:160px;top:10px;width:100px'
+document.body.prepend(field)
+window.addEventListener('focus',()=>field.focus(),{once:true})
+field.addEventListener('keydown',e=>setTimeout(()=>void window.uipilotPluginPanel.setStatus({
+  message:JSON.stringify([e.key,e.code,e.isTrusted,field.value,field.selectionStart])
+}),0))
+field.setSelectionRange(1,1)
+"""
         rows[2]['content'] = base64.b64encode(js.encode()).decode()
     with tempfile.TemporaryDirectory(dir=root) as home, tempfile.TemporaryFile(dir=root) as slot:
         slot.truncate(24+2048*1536*4)
@@ -141,6 +153,18 @@ window.addEventListener('keydown', event => {
                     assert not focus_dot(), 'the host input initially owns focus'
                     send(op='focus')
                     wait(lambda _:focus_dot())
+                    if shortcut_case == 'arrows':
+                        for key, native, name, caret in [(39,124,'ArrowRight',2),(40,125,'ArrowDown',5),
+                                                         (38,126,'ArrowUp',2),(37,123,'ArrowLeft',1)]:
+                            send(op='shortcut',key=key,mods=0,native=native)
+                            packet=recv(client)
+                            body=packet['body']
+                            assert body.startswith('status\n'), body
+                            received=json.loads(json.loads(body[7:])['status']['message'])
+                            print('arrow',received,flush=True)
+                            assert received == [name,name,True,'ab\ncd',caret]
+                            send(op='reply',id=packet['id'],ok=True,value='null')
+                        return
                     if shortcut_case:
                         send(op='shortcut',key=70,mods=8,native=3)
                         calls=[]
@@ -210,7 +234,7 @@ if __name__=='__main__':
     parser.add_argument('browser',type=Path)
     parser.add_argument('--frames',type=Path,help='Existing directory for initial light and dark PNGs')
     parser.add_argument('--early-theme',action='store_true',help='Require visible static text before supplying any Runtime result')
-    parser.add_argument('--shortcut-case',choices=['demo','local','fallback'])
+    parser.add_argument('--shortcut-case',choices=['demo','local','fallback','arrows'])
     args=parser.parse_args()
     for theme in ('light','dark'):
         exercise(args.browser.resolve(strict=True),'/private/tmp',theme,args.frames,args.early_theme or bool(args.shortcut_case),args.shortcut_case)

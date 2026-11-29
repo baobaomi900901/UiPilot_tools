@@ -5,9 +5,9 @@ const arrows: Record<string, string> = {
   '\uf700': 'ArrowUp', '\uf701': 'ArrowDown', '\uf702': 'ArrowLeft', '\uf703': 'ArrowRight',
 }
 
-// Only used by Mac Quicklinks single-line fields. Own navigation without writing
+// Mac single-line fields own navigation without writing
 // the value: WK/AppKit must not reinterpret a navigation key as printable text.
-export function bindMacTextNavigation(input: HTMLInputElement): () => void {
+export function bindMacTextNavigation(input: HTMLInputElement, route?: (key: string, event: KeyboardEvent) => boolean): () => void {
   const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   const words = new Intl.Segmenter(undefined, { granularity: 'word' })
   const unbindComposition = bindCompositionKeys(input)
@@ -22,6 +22,7 @@ export function bindMacTextNavigation(input: HTMLInputElement): () => void {
     event.preventDefault()
     event.stopPropagation()
     navigating = true
+    if (route?.(key, event)) return
     const value = input.value
     const start = input.selectionStart, end = input.selectionEnd
     const backward = input.selectionDirection === 'backward'
