@@ -392,15 +392,16 @@ extern "C" bool uipilot_smoke_wk_key(void* target, unsigned short code) {
   return true;
 }
 
-extern "C" bool uipilot_cef_smoke_menu_enter(void* handle) {
-  if (!NSThread.isMainThread || !handle) return false;
+extern "C" bool uipilot_cef_smoke_panel_key(void* handle, unsigned short code) {
+  if (!NSThread.isMainThread || !handle || (code!=36 && code!=53)) return false;
   UiInstalledPanelView* panel=(__bridge UiInstalledPanelView*)handle;
   NSWindow* window=panel.window;
   if (!window.keyWindow || window.attachedSheet || NSApp.modalWindow || panel.hidden ||
       window.firstResponder!=panel || panel.hasMarkedText || panel.shell) return false;
+  NSString* characters=code==36 ? @"\r" : @"\x1b";
   NSEvent* event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
       timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
-      characters:@"\r" charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36];
+      characters:characters charactersIgnoringModifiers:characters isARepeat:NO keyCode:code];
   [panel keyDown:event];
   return true;
 }

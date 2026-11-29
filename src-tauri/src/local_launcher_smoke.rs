@@ -134,9 +134,16 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             main.is_visible().unwrap_or(false) && (main.is_focused().unwrap_or(false) || locked_ipc()) &&
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
+    let mut panel_hidden_by_escape = false;
     for (name,query) in [("return","demo-return"),("panel","demo-panel"),("window","/demo-win QaWindow")] {
         if !show() { return Err("queryInput"); }
         if name=="return" && !locked_ipc() { query_arrows(app,&main)?; }
+        if name=="window" && panel_hidden_by_escape {
+            if !wait(|| evaluate(&main, "const input=document.activeElement;return input?.matches('input[id^=launcher-query-]:enabled')&&input.value===''&&!document.querySelector('.panel-suffix-input')")) {
+                return Err("panelEscapeReopen");
+            }
+            stage("panelEscapeHideAndReopen");
+        }
         if !input(&main,"launcher-query-",query) {return Err("queryInput");}
         let command=query.split_whitespace().next().unwrap().trim_start_matches('/');
         let choose=format!("const e=document.querySelector('[role=option][aria-selected=true]');return !!e&&e.textContent.toLowerCase().includes('{command}')");
@@ -207,6 +214,13 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
                         return Err("panelMenuSubmit");
                     }
                     stage("panelMenuSubmit");
+                    if !crate::public_plugins::panel_native_macos::cef_launcher::smoke_panel_escape(app, epoch) {
+                        return Err("panelEscapeDispatch");
+                    }
+                    if !wait(|| !main.is_visible().unwrap_or(true) && crate::macos_host::visible_invocation(app).is_none()) {
+                        return Err("panelEscapeHide");
+                    }
+                    panel_hidden_by_escape = true;
                 }
             }
             _=>unreachable!()

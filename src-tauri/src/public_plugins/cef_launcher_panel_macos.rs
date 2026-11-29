@@ -1050,9 +1050,9 @@ pub(crate) fn smoke_menu_submit(app: &AppHandle, epoch: u64) -> bool {
             let owner = panel.clone();
             let (send, receive) = std::sync::mpsc::sync_channel(1);
             if app.run_on_main_thread(move || {
-                unsafe extern "C" { fn uipilot_cef_smoke_menu_enter(view: *mut c_void) -> bool; }
+                unsafe extern "C" { fn uipilot_cef_smoke_panel_key(view: *mut c_void, code: u16) -> bool; }
                 let view = owner.view.load(Ordering::Acquire) as *mut c_void;
-                let _ = send.try_send(owner.current() && unsafe { uipilot_cef_smoke_menu_enter(view) });
+                let _ = send.try_send(owner.current() && unsafe { uipilot_cef_smoke_panel_key(view, 36) });
             }).is_err() || receive.recv_timeout(Duration::from_secs(2)).ok() != Some(true) { return false; }
             entered = true;
         } else if entered && !pending && panel.smoke_updates.load(Ordering::Acquire) > before {
@@ -1061,6 +1061,20 @@ pub(crate) fn smoke_menu_submit(app: &AppHandle, epoch: u64) -> bool {
         std::thread::sleep(Duration::from_millis(10));
     }
     false
+}
+
+pub(crate) fn smoke_panel_escape(app: &AppHandle, epoch: u64) -> bool {
+    if !crate::local_launcher_smoke::active() { return false; }
+    let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade()) else { return false; };
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        unsafe extern "C" { fn uipilot_cef_smoke_panel_key(view: *mut c_void, code: u16) -> bool; }
+        let view = panel.view.load(Ordering::Acquire) as *mut c_void;
+        let sent = panel.epoch == epoch && panel.current() && !view.is_null() && unsafe {
+            uipilot_panel_view_focus(view, std::ptr::null_mut()) && uipilot_cef_smoke_panel_key(view, 53)
+        };
+        let _ = send.try_send(sent);
+    }).is_ok() && receive.recv_timeout(Duration::from_secs(2)).ok() == Some(true)
 }
 
 pub(crate) fn smoke_paint_state(app:&AppHandle, window:bool) {
