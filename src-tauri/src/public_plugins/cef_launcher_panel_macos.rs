@@ -827,6 +827,12 @@ impl Owner {
                         if window && body == "close" {
                             break;
                         }
+                        if !window && crate::local_launcher_smoke::active() {
+                            let stage = if body == "take" { "take" }
+                                else if body.starts_with("storage\n") { "storage" }
+                                else if body.starts_with('{') { "ack" } else { "bridge" };
+                            crate::local_launcher_smoke::panel_timing(stage);
+                        }
                         let value = state.dispatch(body);
                         if crate::local_launcher_smoke::active() {
                             let op = match body { "keys.ready"|"ready"|"take" => body,

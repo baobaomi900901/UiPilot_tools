@@ -184,6 +184,8 @@ impl LauncherRuntime {
         {
             return None;
         }
+        #[cfg(feature="macos-plugin-local-qa")]
+        crate::local_launcher_smoke::panel_timing("updateQueued");
         Some((submission.command.identity(session), context.request_id))
     }
 }

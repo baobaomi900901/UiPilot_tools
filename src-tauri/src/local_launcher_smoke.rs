@@ -20,6 +20,13 @@ pub(crate) fn locked_ipc() -> bool {
 static OUTCOME:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(3);
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static DIRECTORY: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
+pub(crate) fn panel_timing(stage: &'static str) {
+    if active() {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let micros = START.get_or_init(std::time::Instant::now).elapsed().as_micros();
+        println!("{{\"panelTiming\":\"{stage}\",\"tUs\":{micros}}}");
+    }
+}
 pub(crate) fn active()->bool { ROOT.get().is_some() }
 pub(crate) fn identifier()->Option<&'static str> { ROOT.get()?.file_name()?.to_str() }
 pub(crate) fn finish()->! {

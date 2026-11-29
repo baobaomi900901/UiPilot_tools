@@ -226,6 +226,8 @@ impl LauncherRuntime {
     pub(super) fn run_content_command(&self, root:&Path, epoch:&ManagementEpoch, target:CommandDocument<'_>, input:&str, theme:InvocationTheme)
         -> Option<(super::super::PluginRequestContext,u64,String,Value)> {
 
+            #[cfg(feature="macos-plugin-local-qa")]
+            if matches!(target, CommandDocument::MountedPanel(_)) { crate::local_launcher_smoke::panel_timing("submit"); }
             let transport = self.transport.as_ref().filter(|_| self.available())?;
             let number = NEXT_REQUEST
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -319,6 +321,8 @@ impl LauncherRuntime {
                     },
                 };
                 let modules = package.runtime_modules().ok()?;
+            #[cfg(feature="macos-plugin-local-qa")]
+            if matches!(target, CommandDocument::MountedPanel(_)) { crate::local_launcher_smoke::panel_timing("transportStart"); }
                 let reply = transport
                     .run(
                         RuntimeInput {
@@ -332,6 +336,8 @@ impl LauncherRuntime {
                     )
                     .inspect_err(|error| fault.set(Some(*error)))
                     .ok()?;
+            #[cfg(feature="macos-plugin-local-qa")]
+            if matches!(target, CommandDocument::MountedPanel(_)) { crate::local_launcher_smoke::panel_timing("transportDone"); }
                 // A proved terminal reply is now the plugin's output. Every
                 // remaining rejection here is a response-contract violation.
                 fault.set(Some(Error::PluginExecution));
@@ -361,6 +367,8 @@ impl LauncherRuntime {
             if let CommandDocument::Share(opening) = target {
                 self.management.shares.lock().ok()?.opening_deadline(opening,revision,Instant::now())?;
             }
+            #[cfg(feature="macos-plugin-local-qa")]
+            if matches!(target, CommandDocument::MountedPanel(_)) { crate::local_launcher_smoke::panel_timing("commandDone"); }
             Some((
                 installed.binding().context().clone(),
                 revision,
