@@ -12306,3 +12306,34 @@ describe('Mac launcher plugin presentation capabilities', () => {
     } finally { core.destroy() }
   })
 })
+
+it('moves Mac main query results with private-use arrows without editing the query', async () => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const {core, client, emit} = await startedCore(emptySettings, {...previewCapabilities, platform:'macos'})
+  vi.mocked(client.searchApps).mockResolvedValue({requestId:'query-arrow', items:
+    ['one','two'].map(resultId => ({resultId, title:resultId, activation:executeActivation, hasDefaultAction:true}))})
+  const mounted = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('mac-query-arrows')))
+    await act(async () => core.text({kind:'ordinaryInput', control:core.getSnapshot().queryControl,
+      value:'A🐱中', inputType:'insertText'}))
+    const input = mounted.host.querySelector<HTMLInputElement>('input[role=combobox]')!
+    await vi.waitFor(() => expect(mounted.host.querySelectorAll('#launcher-results [role=option]')).toHaveLength(2))
+    input.setSelectionRange(4,4)
+    const first=input.getAttribute('aria-activedescendant')
+    const press = async (key:string) => {
+      const event=new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true})
+      await act(async () => {input.dispatchEvent(event)})
+      expect(event.defaultPrevented).toBe(true)
+    }
+    await press('\uf701')
+    expect(input.getAttribute('aria-activedescendant')).not.toBe(first)
+    await press('\uf700')
+    expect(input.getAttribute('aria-activedescendant')).toBe(first)
+    await press('\uf702')
+    await press('\uf702')
+    expect(input.selectionStart).toBe(1)
+    expect(input.value).toBe('A🐱中')
+  } finally {await mounted.unmount();core.destroy()}
+})
