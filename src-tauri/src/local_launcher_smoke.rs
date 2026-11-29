@@ -196,7 +196,14 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
                         if !wait(|| evaluate(&main, &check)) { return Err("panelSuffixArrowCaret"); }
                     }
                     stage("panelSuffixArrows");
+                    if !evaluate(&main, "const e=document.activeElement;if(!e?.matches('.panel-suffix-input'))return false;const d=e.dataset;window.addEventListener('keydown',k=>{d.qaMenuKey=k.key.toLowerCase()==='k'?'yes':'no';d.qaMenuMeta=k.metaKey?'yes':'no';d.qaMenuTrusted=k.isTrusted?'yes':'no';d.qaMenuTarget=k.target===e?'yes':'no';queueMicrotask(()=>d.qaMenuHandled=k.defaultPrevented?'yes':'no')},{capture:true,once:true});return true") { return Err("panelMenuKeyObserver"); }
                     if !crate::public_plugins::panel_native_macos::cef_launcher::smoke_menu_submit(app, epoch) {
+                        for flag in ["Key", "Meta", "Trusted", "Target", "Handled"] {
+                            let seen = evaluate(&main, &format!("return document.querySelector('.panel-suffix-input')?.dataset.qaMenu{flag} === 'yes'"));
+                            println!("{{\"menuKeyFlag\":\"{flag}\",\"passed\":{seen}}}");
+                        }
+                        let ipc_error = evaluate(&main,"return document.querySelector('.launcher-status-region')?.textContent?.includes('操作面板暂不可用') === true");
+                        println!("{{\"menuIpcError\":{ipc_error}}}");
                         return Err("panelMenuSubmit");
                     }
                     stage("panelMenuSubmit");

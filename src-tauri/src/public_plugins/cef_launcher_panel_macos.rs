@@ -615,15 +615,18 @@ impl PanelPresentation for Owner {
         }
     }
     fn open_actions(&self, session: u64, source: &str, ticket: &str) -> bool {
+        smoke_stage(if source == "hostInput" { "menuHostInput" } else { "menuContent" });
         let Some(panel) = self.get(session) else { return false };
         let view = panel.view.load(Ordering::Acquire) as *mut c_void;
         if view.is_null() || !panel.current() || !unsafe { uipilot_panel_view_focus(view, std::ptr::null_mut()) } {
             return false;
         }
+        smoke_stage("menuNativeFocused");
         let Ok(mut pending) = panel.menu_ticket.lock() else { return false };
         panel.smoke_menu_ready.store(false, Ordering::Release);
         *pending = (source == "hostInput").then(|| ticket.to_owned());
         if panel.send(json!({"op":"actions","sessionEpoch":session.to_string(),"source":source,"ticket":ticket})) {
+            smoke_stage("menuQueued");
             return true;
         }
         pending.take();
@@ -1037,11 +1040,13 @@ pub(crate) fn smoke_menu_submit(app: &AppHandle, epoch: u64) -> bool {
         let sent = owner.epoch == epoch && owner.current() && unsafe { uipilot_smoke_wk_key(web.inner(), 40) };
         let _ = send.try_send(sent);
     }).is_err() || receive.recv_timeout(Duration::from_secs(2)).ok() != Some(true) { return false; }
+    smoke_stage("menuKeyDeliveredToResponder");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut entered = false;
     while panel.current() && std::time::Instant::now() < deadline {
         let pending = panel.menu_ticket.lock().is_ok_and(|ticket| ticket.is_some());
         if !entered && pending && panel.smoke_menu_ready.load(Ordering::Acquire) {
+            smoke_stage("menuDOMReady");
             let owner = panel.clone();
             let (send, receive) = std::sync::mpsc::sync_channel(1);
             if app.run_on_main_thread(move || {

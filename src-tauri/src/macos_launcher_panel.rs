@@ -95,6 +95,8 @@ fn not_ready() -> Error {
 
 #[tauri::command]
 pub(crate) async fn open_plugin_panel_actions(window: WebviewWindow, session_epoch: String, source: String, ticket: String) -> Result<(), Error> {
+    #[cfg(feature="macos-plugin-local-qa")]
+    if crate::local_launcher_smoke::active() { println!("{{\"menuStage\":\"ipcReceived\"}}"); }
     require_main(&window).map_err(|_| Error::caller())?;
     let epoch = number(&session_epoch)?;
     let app = window.app_handle();
