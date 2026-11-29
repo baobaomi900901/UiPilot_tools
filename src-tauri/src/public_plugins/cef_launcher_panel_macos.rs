@@ -429,7 +429,7 @@ unsafe extern "C" fn input(owner: *const c_void, bytes: *const u8, len: usize) -
                 active.stop();
                 return true;
             }
-            let must_release = packet["op"] == "blur" || packet["op"] == "captureLost" ||
+            let must_release = packet["op"] == "focus" || packet["op"] == "blur" || packet["op"] == "captureLost" ||
                 (packet["op"] == "mouse" && packet["down"] == false);
             let sent = active.send(packet);
             if !sent && must_release {
