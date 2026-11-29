@@ -183,12 +183,13 @@
       return () => { if (subscriber === owner) subscriber = undefined }
     },
   })
-  let keyHandler, keyRegistered = false, readySent = false, keyRunning = false, keyQueued = false, handlingKey = false
+  let keyHandler, keyRegistered = false, readySent = false, readyAccepted = false, keyRunning = false, keyQueued = false, handlingKey = false
   const sendReady = () => {
     if (!active || !updateHandler || readySent || (requiresKeys && !keyRegistered)) return
     readySent = true
     void post('ready').then(reply => {
       if (!active) return
+      readyAccepted = reply === 'true' || reply === '"dark"' || reply === '"light"'
       if (!receivedUpdate && (reply === '"dark"' || reply === '"light"')) {
         applyTheme({theme:parse(reply)})
       }
@@ -235,7 +236,7 @@
     if (active && sessionEpoch && actions.handleKey(event)) menuKeys.add(event)
   }, true)
   window.addEventListener('keydown', event => {
-    if (!active || !sessionEpoch || !event.isTrusted || !event.metaKey || event.ctrlKey ||
+    if (!active || !readyAccepted || !event.isTrusted || !event.metaKey || event.ctrlKey ||
         event.shiftKey || event.altKey || event.repeat || event.isComposing ||
         event.keyCode === 229 || event.key.toLowerCase() !== 'f' || menuKeys.has(event) || modalOpen()) return
     const epoch = sessionEpoch

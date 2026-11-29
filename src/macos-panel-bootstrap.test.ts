@@ -392,3 +392,20 @@ it('checks Panel shortcut eligibility at keydown and again after dispatch', asyn
   await new Promise(resolve => setTimeout(resolve,10))
   expect(requests()).toBe(1)
 })
+
+it('allows Cmd+F after native ready acceptance even while the first update is pending', async () => {
+  let accept!: (reply:string) => void
+  const ready = new Promise<string>(resolve => { accept = resolve })
+  const take = vi.fn(async () => 'null')
+  const p = documentPort(take, undefined, false, false, false, false, ready)
+  const send = p.events.get('keydown') as unknown as (event: object) => void
+  const key = {key:'f', metaKey:true, isTrusted:true}
+  p.window.uipilotPluginPanel.onUpdate(vi.fn())
+  send(key)
+  accept('true')
+  await vi.waitFor(() => expect(take).toHaveBeenCalledOnce())
+  const requests = () => p.post.mock.calls.filter(([wire]) => wire.endsWith('host.focus')).length
+  expect(requests()).toBe(0)
+  send(key)
+  await vi.waitFor(() => expect(requests()).toBe(1))
+})
