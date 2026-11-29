@@ -55,7 +55,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn uipilot_cef_smoke_painted(view:*mut c_void, panel_theme:bool) -> bool;
     fn uipilot_cef_window_present(handle: *mut c_void) -> bool;
-    fn uipilot_renderer_panel_stop(pid: i32) -> bool;
+    fn uipilot_renderer_panel_stop(pid: i32) -> i32;
     fn uipilot_panel_view_mapping_size() -> usize;
     fn uipilot_panel_view_open(
         window: *mut c_void,
@@ -114,31 +114,41 @@ impl Drop for Browser {
         }
     }
 }
-fn receive(mut pipe: &UnixStream) -> Option<Value> {
+fn receive(pipe: &UnixStream) -> Option<Value> {
+    receive_packet(pipe).ok()
+}
+
+fn receive_packet(mut pipe: &UnixStream) -> Result<Value, &'static str> {
+    let read_error = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => "eof",
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => "timeout",
+        _ => "socketRead",
+    };
     let mut size = [0u8; 4];
-    pipe.read_exact(&mut size).ok()?;
+    pipe.read_exact(&mut size).map_err(read_error)?;
     let size = u32::from_be_bytes(size) as usize;
-    if !(1..=65536).contains(&size) {
-        return None;
-    }
+    if !(1..=65536).contains(&size) { return Err("invalidLength"); }
     let mut bytes = vec![0; size];
-    pipe.read_exact(&mut bytes).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    pipe.read_exact(&mut bytes).map_err(read_error)?;
+    serde_json::from_slice(&bytes).map_err(|_| "invalidJson")
 }
 impl Browser {
     fn open(executable: &Path, independent: bool) -> Option<Self> {
-        let home = tempfile::tempdir().ok()?;
-        let pixels = tempfile::tempfile_in(home.path()).ok()?;
+        Self::open_checked(executable, independent).ok()
+    }
+    fn open_checked(executable: &Path, independent: bool) -> Result<Self, &'static str> {
+        let home = tempfile::tempdir().map_err(|_| "localSetup")?;
+        let pixels = tempfile::tempfile_in(home.path()).map_err(|_| "localSetup")?;
         pixels
             .set_len(unsafe { uipilot_panel_view_mapping_size() } as u64)
-            .ok()?;
+            .map_err(|_| "localSetup")?;
         let fd = unsafe { libc::fcntl(pixels.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 5) };
         if fd < 0 {
-            return None;
+            return Err("localSetup");
         }
         let inherited = unsafe { File::from_raw_fd(fd) };
-        let exe = CString::new(executable.as_os_str().as_bytes()).ok()?;
-        let dir = CString::new(home.path().canonicalize().ok()?.as_os_str().as_bytes()).ok()?;
+        let exe = CString::new(executable.as_os_str().as_bytes()).map_err(|_| "localSetup")?;
+        let dir = CString::new(home.path().canonicalize().map_err(|_| "localSetup")?.as_os_str().as_bytes()).map_err(|_| "localSetup")?;
         let mut pid = -1;
         let fd = unsafe {
             uipilot_renderer_panel_start(
@@ -150,7 +160,10 @@ impl Browser {
             )
         };
         if fd < 0 {
-            return None;
+            return Err(match fd {
+                -2 => "spawn", -3 => "launchGroup", -4 => "attestation", -5 => "resume",
+                _ => "socketSetup",
+            });
         }
         let mut child = Self {
             pid,
@@ -162,14 +175,14 @@ impl Browser {
         child
             .pipe
             .set_read_timeout(Some(Duration::from_secs(8)))
-            .ok()?;
+            .map_err(|_| "localSetup")?;
         child
             .pipe
             .set_write_timeout(Some(Duration::from_secs(2)))
-            .ok()?;
-        let blank = receive(&child.pipe)?;
-        let origin = blank["origin"].as_str()?;
-        if blank.as_object()?.len() != 2
+            .map_err(|_| "localSetup")?;
+        let blank = receive_packet(&child.pipe)?;
+        let origin = blank["origin"].as_str().ok_or("blankMalformed")?;
+        if blank.as_object().ok_or("blankMalformed")?.len() != 2
             || blank["op"] != "blank"
             || origin.len() != 36
             || !origin.bytes().enumerate().all(|(i, b)| {
@@ -180,10 +193,10 @@ impl Browser {
                 }
             })
         {
-            return None;
+            return Err("blankMalformed");
         }
         child.origin = origin.into();
-        Some(child)
+        Ok(child)
     }
 }
 enum DocumentPort {
@@ -953,15 +966,26 @@ pub(crate) fn smoke_painted(app:&AppHandle,window:bool)->bool {
 
 pub(crate) fn probe() -> bool {
     let Some(exe) = renderer_path() else {
+        eprintln!("rendererProbe role=host stage=rendererPath");
         return false;
     };
     for independent in [false, true] {
-        let Some(mut browser) = Browser::open(&exe, independent) else {
-            return false;
+        let role = if independent { "window" } else { "panel" };
+        let mut browser = match Browser::open_checked(&exe, independent) {
+            Ok(browser) => browser,
+            Err(stage) => {
+                eprintln!("rendererProbe role={role} stage={stage}");
+                return false;
+            }
         };
         let _ = browser.pipe.shutdown(Shutdown::Both);
         let pid = std::mem::replace(&mut browser.pid, -1);
-        if !unsafe { uipilot_renderer_panel_stop(pid) } {
+        let stop = unsafe { uipilot_renderer_panel_stop(pid) };
+        if stop != 0 {
+            let stage = match stop {
+                -1 => "stopGroup", -2 => "stopExit", -3 => "stopAlone", _ => "stopReap",
+            };
+            eprintln!("rendererProbe role={role} stage={stage}");
             return false;
         }
     }

@@ -223,29 +223,35 @@ int uipilot_renderer_panel_start(const char* executable, const char* dir, int pi
   }
   pid_t child = launch(executable, dir, channel[1], independent ? 5 : 4, pixels);
   close(channel[1]);
-  if (child < 1) { close(channel[0]); return -1; }
-  if (getpgid(child) == child && uipilot_runtime_local_renderer_attest(child, executable) &&
-      kill(child, SIGCONT) == 0) {
+  if (child < 1) { close(channel[0]); return -2; }
+  int failure;
+  if (getpgid(child) != child) failure = -3;
+  else if (!uipilot_runtime_local_renderer_attest(child, executable)) failure = -4;
+  else if (kill(child, SIGCONT) != 0) failure = -5;
+  else {
     *leader = child;
     return channel[0];
   }
   close(channel[0]);
   (void)kill(child, SIGKILL);
   while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
-  return -1;
+  return failure;
 }
 
 // This function is the sole reaper for an admitted group. Keep its PID pinned
 // until all descendants have gone. Never signal a PID supplied by the page.
-bool uipilot_renderer_panel_stop(pid_t child) {
-  if (child <= 1 || getpgid(child) != child) return false;
+int uipilot_renderer_panel_stop(pid_t child) {
+  if (child <= 1 || getpgid(child) != child) return -1;
   (void)kill(-child, SIGKILL);
   uint64_t deadline = millis() + 1000;
   while (!(exited(child) && alone(child)) && millis() < deadline) usleep(2000);
-  bool drained = exited(child) && alone(child);
+  bool didExit = exited(child);
+  bool isAlone = didExit && alone(child);
   int status;
   pid_t reaped;
   do { reaped = waitpid(child, &status, WNOHANG); } while (reaped < 0 && errno == EINTR);
-  return drained && reaped == child;
+  if (!didExit) return -2;
+  if (!isAlone) return -3;
+  return reaped == child ? 0 : -4;
 }
 #endif
