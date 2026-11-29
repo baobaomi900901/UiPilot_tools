@@ -7,12 +7,13 @@
 @interface LocalKey : NSEvent
 @property(weak) NSWindow* destination;
 @property BOOL repeated;
+@property unsigned short physicalCode;
 @end
 @implementation LocalKey
 - (NSWindow*)window {return self.destination;}
-- (NSEventModifierFlags)modifierFlags {return NSEventModifierFlagCommand;}
-- (NSString*)charactersIgnoringModifiers {return @"f";}
-- (unsigned short)keyCode {return 3;}
+- (NSEventModifierFlags)modifierFlags {return self.physicalCode ? 0 : NSEventModifierFlagCommand;}
+- (NSString*)charactersIgnoringModifiers {return self.physicalCode ? @"\uF703" : @"f";}
+- (unsigned short)keyCode {return self.physicalCode ?: 3;}
 - (BOOL)isARepeat {return self.repeated;}
 @end
 @interface LocalPointer : NSEvent
@@ -66,6 +67,9 @@ static void testHide(int fd) {
   view.mark=@"中";
   assert(![view routeShortcut:cmdF] && receipt.shortcuts==1);
   view.mark=nil;
+  cmdF.physicalCode=124;
+  [view keyDown:cmdF];
+  assert(receipt.shortcuts==2 && receipt.mods==0);
   [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:window];
   assert(receipt.blurs==1 && window.firstResponder==view);
   [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification object:window];

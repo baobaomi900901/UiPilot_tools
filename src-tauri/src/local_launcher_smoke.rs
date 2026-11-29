@@ -154,9 +154,13 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
                     return Err(if window{"windowAckPaint"}else{"panelAckPaint"});
                 }
                 if !window && !locked_ipc() {
+                    if !input(&main, "launcher-panel-suffix-", "QaCaret") ||
+                        !evaluate(&main, "const e=document.activeElement;if(!e?.matches('input[id^=launcher-panel-suffix-]'))return false;e.setSelectionRange(1,3);return e.selectionStart===1&&e.selectionEnd===3") {
+                        return Err("panelCommandFCaretSetup");
+                    }
                     let epoch = crate::public_plugins::panel_native_macos::cef_launcher::smoke_return_focus(app)
                         .ok_or("panelCommandFFocusAck")?;
-                    let check = format!("const el=document.activeElement; return document.hasFocus() && el?.matches('input[id^=launcher-panel-suffix-]:enabled') && el.dataset.panelEpoch === '{epoch}'");
+                    let check = format!("const el=document.activeElement; return document.hasFocus() && el?.matches('input[id^=launcher-panel-suffix-]:enabled') && el.dataset.panelEpoch === '{epoch}' && el.value === 'QaCaret' && el.selectionStart === el.value.length && el.selectionEnd === el.value.length");
                     if !evaluate(&main, &check) { return Err("panelCommandFSuffix"); }
                     stage("panelCommandFFocusedSuffix");
                 }
