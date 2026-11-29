@@ -154,6 +154,8 @@ fn exercise(
                 )
             })
             .ok()?;
+        #[cfg(feature="macos-plugin-local-qa")]
+        let started = std::time::Instant::now();
         let Route::Published(result) = runtime
             .route(
                 root,
@@ -178,6 +180,8 @@ fn exercise(
         {
             return None;
         }
+        #[cfg(feature="macos-plugin-local-qa")]
+        eprintln!("localQaCommand {sequence} elapsedMs={}", started.elapsed().as_millis());
         previous = Some(result.request_id);
     }
     Some(())

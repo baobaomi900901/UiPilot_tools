@@ -5,6 +5,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <libproc.h>
+#include <fts.h>
+#include <fcntl.h>
+#include <CommonCrypto/CommonDigest.h>
+#include <sys/mount.h>
 
 static NSURL *localHostURL(void) {
     NSURL *url = NSBundle.mainBundle.bundleURL;
@@ -42,6 +46,91 @@ static BOOL ownedLocalBundle(NSURL *host) {
         }
     }
     return !failed;
+}
+
+// A cache hit is eligible only on a local APFS volume. Walk physical entries,
+// including directories and symlink spellings. Length-prefix every byte string.
+static int entryOrder(const FTSENT **left, const FTSENT **right) {
+    return strcmp((*left)->fts_name, (*right)->fts_name);
+}
+static void appendBytes(NSMutableData *out, const void *bytes, size_t length) {
+    uint64_t size = length;
+    [out appendBytes:&size length:sizeof(size)];
+    [out appendBytes:bytes length:length];
+}
+// A dirty, unflushed MAP_SHARED page can change bytes while APFS reports
+// identical timestamps. Inspect the bytes through the exact opened object.
+static BOOL appendFileDigest(NSMutableData *out, FTSENT *node, NSMutableData *scratch) {
+    int fd=open(node->fts_path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if (fd<0) return NO;
+    struct stat st;
+    const struct stat *expected=node->fts_statp;
+    BOOL valid=fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_dev==expected->st_dev &&
+        st.st_ino==expected->st_ino && st.st_size==expected->st_size;
+    CC_SHA256_CTX hash;
+    CC_SHA256_Init(&hash);
+    off_t remaining=valid ? st.st_size : 0;
+    while (valid && remaining>0) {
+        size_t size=MIN((uint64_t)remaining,scratch.length);
+        ssize_t n=read(fd,scratch.mutableBytes,size);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) {valid=NO; break;}
+        CC_SHA256_Update(&hash,scratch.bytes,(CC_LONG)n);
+        remaining-=n;
+    }
+    if (valid) valid=fstat(fd,&st)==0 && st.st_size==expected->st_size &&
+        st.st_ctimespec.tv_sec==expected->st_ctimespec.tv_sec &&
+        st.st_ctimespec.tv_nsec==expected->st_ctimespec.tv_nsec;
+    close(fd);
+    if (!valid) return NO;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest,&hash);
+    [out appendBytes:digest length:sizeof(digest)];
+    return YES;
+}
+static NSData *localTreeStamp(NSURL *host) {
+    const char *root = host.fileSystemRepresentation;
+    char resolved[PATH_MAX];
+    if (!root || !realpath(root,resolved) || strcmp(root,resolved)) return nil;
+    char *paths[] = {resolved, NULL};
+    FTS *tree = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, entryOrder);
+    if (!tree) return nil;
+    NSMutableData *out = [NSMutableData data];
+    NSMutableData *scratch=[NSMutableData dataWithLength:256*1024];
+    FTSENT *node;
+    dev_t device = 0;
+    uint64_t remainingBytes = 2ULL * 1024 * 1024 * 1024;
+    BOOL valid = YES;
+    for (;;) {
+        errno=0;
+        node=fts_read(tree);
+        if (!node) { valid = errno==0; break; }
+        if (node->fts_info==FTS_DP) continue;
+        if ((node->fts_info!=FTS_D && node->fts_info!=FTS_F &&
+             node->fts_info!=FTS_SL && node->fts_info!=FTS_SLNONE) ||
+             !node->fts_statp || out.length>8*1024*1024) { valid=NO; break; }
+        const struct stat *st=node->fts_statp;
+        if (node->fts_level==0) device=st->st_dev;
+        if (device!=st->st_dev) { valid=NO; break; }
+        appendBytes(out,node->fts_path,node->fts_pathlen);
+        uint64_t fields[]={st->st_dev,st->st_ino,st->st_gen,st->st_mode,st->st_uid,st->st_gid,
+            st->st_size,st->st_flags,st->st_nlink,st->st_mtimespec.tv_sec,st->st_mtimespec.tv_nsec,
+            st->st_ctimespec.tv_sec,st->st_ctimespec.tv_nsec,st->st_birthtimespec.tv_sec,st->st_birthtimespec.tv_nsec};
+        [out appendBytes:fields length:sizeof(fields)];
+        if (S_ISREG(st->st_mode)) {
+            if (st->st_size < 0 || (uint64_t)st->st_size > remainingBytes ||
+                !appendFileDigest(out,node,scratch)) { valid=NO; break; }
+            remainingBytes -= (uint64_t)st->st_size;
+        }
+        if (S_ISLNK(st->st_mode)) {
+            char target[PATH_MAX];
+            ssize_t n=readlink(node->fts_path,target,sizeof(target));
+            if (n<1 || n==(ssize_t)sizeof(target)) { valid=NO; break; }
+            appendBytes(out,target,(size_t)n);
+        }
+    }
+    if (fts_close(tree)) valid=NO;
+    return valid ? [out copy] : nil;
 }
 
 static BOOL localServiceEntitlements(id value) {
@@ -123,17 +212,56 @@ static NSDictionary *runningIdentity(NSString *identifier, BOOL service, BOOL pr
     NSDictionary *info=status==errSecSuccess?checkedInfo((SecStaticCodeRef)selfCode,service,productHost):nil;
     if (rule) CFRelease(rule); CFRelease(selfCode); return info;
 }
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+@interface UiLocalPairLock : NSObject @end
+@implementation UiLocalPairLock @end
+static NSArray *localStaticPair(NSURL *host, NSString *hostID, NSString *serviceID, NSString *relative) {
+    // Each process caches only its own product profile. Service, host and renderer
+    // cannot share this memory. Serialize concurrent validation and replacement.
+    if (![hostID isEqual:@UIPILOT_RUNTIME_HOST] || ![serviceID isEqual:@UIPILOT_RUNTIME_SERVICE] ||
+        ![relative isEqual:UIPILOT_RUNTIME_BUNDLE] || ![host.path isEqual:localHostURL().path]) return nil;
+    static NSData *previous;
+    static NSArray *pair;
+    @synchronized ([UiLocalPairLock class]) {
+        struct statfs volume;
+        if (statfs(host.fileSystemRepresentation,&volume)) return nil;
+        BOOL cacheable=(volume.f_flags & MNT_LOCAL) && !strcmp(volume.f_fstypename,"apfs");
+        NSData *before=cacheable ? localTreeStamp(host) : nil;
+        if (cacheable && !before) { previous=nil; pair=nil; return nil; }
+        if (before && [before isEqualToData:previous]) return pair;
+        previous=nil;
+        pair=nil;
+        if (!ownedLocalBundle(host)) return nil;
+        NSDictionary *h=trusted(host,hostID,NO,YES);
+        if (!h) return nil;
+        NSDictionary *s=trusted([host URLByAppendingPathComponent:relative],serviceID,YES,YES);
+        if (!s) return nil;
+        if (!before) return @[h,s]; // On an unsupported filesystem always perform full validation.
+        NSData *after=localTreeStamp(host);
+        if (![before isEqualToData:after]) return nil;
+        previous=after;
+        pair=@[h,s];
+        return pair;
+    }
+}
+#endif
 static NSArray *validatedPair(NSURL *host, NSString *hostID, NSString *serviceID, NSString *relativeService, BOOL runningService, BOOL productHost) {
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
-    if (!productHost || ![host.path isEqual:localHostURL().path] || !ownedLocalBundle(host)) return nil;
+    if (!productHost) return nil;
 #endif
     NSDictionary *running=runningIdentity(runningService ? serviceID : hostID, runningService, productHost);
     if (!running) return nil;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+    NSArray *pair=localStaticPair(host,hostID,serviceID,relativeService);
+    if (!pair) return nil;
+    NSDictionary *h=pair[0], *s=pair[1];
+#else
     NSURL *service=[host URLByAppendingPathComponent:relativeService isDirectory:YES];
     NSDictionary *h=trusted(host,hostID,NO,productHost);
     if (!h) return nil;
     NSDictionary *s=trusted(service,serviceID,YES,productHost);
     if (!s) return nil;
+#endif
     NSString *teamKey=(__bridge NSString *)kSecCodeInfoTeamIdentifier;
     NSString *hashKey=(__bridge NSString *)kSecCodeInfoUnique;
     NSDictionary *onDisk=runningService?s:h;
