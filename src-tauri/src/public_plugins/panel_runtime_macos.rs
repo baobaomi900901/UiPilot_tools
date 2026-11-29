@@ -166,6 +166,10 @@ pub(in crate::public_plugins) struct WindowInitialization {
     origin: Option<(std::sync::Weak<LauncherRuntime>,Arc<()>,super::super::panel_native_macos::window::WindowDestination)>,
 }
 impl WindowInitialization {
+    #[cfg(feature="macos-plugin-local-qa")]
+    pub(in crate::public_plugins) fn shell_owner(&self) -> (&str,u64) {
+        (&self.context.plugin_id,self.context.plugin_generation)
+    }
     pub(in crate::public_plugins) fn attach(self, session:u64, authority:Arc<super::super::webview_audio_guard::WebViewGuardAuthority>,
         guard:super::super::webview_audio_guard::WebViewGuardHandle) -> Option<Arc<super::super::window_document_macos::WindowDocument>> {
         let commit = |swap: &mut dyn FnMut()| {

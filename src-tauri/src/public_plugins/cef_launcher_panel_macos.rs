@@ -43,7 +43,10 @@ unsafe extern "C" {
         independent: bool,
         pid: *mut i32,
     ) -> i32;
+    fn uipilot_cef_window_reserve(plugin:*const i8,generation:u64)->*mut c_void;
+    fn uipilot_cef_window_release(reservation:*mut c_void);
     fn uipilot_cef_window_open(
+        reservation:*mut c_void,
         title: *const i8,
         fd: i32,
         input: unsafe extern "C" fn(*const c_void, *const u8, usize) -> bool,
@@ -432,6 +435,7 @@ impl PanelPresentation for Owner {
         self.attach_browser(
             epoch,
             browser,
+            None,
             DocumentPort::Panel(Endpoint {
                 doc,
                 host: self.host.clone(),
@@ -529,7 +533,7 @@ impl PanelPresentation for Owner {
     }
 }
 impl Owner {
-    fn attach_browser(&self, epoch: u64, browser: Browser, endpoint: DocumentPort) -> Option<()> {
+    fn attach_browser(&self, epoch: u64, browser: Browser, reservation: Option<ShellReservation>, endpoint: DocumentPort) -> Option<()> {
         let (tx, rx) = std::sync::mpsc::sync_channel(32);
         let state = Arc::new(Active {
             epoch,
@@ -559,12 +563,14 @@ impl Owner {
                         .get_webview_window("main")
                         .and_then(|w| w.ns_window().ok())
                         .map_or(0, |win| {
+                            if !owner.current() { return 0; }
                             let p = Arc::into_raw(owner.clone()).cast::<c_void>();
                             let view = unsafe {
                                 match owner.endpoint.shell() {
                                     Some(title) => {
                                         CString::new(title).ok().map_or(std::ptr::null_mut(), |t| {
                                             uipilot_cef_window_open(
+                                                reservation.as_ref().map_or(std::ptr::null_mut(),|r|r.handle as *mut c_void),
                                                 t.as_ptr(),
                                                 pixels.as_raw_fd(),
                                                 input,
@@ -843,11 +849,33 @@ impl WindowRenderer for WindowOwner {
         }))
     }
 }
+// Keep the physical shell alive while the inventory swaps the exact document.
+struct ShellReservation {app:AppHandle,handle:usize}
+impl ShellReservation {
+    fn acquire(app:&AppHandle,plugin:&str,generation:u64)->Option<Self> {
+        let plugin=CString::new(plugin).ok()?;
+        let (send,recv)=std::sync::mpsc::sync_channel(1);
+        let main=app.clone();
+        app.run_on_main_thread(move || {
+            let handle=unsafe {uipilot_cef_window_reserve(plugin.as_ptr(),generation)} as usize;
+            let _=send.send((handle!=0).then(||ShellReservation{app:main,handle}));
+        }).ok()?;
+        recv.recv_timeout(Duration::from_secs(2)).ok()?
+    }
+}
+impl Drop for ShellReservation {
+    fn drop(&mut self) {
+        let handle=self.handle;
+        let _=self.app.run_on_main_thread(move || unsafe {uipilot_cef_window_release(handle as *mut c_void)});
+    }
+}
 impl ReservedWindow for WindowReservation {
     fn destination(&self) -> &WindowDestination {
         &self.destination
     }
     fn present(self: Box<Self>, init: WindowInitialization) -> bool {
+        let (plugin,generation)=init.shell_owner();
+        let Some(shell)=ShellReservation::acquire(&self.owner.app,plugin,generation) else {return false};
         let Some(doc) = init.attach(self.session, self.authority.clone(), self.guard.clone())
         else {
             return false;
@@ -856,6 +884,7 @@ impl ReservedWindow for WindowReservation {
             .attach_browser(
                 self.session,
                 self.browser,
+                Some(shell),
                 DocumentPort::Window(self.owner.host.clone(), doc),
             )
             .is_some()

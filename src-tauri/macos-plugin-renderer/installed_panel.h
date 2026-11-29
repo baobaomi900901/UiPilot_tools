@@ -86,11 +86,45 @@ class InstalledPanel final : public TemplatesClient {
       browser_->GetHost()->SendMouseClickEvent(event,MBT_LEFT,![packet[@"down"] boolValue],1);
       return true;
     }
+    if([op isEqual:@"wheel"] && packet.count==6) {
+      int x=[packet[@"x"] intValue],y=[packet[@"y"] intValue];
+      int dx=[packet[@"dx"] intValue],dy=[packet[@"dy"] intValue];
+      if(x<0 || y<0 || unsigned(x)>=width_ || unsigned(y)>=height_ ||
+         dx < -4096 || dx>4096 || dy < -4096 || dy>4096) return false;
+      CefMouseEvent event;event.x=x;event.y=y;
+      browser_->GetHost()->SendMouseWheelEvent(event,dx,dy);return true;
+    }
+    if([op isEqual:@"shortcut"] && packet.count==5) {
+      int code=[packet[@"key"] intValue],mods=[packet[@"mods"] intValue],native=[packet[@"native"] intValue];
+      if((code!=9 && code!=27 && (code<65 || code>90)) || mods<0 || mods>15 || native<0 || native>127) return false;
+      CefKeyEvent key;key.windows_key_code=code;key.native_key_code=native;
+      key.modifiers=(mods&1?EVENTFLAG_SHIFT_DOWN:0)|(mods&2?EVENTFLAG_CONTROL_DOWN:0)|
+                    (mods&4?EVENTFLAG_ALT_DOWN:0)|(mods&8?EVENTFLAG_COMMAND_DOWN:0);
+      key.type=KEYEVENT_RAWKEYDOWN;browser_->GetHost()->SendKeyEvent(key);
+      key.type=KEYEVENT_KEYUP;browser_->GetHost()->SendKeyEvent(key);return true;
+    }
     if([op isEqual:@"blur"] || [op isEqual:@"cancel"] || [op isEqual:@"unmark"]) {
       if(packet.count!=2) return false;
       if([op isEqual:@"unmark"]) browser_->GetHost()->ImeFinishComposingText(false);
       else browser_->GetHost()->ImeCancelComposition();
-      if([op isEqual:@"blur"]) browser_->GetHost()->SetFocus(false);
+      if([op isEqual:@"wheel"] && packet.count==6) {
+      int x=[packet[@"x"] intValue],y=[packet[@"y"] intValue];
+      int dx=[packet[@"dx"] intValue],dy=[packet[@"dy"] intValue];
+      if(x<0 || y<0 || unsigned(x)>=width_ || unsigned(y)>=height_ ||
+         dx < -4096 || dx>4096 || dy < -4096 || dy>4096) return false;
+      CefMouseEvent event;event.x=x;event.y=y;
+      browser_->GetHost()->SendMouseWheelEvent(event,dx,dy);return true;
+    }
+    if([op isEqual:@"shortcut"] && packet.count==5) {
+      int code=[packet[@"key"] intValue],mods=[packet[@"mods"] intValue],native=[packet[@"native"] intValue];
+      if((code!=9 && code!=27 && (code<65 || code>90)) || mods<0 || mods>15 || native<0 || native>127) return false;
+      CefKeyEvent key;key.windows_key_code=code;key.native_key_code=native;
+      key.modifiers=(mods&1?EVENTFLAG_SHIFT_DOWN:0)|(mods&2?EVENTFLAG_CONTROL_DOWN:0)|
+                    (mods&4?EVENTFLAG_ALT_DOWN:0)|(mods&8?EVENTFLAG_COMMAND_DOWN:0);
+      key.type=KEYEVENT_RAWKEYDOWN;browser_->GetHost()->SendKeyEvent(key);
+      key.type=KEYEVENT_KEYUP;browser_->GetHost()->SendKeyEvent(key);return true;
+    }
+    if([op isEqual:@"blur"]) browser_->GetHost()->SetFocus(false);
       return true;
     }
     if([op isEqual:@"mark"] || [op isEqual:@"insert"]) {

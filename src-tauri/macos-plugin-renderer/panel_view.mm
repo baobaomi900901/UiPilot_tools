@@ -6,6 +6,17 @@
 // All AppKit entry points are main-thread only. A unique pixel mapping belongs
 // to this view until it is detached. The renderer cannot choose the NSWindow.
 typedef bool (*PanelInput)(const void*, const uint8_t*,size_t);
+@class UiInstalledPanelView;
+@interface UiPluginShell : NSWindow <NSWindowDelegate>
+@property(copy) NSString* subject;
+@property(weak) UiInstalledPanelView* active;
+@property NSUInteger reservations;
+@property BOOL retired;
+@property BOOL pinned;
+@property BOOL presented;
+@property(strong) NSButton* pin;
+- (void)togglePin:(id)sender;
+@end
 @interface UiInstalledPanelView : NSView <NSTextInputClient> {
 @public
   ui_panel_pixels* slot;
@@ -14,11 +25,33 @@ typedef bool (*PanelInput)(const void*, const uint8_t*,size_t);
   void (*releaseOwner)(const void*);
   const void* owner;
 }
-@property(strong) NSWindow* shell;
+@property(strong) UiPluginShell* shell;
 @property(strong) id closingObserver;
 @property(copy) NSString* mark;
 @property NSRange selection;
 @property(strong) NSTimer* poller;
+@end
+static NSMapTable<NSString*,UiPluginShell*>* shells() {
+  static NSMapTable* table=[NSMapTable strongToWeakObjectsMapTable];return table;
+}
+@implementation UiPluginShell
+- (void)togglePin:(id)sender {
+  self.pinned=!self.pinned;
+  self.pin.title=self.pinned?@"取消固定":@"固定窗口";
+  self.pin.toolTip=self.pinned?@"失焦时隐藏窗口":@"失焦时保留窗口";
+}
+- (void)windowDidResignKey:(NSNotification*)notice {
+  __weak UiPluginShell* weak=self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    UiPluginShell* shell=weak;
+    if(shell.presented && !shell.retired && !shell.pinned && !shell.keyWindow && !shell.attachedSheet)
+      [shell orderOut:nil];
+  });
+}
+- (void)windowWillClose:(NSNotification*)notice {
+  self.retired=YES;
+  if([shells() objectForKey:self.subject]==self) [shells() removeObjectForKey:self.subject];
+}
 @end
 @implementation UiInstalledPanelView
 - (BOOL)isFlipped {return YES;}
@@ -54,7 +87,39 @@ typedef bool (*PanelInput)(const void*, const uint8_t*,size_t);
   if(event.window!=self.window || !NSPointInRect(p,self.bounds)) return;
   [self send:@{@"op":@"mouse",@"x":@((int)p.x),@"y":@((int)p.y),@"down":@(down)}];
 }
+- (void)scrollWheel:(NSEvent*)event {
+  NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
+  if(event.window!=self.window || !NSPointInRect(p,self.bounds)) return;
+  double scale=event.hasPreciseScrollingDeltas?1:40;
+  double dx=event.scrollingDeltaX*scale,dy=event.scrollingDeltaY*scale;
+  if(!std::isfinite(dx) || !std::isfinite(dy)) return;
+  [self send:@{@"op":@"wheel",@"x":@((int)p.x),@"y":@((int)p.y),
+      @"dx":@(lround(fmax(-4096,fmin(4096,dx)))),@"dy":@(lround(fmax(-4096,fmin(4096,dy))))}];
+}
+- (BOOL)routeShortcut:(NSEvent*)event {
+  if(event.window!=self.window || self.window.firstResponder!=self || self.hasMarkedText) return NO;
+  NSEventModifierFlags flags=event.modifierFlags;
+  NSString* chars=event.charactersIgnoringModifiers.uppercaseString;
+  if(chars.length!=1) return NO;
+  unichar c=[chars characterAtIndex:0];
+  int key=0;
+  if((flags&(NSEventModifierFlagControl|NSEventModifierFlagCommand)) && c>='A' && c<='Z') key=c;
+  else if(c==0x19 || c=='\t') key=9;
+  else if(c==27) key=27;
+  if(self.shell && (flags&NSEventModifierFlagCommand) && key=='T' &&
+     !(flags&(NSEventModifierFlagShift|NSEventModifierFlagOption|NSEventModifierFlagControl))) {
+    [self.shell togglePin:self];return YES;
+  }
+  if(!key) return NO;
+  int mods=((flags&NSEventModifierFlagShift)?1:0)|((flags&NSEventModifierFlagControl)?2:0)|
+           ((flags&NSEventModifierFlagOption)?4:0)|((flags&NSEventModifierFlagCommand)?8:0);
+  return [self send:@{@"op":@"shortcut",@"key":@(key),@"native":@(event.keyCode),@"mods":@(mods)}];
+}
+- (BOOL)performKeyEquivalent:(NSEvent*)event {
+  return [self routeShortcut:event] || [super performKeyEquivalent:event];
+}
 - (void)keyDown:(NSEvent*)event {
+  if([self routeShortcut:event]) return;
   if(event.window==self.window && self.window.firstResponder==self)
     [self interpretKeyEvents:@[event]];
 }
@@ -127,30 +192,58 @@ extern "C" void uipilot_panel_view_close(void* handle) {
   UiInstalledPanelView* view=(__bridge_transfer UiInstalledPanelView*)handle;
   [view.poller invalidate];view.poller=nil;view->input=nullptr;
   if(view.closingObserver) { [NSNotificationCenter.defaultCenter removeObserver:view.closingObserver];view.closingObserver=nil; }
-  NSWindow* shell=view.shell;view.shell=nil;
+  UiPluginShell* shell=view.shell;view.shell=nil;
   if(view.window.firstResponder==view) [view.window makeFirstResponder:nil];
-  view.layer.contents=nil;[view removeFromSuperview];[shell close];
+  view.layer.contents=nil;[view removeFromSuperview];
+  if(shell.active==view) {
+    shell.active=nil;
+    if(!shell.retired && !shell.reservations) [shell close];
+  }
   munmap(view->slot,sizeof(*view->slot));view->slot=nullptr;view->releaseOwner(view->owner);
 }
 
 extern "C" size_t uipilot_panel_view_mapping_size() {return sizeof(ui_panel_pixels);}
 
-extern "C" void* uipilot_cef_window_open(const char* title,int fd,PanelInput input,const void* owner,void (*releaseOwner)(const void*)) {
-  if(!NSThread.isMainThread || !title) return nullptr;
+extern "C" void* uipilot_cef_window_reserve(const char* plugin,uint64_t generation) {
+  if(!NSThread.isMainThread || !plugin || !generation) return nullptr;
+  NSString* identifier=[NSString stringWithUTF8String:plugin];
+  if(!identifier.length) return nullptr;
+  NSString* subject=[NSString stringWithFormat:@"%@/%llu",identifier,generation];
+  UiPluginShell* shell=[shells() objectForKey:subject];
+  if(!shell || shell.retired) {
+    shell=[[UiPluginShell alloc] initWithContentRect:NSMakeRect(0,0,600,420)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable
+        backing:NSBackingStoreBuffered defer:YES];
+    shell.releasedWhenClosed=NO;shell.delegate=shell;shell.subject=subject;
+    shell.pin=[NSButton buttonWithTitle:@"固定窗口" target:shell action:@selector(togglePin:)];
+    shell.pin.toolTip=@"失焦时保留窗口";[shell.pin sizeToFit];
+    NSTitlebarAccessoryViewController* accessory=[NSTitlebarAccessoryViewController new];
+    accessory.layoutAttribute=NSLayoutAttributeRight;accessory.view=shell.pin;
+    [shell addTitlebarAccessoryViewController:accessory];[shells() setObject:shell forKey:subject];
+  }
+  shell.reservations++;
+  return (__bridge_retained void*)shell;
+}
+extern "C" void uipilot_cef_window_release(void* handle) {
+  if(!NSThread.isMainThread || !handle) return;
+  UiPluginShell* shell=(__bridge_transfer UiPluginShell*)handle;
+  shell.reservations--;
+  if(!shell.reservations && !shell.active && !shell.retired) [shell close];
+}
+extern "C" void* uipilot_cef_window_open(void* reservation,const char* title,int fd,PanelInput input,const void* owner,void (*releaseOwner)(const void*)) {
+  if(!NSThread.isMainThread || !reservation || !title) return nullptr;
+  UiPluginShell* shell=(__bridge UiPluginShell*)reservation;
   NSString* name=[NSString stringWithUTF8String:title];
-  if(!name || !name.length) return nullptr;
-  NSWindow* shell=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,600,420)
-      styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable
-      backing:NSBackingStoreBuffered defer:YES];
-  shell.releasedWhenClosed=NO;shell.title=name;
+  if(shell.retired || !name.length) return nullptr;
+  shell.title=name;
   void* handle=uipilot_panel_view_open((__bridge void*)shell,fd,input,owner,releaseOwner);
-  if(!handle) {[shell close];return nullptr;}
+  if(!handle) return nullptr;
   UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
-  view.shell=shell;view.frame=shell.contentView.bounds;view.hidden=NO;
+  shell.active=view;view.shell=shell;view.frame=shell.contentView.bounds;view.hidden=NO;
   __weak UiInstalledPanelView* weak=view;
   view.closingObserver=[NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:shell queue:nil usingBlock:^(NSNotification*){
     UiInstalledPanelView* active=weak;
-    if(!active || !active->input) return;
+    if(!active || active.shell.active!=active || !active->input) return;
     static const char signal[]="{\"op\":\"shellClosed\"}";
     active->input(active->owner,(const uint8_t*)signal,sizeof(signal)-1);
   }];
@@ -160,7 +253,9 @@ extern "C" bool uipilot_cef_window_present(void* handle) {
   if(!NSThread.isMainThread || !handle) return false;
   UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
   if(!view.shell || !view.superview || !view->input) return false;
-  [view.shell center];[view.shell makeKeyAndOrderFront:nil];return view.shell.isVisible;
+  if(view.shell.retired || view.shell.active!=view) return false;
+  if(!view.shell.presented) [view.shell center];
+  view.shell.presented=YES;[view.shell makeKeyAndOrderFront:nil];return view.shell.isVisible;
 }
 
 extern "C" bool uipilot_panel_view_focus(void* handle,void* target) {
