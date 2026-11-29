@@ -253,6 +253,7 @@ struct Active {
     sender: std::sync::mpsc::SyncSender<Value>,
     focus: Mutex<Option<(u64, std::sync::mpsc::SyncSender<bool>)>>,
     focus_seq: AtomicU64,
+    smoke_focus_ack: AtomicU64,
     hide: Mutex<Option<(u64,std::time::Instant,bool)>>,
 }
 impl Active {
@@ -323,7 +324,11 @@ impl Active {
             .ok()?;
         let focused = rx.recv_timeout(Duration::from_secs(2)).ok() == Some(true);
         self.focus.lock().ok()?.take();
-        (focused && self.current()).then(|| "null".into())
+        if !focused || !self.current() { return None; }
+        if crate::local_launcher_smoke::active() {
+            self.smoke_focus_ack.store(req, Ordering::Release);
+        }
+        Some("null".into())
     }
     fn launcher_hide(&self, owner:Arc<Self>,commit:bool)->Option<()> {
         unsafe extern "C" fn reply(context:*const c_void,ok:bool) {
@@ -707,6 +712,7 @@ impl Owner {
             sender: tx,
             focus: Mutex::new(None),
             focus_seq: AtomicU64::new(0),
+            smoke_focus_ack: AtomicU64::new(0),
             hide: Mutex::new(None),
         });
         let admitted = (|| {
@@ -940,6 +946,28 @@ fn renderer_path() -> Option<PathBuf> {
 /// Reuse the production candidate's authenticated, isolated blank-page handshake.
 /// The supervisor reaps only its private child group. No launcher or user store opens.
 static SMOKE_ACKS:Mutex<[Option<std::sync::Weak<Active>>;2]>=Mutex::new([None,None]);
+pub(crate) fn smoke_return_focus(app: &AppHandle) -> Option<u64> {
+    if !crate::local_launcher_smoke::active() { return None; }
+    let panel = SMOKE_ACKS.lock().ok()?[0].as_ref()?.upgrade()?;
+    let expected = panel.focus_seq.load(Ordering::Acquire).checked_add(1)?;
+    let on_main = panel.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        let view = on_main.view.load(Ordering::Acquire) as *mut c_void;
+        let sent = !view.is_null() && on_main.current()
+            && unsafe { uipilot_panel_view_focus(view, std::ptr::null_mut()) }
+            && on_main.send(json!({"op":"shortcut","key":70,"native":3,"mods":8}));
+        let _ = tx.try_send(sent);
+    }).ok()?;
+    if !rx.recv_timeout(Duration::from_secs(2)).ok()? { return None; }
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while panel.current() && std::time::Instant::now() < deadline {
+        if panel.smoke_focus_ack.load(Ordering::Acquire) == expected { return Some(panel.epoch); }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    None
+}
+
 pub(crate) fn smoke_paint_state(app:&AppHandle, window:bool) {
     if !crate::local_launcher_smoke::active() {return;}
     let active=SMOKE_ACKS.lock().ok().and_then(|rows|rows[window as usize].as_ref()?.upgrade());

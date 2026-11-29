@@ -153,6 +153,13 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
                     crate::public_plugins::panel_native_macos::cef_launcher::smoke_paint_state(app,window);
                     return Err(if window{"windowAckPaint"}else{"panelAckPaint"});
                 }
+                if !window && !locked_ipc() {
+                    let epoch = crate::public_plugins::panel_native_macos::cef_launcher::smoke_return_focus(app)
+                        .ok_or("panelCommandFFocusAck")?;
+                    let check = format!("const el=document.activeElement; return document.hasFocus() && el?.matches('input[id^=launcher-panel-suffix-]:enabled') && el.dataset.panelEpoch === '{epoch}'");
+                    if !evaluate(&main, &check) { return Err("panelCommandFSuffix"); }
+                    stage("panelCommandFFocusedSuffix");
+                }
             }
             _=>unreachable!()
         }
