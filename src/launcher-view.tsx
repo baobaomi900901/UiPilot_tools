@@ -85,6 +85,7 @@ export interface LauncherViewProps {
 interface BoundInputProps extends Omit<InputProps, 'onChange' | 'value'> {
   core: LauncherCore
   control: ControlKey
+  macResultNavigation?: 'results' | 'image'
   consumeText?: (record: import('./protocol').ClassifiedTextRecord) => boolean
   value: string
   onBound?: (input: HTMLInputElement) => void
@@ -104,8 +105,11 @@ type QuicklinksUiStatus = {
   tone: 'success' | 'error'
 }
 
-function BoundInput({ core, control, consumeText, value, onBound, onUnbound, onBindingFailed, ...props }: BoundInputProps) {
+function BoundInput({ core, control, consumeText, macResultNavigation, value, onBound, onUnbound, onBindingFailed, ...props }: BoundInputProps) {
   const ref = useRef<InputRef>(null)
+  const resultNavigation = useRef(macResultNavigation)
+  const handlesResultNavigation = macResultNavigation !== undefined && core.capabilities.platform === 'macos'
+  useLayoutEffect(() => { resultNavigation.current = macResultNavigation }, [macResultNavigation])
   const consume = useRef(consumeText)
   useLayoutEffect(() => { consume.current = consumeText }, [consumeText])
   useLayoutEffect(() => {
@@ -132,7 +136,11 @@ function BoundInput({ core, control, consumeText, value, onBound, onUnbound, onB
       }
     }
     try {
-      unbindKeys = bindCompositionKeys(input)
+      unbindKeys = handlesResultNavigation ? bindMacTextNavigation(input, key => {
+        if (key !== 'ArrowUp' && key !== 'ArrowDown') return false
+        if (resultNavigation.current === 'results') core.keyDown(key, false)
+        return true
+      }) : bindCompositionKeys(input)
       unbind = bindNativeTextInput(input, control, record => { if (!consume.current?.(record)) core.text(record) })
       onBound?.(input)
       return cleanup
@@ -143,7 +151,7 @@ function BoundInput({ core, control, consumeText, value, onBound, onUnbound, onB
       onBindingFailed?.()
       return () => undefined
     }
-  }, [control, core, onBindingFailed, onBound, onUnbound])
+  }, [control, core, handlesResultNavigation, onBindingFailed, onBound, onUnbound])
   return <Input {...props} ref={ref} value={value} onChange={() => {}} />
 }
 
@@ -1560,6 +1568,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               placeholder="请输入参数"
               role="combobox"
               spellCheck={false}
+              macResultNavigation="results"
               onKeyDown={mainResultKeyDown}
               onBound={reportMainResultBound}
               onUnbound={reportMainResultUnbound}
@@ -1606,6 +1615,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                   onMouseDown={event => event.preventDefault()} onClick={removeInputImage} />
               </span> : undefined}
               onPaste={imagePaste.paste}
+              macResultNavigation={imageMode ? 'image' : 'results'}
               onKeyDown={queryKeyDown}
               onBound={reportQueryBound}
               onBindingFailed={reportFailed}
@@ -1681,6 +1691,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         disabled={!snapshot.invocationId || snapshot.view !== 'launcher'}
         role="combobox"
         aria-autocomplete="list"
+        macResultNavigation="results"
         aria-controls="file-results"
         aria-expanded={file.results.length > 0}
         aria-activedescendant={activeFileIndex >= 0 ? `file-result-option-${activeFileIndex}` : undefined}
