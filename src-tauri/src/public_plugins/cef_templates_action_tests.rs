@@ -197,6 +197,7 @@ impl Opened {
 }
 
 #[test]
+#[cfg(not(feature="macos-plugin-local-qa"))]
 fn launcher_panel_mounts_before_submission_and_expires_with_its_document() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -367,4 +368,25 @@ fn serve_reference(first_only: bool, demo: bool) {
         output.flush().unwrap();
     }
     assert!(opened.is_none() && active == if first_only { 1 } else { 2 });
+}
+
+
+#[test]
+#[cfg(feature="macos-plugin-local-qa")]
+fn local_renderer_keeps_runtime_action_panels_unavailable() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let package = root.join("templates");
+    crate::public_plugins::package_macos::write_cef_reference_package("templates", &package);
+    let path = package.join("plugin.json");
+    let mut manifest:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["supportedPlatforms"]=json!(["windows","macos"]);
+    std::fs::write(&path,serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let release=PanelContent::released_fixture(&package,false,&PublicPluginHost::current(PublicPlatform::Windows)).unwrap();
+    let host=ManagementState::default();
+    host.with(&root,|state|{state.seed_candidate_panel(release);Ok(())}).unwrap();
+    let (_,rows)=host.launcher_surface_catalog(&root,"/templates",true,true,true).unwrap();
+    assert_eq!(rows.len(),1);
+    assert!(matches!(rows[0].activation,crate::model::LauncherResultActivation::UnavailablePlugin{..}));
+    assert!(host.launcher_panel_command(&root,&host.epoch().unwrap(),PLUGIN,"default").unwrap().is_none());
 }

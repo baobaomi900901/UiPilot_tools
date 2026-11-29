@@ -75,6 +75,7 @@ function fileWindow(row: MacPluginRow | undefined) {
 function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
   if (permission === 'clipboard.paste') return '将选中的主结果文本写入剪贴板，并粘贴到原窗口'
   if (permission === 'ui.window') return '显示插件独立窗口'
+  if (permission === 'notifications.publish') return '发送插件通知'
   if (permission === 'files.openText') return '读取用户在文件选择器中选定的文本文件'
   if (permission === 'url.open') return '允许通过默认浏览器打开 HTTP 或 HTTPS 链接'
   if (permission === 'clipboard.history.paste') return '在插件面板按回车时，将选中的历史记录粘贴到原窗口'
@@ -121,7 +122,12 @@ function InstallPermissions({ prepared, installed }: { prepared: MacPluginPrevie
     {installed && <p>插件包版本与保存的数据版本独立。替换或降级不会自动转换或恢复数据，请核对兼容性。</p>}
   </>
 }
-export function MacPluginManagement({ client, ref, onStatusChange, initialTarget, onTargetHandled, commandShortcuts = false, onRecordingPhase, mainResults = false }: { commandShortcuts?: boolean; onRecordingPhase?: (phase:HotkeyRecordingPhase)=>void|Promise<void>; mainResults?: boolean; client?: MacPluginManagementClient; ref?: Ref<MacPluginManagementHandle>; onStatusChange?: (status: MacPluginManagementStatus) => void; initialTarget?: MacPluginCommandTarget; onTargetHandled?: () => void }) {
+export function MacPluginManagement({ client, ref, onStatusChange, initialTarget, onTargetHandled, commandShortcuts = false, onRecordingPhase, mainResults = false, panels = false, windows = false }: { panels?: boolean; windows?: boolean; commandShortcuts?: boolean; onRecordingPhase?: (phase:HotkeyRecordingPhase)=>void|Promise<void>; mainResults?: boolean; client?: MacPluginManagementClient; ref?: Ref<MacPluginManagementHandle>; onStatusChange?: (status: MacPluginManagementStatus) => void; initialTarget?: MacPluginCommandTarget; onTargetHandled?: () => void }) {
+  function canRun(row: MacPluginRow) {
+    if (fileWindow(row)) return windows && row.permissions.every(p => p.permission === 'ui.window' || p.permission === 'notifications.publish')
+    if (row.permissions.some(p => p.permission === 'ui.panel')) return panels && row.permissions.length === 1
+    return mainResults
+  }
   const [builtins, setBuiltins] = useState<readonly MacBuiltinRow[]>([])
   const [snapshot, setSnapshot] = useState<MacPluginSnapshot | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
@@ -342,7 +348,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     const p = prepared; preparedRef.current = null; setPrepared(null)
     try {
       const value = await client.commit({ token: p.token, expectedRevision: p.expectedRevision, approvedPermissions: p.requiredPermissions })
-      if (owns(epoch)) { publish(value); setSelected(p.plugin.pluginId); setNotice(refreshPreview ? '已重新载入开发目录，配置已保留。' : fileWindow(p.plugin) ? '插件已安装。' + windowAvailability : mainResults ? '插件已安装，配置已保存。' : '插件已安装，配置已保存；当前暂不能运行。') }
+      if (owns(epoch)) { publish(value); setSelected(p.plugin.pluginId); setNotice(refreshPreview ? '已重新载入开发目录，配置已保留。' : fileWindow(p.plugin) && !canRun(p.plugin) ? '插件已安装。' + windowAvailability : canRun(p.plugin) ? '插件已安装，配置已保存。' : '插件已安装，配置已保存；当前暂不能运行。') }
     } catch (e) {
       if (owns(epoch)) {
         const readinessFailed = errorCode(e) === 'runtimeNotReady'
@@ -355,7 +361,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   }
   const commandName = (commandDraft ?? command?.name ?? '').trim().replace(/^\//, '')
   const invalidCommand = !/^[a-z][a-z0-9-]{0,31}$/.test(commandName)
-  const platformHint = mainResults ? '签名验收模式：可从启动器测试已启用的主结果命令。' : '当前 Mac 插件暂不能运行，启用及授权配置会保存。'
+  const platformHint = mainResults || panels || windows ? '可从启动器运行已启用的插件命令。' : '当前 Mac 插件暂不能运行，启用及授权配置会保存。'
   const feedbackMessage = error || (folderIssue ? '无法确认目录授权，请选择“重新检查目录授权”。' : '') || (!client ? '插件管理暂不可用。' : '') ||
     (busy ? '正在处理…' : '') ||
     (commandDraft !== null && invalidCommand ? '启动名称无效：使用小写字母、数字或短横线，以字母开头，最多 32 个字符。' : '') ||
@@ -399,7 +405,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
   const setPluginEnabled = (pluginId: string, enabled: boolean) => {
     if (!snapshot || !client || disabled || dirty) return
     void mutate(() => client.enabled({ pluginId, enabled, expectedRevision: snapshot.revision }),
-      enabled ? (fileWindow(snapshot.plugins.find(p => p.pluginId === pluginId)) ? '启用配置已保存。' + windowAvailability : mainResults ? '插件命令已启用。' : '启用配置已保存；当前 Mac 插件暂不能运行。') : '插件已停用，命令和设置已保留。')
+      enabled ? (snapshot.plugins.some(p => p.pluginId === pluginId && fileWindow(p) && !canRun(p)) ? '启用配置已保存。' + windowAvailability : snapshot.plugins.some(p => p.pluginId === pluginId && canRun(p)) ? '插件命令已启用。' : '启用配置已保存；当前 Mac 插件暂不能运行。') : '插件已停用，命令和设置已保留。')
   }
   const setBuiltinEnabled = async (feature: MacBuiltinFeature, enabled: boolean) => {
     if (needsReview || !client?.builtinEnabled || !begin()) return
@@ -462,7 +468,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     </> : plugin && snapshot && client ? <div className="mac-plugin-detail">
       <h2 ref={heading} tabIndex={-1}><PluginIcon iconUrl={plugin.iconUrl} size={32} />{plugin.name}</h2><dl className="public-plugin-detail-list"><dt>版本号</dt><dd>{plugin.version}</dd><dt>插件说明</dt><dd className="public-detail-description">{plugin.description || '暂无插件说明'}</dd><dt>插件 ID</dt><dd>{plugin.pluginId}</dd></dl>
       {plugin.fault && <p>插件因连续运行故障已停用。再次启用时会检查 Runtime 是否就绪。</p>}
-      {fileWindow(plugin) && <p className="mac-plugin-runtime-note">{windowAvailability}</p>}
+      {fileWindow(plugin) && !canRun(plugin) && <p className="mac-plugin-runtime-note">{windowAvailability}</p>}
       {!plugin.cleanupPending && <Button disabled={disabled} onClick={() => requestLeave(() => void choose('directory', plugin.pluginId, true))}>重新载入</Button>}
       {client.diagnose && client.copyDiagnostic ? <section aria-label="插件诊断">
         <Button disabled={busy} onClick={async () => {
@@ -511,7 +517,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
         <div className="mac-plugin-form-actions"><Button type="primary" htmlType="submit" disabled={disabled || settingsDirty || commandDraft === null || invalidCommand}>保存启动名称</Button><Button disabled={disabled || settingsDirty || (commandDraft ?? command.name) === command.defaultName} onClick={() => setCommandDraft(command.defaultName)}>恢复默认名称</Button><Button disabled={busy || commandDraft === null} onClick={() => setCommandDraft(null)}>取消名称修改</Button></div>
       </form> : null}
       <label className="mac-plugin-switch"><span>{plugin.fault ? '重新启用' : '保存启用配置'}</span><ConfigurationSwitch aria-label={plugin.fault ? '重新启用' : '保存启用配置'} checked={plugin.enabled} busy={busy} disabled={configurationBlocked || dirty} onChange={enabled => setPluginEnabled(plugin.pluginId, enabled)} /></label>
-      {plugin.permissions.length ? <section aria-label="插件权限"><h3>权限配置</h3>{plugin.permissions.map(p => <label key={p.permission} className="mac-plugin-switch"><span>{permissionLabel(p.permission, plugin)}{mainResults ? '' : '（运行可用后生效）'}</span><ConfigurationSwitch aria-label={permissionLabel(p.permission, plugin)} checked={p.granted} busy={busy} disabled={configurationBlocked || dirty} onChange={granted => {
+      {plugin.permissions.length ? <section aria-label="插件权限"><h3>权限配置</h3>{plugin.permissions.map(p => <label key={p.permission} className="mac-plugin-switch"><span>{permissionLabel(p.permission, plugin)}{canRun(plugin) ? '' : '（运行可用后生效）'}</span><ConfigurationSwitch aria-label={permissionLabel(p.permission, plugin)} checked={p.granted} busy={busy} disabled={configurationBlocked || dirty} onChange={granted => {
         if (granted && (p.permission==='network.https' || p.permission==='credentials.youdaoTranslation')) {
           setConsent({pluginId:plugin.pluginId,revision:snapshot.revision,permission:p.permission,scope:permissionLabel(p.permission,plugin)})
         } else void mutate(() => client.permission({ pluginId: plugin.pluginId, permission: p.permission, granted, expectedRevision: snapshot.revision }), '权限配置已保存。')
@@ -555,7 +561,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     </div> : <p>插件已不在当前安装清单中，请返回列表。</p>}
     <Modal title="放弃未保存修改？" open={!!leave} onCancel={() => setLeave(null)} footer={<><Button onClick={() => setLeave(null)}>取消</Button><Button danger onClick={() => { const action = leave; setLeave(null); clearDrafts(); action?.() }}>放弃修改</Button></>}><p>尚未保存的修改将被放弃。</p></Modal>
     <Modal centered className="public-plugin-confirmation mac-install-confirmation" title={refreshPreview ? '重新载入开发目录' : installed ? '替换已安装插件' : '安装插件'} open={!!prepared} onCancel={() => void cancel()} closable={!busy} mask={{ closable: !busy }} keyboard={!busy} footer={<><Button disabled={busy} onClick={() => void cancel()}>取消</Button><Button type="primary" disabled={busy || !previewCurrent} onClick={() => void commit()}>{refreshPreview ? '检查就绪状态' : installed ? '确认替换' : '确认安装'}</Button></>}>
-      {prepared && !previewCurrent ? <p>插件清单已变化，请取消并重新选择。</p> : prepared ? <>{refreshPreview && <p>已核对插件标识和版本。提交前需要确认此目录的 Runtime 就绪。</p>}<p><PluginIcon iconUrl={prepared.plugin.iconUrl} size={32} />{prepared.plugin.name}</p>{installed ? <p>当前版本：{installed.version}</p> : null}<p>目标版本：{prepared.plugin.version}</p>{fileWindow(prepared.plugin) ? <p>{windowAvailability}</p> : !mainResults && <p>当前 Mac 暂不能运行此插件。</p>}<InstallPermissions prepared={prepared} installed={installed} /></> : null}
+      {prepared && !previewCurrent ? <p>插件清单已变化，请取消并重新选择。</p> : prepared ? <>{refreshPreview && <p>已核对插件标识和版本。提交前需要确认此目录的 Runtime 就绪。</p>}<p><PluginIcon iconUrl={prepared.plugin.iconUrl} size={32} />{prepared.plugin.name}</p>{installed ? <p>当前版本：{installed.version}</p> : null}<p>目标版本：{prepared.plugin.version}</p>{fileWindow(prepared.plugin) && !canRun(prepared.plugin) ? <p>{windowAvailability}</p> : !canRun(prepared.plugin) && <p>当前 Mac 暂不能运行此插件。</p>}<InstallPermissions prepared={prepared} installed={installed} /></> : null}
     </Modal>
     <Modal title="确认开启权限" open={!!consent} destroyOnHidden onCancel={()=>setConsent(null)} cancelText="取消" okText="确认开启" onOk={()=>{
       if(!client || !consent || currentConsent.current!==consent) return

@@ -467,6 +467,13 @@ mod tests {
         assert!(host
             .exact_runtime_command(root, &host.epoch().unwrap(), "json-workbench")
             .unwrap().is_none());
+        // The persistent CEF candidate supports basic Window documents only.
+        // Retain the extended Window bridge checks under its original native renderer.
+        if cfg!(feature="macos-plugin-local-qa") {
+            assert!(matches!(runtime.route(root,1,1,"/json-workbench",PluginInvocationTheme::Light,true,None).unwrap(),
+                crate::public_plugins::launcher_runtime_macos::Route::NotHandled));
+            return;
+        }
         let sequence = std::cell::Cell::new(0);
         let ticket = || {
             sequence.set(sequence.get()+1);

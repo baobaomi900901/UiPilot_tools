@@ -167,8 +167,19 @@ it('accepts exactly the signed file Window permission pair in either order', () 
   const window = {...plugin, permissions:['files.openText','ui.window'].map(permission => ({permission,granted:false}))}
   const preview = {token:'window',expectedRevision:'7',plugin:window,requiredPermissions:['ui.window','files.openText']}
   expect(parseMacPluginPreview(preview)?.requiredPermissions).toEqual(preview.requiredPermissions)
-  expect(parseMacPluginPreview({...preview,plugin:{...window,permissions:window.permissions.slice(1)}})).toBeNull()
+  expect(parseMacPluginPreview({...preview,plugin:{...window,permissions:window.permissions.slice(0,1)}})).toBeNull()
   expect(parseMacPluginPreview({...preview,plugin:{...window,permissions:[...window.permissions,{permission:'network.https',granted:false}]}})).toBeNull()
+})
+
+it.each([{permissions: ['ui.panel']}, {permissions: ['ui.window']}, {permissions: ['ui.window', 'notifications.publish']}])('accepts the basic Mac surface permission set %j', ({permissions}) => {
+  const candidate = { ...plugin, permissions: permissions.map(permission => ({ permission, granted: false })) }
+  expect(parseMacPluginPreview({ token: 'surface', expectedRevision: '7', plugin: candidate, requiredPermissions: permissions })?.plugin.permissions).toEqual(candidate.permissions)
+  expect(parseMacPluginSnapshot({ revision: '7', plugins: [candidate] })?.plugins).toHaveLength(1)
+})
+
+it.each([{permissions: ['notifications.publish']}, {permissions: ['ui.window', 'ui.panel']}, {permissions: ['ui.window', 'clipboard.write']}, {permissions: ['ui.window', 'notifications.publish', 'files.openText']}])('rejects unsupported Mac surface permission combinations %j', ({permissions}) => {
+  const candidate = { ...plugin, permissions: permissions.map(permission => ({ permission, granted: false })) }
+  expect(parseMacPluginSnapshot({ revision: '7', plugins: [candidate] })).toBeNull()
 })
 
 it('accepts the persisted disabled runtime fault only in installed rows', () => {

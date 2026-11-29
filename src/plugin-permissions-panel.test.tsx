@@ -221,8 +221,24 @@ it('shows a saved Mac file grant separately from native Window availability',asy
     permissions:[{permission:'ui.window',granted:true},{permission:'files.openText',granted:true}]}]})}} as unknown as LauncherClient
   const host=document.createElement('div');document.body.append(host)
   const root=createRoot(host);cleanups.push(()=>root.unmount())
-  await act(async()=>root.render(<PluginPermissionsPanel mac client={client} active />))
+  await act(async()=>root.render(<PluginPermissionsPanel mac macWindowsAvailable client={client} active />))
   expect(host.textContent).toContain('授权会保存，独立窗口当前不能打开。')
   expect(switches(host).map(s=>s.getAttribute('aria-description'))).toEqual([
     '已保存授权，窗口暂不可用','已保存授权，窗口暂不可用'])
+})
+
+
+it('saves notification grants through the Mac client when native Window is ready', async () => {
+  const permission=vi.fn(async()=>{})
+  const list=async()=>({revision:'3',plugins:[{
+    pluginId:'com.test.window',name:'窗口示例',enabled:true,commands:[],
+    permissions:[{permission:'ui.window',granted:true},{permission:'notifications.publish',granted:false}]}]})
+  const client={macPluginManagement:{list,permission}} as unknown as LauncherClient
+  const host=document.createElement('div');document.body.append(host)
+  const root=createRoot(host);cleanups.push(()=>root.unmount())
+  await act(async()=>root.render(<PluginPermissionsPanel mac macWindowsAvailable client={client} active />))
+  expect(host.textContent).not.toContain('独立窗口当前不能打开')
+  const notification=host.querySelector('[aria-labelledby="permission-notifications.publish"]')!
+  await act(async()=>notification.querySelector<HTMLButtonElement>('[role=switch]')!.click())
+  expect(permission).toHaveBeenCalledExactlyOnceWith({pluginId:'com.test.window',permission:'notifications.publish',granted:true,expectedRevision:'3'})
 })

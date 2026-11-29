@@ -109,7 +109,7 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   else if(c==27) key=27;
   if(self.shell && (flags&NSEventModifierFlagCommand) && key=='T' &&
      !(flags&(NSEventModifierFlagShift|NSEventModifierFlagOption|NSEventModifierFlagControl))) {
-    [self.shell togglePin:self];return YES;
+    if(!event.isARepeat) [self.shell togglePin:self];return YES;
   }
   if(!key) return NO;
   int mods=((flags&NSEventModifierFlagShift)?1:0)|((flags&NSEventModifierFlagControl)?2:0)|

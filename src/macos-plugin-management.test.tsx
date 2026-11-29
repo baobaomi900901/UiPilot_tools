@@ -706,7 +706,7 @@ it('explains the native Window gate in signed settings and in the install previe
     {permission:'ui.window',granted:true},{permission:'files.openText',granted:true}]}
   const api: MacPluginManagementClient = {...fixture(),list: async () => ({revision:'12',plugins:[workbench]}),
     prepare: async () => ({token:'workbench',expectedRevision:'12',plugin:workbench,requiredPermissions:['ui.window','files.openText']})}
-  await act(async()=>root.render(<MacPluginManagement client={api} mainResults />))
+  await act(async()=>root.render(<MacPluginManagement client={api} mainResults windows />))
   await select()
   expect(host.textContent).toContain('独立窗口尚待验证媒体隔离，当前不能打开。')
   expect(button('读取用户在文件选择器中选定的文本文件')).toBeDefined()
@@ -898,4 +898,19 @@ it('uses the shared list toolbar and opens details after searching a secondary s
   expect(host.querySelector('.public-plugin-detail-list')?.textContent).toContain('版本号1.0.0')
   await click('返回插件列表')
   expect(document.activeElement).toBe(button('查看 设置示例 详情'))
+})
+
+
+it.each([{surface: 'ui.panel', panels: true, windows: false}, {surface: 'ui.window', panels: false, windows: true}])('uses current presenter readiness in the $surface settings and import preview', async ({surface, panels, windows}) => {
+  const plugin: MacPluginRow = {...row, permissions: [{permission: surface as 'ui.panel' | 'ui.window', granted: true}]}
+  const api: MacPluginManagementClient = {...fixture(), list: async () => ({revision: '12', plugins: [plugin]}),
+    prepare: async () => ({token: 'ready', expectedRevision: '12', plugin, requiredPermissions: [surface as 'ui.panel' | 'ui.window']})}
+  await act(async () => root.render(<MacPluginManagement client={api} panels={panels} windows={windows} />))
+  await select()
+  expect(host.textContent).not.toContain('运行可用后生效')
+  expect(host.textContent).not.toContain('独立窗口尚待验证媒体隔离')
+  await click('导入插件包')
+  const dialog = document.querySelector('[role=dialog]')!
+  expect(dialog.textContent).not.toContain('当前 Mac 暂不能运行此插件')
+  expect(dialog.textContent).not.toContain('独立窗口尚待验证媒体隔离')
 })
