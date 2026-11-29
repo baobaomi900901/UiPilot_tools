@@ -229,7 +229,23 @@
     } : undefined,
     invoke: () => Promise.reject(historyError('ExpiredPanelSession')),
   })
-  document.addEventListener('keydown', event => { if (active && sessionEpoch) actions.handleKey(event) }, true)
+  const menuKeys = new WeakSet()
+  document.addEventListener('keydown', event => {
+    if (active && sessionEpoch && actions.handleKey(event)) menuKeys.add(event)
+  }, true)
+  window.addEventListener('keydown', event => {
+    if (!active || !sessionEpoch || !event.isTrusted || !event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey || event.repeat || event.isComposing ||
+        event.keyCode === 229 || event.key.toLowerCase() !== 'f' || menuKeys.has(event)) return
+    const epoch = sessionEpoch
+    // Package handlers registered later can claim the shortcut for their own search.
+    setTimeout(() => {
+      if (active && epoch === sessionEpoch && !event.defaultPrevented && document.hasFocus() &&
+          !document.querySelector('dialog[open], [aria-modal="true"]')) {
+        void api.focusHostInput().catch(() => {})
+      }
+    }, 0)
+  })
   let requestPending = false
   const panelRequest = async function(input) {
     if (!active) throw panelJson.error('ExpiredPanelSession')

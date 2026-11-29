@@ -140,6 +140,10 @@ class InstalledPanel final : public TemplatesClient {
       int code=[packet[@"key"] intValue],mods=[packet[@"mods"] intValue],native=[packet[@"native"] intValue];
       if((code!=9 && code!=27 && (code<65 || code>90)) || mods<0 || mods>15 || native<0 || native>127) return false;
       CefKeyEvent key;key.windows_key_code=code;key.native_key_code=native;
+      if(code >= 'A' && code <= 'Z') {
+        key.unmodified_character = code + ('a' - 'A');
+        key.character = mods & 1 ? code : key.unmodified_character;
+      }
       key.modifiers=(mods&1?EVENTFLAG_SHIFT_DOWN:0)|(mods&2?EVENTFLAG_CONTROL_DOWN:0)|
                     (mods&4?EVENTFLAG_ALT_DOWN:0)|(mods&8?EVENTFLAG_COMMAND_DOWN:0);
       key.type=KEYEVENT_RAWKEYDOWN;browser_->GetHost()->SendKeyEvent(key);

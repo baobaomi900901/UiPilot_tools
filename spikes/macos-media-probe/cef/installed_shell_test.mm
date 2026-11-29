@@ -6,12 +6,14 @@
 // event directly to its owner, as AppKit does for an actual delivered key.
 @interface LocalKey : NSEvent
 @property(weak) NSWindow* destination;
+@property BOOL repeated;
 @end
 @implementation LocalKey
 - (NSWindow*)window {return self.destination;}
 - (NSEventModifierFlags)modifierFlags {return NSEventModifierFlagCommand;}
 - (NSString*)charactersIgnoringModifiers {return @"f";}
 - (unsigned short)keyCode {return 3;}
+- (BOOL)isARepeat {return self.repeated;}
 @end
 @interface LocalPointer : NSEvent
 @property(weak) NSWindow* destination;
@@ -56,6 +58,14 @@ static void testHide(int fd) {
   assert(handle && uipilot_panel_view_bounds(handle,0,0,100,100));
   auto view=(__bridge UiInstalledPanelView*)handle;
   assert(!receipt.focuses && [window makeFirstResponder:view] && receipt.focuses==1);
+  LocalKey* cmdF=[LocalKey new];cmdF.destination=window;
+  assert([view routeShortcut:cmdF] && receipt.shortcuts==1);
+  cmdF.repeated=YES;
+  assert([view routeShortcut:cmdF] && receipt.shortcuts==1);
+  cmdF.repeated=NO;
+  view.mark=@"中";
+  assert(![view routeShortcut:cmdF] && receipt.shortcuts==1);
+  view.mark=nil;
   [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:window];
   assert(receipt.blurs==1 && window.firstResponder==view);
   [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification object:window];

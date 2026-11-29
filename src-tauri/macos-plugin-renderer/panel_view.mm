@@ -149,6 +149,11 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   if((flags&(NSEventModifierFlagControl|NSEventModifierFlagCommand)) && c>='A' && c<='Z') key=c;
   else if(c==0x19 || c=='\t') key=9;
   else if(c==27) key=27;
+  if (!self.shell && key=='F' && (flags&NSEventModifierFlagCommand) &&
+      !(flags&(NSEventModifierFlagControl|NSEventModifierFlagShift|NSEventModifierFlagOption))) {
+    if (!self.window.isKeyWindow || self.window.attachedSheet || NSApp.modalWindow) return NO;
+    if (event.isARepeat) return YES;
+  }
   if(self.shell && (flags&NSEventModifierFlagCommand) && key=='T' &&
      !(flags&(NSEventModifierFlagShift|NSEventModifierFlagOption|NSEventModifierFlagControl))) {
     if(!event.isARepeat) [self.shell togglePin:self];return YES;

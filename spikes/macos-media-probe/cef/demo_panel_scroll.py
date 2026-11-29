@@ -28,7 +28,7 @@ def save_frame(path, pixels):
                      +chunk(b'IDAT',zlib.compress(lines))+chunk(b'IEND',b''))
 
 
-def exercise(browser_path, root, theme, frame_dir, early_theme=False):
+def exercise(browser_path, root, theme, frame_dir, early_theme=False, shortcut_case=None):
     repo = Path(__file__).resolve().parents[3]
     source = repo / 'examples/public-plugins/com.uipilot.demo-panel/package/dist'
     policy = re.search(r'const CSP: &str = "([^"]+)"', (
@@ -36,6 +36,22 @@ def exercise(browser_path, root, theme, frame_dir, early_theme=False):
     rows = [dict(path='dist/panel.'+ext, mime=mime, policy=policy, cache='no-store', options='nosniff',
                  content=base64.b64encode((source / ('panel.'+ext)).read_bytes()).decode())
             for ext,mime in [('html','text/html'),('css','text/css'),('js','text/javascript')]]
+    if shortcut_case:
+        # Use a disposable synthetic observer only in this separate keyboard test.
+        js = base64.b64decode(rows[2]['content']).decode()
+        if shortcut_case != 'demo':
+            js = js.replace("if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f')",
+                            "if (false)")
+        js += """
+window.addEventListener('keydown', event => {
+  if (CLAIM) event.preventDefault()
+  void window.uipilotPluginPanel.setStatus({message: JSON.stringify({
+    key:event.key, code:event.code, meta:event.metaKey, trusted:event.isTrusted,
+    consumed:event.defaultPrevented
+  })})
+})
+""".replace('CLAIM', 'true' if shortcut_case == 'local' else 'false')
+        rows[2]['content'] = base64.b64encode(js.encode()).decode()
     with tempfile.TemporaryDirectory(dir=root) as home, tempfile.TemporaryFile(dir=root) as slot:
         slot.truncate(24+2048*1536*4)
         client, child = socket.socketpair()
@@ -125,6 +141,28 @@ def exercise(browser_path, root, theme, frame_dir, early_theme=False):
                     assert not focus_dot(), 'the host input initially owns focus'
                     send(op='focus')
                     wait(lambda _:focus_dot())
+                    if shortcut_case:
+                        send(op='shortcut',key=70,mods=8,native=3)
+                        calls=[]
+                        telemetry=None
+                        client.settimeout(2)
+                        while telemetry is None or (shortcut_case!='local' and 'host.focus' not in calls):
+                            packet=recv(client)
+                            body=packet['body']
+                            if body.startswith('status\n'):
+                                telemetry=json.loads(json.loads(body[7:])['status']['message'])
+                            else:
+                                assert body=='host.focus', body
+                                calls.append(body)
+                            send(op='reply',id=packet['id'],ok=True,value='null')
+                        print(shortcut_case,telemetry,calls,flush=True)
+                        assert telemetry==dict(key='f',code='KeyF',meta=True,trusted=True,
+                                               consumed=shortcut_case!='fallback')
+                        client.settimeout(.25)
+                        try: extra=recv(client)
+                        except socket.timeout: extra=None
+                        assert extra is None and calls.count('host.focus')==(shortcut_case!='local')
+                        return
                     send(op='blur')
                     wait(lambda _:not focus_dot())
                     print(f'{theme} originalFocusIndicator=host/content/host')
@@ -172,6 +210,7 @@ if __name__=='__main__':
     parser.add_argument('browser',type=Path)
     parser.add_argument('--frames',type=Path,help='Existing directory for initial light and dark PNGs')
     parser.add_argument('--early-theme',action='store_true',help='Require visible static text before supplying any Runtime result')
+    parser.add_argument('--shortcut-case',choices=['demo','local','fallback'])
     args=parser.parse_args()
     for theme in ('light','dark'):
-        exercise(args.browser.resolve(strict=True),'/private/tmp',theme,args.frames,args.early_theme)
+        exercise(args.browser.resolve(strict=True),'/private/tmp',theme,args.frames,args.early_theme or bool(args.shortcut_case),args.shortcut_case)
