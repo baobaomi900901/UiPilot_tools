@@ -207,12 +207,14 @@ int uipilot_renderer_smoke(const char* exe,const char* dir,const char* team,cons
 }
 
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
-extern bool uipilot_runtime_local_renderer_attest(pid_t, const char*);
+extern const char *uipilot_runtime_local_renderer_mismatch(pid_t, const char*);
 
 // Called on a blocking host worker. A successful caller owns both the socket
 // and the unreaped group leader. No plugin code runs before the host transmits
 // the mounted document following the browser's isolated blank-page handshake.
-int uipilot_renderer_panel_start(const char* executable, const char* dir, int pixels, bool independent, pid_t* leader) {
+int uipilot_renderer_panel_start(const char* executable, const char* dir, int pixels, bool independent, pid_t* leader, const char **detail) {
+  if (!detail) return -1;
+  *detail = NULL;
   if (!leader || pixels<5) return -1;
   *leader = -1;
   int channel[2], yes = 1;
@@ -226,7 +228,7 @@ int uipilot_renderer_panel_start(const char* executable, const char* dir, int pi
   if (child < 1) { close(channel[0]); return -2; }
   int failure;
   if (getpgid(child) != child) failure = -3;
-  else if (!uipilot_runtime_local_renderer_attest(child, executable)) failure = -4;
+  else if ((*detail = uipilot_runtime_local_renderer_mismatch(child, executable))) failure = -4;
   else if (kill(child, SIGCONT) != 0) failure = -5;
   else {
     *leader = child;

@@ -337,8 +337,8 @@ NSString *uipilot_runtime_local_peer_requirement(BOOL service) {
 @implementation UiRuntimeAdmission
 @end
 
-static BOOL liveMatches(pid_t pid, NSURL *bundle, NSString *identifier, NSData *hash) {
-    if (pid <= 0 || hash.length != 20) return NO;
+static const char *liveMismatch(pid_t pid, NSURL *bundle, NSString *identifier, NSData *hash) {
+    if (pid <= 0 || hash.length != 20) return "liveHashInput";
     NSMutableString *hex = [NSMutableString string];
     for (NSUInteger i=0; i<hash.length; ++i) [hex appendFormat:@"%02x",((const uint8_t *)hash.bytes)[i]];
     NSString *condition = [NSString stringWithFormat:@"identifier \"%@\" and cdhash H\"%@\"",identifier,hex];
@@ -347,22 +347,27 @@ static BOOL liveMatches(pid_t pid, NSURL *bundle, NSString *identifier, NSData *
     SecStaticCodeRef code = NULL;
     CFURLRef location = NULL;
     NSDictionary *attributes = @{(__bridge NSString *)kSecGuestAttributePid:@(pid)};
-    BOOL valid = SecRequirementCreateWithString((__bridge CFStringRef)condition,0,&rule) == errSecSuccess &&
-        SecCodeCopyGuestWithAttributes(NULL,(__bridge CFDictionaryRef)attributes,0,&live) == errSecSuccess &&
-        SecCodeCheckValidity(live,kSecCSStrictValidate|kSecCSNoNetworkAccess,rule) == errSecSuccess &&
-        SecCodeCopyStaticCode(live,0,&code) == errSecSuccess &&
-        SecCodeCopyPath(code,0,&location) == errSecSuccess;
-    if (valid) {
+    const char *failure = NULL;
+    if (SecRequirementCreateWithString((__bridge CFStringRef)condition,0,&rule) != errSecSuccess) failure = "liveRequirement";
+    else if (SecCodeCopyGuestWithAttributes(NULL,(__bridge CFDictionaryRef)attributes,0,&live) != errSecSuccess) failure = "liveGuest";
+    else if (SecCodeCheckValidity(live,kSecCSStrictValidate|kSecCSNoNetworkAccess,rule) != errSecSuccess) failure = "liveValidity";
+    else if (SecCodeCopyStaticCode(live,0,&code) != errSecSuccess) failure = "liveStaticCode";
+    else if (SecCodeCopyPath(code,0,&location) != errSecSuccess) failure = "liveCopyPath";
+    else {
         NSURL *url = (__bridge NSURL *)location;
         NSURL *executable = [NSBundle bundleWithURL:url].executableURL ?: url;
         NSURL *expected = [NSBundle bundleWithURL:bundle].executableURL ?: bundle;
-        valid = expected && [executable.URLByResolvingSymlinksInPath.path isEqual:expected.URLByResolvingSymlinksInPath.path];
+        if (!expected || ![executable.URLByResolvingSymlinksInPath.path isEqual:expected.URLByResolvingSymlinksInPath.path]) failure = "livePathMismatch";
     }
     if (location) CFRelease(location);
     if (code) CFRelease(code);
     if (live) CFRelease(live);
     if (rule) CFRelease(rule);
-    return valid;
+    return failure;
+}
+
+static BOOL liveMatches(pid_t pid, NSURL *bundle, NSString *identifier, NSData *hash) {
+    return liveMismatch(pid, bundle, identifier, hash) == NULL;
 }
 
 static BOOL rendererProfile(NSDictionary *info) {
@@ -390,18 +395,24 @@ bool uipilot_runtime_local_renderer_parent(void) {
     }
 }
 
-bool uipilot_runtime_local_renderer_attest(pid_t pid, const char *path) {
+const char *uipilot_runtime_local_renderer_mismatch(pid_t pid, const char *path) {
     @autoreleasepool {
         NSURL *host = localHostURL();
-        if (!path || !uipilot_runtime_identity(host,@UIPILOT_RUNTIME_HOST,@UIPILOT_RUNTIME_SERVICE,UIPILOT_RUNTIME_BUNDLE,NO,YES)) return false;
+        if (!path || !uipilot_runtime_identity(host,@UIPILOT_RUNTIME_HOST,@UIPILOT_RUNTIME_SERVICE,UIPILOT_RUNTIME_BUNDLE,NO,YES)) return "hostPair";
         NSURL *renderer = [host URLByAppendingPathComponent:@"Contents/Helpers/UiPilot Plugin Renderer.app"];
         NSURL *expected = [NSBundle bundleWithURL:renderer].executableURL;
         NSString *actual = [NSString stringWithUTF8String:path];
-        if (!expected || !actual || ![actual isEqual:expected.path]) return false;
+        if (!expected || !actual || ![actual isEqual:expected.path]) return "expectedPath";
         NSString *identifier = @"com.uipilot.launcher.plugin-renderer";
         NSDictionary *r = trusted(renderer,identifier,NO,YES);
-        return r && rendererProfile(r) && liveMatches(pid,renderer,identifier,r[(__bridge NSString *)kSecCodeInfoUnique]);
+        if (!r) return "staticRenderer";
+        if (!rendererProfile(r)) return "rendererProfile";
+        return liveMismatch(pid,renderer,identifier,r[(__bridge NSString *)kSecCodeInfoUnique]);
     }
+}
+
+bool uipilot_runtime_local_renderer_attest(pid_t pid, const char *path) {
+    return !uipilot_runtime_local_renderer_mismatch(pid, path);
 }
 
 UiRuntimeAdmission *uipilot_runtime_local_admission(void) {

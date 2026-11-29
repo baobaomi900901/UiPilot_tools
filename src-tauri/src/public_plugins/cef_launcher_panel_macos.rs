@@ -42,6 +42,7 @@ unsafe extern "C" {
         pixels: i32,
         independent: bool,
         pid: *mut i32,
+        detail: *mut *const i8,
     ) -> i32;
     fn uipilot_cef_window_reserve(plugin:*const i8,generation:u64)->*mut c_void;
     fn uipilot_cef_window_release(reservation:*mut c_void);
@@ -150,6 +151,7 @@ impl Browser {
         let exe = CString::new(executable.as_os_str().as_bytes()).map_err(|_| "localSetup")?;
         let dir = CString::new(home.path().canonicalize().map_err(|_| "localSetup")?.as_os_str().as_bytes()).map_err(|_| "localSetup")?;
         let mut pid = -1;
+        let mut detail = std::ptr::null();
         let fd = unsafe {
             uipilot_renderer_panel_start(
                 exe.as_ptr(),
@@ -157,11 +159,16 @@ impl Browser {
                 inherited.as_raw_fd(),
                 independent,
                 &mut pid,
+                &mut detail,
             )
         };
         if fd < 0 {
             return Err(match fd {
-                -2 => "spawn", -3 => "launchGroup", -4 => "attestation", -5 => "resume",
+                -2 => "spawn", -3 => "launchGroup", -4 if !detail.is_null() => {
+                    // The native verifier returns only static stage literals.
+                    unsafe { std::ffi::CStr::from_ptr(detail) }.to_str().unwrap_or("attestation")
+                }
+                -4 => "attestation", -5 => "resume",
                 _ => "socketSetup",
             });
         }
