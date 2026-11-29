@@ -378,11 +378,10 @@ fn local_renderer_keeps_runtime_action_panels_unavailable() {
     let root = temp.path().canonicalize().unwrap();
     let package = root.join("templates");
     crate::public_plugins::package_macos::write_cef_reference_package("templates", &package);
-    let path = package.join("plugin.json");
-    let mut manifest:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    manifest["supportedPlatforms"]=json!(["windows","macos"]);
-    std::fs::write(&path,serde_json::to_vec(&manifest).unwrap()).unwrap();
     let release=PanelContent::released_fixture(&package,false,&PublicPluginHost::current(PublicPlatform::Windows)).unwrap();
+    let mut manifest=release.manifest().clone();
+    manifest.supported_platforms.push(PublicPlatform::Macos);
+    assert!(crate::public_plugins::manifest::basic_mac_surface(&manifest).is_none());
     let host=ManagementState::default();
     host.with(&root,|state|{state.seed_candidate_panel(release);Ok(())}).unwrap();
     let (_,rows)=host.launcher_surface_catalog(&root,"/templates",true,true,true).unwrap();
