@@ -122,7 +122,7 @@ def exercise(browser_path, root, theme, frame_dir):
                 wait(lambda t:t and t[0]<=6)
                 send(op='wake')
                 update('qa-long','Multiline content. ' * 60)
-                shorter=wait(lambda t:t and 24<=t[1]-t[0]+1<initial[1]-initial[0])
+                shorter=wait(lambda t:t and 24<=t[1]-t[0]+1<initial[1]-initial[0]-20)
                 print(f'dynamicThumbHeight={shorter[1]-shorter[0]+1}')
                 print(f'demo Panel {theme} scrollbar top={initial} dragged={dragged} releaseStable=true '
                       f'captureLostStable=true trackBottom={bottom} wheel=true fitHidden=true')
