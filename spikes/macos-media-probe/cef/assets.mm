@@ -215,6 +215,33 @@ class ContentProbe final : public AssetSchemes,
         session_->entryTicket = true;
         session_->blankSeen = true;
       }
+#ifdef UIPILOT_CEF_DEMO_PANEL
+      if (!window_) {
+        if (templatesEndpoint.call(epoch_, "open", "") != "true") abort();
+        Assets installed;
+        for (const auto& [path, expected] : kPanel) {
+          auto reply = templatesEndpoint.call(epoch_, "resource", path);
+          if (!reply) abort();
+          NSData* json = [NSData dataWithBytes:reply->data() length:reply->size()];
+          NSDictionary* obj = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+          if (![obj isKindOfClass:NSDictionary.class] || obj.count != 6 ||
+              ![obj[@"path"] isEqualToString:@(path.c_str())] ||
+              ![obj[@"policy"] isEqualToString:@(kPolicy)] ||
+              ![obj[@"cache"] isEqualToString:@"no-store"] ||
+              ![obj[@"options"] isEqualToString:@"nosniff"] ||
+              ![obj[@"mime"] isEqualToString:@(expected.mime.c_str())] ||
+              ![obj[@"content"] isKindOfClass:NSString.class]) abort();
+          NSData* data = [[NSData alloc] initWithBase64EncodedString:obj[@"content"] options:0];
+          if (!data || data.length != expected.bytes.size()) abort();
+          std::string bytes(static_cast<const char*>(data.bytes),data.length);
+          if (bytes != expected.bytes) abort();
+          installed.emplace(path, Asset{expected.mime,std::move(bytes)});
+        }
+        if (templatesEndpoint.call(epoch_, "resource", "dist/runtime.js")) abort();
+        std::lock_guard lock(session_->gate);
+        session_->assets.swap(installed);
+      }
+#endif
       frame->LoadURL(session_->entry);
       return;
     }
@@ -640,7 +667,7 @@ class ContentProbe final : public AssetSchemes,
     if (step < 3 && body != op) return {};
     if (op == "storage" && !body.starts_with("storage\n")) return {};
     if (op == "ack" && !body.starts_with("{")) return {};
-    if (!step && templatesEndpoint.call(epoch_, "open", "") != "true") abort();
+    if (!step && templatesEndpoint.call(epoch_, "submit", "") != "true") abort();
     auto response = templatesEndpoint.call(epoch_, op, body);
     if (!response) return {};
     if (op == "take") liveUpdate_ = *response;

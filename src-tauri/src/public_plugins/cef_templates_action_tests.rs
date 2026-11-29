@@ -26,7 +26,8 @@ impl NativeNavigation for SyntheticNavigation {
 
 struct Opened {
     endpoint: Endpoint,
-    _runtime: Arc<LauncherRuntime>,
+    runtime: Arc<LauncherRuntime>,
+    pending: Option<(std::path::PathBuf,u64,String,PluginInvocationTheme)>,
     request_id: String,
 }
 
@@ -150,21 +151,22 @@ impl Opened {
             .unwrap();
         // Attachment returns the epoch without evaluating onCommand or queuing an update.
         assert!(host.panels.lock().unwrap().take_update(&doc).is_none());
-        let (_, request_id) = runtime
-            .submit_mounted_panel(root, epoch, 1, input, theme)
-            .unwrap();
-        assert!(runtime
-            .submit_mounted_panel(root, epoch, 1, input, theme)
-            .is_none());
-        Self {
-            endpoint: Endpoint {
-                share: None,
-                host,
-                doc,
-            },
-            _runtime: runtime,
-            request_id,
+        let mut opened = Self {
+            endpoint: Endpoint { share: None, host, doc },
+            runtime,
+            pending: Some((root.to_owned(),epoch,input.to_owned(),theme)),
+            request_id: String::new(),
+        };
+        if !demo {
+            opened.submit();
         }
+        opened
+    }
+
+    fn submit(&mut self) {
+        let (root, epoch, input, theme) = self.pending.take().unwrap();
+        self.request_id = self.runtime.submit_mounted_panel(&root, epoch, 1, &input, theme).unwrap().1;
+        assert!(self.runtime.submit_mounted_panel(&root, epoch, 1, &input, theme).is_none());
     }
 
     fn call(&self, op: u32, body: &str) -> Option<String> {
@@ -208,7 +210,7 @@ fn launcher_panel_mounts_before_submission_and_expires_with_its_document() {
     assert_eq!(take["data"]["templates"], json!([]));
     assert_eq!(opened.call(5, "").unwrap(), "true");
     assert!(opened
-        ._runtime
+        .runtime
         .submit_mounted_panel(&root, 1, 2, "", PluginInvocationTheme::Light)
         .is_none());
 }
@@ -294,6 +296,15 @@ fn serve_reference(first_only: bool, demo: bool) {
                     assert_ne!(&current.request_id, previous);
                 }
                 Some(if first_only { opened.as_ref().unwrap().request_id.clone() } else { "true".into() })
+            }
+            "submit" if demo && p.epoch == active => {
+                opened.as_mut().unwrap().submit();
+                Some("true".into())
+            }
+            "resource" if demo && p.epoch == active => {
+                let ep = &opened.as_ref().unwrap().endpoint;
+                let docs = ep.host.panels.lock().unwrap();
+                docs.renderer_resource(&ep.doc, &p.body).map(|r|r.to_string())
             }
             "close" => {
                 assert_eq!(p.epoch, active);

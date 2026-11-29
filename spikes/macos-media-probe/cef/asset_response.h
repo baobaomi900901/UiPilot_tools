@@ -1,7 +1,7 @@
 #pragma once
 struct Session {
   std::mutex gate;
-  const Assets& assets;
+  Assets assets;
   const std::string origin, entry;
   int owner = -1;
   bool live = true, entryTicket = false, entryStarted = false, blankSeen = false, entryConsumed = false,

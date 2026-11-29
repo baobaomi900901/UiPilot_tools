@@ -460,6 +460,23 @@ impl PanelDocuments {
             )
     }
 
+    /// Transfer a single validated response to the browser process. The package path
+    /// is relative to this exact document and can never identify a host file.
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    pub(super) fn renderer_resource(&self, caller: &Document, path: &str) -> Option<serde_json::Value> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let response = self.resource(caller, path)?;
+        let headers = response.headers();
+        Some(serde_json::json!({
+            "path": path,
+            "mime": headers.get("content-type")?.to_str().ok()?,
+            "policy": headers.get("content-security-policy")?.to_str().ok()?,
+            "cache": headers.get("cache-control")?.to_str().ok()?,
+            "options": headers.get("x-content-type-options")?.to_str().ok()?,
+            "content": STANDARD.encode(response.body())
+        }))
+    }
+
     // Path is an already-decoded relative package path supplied by the native handler.
     pub(super) fn resource(&self, caller: &Document, path: &str) -> Option<Response<Vec<u8>>> {
         if !self.current(caller) {
