@@ -3183,8 +3183,16 @@ describe('shown and search ownership', () => {
       const input = mounted.host.querySelector<HTMLInputElement>('.panel-suffix-input')!
       input.focus()
       input.setSelectionRange(1, 4, 'backward')
+      window.dispatchEvent(new Event('blur'))
+      window.dispatchEvent(new Event('focus'))
+      expect(document.activeElement).toBe(input)
       await act(async () => trigger.click())
+      expect(vi.mocked(client.openPluginPanelActions).mock.lastCall![0].source).toBe('content')
+      await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'k', ctrlKey: true, bubbles: true, cancelable: true,
+      })))
       const cancelled = vi.mocked(client.openPluginPanelActions).mock.lastCall![0]
+      expect(cancelled.source).toBe('hostInput')
       input.setSelectionRange(input.value.length, input.value.length)
       await act(async () => receive({ ...cancelled, restore: true }))
       expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([1, 4, 'backward'])

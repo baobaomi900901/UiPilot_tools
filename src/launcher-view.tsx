@@ -1087,7 +1087,11 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     if (isPrimaryShortcut(event.nativeEvent, 'k', core.capabilities.platform)) {
       event.preventDefault()
       event.stopPropagation()
-      if (!event.repeat) openOperations()
+      if (!event.repeat) {
+        // WK can retain the DOM input across an AppKit responder transfer, without another focus event.
+        if (panel && event.target === panelInputRef.current) panelActionSource.current = 'hostInput'
+        openOperations()
+      }
       return
     }
     if (!launcherResultsActive) return
