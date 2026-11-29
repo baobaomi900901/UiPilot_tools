@@ -1,4 +1,5 @@
 """Run the unmodified demo Panel assets against the installed-client OSR test binary."""
+import argparse
 import base64
 import json
 import mmap
@@ -7,15 +8,27 @@ import re
 import socket
 import struct
 import subprocess
-import sys
 import tempfile
 import time
+import zlib
 
 from installed_controller import recv
 from templates import terminate
 
 
-def exercise(browser_path, root, theme):
+def save_frame(path, pixels):
+    width,height=struct.unpack_from('II',pixels,16)
+    bgra=pixels[24:24+width*height*4]
+    rgba=bytearray(bgra)
+    rgba[0::4],rgba[2::4]=bgra[2::4],bgra[0::4]
+    def chunk(kind, data):
+        return struct.pack('!I',len(data))+kind+data+struct.pack('!I',zlib.crc32(kind+data))
+    lines=b''.join(b'\0'+rgba[start:start+width*4] for start in range(0,len(rgba),width*4))
+    path.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('!2I5B',width,height,8,6,0,0,0))
+                     +chunk(b'IDAT',zlib.compress(lines))+chunk(b'IEND',b''))
+
+
+def exercise(browser_path, root, theme, frame_dir):
     repo = Path(__file__).resolve().parents[3]
     source = repo / 'examples/public-plugins/com.uipilot.demo-panel/package/dist'
     policy = re.search(r'const CSP: &str = "([^"]+)"', (
@@ -39,26 +52,29 @@ def exercise(browser_path, root, theme):
                     data=json.dumps(dict(origin=hello['origin'],**fields)).encode()
                     client.sendall(struct.pack('!I',len(data))+data)
                 send(op='mount', resources=rows)
-                loaded=ack=taken=False
-                while not (loaded and ack):
-                    packet=recv(client)
-                    if packet['op']=='loaded':
-                        loaded=True
-                        continue
-                    body=packet['body']
-                    value='true'
-                    if body=='take':
-                        value='null' if taken else json.dumps(dict(requestId='qa-scroll',sessionEpoch='1',
-                            input='Viewport',data={},theme=theme,platform='macos',invokedAt='2026-11-29T12:00:00Z'))
-                        taken=True
-                    elif body.startswith('storage\n'):
-                        value='{}'
-                    elif body.startswith('{'):
-                        ack=json.loads(body)['requestId']=='qa-scroll'
-                    else:
-                        assert body in ('keys.ready','ready')
-                    send(op='reply',id=packet['id'],ok=True,value=value)
+                def update(request_id, text, first=False):
+                    loaded=not first
+                    ack=taken=False
+                    while not (loaded and ack):
+                        packet=recv(client)
+                        if packet['op']=='loaded':
+                            loaded=True
+                            continue
+                        body=packet['body']
+                        value='true'
+                        if body=='take':
+                            value='null' if taken else json.dumps(dict(requestId=request_id,sessionEpoch='1',
+                                input=text,data={},theme=theme,platform='macos',invokedAt='2026-11-29T12:00:00Z'))
+                            taken=True
+                        elif body.startswith('storage\n'):
+                            value='{}'
+                        elif body.startswith('{'):
+                            ack=json.loads(body)['requestId']==request_id
+                        else:
+                            assert body in ('keys.ready','ready')
+                        send(op='reply',id=packet['id'],ok=True,value=value)
 
+                update('qa-scroll','Viewport',first=True)
                 def thumb():
                     width,height=struct.unpack_from('II',pixels,16)
                     if not width or height<24: return None
@@ -77,6 +93,7 @@ def exercise(browser_path, root, theme):
                         time.sleep(.025)
                     raise AssertionError(f'Unexpected rendered thumb {thumb()}')
                 initial=wait(lambda t:t and t[0]<=6)
+                if frame_dir: save_frame(frame_dir / f"demo-panel-{theme}.png",pixels)
                 x=473
                 def click(y,down): send(op='mouse',x=x,y=y,down=down)
                 def move(y,drag): send(op='move',x=x,y=y,drag=drag,leave=False)
@@ -101,6 +118,12 @@ def exercise(browser_path, root, theme):
                 wait(lambda t:t and t[0]<bottom[0])
                 send(op='resize',width=480,height=1200)
                 wait(lambda t:struct.unpack_from('I',pixels,20)[0]==1200 and t is None)
+                send(op='resize',width=480,height=320)
+                wait(lambda t:t and t[0]<=6)
+                send(op='wake')
+                update('qa-long','Multiline content. ' * 60)
+                shorter=wait(lambda t:t and 24<=t[1]-t[0]+1<initial[1]-initial[0])
+                print(f'dynamicThumbHeight={shorter[1]-shorter[0]+1}')
                 print(f'demo Panel {theme} scrollbar top={initial} dragged={dragged} releaseStable=true '
                       f'captureLostStable=true trackBottom={bottom} wheel=true fitHidden=true')
             finally:
@@ -111,5 +134,9 @@ def exercise(browser_path, root, theme):
 
 
 if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('browser',type=Path)
+    parser.add_argument('--frames',type=Path,help='Existing directory for initial light and dark PNGs')
+    args=parser.parse_args()
     for theme in ('light','dark'):
-        exercise(Path(sys.argv[1]).resolve(strict=True),'/private/tmp',theme)
+        exercise(args.browser.resolve(strict=True),'/private/tmp',theme,args.frames)
