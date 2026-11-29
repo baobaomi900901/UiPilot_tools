@@ -423,7 +423,15 @@ unsafe extern "C" fn input(owner: *const c_void, bytes: *const u8, len: usize) -
                 active.stop();
                 return true;
             }
-            active.send(packet)
+            let must_release = packet["op"] == "captureLost" ||
+                (packet["op"] == "mouse" && packet["down"] == false);
+            let sent = active.send(packet);
+            if !sent && must_release {
+                // The owning reader retires this document on EOF. Never leave
+                // the renderer holding a button when its terminal event is lost.
+                let _ = active.shutdown.shutdown(Shutdown::Both);
+            }
+            sent
         })
 }
 struct Owner {

@@ -8,6 +8,7 @@ class InstalledPanel final : public TemplatesClient {
   PanelChannel channel_;
   ui_panel_pixels* pixels_;
   unsigned width_=480,height_=320;
+  bool leftDown_=false;
   bool mounted_=false;
   bool retiring_=false;
   int lastCall_=0;
@@ -78,12 +79,39 @@ class InstalledPanel final : public TemplatesClient {
       browser_->GetHost()->WasResized();return true;
     }
     NSString* op=packet[@"op"];
-    if([op isEqual:@"mouse"] && packet.count==5) {
-      int x=[packet[@"x"] intValue], y=[packet[@"y"] intValue];
-      if(x<0 || y<0 || unsigned(x)>=width_ || unsigned(y)>=height_) return false;
-      CefMouseEvent event;event.x=x;event.y=y;
-      browser_->GetHost()->SetFocus(true);
-      browser_->GetHost()->SendMouseClickEvent(event,MBT_LEFT,![packet[@"down"] boolValue],1);
+    if([op isEqual:@"captureLost"] && packet.count==2) {
+      if(leftDown_) browser_->GetHost()->SendCaptureLostEvent();
+      leftDown_=false;
+      return true;
+    }
+    if([op isEqual:@"mouse"] || [op isEqual:@"move"]) {
+      bool moving=[op isEqual:@"move"];
+      auto boolean=[](id value) {return value && CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID();};
+      auto coordinate=[](id value,int limit,int& result) {
+        if(![value isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID()) return false;
+        double d=[value doubleValue];
+        if(!std::isfinite(d) || d!=floor(d) || d < -1 || d>limit) return false;
+        result=(int)d;return true;
+      };
+      CefMouseEvent event;
+      if(!coordinate(packet[@"x"],width_,event.x) || !coordinate(packet[@"y"],height_,event.y)) return false;
+      bool inside=event.x>=0 && event.y>=0 && unsigned(event.x)<width_ && unsigned(event.y)<height_;
+      auto host=browser_->GetHost();
+      if(moving) {
+        if(packet.count!=6 || !boolean(packet[@"drag"]) || !boolean(packet[@"leave"])) return false;
+        bool drag=[packet[@"drag"] boolValue],leave=[packet[@"leave"] boolValue];
+        if(drag!=leftDown_ || (drag && leave) || (!drag && !leave && !inside)) return false;
+        event.modifiers=drag ? EVENTFLAG_LEFT_MOUSE_BUTTON : 0;
+        host->SendMouseMoveEvent(event,leave);
+      } else {
+        if(packet.count!=5 || !boolean(packet[@"down"])) return false;
+        bool down=[packet[@"down"] boolValue];
+        if(down==leftDown_ || (down && !inside)) return false;
+        if(down) host->SetFocus(true);
+        leftDown_=down;
+        event.modifiers=down ? EVENTFLAG_LEFT_MOUSE_BUTTON : 0;
+        host->SendMouseClickEvent(event,MBT_LEFT,!down,1);
+      }
       return true;
     }
     if([op isEqual:@"wheel"] && packet.count==6) {
@@ -107,7 +135,11 @@ class InstalledPanel final : public TemplatesClient {
       if(packet.count!=2) return false;
       if([op isEqual:@"unmark"]) browser_->GetHost()->ImeFinishComposingText(false);
       else browser_->GetHost()->ImeCancelComposition();
-      if([op isEqual:@"blur"]) browser_->GetHost()->SetFocus(false);
+      if([op isEqual:@"blur"]) {
+        if(leftDown_) browser_->GetHost()->SendCaptureLostEvent();
+        leftDown_=false;
+        browser_->GetHost()->SetFocus(false);
+      }
       return true;
     }
     if([op isEqual:@"mark"] || [op isEqual:@"insert"]) {

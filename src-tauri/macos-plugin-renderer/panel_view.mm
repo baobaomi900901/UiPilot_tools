@@ -28,6 +28,9 @@ typedef bool (*PanelInput)(const void*, const uint8_t*,size_t);
 }
 @property(strong) UiPluginShell* shell;
 @property(strong) id closingObserver;
+@property(strong) id blurObserver;
+@property(strong) NSTrackingArea* pointerArea;
+@property BOOL draggingPointer;
 @property(copy) NSString* mark;
 @property NSRange selection;
 @property(strong) NSTimer* poller;
@@ -73,20 +76,58 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   CGColorSpaceRelease(space);CGDataProviderRelease(provider);
   if(image) { self.layer.contents=(__bridge id)image; CGImageRelease(image);lastFrame=sequence; }
 }
-- (BOOL)send:(NSDictionary*)packet {
-  if(!input || !self.window || self.window.firstResponder!=self) return NO;
+- (BOOL)sendPointer:(NSDictionary*)packet {
+  if(!input || self.hidden || !self.window) return NO;
   NSData* bytes=[NSJSONSerialization dataWithJSONObject:packet options:0 error:nil];
   return bytes && bytes.length<=8192 && input(owner,(const uint8_t*)bytes.bytes,bytes.length);
 }
-- (void)mouseDown:(NSEvent*)e {
-  if(e.window!=self.window || ![self.window makeFirstResponder:self]) return;
-  [self mouse:e down:YES];
+- (BOOL)send:(NSDictionary*)packet {
+  return self.window.firstResponder==self && [self sendPointer:packet];
 }
-- (void)mouseUp:(NSEvent*)e {[self mouse:e down:NO];}
-- (void)mouse:(NSEvent*)event down:(BOOL)down {
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  if(self.pointerArea) [self removeTrackingArea:self.pointerArea];
+  self.pointerArea=[[NSTrackingArea alloc] initWithRect:NSZeroRect
+      options:NSTrackingMouseMoved|NSTrackingMouseEnteredAndExited|NSTrackingInVisibleRect|NSTrackingActiveInKeyWindow
+      owner:self userInfo:nil];
+  [self addTrackingArea:self.pointerArea];
+}
+- (BOOL)localPoint:(NSEvent*)event point:(NSPoint*)point {
+  if(!self.window || self.window!=event.window || self.hidden || NSIsEmptyRect(self.bounds)) return NO;
   NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
-  if(event.window!=self.window || !NSPointInRect(p,self.bounds)) return;
-  [self send:@{@"op":@"mouse",@"x":@((int)p.x),@"y":@((int)p.y),@"down":@(down)}];
+  if(!std::isfinite(p.x) || !std::isfinite(p.y)) return NO;
+  // One logical point beyond an edge preserves an outside release without
+  // conveying screen coordinates or the position of another application's view.
+  point->x=floor(fmax(-1,fmin(p.x,ceil(self.bounds.size.width))));
+  point->y=floor(fmax(-1,fmin(p.y,ceil(self.bounds.size.height))));
+  return YES;
+}
+- (void)mouseDown:(NSEvent*)e {
+  NSPoint p;
+  if(self.draggingPointer || ![self localPoint:e point:&p] || !NSPointInRect(p,self.bounds) ||
+      ![self.window makeFirstResponder:self]) return;
+  self.draggingPointer=[self sendPointer:@{@"op":@"mouse",@"x":@((int)p.x),@"y":@((int)p.y),@"down":@YES}];
+}
+- (void)mouseUp:(NSEvent*)e {
+  NSPoint p;
+  if(!self.draggingPointer || !self.window || self.window!=e.window) return;
+  if(![self localPoint:e point:&p]) { [self cancelPointer];return; }
+  self.draggingPointer=NO;
+  [self sendPointer:@{@"op":@"mouse",@"x":@((int)p.x),@"y":@((int)p.y),@"down":@NO}];
+}
+- (void)movePointer:(NSEvent*)e dragging:(BOOL)drag leave:(BOOL)leave {
+  NSPoint p;
+  if(drag!=self.draggingPointer || ![self localPoint:e point:&p] ||
+      (!drag && !leave && !NSPointInRect(p,self.bounds))) return;
+  [self sendPointer:@{@"op":@"move",@"x":@((int)p.x),@"y":@((int)p.y),@"drag":@(drag),@"leave":@(leave)}];
+}
+- (void)mouseDragged:(NSEvent*)e {[self movePointer:e dragging:YES leave:NO];}
+- (void)mouseMoved:(NSEvent*)e {[self movePointer:e dragging:NO leave:NO];}
+- (void)mouseExited:(NSEvent*)e {[self movePointer:e dragging:NO leave:YES];}
+- (void)cancelPointer {
+  if(!self.draggingPointer) return;
+  self.draggingPointer=NO;
+  [self sendPointer:@{@"op":@"captureLost"}];
 }
 - (void)scrollWheel:(NSEvent*)event {
   NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
@@ -94,7 +135,7 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   double scale=event.hasPreciseScrollingDeltas?1:40;
   double dx=event.scrollingDeltaX*scale,dy=event.scrollingDeltaY*scale;
   if(!std::isfinite(dx) || !std::isfinite(dy)) return;
-  [self send:@{@"op":@"wheel",@"x":@((int)p.x),@"y":@((int)p.y),
+  [self sendPointer:@{@"op":@"wheel",@"x":@((int)p.x),@"y":@((int)p.y),
       @"dx":@(lround(fmax(-4096,fmin(4096,dx)))),@"dy":@(lround(fmax(-4096,fmin(4096,dy))))}];
 }
 - (BOOL)routeShortcut:(NSEvent*)event {
@@ -150,7 +191,7 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   if(self.mark) [self send:@{@"op":@"unmark"}];
   self.mark=nil;self.selection=NSMakeRange(NSNotFound,0);
 }
-- (BOOL)resignFirstResponder {[self cancelMark];[self send:@{@"op":@"blur"}];return [super resignFirstResponder];}
+- (BOOL)resignFirstResponder {[self cancelPointer];[self cancelMark];[self send:@{@"op":@"blur"}];return [super resignFirstResponder];}
 - (void)doCommandBySelector:(SEL)selector {
   NSDictionary* names=@{@"deleteBackward:":@8,@"insertNewline:":@13,@"insertTab:":@9,@"moveLeft:":@37,@"moveRight:":@39,@"moveUp:":@38,@"moveDown:":@40};
   NSNumber* key=names[NSStringFromSelector(selector)];
@@ -174,6 +215,8 @@ extern "C" void* uipilot_panel_view_open(void* handle,int fd,PanelInput input,co
   view.selection=NSMakeRange(NSNotFound,0);
   [window.contentView addSubview:view positioned:NSWindowAbove relativeTo:nil];
   __weak UiInstalledPanelView* weak=view;
+  view.blurObserver=[NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification
+      object:window queue:nil usingBlock:^(NSNotification*){[weak cancelPointer];}];
   view.poller=[NSTimer timerWithTimeInterval:1.0/30 repeats:YES block:^(NSTimer*){[weak displayLatest];}];
   [NSRunLoop.mainRunLoop addTimer:view.poller forMode:NSRunLoopCommonModes];
   return (__bridge_retained void*)view;
@@ -191,6 +234,9 @@ extern "C" bool uipilot_panel_view_bounds(void* handle,double x,double y,double 
 extern "C" void uipilot_panel_view_close(void* handle) {
   if(!NSThread.isMainThread || !handle) return;
   UiInstalledPanelView* view=(__bridge_transfer UiInstalledPanelView*)handle;
+  [view cancelPointer];
+  [NSNotificationCenter.defaultCenter removeObserver:view.blurObserver];
+  view.blurObserver=nil;
   [view.poller invalidate];view.poller=nil;view->input=nullptr;
   if(view.closingObserver) { [NSNotificationCenter.defaultCenter removeObserver:view.closingObserver];view.closingObserver=nil; }
   UiPluginShell* shell=view.shell;view.shell=nil;
@@ -245,6 +291,7 @@ extern "C" void* uipilot_cef_window_open(void* reservation,const char* title,int
   view.closingObserver=[NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:shell queue:nil usingBlock:^(NSNotification*){
     UiInstalledPanelView* active=weak;
     if(!active || active.shell.active!=active || !active->input) return;
+    [active cancelPointer];
     static const char signal[]="{\"op\":\"shellClosed\"}";
     active->input(active->owner,(const uint8_t*)signal,sizeof(signal)-1);
   }];

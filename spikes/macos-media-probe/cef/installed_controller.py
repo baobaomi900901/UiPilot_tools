@@ -25,6 +25,8 @@ def recv(sock):
 
 
 def exercise_installed(host,root,driver):
+    from installed_scroll import exercise_scroll
+    exercise_scroll(host,root)
     home=root/'installed-home'
     home.mkdir(mode=0o700)
     env={'HOME':str(home),'CFFIXED_USER_HOME':str(home),'TMPDIR':str(home),'PATH':'/usr/bin:/bin'}

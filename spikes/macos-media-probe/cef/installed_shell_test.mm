@@ -13,12 +13,24 @@
 - (NSString*)charactersIgnoringModifiers {return @"f";}
 - (unsigned short)keyCode {return 3;}
 @end
-struct Receipt { int closes=0; int shortcuts=0; int mods=0; };
+@interface LocalPointer : NSEvent
+@property(weak) NSWindow* destination;
+@property NSPoint point;
+@end
+@implementation LocalPointer
+- (NSWindow*)window {return self.destination;}
+- (NSPoint)locationInWindow {return self.point;}
+- (CGFloat)scrollingDeltaY {return 2;}
+- (CGFloat)scrollingDeltaX {return 0;}
+- (BOOL)hasPreciseScrollingDeltas {return YES;}
+@end
+struct Receipt { int closes=0; int shortcuts=0; int mods=0; __strong NSMutableArray* pointer=[NSMutableArray new]; };
 static bool observe(const void* owner,const uint8_t* bytes,size_t count) {
   auto& r=*static_cast<Receipt*>(const_cast<void*>(owner));
   NSDictionary* packet=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:count] options:0 error:nil];
   if([packet[@"op"] isEqual:@"shellClosed"]) ++r.closes;
   if([packet[@"op"] isEqual:@"shortcut"]) {++r.shortcuts;r.mods=[packet[@"mods"] intValue];}
+  if([@[@"mouse",@"move",@"wheel",@"captureLost"] containsObject:packet[@"op"]]) [r.pointer addObject:packet];
   return true;
 }
 static void release(const void*) {}
@@ -72,11 +84,40 @@ int main() { @autoreleasepool {
   assert(shell.pinned && !shell.visible && !shell.retired);
   UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)replacement;
   assert([shell makeFirstResponder:view]);
+  LocalPointer* event=[LocalPointer new];event.destination=shell;
+  event.point=[view convertPoint:NSMakePoint(30,10) toView:nil];
+  [shell makeFirstResponder:nil];
+  [view mouseMoved:event];[view scrollWheel:event];
+  assert(shell.firstResponder!=view && [b.pointer[0][@"op"] isEqual:@"move"] &&
+         [b.pointer[1][@"op"] isEqual:@"wheel"]);
+  [view mouseDown:event];
+  assert(shell.firstResponder==view);
+  NSUInteger afterDown=b.pointer.count;
+  event.destination=(__bridge NSWindow*)second;
+  [view mouseDragged:event];[view mouseUp:event];
+  assert(b.pointer.count==afterDown && view.draggingPointer);
+  event.destination=shell;
+  event.point=[view convertPoint:NSMakePoint(-1234,20000) toView:nil];
+  [view mouseDragged:event];[view mouseUp:event];
+  NSDictionary* drag=b.pointer[afterDown], *up=b.pointer.lastObject;
+  assert([drag[@"drag"] boolValue] && [drag[@"x"] intValue]==-1 &&
+         [drag[@"y"] intValue]==ceil(view.bounds.size.height));
+  assert([up[@"op"] isEqual:@"mouse"] && ![up[@"down"] boolValue] && !view.draggingPointer);
+  [view mouseDragged:event];assert(b.pointer.lastObject==up);
+  event.point=[view convertPoint:NSMakePoint(30,10) toView:nil];
+  [view mouseDown:event];
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:shell];
+  assert([b.pointer.lastObject[@"op"] isEqual:@"captureLost"] && !view.draggingPointer);
+  [view mouseDown:event];[shell makeFirstResponder:nil];
+  assert([b.pointer.lastObject[@"op"] isEqual:@"captureLost"] && !view.draggingPointer);
+  [shell makeFirstResponder:view];
   LocalKey* key=[LocalKey new];key.destination=shell;
   assert([view performKeyEquivalent:key] && b.shortcuts==1 && b.mods==8);
-  [shell close];assert(shell.retired && b.closes==1 && a.closes==0 && other.closes==0);
+  [view mouseDown:event];
+  [shell close];assert(!view.draggingPointer && [b.pointer.lastObject[@"op"] isEqual:@"captureLost"]);
+  assert(shell.retired && b.closes==1 && a.closes==0 && other.closes==0);
   assert(!((__bridge UiPluginShell*)second).retired);
   uipilot_panel_view_close(replacement);uipilot_cef_window_release(next);
   uipilot_panel_view_close(unrelated);uipilot_cef_window_release(second);testHide(fileno(temp));fclose(temp);
-  puts("twoHiddenShells samePluginReused pinPreserved scopedShortcut explicitClose");
+  puts("twoHiddenShells samePluginReused pinPreserved scopedShortcut explicitClose pointerCaptureAndHover");
 } }
