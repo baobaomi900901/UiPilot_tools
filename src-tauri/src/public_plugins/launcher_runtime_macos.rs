@@ -493,6 +493,11 @@ impl LauncherRuntime {
         }
         let epoch = self.management.epoch().map_err(|_| Error::Unavailable)?;
         let Some(admission) = self.admit_query(invocation, sequence, &epoch) else {
+            #[cfg(feature="macos-plugin-local-qa")]
+            if crate::local_launcher_smoke::active() && query=="/demo-return QaReturn" {
+                let lane=self.lane.lock().unwrap();
+                println!("{{\"returnStale\":\"admit\",\"invocation\":{},\"newSequence\":{},\"registry\":{},\"epoch\":{}}}",lane.invocation==Some(invocation),sequence>lane.sequence,self.registry.can_begin_query(QueryDomain::Plugin,&invocation.to_string(),sequence),self.management.runtime_epoch_current(&epoch));
+            }
             return Ok(Route::Stale);
         };
         let Some((name, input)) = split_query(query) else {
@@ -587,6 +592,11 @@ impl LauncherRuntime {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| Error::Unavailable)?
             + 1;
+        #[cfg(feature="macos-plugin-local-qa")]
+        let trace=|point:&str|{if crate::local_launcher_smoke::active() && input=="QaReturn" {println!("{{\"returnRun\":\"{point}\"}}");}};
+        #[cfg(not(feature="macos-plugin-local-qa"))]
+        let trace=|_:&str|{};
+        trace("opening");
         let request_id = format!("public-request-{number:016x}");
         let deadline = Instant::now() + self.timeout.min(command.mode.request_timeout());
         let identity = Arc::new(());
@@ -654,7 +664,7 @@ impl LauncherRuntime {
                     close_later(self.management.clone(), run.identity.clone());
                 }
                 return if matches!(error, super::management_macos::Error::Stale) {
-                    Ok(Route::Stale)
+                    trace("openStale");Ok(Route::Stale)
                 } else {
                     Err(Error::Storage)
                 };
@@ -662,6 +672,7 @@ impl LauncherRuntime {
         };
         let run = active.ok_or(Error::Unavailable)?;
         if !self.current(&admission, &epoch) || !run.start(deadline) {
+            trace("startStale");
             run.signal();
             close_later(self.management.clone(), identity);
             return Ok(Route::Stale);
@@ -718,6 +729,7 @@ impl LauncherRuntime {
             binding: installed.binding().clone(),
             deadline,
         };
+        trace("transport");
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.transport
                 .as_ref()
@@ -729,7 +741,7 @@ impl LauncherRuntime {
         // requiring this worker to reacquire the management IO mutex.
         drop(running);
         if !self.current(&admission, &epoch) || run.control.cancelled.load(Ordering::Acquire) {
-            return Ok(Route::Stale);
+            trace("retired");return Ok(Route::Stale);
         }
         if matches!(result, Err(Error::PluginTimeout)) {
             let _ = self.management.record_execution(&identity, &installed, false, || {
@@ -740,7 +752,7 @@ impl LauncherRuntime {
             return Err(Error::PluginTimeout);
         }
         if Instant::now() >= deadline {
-            run.signal();
+            trace("deadline");run.signal();
             close_later(self.management.clone(), identity);
             return Ok(Route::Stale);
         }
@@ -797,7 +809,7 @@ impl LauncherRuntime {
                 response.main_result_command = command_context;
                 Ok(Route::Published(response))
             }
-            Ok(None) => Ok(Route::Stale),
+            Ok(None) => {trace("publicationStale");Ok(Route::Stale)},
             Err(error) => completion_error(error),
         }
     }
