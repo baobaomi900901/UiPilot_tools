@@ -22,6 +22,11 @@ async function loadPanel({ focused = false } = {}) {
     readFile(panelScriptUrl, 'utf8'),
   ])
   const dom = new JSDOM(html, { url: 'https://panel.uipilot.invalid/' })
+  let resize
+  dom.window.ResizeObserver = class {
+    constructor(callback) { resize = callback }
+    observe() {}
+  }
   let contentFocused = focused
   let hostKeyHandler
   let focusHostInputCalls = 0
@@ -55,6 +60,7 @@ async function loadPanel({ focused = false } = {}) {
 
   return {
     window: dom.window,
+    resize: () => resize(),
     text: (selector) => dom.window.document.querySelector(selector)?.textContent,
     history: () => [...dom.window.document.querySelectorAll('#key-history li')].map((item) => item.textContent),
     hostKey: (event) => hostKeyHandler?.(event),
@@ -83,7 +89,7 @@ const invocation = Object.freeze({
 test('manifest declares the fixed panel contract', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package/plugin.json', import.meta.url), 'utf8'))
   assert.equal(manifest.pluginId, 'com.uipilot.demo-panel')
-  assert.equal(manifest.version, '1.0.5')
+  assert.equal(manifest.version, '1.0.6')
   assert.equal(manifest.minimumHostVersion, '0.3.3')
   assert.equal(manifest.command.activationMode, 'submit')
   assert.equal(manifest.command.outputMode, 'panel')
@@ -219,4 +225,56 @@ test('panel diagnostics record Ctrl shortcuts before preserving bridge commands'
   panel.window.dispatchEvent(new panel.window.KeyboardEvent('keydown', { key: 'h', ctrlKey: true, cancelable: true }))
   assert.equal(panel.text('#latest-key'), 'Ctrl+H')
   assert.equal(panel.requestHideCalls(), 1)
+})
+
+test('scrollbar follows scroll, content and viewport size, and retires pointer ownership', async (t) => {
+  const panel = await loadPanel()
+  t.after(panel.cleanup)
+  const { document, MouseEvent, Event } = panel.window
+  const viewport = document.querySelector('#panel-viewport')
+  const track = document.querySelector('#scroll-track')
+  const thumb = document.querySelector('#scroll-thumb')
+  let height = 120
+  let content = 1200
+  Object.defineProperties(viewport, {
+    clientHeight: { get: () => height },
+    scrollHeight: { get: () => content },
+  })
+  track.getBoundingClientRect = () => ({ left: 0, right: 14, top: 0, bottom: height })
+  let captured = null
+  track.setPointerCapture = (id) => { captured = id }
+  track.hasPointerCapture = (id) => captured === id
+  track.releasePointerCapture = () => { captured = null }
+  const point = (node, type, y, id = 1, buttons = 1) => {
+    const event = new MouseEvent(type, { bubbles: true, button: 0, buttons, clientY: y })
+    Object.defineProperty(event, 'pointerId', { value: id })
+    node.dispatchEvent(event)
+  }
+  panel.resize()
+  assert.equal(track.hidden, false)
+  assert.equal(thumb.style.height, '24px')
+  point(track, 'pointerdown', 60)
+  assert.ok(viewport.scrollTop > 0)
+  const first = viewport.scrollTop
+  point(track, 'pointermove', 20, 2)
+  assert.equal(viewport.scrollTop, first)
+  point(track, 'pointermove', -200)
+  assert.equal(viewport.scrollTop, 0)
+  point(track, 'pointerup', -200)
+  assert.equal(captured, null)
+  for (const end of ['blur', 'lostpointercapture', 'pointercancel']) {
+    point(thumb, 'pointerdown', 1)
+    if (end === 'blur') panel.window.dispatchEvent(new Event('blur'))
+    else point(track, end, 1)
+    assert.equal(captured, null)
+    const previous = viewport.scrollTop
+    point(track, 'pointermove', 90)
+    assert.equal(viewport.scrollTop, previous)
+  }
+  content = 140
+  panel.resize()
+  assert.ok(parseFloat(thumb.style.height) > 24)
+  height = 200
+  panel.resize()
+  assert.equal(track.hidden, true)
 })

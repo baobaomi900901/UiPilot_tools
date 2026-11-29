@@ -116,3 +116,72 @@ window.addEventListener('keydown', (event) => {
     void window.uipilotPluginPanel.requestHide()
   }
 }, true)
+
+const viewport = document.querySelector('#panel-viewport')
+const track = document.querySelector('#scroll-track')
+const thumb = document.querySelector('#scroll-thumb')
+let drag = null
+
+function stopDrag() {
+  if (!drag) return
+  const id = drag.id
+  drag = null
+  if (track.hasPointerCapture(id)) track.releasePointerCapture(id)
+}
+
+function layoutScrollbar() {
+  const max = viewport.scrollHeight - viewport.clientHeight
+  const height = Math.max(0, viewport.clientHeight - 8)
+  const length = Math.min(height, Math.max(24, height * viewport.clientHeight / viewport.scrollHeight))
+  const travel = height - length
+  track.hidden = max <= 0 || travel <= 0
+  if (track.hidden) {
+    stopDrag()
+    return null
+  }
+  thumb.style.height = `${length}px`
+  thumb.style.transform = `translateY(${travel * viewport.scrollTop / max}px)`
+  return { max, travel, length }
+}
+
+function scrollAt(y, grab, geometry) {
+  const offset = y - track.getBoundingClientRect().top - grab
+  viewport.scrollTop = geometry.max * Math.max(0, Math.min(1, offset / geometry.travel))
+}
+
+track.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0 || (drag && drag.id !== event.pointerId)) return
+  // A native capture loss can arrive without DOM pointerup or window blur.
+  // A new press from the same mouse starts a new gesture at its actual position.
+  stopDrag()
+  const rect = track.getBoundingClientRect()
+  if (event.clientX < rect.left || event.clientX >= rect.right ||
+      event.clientY < rect.top || event.clientY >= rect.bottom) return
+  const geometry = layoutScrollbar()
+  if (!geometry) return
+  event.preventDefault()
+  const thumbRect = thumb.getBoundingClientRect()
+  const onThumb = event.clientY >= thumbRect.top && event.clientY < thumbRect.bottom
+  const grab = onThumb ? event.clientY - thumbRect.top : geometry.length / 2
+  track.setPointerCapture(event.pointerId)
+  drag = { id: event.pointerId, grab }
+  scrollAt(event.clientY, grab, geometry)
+})
+track.addEventListener('pointermove', (event) => {
+  if (drag?.id !== event.pointerId) return
+  if (!(event.buttons & 1)) { stopDrag(); return }
+  const geometry = layoutScrollbar()
+  if (geometry) scrollAt(event.clientY, drag.grab, geometry)
+})
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  track.addEventListener(type, (event) => {
+    if (drag?.id === event.pointerId) stopDrag()
+  })
+}
+window.addEventListener('blur', stopDrag)
+window.addEventListener('pagehide', stopDrag)
+viewport.addEventListener('scroll', layoutScrollbar, { passive: true })
+const sizeObserver = new window.ResizeObserver(layoutScrollbar)
+sizeObserver.observe(viewport)
+sizeObserver.observe(document.querySelector('main'))
+layoutScrollbar()
