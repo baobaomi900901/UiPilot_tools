@@ -2172,8 +2172,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 name={`settings-hotkey-${settings.hotkey.key}`}
                 disabled={locked}
               />
+              {core.capabilities.platform === 'macos' && <MacHotkeyStatusNotice read={core.client.macosHotkeyStatus} revision={hotkeyStatusRevision} />}
             </Form.Item>
-            {core.capabilities.platform === 'macos' && <MacHotkeyStatusNotice read={core.client.macosHotkeyStatus} revision={hotkeyStatusRevision} />}
             {core.capabilities.macSelectionShortcutSettings && <Form.Item label="划词翻译"><TranslationSelectionHotkey platform="macos" client={core.client} disabled={locked} onRecordingPhase={handleHotkeyRecordingPhase} /></Form.Item>}
             {core.capabilities.screenshot && <>
               <Form.Item label="截图快捷键" htmlFor="settings-screenshot-hotkey" help={settings.screenshotHotkeyStatus === 'unavailable' ? '快捷键不可用，请重新录制或清除后重试。' : settings.screenshotHotkeyStatus === 'active' ? '已启用' : '未设置'}>
@@ -2233,7 +2233,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 onChange={(value: WebSearchEngine) => core.setWebSearchEngine(value)}
               />
             </Form.Item>}
-            <div className="settings-actions">
+            {(core.capabilities.platform === 'windows' || settings.loadStatus === 'error') && <div className="settings-actions">
               {core.capabilities.platform === 'windows' && <Popconfirm
                 title="恢复初始化设置？"
                 description="快捷键将恢复为 Shift+Space，关闭开机启动，将风格恢复为跟随系统，并将搜索引擎恢复为 Bing。"
@@ -2255,7 +2255,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                   重试
                 </Button>
               ) : null}
-            </div>
+            </div>}
           </Form>
         )}
       </div>

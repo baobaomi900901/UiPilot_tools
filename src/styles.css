@@ -1417,7 +1417,6 @@ label,
 
 .settings-actions {
   flex-wrap: wrap;
-  padding-top: 10px;
 }
 
 .settings-basic-form {
@@ -2126,11 +2125,29 @@ label,
 }
 
 .settings-basic-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
   max-width: 560px;
 }
 
-.settings-basic-form .ant-form-item {
-  margin-bottom: 18px;
+.settings-basic-form > .ant-form-item {
+  margin-bottom: 0;
+}
+
+.settings-basic-form > .ant-checkbox-wrapper {
+  justify-self: start;
+}
+
+.settings-hotkey-status {
+  display: block;
+  color: var(--uipilot-ui-muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.settings-hotkey-status:not(:empty) {
+  margin-block-start: 4px;
 }
 
 .settings-basic-form .ant-form-item-label > label {
@@ -2184,10 +2201,6 @@ label,
 
 .settings-hotkey-recorder .ant-btn {
   min-width: 88px;
-}
-
-.settings-actions {
-  padding-top: 4px;
 }
 
 .message-center-header,
