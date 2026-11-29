@@ -28,7 +28,7 @@ def save_frame(path, pixels):
                      +chunk(b'IDAT',zlib.compress(lines))+chunk(b'IEND',b''))
 
 
-def exercise(browser_path, root, theme, frame_dir):
+def exercise(browser_path, root, theme, frame_dir, early_theme=False):
     repo = Path(__file__).resolve().parents[3]
     source = repo / 'examples/public-plugins/com.uipilot.demo-panel/package/dist'
     policy = re.search(r'const CSP: &str = "([^"]+)"', (
@@ -62,7 +62,24 @@ def exercise(browser_path, root, theme, frame_dir):
                             continue
                         body=packet['body']
                         value='true'
-                        if body=='take':
+                        if body=='ready' and early_theme:
+                            value=json.dumps(theme)
+                        elif body=='take':
+                            if early_theme and first and not taken:
+                                # Withhold the first Runtime DTO. Only the original static
+                                # page and the admitted initial theme can produce this paint.
+                                bg = bytes([248,247,247,255] if theme=='light' else [10,8,7,255])
+                                fg = bytes([25,23,23,255] if theme=='light' else [246,244,244,255])
+                                limit=time.monotonic()+4
+                                while True:
+                                    width,height=struct.unpack_from('II',pixels,16)
+                                    surface=pixels[24:24+width*height*4]
+                                    if surface[:4]==bg and surface.count(fg)>16:
+                                        print(f'{theme} staticTextPaintedBeforeRuntime=true')
+                                        break
+                                    if time.monotonic()>=limit:
+                                        raise AssertionError('missing themed static content before first update')
+                                    time.sleep(.01)
                             value='null' if taken else json.dumps(dict(requestId=request_id,sessionEpoch='1',
                                 input=text,data={},theme=theme,platform='macos',invokedAt='2026-11-29T12:00:00Z'))
                             taken=True
@@ -141,6 +158,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('browser',type=Path)
     parser.add_argument('--frames',type=Path,help='Existing directory for initial light and dark PNGs')
+    parser.add_argument('--early-theme',action='store_true',help='Require visible static text before supplying any Runtime result')
     args=parser.parse_args()
     for theme in ('light','dark'):
-        exercise(args.browser.resolve(strict=True),'/private/tmp',theme,args.frames)
+        exercise(args.browser.resolve(strict=True),'/private/tmp',theme,args.frames,args.early_theme)
