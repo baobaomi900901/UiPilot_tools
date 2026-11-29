@@ -42,7 +42,9 @@ python3 scripts/stage-macos-plugin-local-qa.py "$SOURCE_APP" "$NEW_FIXED_PATH_AP
 - 基础 `window` 经正常提交和一次性窗口移交，提供更新、文档 ACK、私有存储、同插件同代窗口复用、固定／关闭、内容输入和通知。
 - 本机 CEF 呈现器暂只接收基础 Panel／Window 清单。Panel Runtime actions、Window Runtime actions／文本文件选择、图片、共享和业务服务等扩展仍保留原有独立测试路径，不因基础形态就绪而宣称已接入。
 
-验证包使用冻结 Windows Demo 的 Runtime 和页面。Return 包原样不变；Panel 和 Window 只增加 `supportedPlatforms` 中的 `macos`，其余清单字段、Runtime、HTML、CSS、JS 和图标字节与冻结基线相同。实际归档与哈希随验收包记录。Windows 原版仅声明 Windows 的包继续拒绝在 Mac 安装。
+初始验证包使用冻结 Windows Demo 的 Runtime 和页面。Return 包原样不变；Panel 1.0.5 和 Window 1.0.4 只增加 `supportedPlatforms` 中的 `macos`，其余字节与冻结基线相同。后续 Panel 1.0.6 显式修订包内 UI，增加虚拟滚动条；该修订的 Windows 与 Mac QA 归档使用相同页面资产，仅平台声明不同。旧冻结归档仍保留。实际归档与哈希随验收包记录。Windows 原版仅声明 Windows 的包继续拒绝在 Mac 安装。
+
+基础 Panel 在首次合法更新 ACK 后异步补充一个经过完整身份及媒体校验的空白备用呈现器。挂载失败或 ACK 前关闭同样触发补位。备用槽只保存从未加载插件的进程，领取后不能放回；不会复用已挂载的插件页面或其授权。构建中状态独立保留，重复补位合并；快速重开可等待同一个构建最多 8 秒，超时不再启动竞争构建。备用管理的单阶段耗时不代表完整启动器从回车到正确主题内容出现的时延，该时延仍须实机复验。
 
 正常窗口的外观、鼠标、输入法、真实焦点、失焦隐藏和系统通知最终需要用户实际操作验收。无界面握手、受控页面回放或测试注入不替代这些结果。
 
