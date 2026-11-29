@@ -116,6 +116,24 @@ fn query_arrows(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'static st
     stage("mainQueryArrows");
     Ok(())
 }
+
+fn measure_window(app: &AppHandle, case: &str, submit: Instant, after: u64) -> Option<(u64, usize)> {
+    use crate::public_plugins::panel_native_macos::cef_launcher::smoke_visible_window;
+    let mut visible = None;
+    while submit.elapsed() < Duration::from_secs(15) {
+        if let Some((epoch, shell, painted)) = smoke_visible_window(app, after, false) {
+            let elapsed = submit.elapsed().as_micros();
+            let first_visible = visible.get_or_insert(elapsed);
+            if painted {
+                println!("{{\"windowLaunchCase\":\"{case}\",\"visibleUs\":{first_visible},\"paintedUs\":{elapsed}}}");
+                return Some((epoch, shell));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    None
+}
+
 fn drive(app:&AppHandle)->Result<(),&'static str>{
     install(app).ok_or("install")?;
     stage("installed");
@@ -148,6 +166,7 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
         let command=query.split_whitespace().next().unwrap().trim_start_matches('/');
         let choose=format!("const e=document.querySelector('[role=option][aria-selected=true]');return !!e&&e.textContent.toLowerCase().includes('{command}')");
         if !wait(||evaluate(&main,&choose)) {return Err(match name{"return"=>"returnDiscovery","panel"=>"panelDiscovery",_=>"windowDiscovery"});}
+        let submitted = Instant::now();
         if !enter(&main,"launcher-query-") {return Err("selection");}
         match name {
             "return"=>{
@@ -175,6 +194,28 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             }
             "panel"|"window"=>{
                 let window=name=="window";
+                if window && !locked_ipc() {
+                    use crate::public_plugins::panel_native_macos::cef_launcher::smoke_visible_window;
+                    let (first, shell) = measure_window(app, "first", submitted, 0).ok_or("windowFirstPaint")?;
+                    let submit_window = |query| {
+                        if !show() || !input(&main, "launcher-query-", query) || !wait(|| evaluate(&main, &choose)) {
+                            return Err("windowRediscovery");
+                        }
+                        let submitted = Instant::now();
+                        enter(&main, "launcher-query-").then_some(submitted).ok_or("windowResubmit")
+                    };
+                    let (reused, reused_shell) = measure_window(app, "reuse", submit_window("/demo-win QaWindowReuse")?, first)
+                        .ok_or("windowReusePaint")?;
+                    if reused_shell != shell { return Err("windowReusedShell"); }
+                    if smoke_visible_window(app, first, true).map(|(epoch, _, _)| epoch) != Some(reused) {
+                        return Err("windowExplicitClose");
+                    }
+                    measure_window(app, "reopen", submit_window("/demo-win QaWindowReopen")?, reused)
+                        .ok_or("windowReopenPaint")?;
+                    stage("windowReuseAndReopen");
+                    stage(name);
+                    continue;
+                }
                 if !window {
                     if !wait(||evaluate(&main,"return !!document.querySelector('input[id^=launcher-panel-suffix-]:enabled')")) {
                         return Err("panelMount");

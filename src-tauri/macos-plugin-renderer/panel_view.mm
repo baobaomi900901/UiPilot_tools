@@ -468,3 +468,15 @@ extern "C" bool uipilot_cef_smoke_painted(void* handle, bool panelTheme) {
   }
   CFRelease(data);return varied;
 }
+
+extern "C" uintptr_t uipilot_cef_smoke_visible_window(void* handle, bool close) {
+  if (!handle || !NSThread.isMainThread) return 0;
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  UiPluginShell* shell=view.shell;
+  if (!shell.visible || !shell.presented || shell.retired || shell.active!=view) return 0;
+  if (close) {
+    [[shell standardWindowButton:NSWindowCloseButton] performClick:nil];
+    if (!shell.retired) return 0;
+  }
+  return reinterpret_cast<uintptr_t>((__bridge void*)shell);
+}

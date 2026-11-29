@@ -1101,6 +1101,23 @@ pub(crate) fn smoke_painted(app:&AppHandle,window:bool)->bool {
     painted
 }
 
+pub(crate) fn smoke_visible_window(app: &AppHandle, after: u64, close: bool) -> Option<(u64, usize, bool)> {
+    if !crate::local_launcher_smoke::active() { return None; }
+    let window = SMOKE_ACKS.lock().ok()?[1].as_ref()?.upgrade()?;
+    if window.epoch <= after { return None; }
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        unsafe extern "C" { fn uipilot_cef_smoke_visible_window(view: *mut c_void, close: bool) -> usize; }
+        let view = window.view.load(Ordering::Acquire) as *mut c_void;
+        let state = if !view.is_null() && window.current() {
+            let shell = unsafe { uipilot_cef_smoke_visible_window(view, close) };
+            (shell != 0).then(|| (window.epoch, shell, !close && unsafe { uipilot_cef_smoke_painted(view, false) }))
+        } else { None };
+        let _ = send.try_send(state);
+    }).ok()?;
+    receive.recv_timeout(Duration::from_secs(2)).ok()?
+}
+
 pub(crate) fn probe() -> bool {
     let Some(exe) = renderer_path() else {
         eprintln!("rendererProbe role=host stage=rendererPath");
