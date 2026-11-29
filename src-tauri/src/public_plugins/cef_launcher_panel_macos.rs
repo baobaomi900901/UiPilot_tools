@@ -434,6 +434,70 @@ unsafe extern "C" fn input(owner: *const c_void, bytes: *const u8, len: usize) -
             sent
         })
 }
+// Only unused, authenticated blank browsers can enter this slot. A document
+// always consumes its browser, even if navigation or mounting subsequently fails.
+enum SpareState<T> {
+    Empty,
+    Starting,
+    Ready(T),
+}
+
+struct PanelSpare<T> {
+    state: Mutex<SpareState<T>>,
+    finished: std::sync::Condvar,
+}
+
+impl<T: Send + 'static> PanelSpare<T> {
+    fn ready(value: T) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(SpareState::Ready(value)),
+            finished: std::sync::Condvar::new(),
+        })
+    }
+
+    fn take(&self) -> Result<Option<T>, ()> {
+        self.take_with_timeout(Duration::from_secs(8))
+    }
+
+    fn take_with_timeout(&self, timeout: Duration) -> Result<Option<T>, ()> {
+        let state = self.state.lock().map_err(|_| ())?;
+        let (mut state, _) = self.finished.wait_timeout_while(state, timeout, |s| {
+            matches!(s, SpareState::Starting)
+        }).map_err(|_| ())?;
+        // Leave the outstanding producer intact. A timed-out open must not
+        // spawn a competing renderer or assign this blank to a stale ticket.
+        if matches!(*state, SpareState::Starting) {
+            return Err(());
+        }
+        match std::mem::replace(&mut *state, SpareState::Empty) {
+            SpareState::Ready(value) => Ok(Some(value)),
+            _ => Ok(None),
+        }
+    }
+
+    fn replenish(self: &Arc<Self>, open: impl FnOnce() -> Option<T> + Send + 'static) {
+        let Ok(mut state) = self.state.lock() else { return };
+        if !matches!(*state, SpareState::Empty) {
+            return;
+        }
+        *state = SpareState::Starting;
+        let weak = Arc::downgrade(self);
+        let job = std::thread::Builder::new().name("uipilot-panel-spare".into()).spawn(move || {
+            let browser = open();
+            if let Some(pool) = weak.upgrade() {
+                if let Ok(mut state) = pool.state.lock() {
+                    *state = browser.map_or(SpareState::Empty, SpareState::Ready);
+                    pool.finished.notify_all();
+                }
+            }
+        });
+        if job.is_err() {
+            *state = SpareState::Empty;
+            self.finished.notify_all();
+        }
+    }
+}
+
 struct Owner {
     app: AppHandle,
     root: PathBuf,
@@ -441,7 +505,7 @@ struct Owner {
     runtime: Arc<LauncherRuntime>,
     host: Arc<ManagementState>,
     next: AtomicU64,
-    warm: Mutex<Option<Browser>>,
+    warm: Arc<PanelSpare<Browser>>,
     active: Mutex<Option<Arc<Active>>>,
 }
 impl Owner {
@@ -477,41 +541,15 @@ impl PanelPresentation for Owner {
             .ok()?;
         let browser = self
             .warm
-            .lock()
-            .ok()?
-            .take()
+            .take().ok()?
+            .filter(|browser| peer_live(&browser.pipe))
             .or_else(|| Browser::open(&self.exe, false))?;
-        let authority = Arc::new(WebViewGuardAuthority::default());
-        let guard = authority
-            .issue(WebViewGuardOwner::Content {
-                label: format!("cef-panel-{epoch}"),
-                plugin_id: ticket.command.plugin.clone(),
-                session_generation: epoch,
-            })
-            .ok()?;
-        // This phase transition is available only following the authenticated
-        // CEF blank callback. WebKit native navigation proof remains separate.
-        if !authority.admit_renderer_navigation(&guard) {
-            return None;
+        let opened = self.open_panel_document(epoch, ticket, browser);
+        if opened.is_none() {
+            let path = self.exe.clone();
+            self.warm.replenish(move || Browser::open(&path, false));
         }
-        let destination = PanelDestination {
-            authority,
-            guard,
-            session: epoch,
-        };
-        let (doc, identity) = self.runtime.mount_panel(&self.root, ticket, &destination)?;
-        smoke_stage("mounted");
-        self.attach_browser(
-            epoch,
-            browser,
-            None,
-            DocumentPort::Panel(Endpoint {
-                doc,
-                host: self.host.clone(),
-                share: None,
-            }),
-        )?;
-        self.current(epoch).then_some(identity)
+        opened
     }
     fn current(&self, id: u64) -> bool {
         self.get(id).is_some_and(|s| s.current())
@@ -603,6 +641,39 @@ impl PanelPresentation for Owner {
     }
 }
 impl Owner {
+    fn open_panel_document(&self, epoch: u64, ticket: PanelLaunch, browser: Browser) -> Option<PanelIdentity> {
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        let guard = authority
+            .issue(WebViewGuardOwner::Content {
+                label: format!("cef-panel-{epoch}"),
+                plugin_id: ticket.command.plugin.clone(),
+                session_generation: epoch,
+            })
+            .ok()?;
+        // This phase transition is available only following the authenticated
+        // CEF blank callback. WebKit native navigation proof remains separate.
+        if !authority.admit_renderer_navigation(&guard) {
+            return None;
+        }
+        let destination = PanelDestination {
+            authority,
+            guard,
+            session: epoch,
+        };
+        let (doc, identity) = self.runtime.mount_panel(&self.root, ticket, &destination)?;
+        smoke_stage("mounted");
+        self.attach_browser(
+            epoch,
+            browser,
+            None,
+            DocumentPort::Panel(Endpoint {
+                doc,
+                host: self.host.clone(),
+                share: None,
+            }),
+        )?;
+        self.current(epoch).then_some(identity)
+    }
     fn attach_browser(&self, epoch: u64, browser: Browser, reservation: Option<ShellReservation>, endpoint: DocumentPort) -> Option<()> {
         let (tx, rx) = std::sync::mpsc::sync_channel(32);
         let state = Arc::new(Active {
@@ -717,6 +788,8 @@ impl Owner {
         });
         let (confirmed, result) = std::sync::mpsc::sync_channel(1);
         let state_for_wait = state.clone();
+        let spare = Arc::downgrade(&self.warm);
+        let executable = self.exe.clone();
         std::thread::spawn(move || {
             let window = state.endpoint.shell().is_some();
             let mut loaded = false;
@@ -764,10 +837,19 @@ impl Owner {
                             ((window && body.starts_with("ack\n")) || (!window && body.starts_with('{'))) {
                             if let Ok(mut rows)=SMOKE_ACKS.lock(){rows[window as usize]=Some(Arc::downgrade(&state));}
                         }
+                        let panel_ack = !window && !acknowledged && body.starts_with('{')
+                            && value.as_deref() == Some("true");
                         if window && body.starts_with("ack\n") && value.as_deref() == Some("true") {
                             acknowledged = true;
                         }
                         if !state.send(json!({"op":"reply","id":sequence,"ok":value.is_some(),"value":value.unwrap_or_default()})){break;}
+                        if panel_ack && state.current() {
+                            acknowledged = true;
+                            if let Some(pool) = spare.upgrade() {
+                                let path = executable.clone();
+                                pool.replenish(move || Browser::open(&path, false));
+                            }
+                        }
                     }
                     _ => break,
                 }
@@ -801,6 +883,11 @@ impl Owner {
             }
             state.stop();
             if !window {
+                if !acknowledged {
+                    if let Some(pool) = spare.upgrade() {
+                        pool.replenish(move || Browser::open(&executable, false));
+                    }
+                }
                 let _ = state.app.emit_to(
                     "main",
                     "uipilot-plugin-panel-reset",
@@ -883,7 +970,7 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
         runtime,
         host,
         next: AtomicU64::new(1),
-        warm: Mutex::new(Some(browser)),
+        warm: PanelSpare::ready(browser),
         active: Mutex::new(None),
     });
     if let Some(window) = Browser::open(&owner.exe, true) {
@@ -993,5 +1080,30 @@ impl ReservedWindow for WindowReservation {
                 DocumentPort::Window(self.owner.host.clone(), doc),
             )
             .is_some()
+    }
+}
+
+#[cfg(test)]
+mod panel_spare_tests {
+    use super::PanelSpare;
+    use std::sync::mpsc;
+
+    #[test]
+    fn spare_is_fresh_single_use_and_coalesces_pending_refills() {
+        let pool = PanelSpare::ready(1);
+        assert_eq!(pool.take().unwrap(), Some(1));
+        let (release, wait) = mpsc::channel();
+        pool.replenish(move || wait.recv().ok());
+        assert!(pool.take_with_timeout(std::time::Duration::ZERO).is_err());
+        let waiter = pool.clone();
+        let thread = std::thread::spawn(move || waiter.take());
+        pool.replenish(|| panic!("duplicate blank build"));
+        release.send(2).unwrap();
+        assert_eq!(thread.join().unwrap(), Ok(Some(2)));
+        assert_eq!(pool.take().unwrap(), None);
+        pool.replenish(|| None);
+        assert_eq!(pool.take().unwrap(), None);
+        pool.replenish(|| Some(3));
+        assert_eq!(pool.take().unwrap(), Some(3));
     }
 }
