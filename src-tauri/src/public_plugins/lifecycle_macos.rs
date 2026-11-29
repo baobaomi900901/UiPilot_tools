@@ -1012,6 +1012,9 @@ fn declarations(package: &VerifiedPackage) -> BTreeSet<PublicPermission> {
     package.manifest().permissions.iter().copied().collect()
 }
 fn management_permission(package: &VerifiedPackage, permission: PublicPermission) -> bool {
+    if super::manifest::basic_mac_surface(package.manifest()).is_some() {
+        return package.manifest().permissions.contains(&permission);
+    }
     match permission {
         PublicPermission::UiWindow | PublicPermission::FilesOpenText => {
             super::manifest::is_mac_file_window(package.manifest())

@@ -346,3 +346,29 @@ fn panel_document_uses_confirmed_snapshot_after_the_original_archive_is_replaced
     let content = PanelContent::from_installed(&installed).unwrap();
     assert_eq!(content.resource(&content.entry).unwrap().1, fs::read(root.join(&content.entry)).unwrap());
 }
+
+#[test]
+fn basic_panel_and_notification_window_require_candidate_and_mac_declaration() {
+    for plugin in ["com.uipilot.demo-panel", "com.uipilot.demo-win"] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/public-plugins").join(plugin).join("package")
+            .canonicalize().unwrap();
+        let temp = Temp::new();
+        let mut resources = directory_tree(&source).unwrap().resources;
+        let pack = |files: &std::collections::BTreeMap<String, Vec<u8>>| {
+            archive(&temp, &zip_bytes(&files.clone().into_iter().collect::<Vec<_>>()))
+        };
+        let original = pack(&resources);
+        assert!(read_archive_profile(&original, &host(), true).is_err());
+        let mut manifest: Value = serde_json::from_slice(&resources["plugin.json"]).unwrap();
+        manifest["supportedPlatforms"] = json!(["windows", "macos"]);
+        resources.insert("plugin.json".into(), serde_json::to_vec(&manifest).unwrap());
+        let adapted = pack(&resources);
+        assert!(read_archive(&adapted, &host()).is_err());
+        let package = read_archive_profile(&adapted, &host(), true).unwrap();
+        assert_eq!(restore_snapshot(package.encode_snapshot(), &host()).unwrap().digest(), package.digest());
+        manifest["permissions"].as_array_mut().unwrap().push(json!("clipboard.write"));
+        resources.insert("plugin.json".into(), serde_json::to_vec(&manifest).unwrap());
+        assert!(read_archive_profile(&pack(&resources), &host(), true).is_err());
+    }
+}
