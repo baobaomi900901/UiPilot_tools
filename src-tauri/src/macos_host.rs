@@ -483,6 +483,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(feature = "macos-g0-validator"))]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(feature = "macos-plugin-local-qa")]
+    let context = {
+        let mut context = context;
+        context.config_mut().identifier = "com.uipilot.launcher.local-qa".into();
+        context
+    };
     tauri::Builder::default()
         .register_uri_scheme_protocol("uipilot-public-plugin", |ctx, request| {
             let app = ctx.app_handle();
@@ -602,7 +609,7 @@ pub fn run() {
             }
         })
         .setup(setup)
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to start UiPilot")
         .run(|app, event| {
             match event {

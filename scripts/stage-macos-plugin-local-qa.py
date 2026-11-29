@@ -16,6 +16,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "src-tauri/macos-plugin-runtime"
+HOST_ID = "com.uipilot.launcher.local-qa"
+SERVICE_ID = HOST_ID + ".plugin-runtime"
 
 
 def run(*args):
@@ -108,14 +110,16 @@ def stage(source, destination, cef_archive=None, cmake=None):
         work = Path(temporary)
         app = work / "UiPilot.app"
         subprocess.run(["ditto", source, app], check=True)
-        local_info = dict(info, UiPilotLocalPluginQA=True)
+        local_info = dict(info, CFBundleIdentifier=HOST_ID, UiPilotLocalPluginQA=True)
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(local_info))
         service = app / "Contents/XPCServices/PluginRuntime.xpc"
         if os.path.lexists(service):
             raise ValueError("The source host already contains an XPC service")
         binary = service / "Contents/MacOS/PluginRuntime"
         binary.parent.mkdir(parents=True)
-        (service / "Contents/Info.plist").write_bytes((NATIVE / "Service-Info.plist").read_bytes())
+        service_info = plistlib.loads((NATIVE / "Service-Info.plist").read_bytes())
+        service_info["CFBundleIdentifier"] = SERVICE_ID
+        (service / "Contents/Info.plist").write_bytes(plistlib.dumps(service_info))
         worker = binary.parent / "PluginEngine"
         subprocess.run(["xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=15.7.4",
                         "-Wall", "-Wextra", "-Werror", "-DUIPILOT_ENGINE_WORKER_MAIN", "-DUIPILOT_SANDBOX_SMOKE",
@@ -138,12 +142,12 @@ def stage(source, destination, cef_archive=None, cmake=None):
             "com.apple.security.app-sandbox": True,
             "com.apple.security.temporary-exception.files.absolute-path.read-only": [str(destination) + "/"],
         }))
-        subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", service_entitlements, service], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", SERVICE_ID, "--entitlements", service_entitlements, service], check=True)
         if cef_archive is not None:
             renderer(app, work, cef_archive, cmake.resolve(strict=True))
         host_profile = work / "host.entitlements"
         host_profile.write_bytes(plistlib.dumps(host_entitlements))
-        subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", host_profile, app], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", HOST_ID, "--entitlements", host_profile, app], check=True)
         run("codesign", "--verify", "--deep", "--strict", app)
         # Publish exclusively. The profile names this final path and never a parent directory.
         libc = ctypes.CDLL(None, use_errno=True)
