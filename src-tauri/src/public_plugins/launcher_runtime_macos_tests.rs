@@ -1826,3 +1826,28 @@ fn timeout_receipt_after_hide_does_not_fault_the_reopened_plugin() {
     }
     assert!(host.with(&temp.0, |m| Ok(m.list()?.plugins[0].enabled)).unwrap());
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn three_demo_return_frozen_service_and_copy() {
+    let temp = Temp::new();
+    let package = temp.0.join("package");
+    fs::remove_dir_all(&package).unwrap();
+    super::super::package_macos::write_cef_reference_package("return", &package);
+    let state = Arc::new(ManagementState::default());
+    temp.install(&state);
+    let registry = registry();
+    let runtime = LauncherRuntime::local_service_with_registry(state, registry.clone(), Duration::from_secs(5));
+    start(&runtime, &registry);
+    let Route::Published(response) = launch(&runtime, &temp.0, 1, "/demo-return 中文", true).unwrap() else {
+        panic!("expected main result")
+    };
+    let row = &response.items[0];
+    assert!(row.has_default_action && row.title.starts_with("中文 "));
+    runtime.copy_result(&temp.0, &response.request_id, &row.result_id, |text, admit| {
+        assert_eq!(text, row.title);
+        assert!(admit());
+        assert!(!admit());
+        Ok(HostCopyOutcome::Accepted)
+    }).unwrap();
+}

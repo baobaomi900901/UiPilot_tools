@@ -588,7 +588,7 @@ mod cef_updates;
 
 #[cfg(all(test, feature = "macos-plugin-runtime-acceptance"))]
 pub(super) fn write_cef_reference_package(sample: &str, path: &Path) {
-    assert!(matches!(sample, "templates" | "win"));
+    assert!(matches!(sample, "templates" | "win" | "panel" | "return"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let tree = format!("bccecb134ed06e9692a8322be9d8a9b39e03c4a3:examples/public-plugins/com.uipilot.demo-{sample}/package");
     let git = |args: &[&str]| {
@@ -613,13 +613,29 @@ mod panel_content_tests {
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
     #[ignore = "explicit CEF content spike"]
     fn export_cef_reference_surfaces() {
+        export_surfaces("templates");
+    }
+
+    #[test]
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    #[ignore = "explicit frozen three-demo CEF test"]
+    fn export_three_demo_surfaces() {
+        export_surfaces("panel");
+    }
+
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    fn export_surfaces(panel_sample: &str) {
         let temp = tempfile::tempdir_in("/private/tmp").unwrap();
         let host = PublicPluginHost::current(PublicPlatform::Windows);
-        for (sample, surface) in [("templates", "panel"), ("win", "window")] {
+        for (sample, surface) in [(panel_sample, "panel"), ("win", "window")] {
             let path = temp.path().join(sample);
             super::write_cef_reference_package(sample, &path);
             let package = PanelContent::released_fixture(&path, false, &host).unwrap();
-            cef_updates::updates(&package, surface == "panel", temp.path());
+            if panel_sample == "templates" {
+                cef_updates::updates(&package, surface == "panel", temp.path());
+            } else if surface == "window" {
+                cef_updates::demo_window_updates(&package, temp.path());
+            }
             let panel = (surface == "panel").then(|| PanelContent::from_installed(&package).unwrap());
             let window = (surface == "window").then(|| WindowContent::from_installed(&package,false,false,1).unwrap());
             let mut assets = BTreeMap::new();

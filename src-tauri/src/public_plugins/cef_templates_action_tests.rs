@@ -35,11 +35,15 @@ impl Opened {
         Self::open_input(root, package, epoch, "")
     }
     fn open_input(root: &Path, package: &Path, epoch: u64, input: &str) -> Self {
+        Self::open_reference(root, package, epoch, input, false)
+    }
+    fn open_reference(root: &Path, package: &Path, epoch: u64, input: &str, demo: bool) -> Self {
+        let plugin = if demo { "com.uipilot.demo-panel" } else { PLUGIN };
         use sha2::{Digest, Sha256};
         let runtime_bytes = std::fs::read(package.join("dist/runtime.js")).unwrap();
         assert_eq!(
             format!("{:x}", Sha256::digest(runtime_bytes)),
-            "93bc233c75db3e65cdf6781710e13a041c6abc95f933b1e152a9384f86e76194"
+            if demo { "1a335f276299d07e273d1b0f786efb66ba8c95f0767d076895e32720b086cc5f" } else { "93bc233c75db3e65cdf6781710e13a041c6abc95f933b1e152a9384f86e76194" }
         );
         let release = PanelContent::released_fixture(
             package,
@@ -69,7 +73,7 @@ impl Opened {
                     root,
                     1,
                     1,
-                    "/templates",
+                    if demo { "/demo-panel" } else { "/templates" },
                     PluginInvocationTheme::Light,
                     false,
                     None
@@ -78,7 +82,7 @@ impl Opened {
             crate::public_plugins::launcher_runtime_macos::Route::NotHandled
         ));
         assert!(runtime.available());
-        let theme = if epoch == 1 && input.is_empty() {
+        let theme = if epoch == 1 && (demo || input.is_empty()) {
             PluginInvocationTheme::Light
         } else {
             PluginInvocationTheme::Dark
@@ -99,7 +103,7 @@ impl Opened {
                 vec![(
                     (),
                     Some(crate::result_registry::ResultAction::MacPanelEntry {
-                        plugin: PLUGIN.into(),
+                        plugin: plugin.into(),
                         command: "default".into(),
                         argument: input.into(),
                         revision,
@@ -115,25 +119,25 @@ impl Opened {
             (1, "", "unknown-row"),
         ] {
             assert!(runtime
-                .prepare_panel(root, 1, seq, PLUGIN, "default", argument, &request, id)
+                .prepare_panel(root, 1, seq, plugin, "default", argument, &request, id)
                 .is_none());
         }
         assert!(runtime
             .submit_mounted_panel(root, epoch, 1, input, theme)
             .is_none());
         let ticket = runtime
-            .prepare_panel(root, 1, 1, PLUGIN, "default", input, &request, &item)
+            .prepare_panel(root, 1, 1, plugin, "default", input, &request, &item)
             .unwrap();
         let authority = Arc::new(WebViewGuardAuthority::default());
         let guard = authority
             .issue(WebViewGuardOwner::Content {
                 label: format!("cef-templates-{epoch}"),
-                plugin_id: PLUGIN.into(),
+                plugin_id: plugin.into(),
                 session_generation: epoch,
             })
             .unwrap();
         let unproved = runtime
-            .prepare_panel(root, 1, 1, PLUGIN, "default", input, &request, &item)
+            .prepare_panel(root, 1, 1, plugin, "default", input, &request, &item)
             .unwrap();
         assert!(runtime
             .mount_panel(
@@ -235,19 +239,26 @@ struct Packet {
 #[test]
 #[ignore = "isolated CEF templates QA pipe"]
 fn cef_templates_action_driver() {
-    serve_templates(false);
+    serve_reference(false, false);
 }
 
 #[test]
 #[ignore = "isolated candidate TemplatesClient first-update QA pipe"]
 fn cef_candidate_templates_first_update_driver() {
-    serve_templates(true);
+    serve_reference(true, false);
 }
 
-fn serve_templates(first_only: bool) {
+#[test]
+#[ignore = "private CEF demo-panel endpoint"]
+fn cef_demo_panel_driver() {
+    serve_reference(false, true);
+}
+
+fn serve_reference(first_only: bool, demo: bool) {
     let source = tempfile::tempdir().unwrap();
-    let package = source.path().canonicalize().unwrap().join("templates");
-    crate::public_plugins::package_macos::write_cef_reference_package("templates", &package);
+    let sample = if demo { "panel" } else { "templates" };
+    let package = source.path().canonicalize().unwrap().join(sample);
+    crate::public_plugins::package_macos::write_cef_reference_package(sample, &package);
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let mut opened = None::<Opened>;
@@ -285,8 +296,13 @@ fn serve_templates(first_only: bool) {
             "open" => {
                 assert!(opened.is_none() && p.epoch == active + 1 && (p.body.is_empty() || (first_only && p.body=="filtered")));
                 active = p.epoch;
-                let input = if p.body == "filtered" { "晨间 QA" } else { "" };
-                opened = Some(Opened::open_input(&root, &package, active, input));
+                let input = match (demo, active, p.body.as_str()) {
+                    (true, 1, _) => "首轮 🧪",
+                    (true, 2, _) => "重开 中文",
+                    (false, _, "filtered") => "晨间 QA",
+                    _ => "",
+                };
+                opened = Some(Opened::open_reference(&root, &package, active, input, demo));
                 if let Some(previous) = &old_request {
                     let current = opened.as_ref().unwrap();
                     assert_ne!(&current.request_id, previous);
@@ -308,9 +324,14 @@ fn serve_templates(first_only: bool) {
                 let stale = json!({"requestId":endpoint.request_id,"action":"save","payload":{
                         "id":null,"expectedRevision":null,"title":"never save","body":"stale","values":[]
                     }}).to_string();
-                let denied: Value =
-                    serde_json::from_str(&endpoint.call(22, &stale).unwrap()).unwrap();
-                assert_eq!(denied, json!({"error":"ExpiredPanelSession"}));
+                if demo {
+                    let write = json!({"operation":"set","key":"demo-panel.last-input","value":"retired"});
+                    let denied: Value = serde_json::from_str(&endpoint.call(39, &write.to_string()).unwrap()).unwrap();
+                    assert_eq!(denied, json!({"error":"ExpiredWindowSessionError"}));
+                } else {
+                    let denied: Value = serde_json::from_str(&endpoint.call(22, &stale).unwrap()).unwrap();
+                    assert_eq!(denied, json!({"error":"ExpiredPanelSession"}));
+                }
                 eprintln!("retired Mac endpoint rejected save for epoch {}", p.epoch);
                 old_request = Some(endpoint.request_id.clone());
                 drop(endpoint);
@@ -324,7 +345,16 @@ fn serve_templates(first_only: bool) {
                     "ready" => endpoint.call(2, &p.body),
                     "take" => endpoint.call(3, &p.body),
                     "ack" => endpoint.call(4, &p.body),
-                    "action" => {
+                    "storage" if demo => {
+                        let body = p.body.strip_prefix("storage\n").unwrap();
+                        let op: Value = serde_json::from_str(body).unwrap();
+                        let input = if active == 1 { "首轮 🧪" } else { "重开 中文" };
+                        let key = "demo-panel.last-input";
+                        assert!(op == json!({"operation":"get", "key":key})
+                            || op == json!({"operation":"set", "key":key, "value":input}));
+                        endpoint.call(39, body)
+                    }
+                    "action" if !demo => {
                         endpoint.call(22, p.body.strip_prefix("action\n").unwrap_or(&p.body))
                     }
                     _ => None,

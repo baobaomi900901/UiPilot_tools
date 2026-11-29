@@ -9,7 +9,13 @@
   ok &&= ['background','surface','text','text-muted','border','accent','danger'].every((name, index) =>
     colors.getPropertyValue('--uipilot-color-' + name).trim() === expected[index])
   ok &&= colors.getPropertyValue('--uipilot-font-family').includes('system-ui')
-  if (location.protocol === 'uipilot-panel:') {
+  if (location.protocol === 'uipilot-panel:' && update.data.echo !== undefined) {
+    ok &&= !!window.uipilotPluginPanel && !window.uipilotPluginWindow &&
+      update.data.echo === update.input && update.data.requestId === update.requestId &&
+      text('#input') === update.input && text('#platform') === 'macos' &&
+      text('#theme') === update.theme && text('#request') === update.requestId &&
+      text('#stored') === (dark ? '首轮 🧪' : '') && update.input === (dark ? '重开 中文' : '首轮 🧪')
+  } else if (location.protocol === 'uipilot-panel:') {
     const rows = document.querySelectorAll('#list button')
     ok &&= !!window.uipilotPluginPanel && !window.uipilotPluginWindow &&
       document.documentElement.dataset.theme === update.theme && text('#filter') === '筛选：'+update.input &&

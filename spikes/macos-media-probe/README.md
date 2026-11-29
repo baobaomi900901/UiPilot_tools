@@ -138,6 +138,22 @@ Rust 测试 `export_cef_reference_surfaces` 从固定 Git 对象取得 demo-temp
 
 每个页面都验证了浏览器请求不存在的同源样式，以及退役后再次请求已知文件时，宿主实际收到并拒绝请求。其他 origin 的样式和同源 fetch 均被浏览器 CSP 拦截。错误 browser 标识、非主 frame、非 GET、带查询串的入口和私有 Runtime 的拒绝另在宿主资源查找函数上核对。探针打印固定的公开资源名与结果，不输出会话主机名。这些证据只覆盖两个冻结样例的资源路径和测试会话；CEF 没有进入 UiPilot 普通版或签名候选的生产门禁。
 
+### Windows 三种插件形态的本机对标
+
+在 arm64 macOS 上使用本段前述官方 CEF 158.0.3 minimal 归档、CMake、Xcode Command Line Tools 和已缓存的 Cargo 依赖。运行时 Git 对象库须含冻结提交 `bccecb134ed06e9692a8322be9d8a9b39e03c4a3`。从仓库根目录执行：
+
+```sh
+python3 spikes/macos-media-probe/cef/run.py --three-demos "$CEF_ARCHIVE" "$CMAKE"
+```
+
+该入口固定选择三个冻结 Windows 包，逐文件从同一 Git 树读取原清单及资源。成功退出码为 0。测试用临时库存、离屏 CEF 与本地 QuickJS 服务 ABI，无需 Apple 签名身份。
+
+- **demo-return 1.0.2** 经 Mac 管理器安装，显式提交中文输入，校验主结果和单次复制授权。接收者仅比较文本，系统剪贴板不参与。
+- **demo-panel 1.0.5** 的原页面通过匿名管道调用真实 Mac Panel endpoint。创建文档后执行原包 `onCommand`，检查 `keys.ready → ready → take → 私有存储读取／写入 → ack`、页面显示的输入和请求 ID。重开后使用第二次输入，并显示第一轮持久化的内容。离开旧文档后再次尝试写入会被拒绝。
+- **demo-win 1.0.4** 的原 Runtime 产生两个 Window 首更，受控时钟驱动的临时通知队列核对每次返回文本。逐次从真实 WindowDocument 取出 DTO，然后在 CEF 重放首更，用原页面核对文本、主题与实例号。此处检查的是两份首更和内容页面，系统窗口壳、原生单实例复用与真实通知仍待验。
+
+Panel、Window 参考包通过测试专用 Windows 准入载入。两轮 CEF 页面验证媒体限制、上下文归属、退役调用与迟到回执。生产启动器签名 XPC、媒体证明和桌面呈现仍须分别验收。
+
 ### CEF document-start SDK and first update
 
 Run the same verified arm64 archive and CMake command above with `--sdk` in place of `--assets`. The runner compiles a separate offline QA host and renderer. Four independent browser documents open in order (Templates, demo-win, then both again with different input). Each receives the repository's Panel or Window bootstrap in the main frame's initial V8 context. The temporary WebKit message-handler shim is removed before package code runs. Browser and renderer exchange request/reply messages, bound to the current browser, main frame and document. The real original page verifies the rendered input, theme and card or return text.

@@ -2,9 +2,11 @@
 #include "probe_application.h"
 #ifdef UIPILOT_CEF_SDK
 #include "sdk_browser.h"
-#ifdef UIPILOT_CEF_TEMPLATES
+#if defined(UIPILOT_CEF_TEMPLATES) || defined(UIPILOT_CEF_DEMO_PANEL)
 #include "templates_port.h"
 static TemplatesEndpoint templatesEndpoint;
+#endif
+#ifdef UIPILOT_CEF_TEMPLATES
 #include "osr_wire.h"
 #include "interactive_browser.h"
 static InteractiveBrowser interaction;
@@ -349,7 +351,11 @@ class ContentProbe final : public AssetSchemes,
     if(interaction.slot) { interaction.stage=Interactive::initial; tick(browser,epoch_);return; }
     browser->GetMainFrame()->ExecuteJavaScript(std::string(kTemplatesVerify) + "(" + std::to_string(epoch_) + ")", session_->entry, 0);
 #else
+#ifdef UIPILOT_CEF_DEMO_PANEL
+    auto dto = window_ ? std::string(kWindowUpdate[epoch_ - 1]) : liveUpdate_;
+#else
     auto dto = window_ ? kWindowUpdate[epoch_ - 1] : kPanelUpdate[epoch_ - 1];
+#endif
     browser->GetMainFrame()->ExecuteJavaScript(std::string(kSdkVerify) + "(" + dto + ")", session_->entry,
                                                0);
 #endif
@@ -398,7 +404,11 @@ class ContentProbe final : public AssetSchemes,
           if (window_) abort();
           auto response = first_.dispatch(templatesEndpoint, epoch_, op);
 #else
+#ifdef UIPILOT_CEF_DEMO_PANEL
+          auto response = window_ ? first_.dispatch(true, epoch_, op) : panelCall(op);
+#else
           auto response = first_.dispatch(window_, epoch_, op);
+#endif
 #endif
           if (response) {
             accepted = true;
@@ -589,6 +599,9 @@ class ContentProbe final : public AssetSchemes,
     if (epoch_==1) {staleEntry_=savedEntry_;staleId_=savedId_;epoch_=2;next(context_);return;}
     passed=true;context_=nullptr;CefQuitMessageLoop();return;
 #endif
+#ifdef UIPILOT_CEF_DEMO_PANEL
+    if (!window_ && templatesEndpoint.call(epoch_, "close", "") != "true") abort();
+#endif
     if(!staleEntry_.empty() || lateRejected_!=(epoch_-1)*2+int(window_)) abort();
     staleEntry_=savedEntry_;staleId_=savedId_;
     if (window_ && epoch_==1) { window_=false;epoch_=2;next(context_);return; }
@@ -616,6 +629,27 @@ class ContentProbe final : public AssetSchemes,
   bool paintPending_ = false, paintDone_ = false, retireCompositionSeen_=false;
 #else
   FirstUpdatePort first_;
+#ifdef UIPILOT_CEF_DEMO_PANEL
+  std::string liveUpdate_;
+  std::optional<std::string> panelCall(const std::string& body) {
+    if (first_.settled) return {};
+    const char* ops[] = {"keys.ready", "ready", "take", "storage", "storage", "ack"};
+    const auto step = first_.step;
+    if (step < 0 || step >= 6) return {};
+    const std::string op = ops[step];
+    if (step < 3 && body != op) return {};
+    if (op == "storage" && !body.starts_with("storage\n")) return {};
+    if (op == "ack" && !body.starts_with("{")) return {};
+    if (!step && templatesEndpoint.call(epoch_, "open", "") != "true") abort();
+    auto response = templatesEndpoint.call(epoch_, op, body);
+    if (!response) return {};
+    if (op == "take") liveUpdate_ = *response;
+    ++first_.step;
+    first_.settled = first_.step == 6;
+    printf("CEF_OP panel %d %s\n", epoch_, op.c_str());
+    return response;
+  }
+#endif
 #endif
   int lateRejected_=0,epoch_=1,lastId_=0,savedId_=0,staleId_=0;
   bool rendererLost_=false,loaded_=false,verified_=false,testedReject_=false;
@@ -641,6 +675,9 @@ int main(int argc, char** argv) {
     unsetenv("UIPILOT_QA_FRAME_FD");
   }
   interaction.start();
+  templatesEndpoint.start();
+#endif
+#ifdef UIPILOT_CEF_DEMO_PANEL
   templatesEndpoint.start();
 #endif
   CefScopedLibraryLoader loader;

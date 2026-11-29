@@ -115,3 +115,45 @@ pub(super) fn updates(package: &VerifiedPackage, panel: bool, root: &Path) {
         );
     }
 }
+
+// The Window SDK harness replays the DTOs produced here in its two CEF documents.
+pub(super) fn demo_window_updates(package: &VerifiedPackage, root: &Path) {
+    use crate::public_plugins::{
+        launcher_runtime_macos::LauncherRuntime, management_macos::ManagementState,
+        notifications_macos::Notifications,
+    };
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    let host = Arc::new(ManagementState::default());
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let sink = delivered.clone();
+    let notices = Notifications::new(Arc::new(crate::macos_messages::Messages::load(root)),
+        move |_, _, content| sink.lock().unwrap().push(content.to_owned()));
+    assert!(host.notifications.set(notices.clone()).is_ok());
+    host.with(root, |manager| { manager.seed_candidate_panel(package.clone()); Ok(()) }).unwrap();
+    let runtime = LauncherRuntime::local_service(host.clone());
+    let plugin = &package.manifest().plugin_id;
+    for epoch in 1..=2 {
+        let input = format!("窗口 {epoch} 🧪");
+        let theme = if epoch == 1 { PluginInvocationTheme::Light } else { PluginInvocationTheme::Dark };
+        let initialization = runtime.initialize_window(root, &host.epoch().unwrap(),
+            plugin, "default", 1, &input, theme, 1).unwrap();
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        let guard = authority.issue(WebViewGuardOwner::Content {
+            label: "cef-demo-window".into(), plugin_id: plugin.clone(), session_generation: epoch,
+        }).unwrap();
+        complete_bootstrap(&authority, &guard, &mut TestNavigation).unwrap();
+        let doc = initialization.attach(epoch, authority, guard).unwrap();
+        let update = doc.take().unwrap();
+        notices.deliver_due(Instant::now() + Duration::from_secs(11));
+        let records = delivered.lock().unwrap();
+        assert_eq!(records.len(), epoch as usize);
+        assert_eq!(update.data["returnText"], records.last().unwrap().as_str());
+        assert!(update.data["returnText"].as_str().unwrap().starts_with(&input));
+        assert!(doc.acknowledge(&update.request_id));
+        doc.close();
+        assert!(!doc.acknowledge(&update.request_id));
+        println!("CEF_UPDATE {}", json!({"panel":false, "epoch":epoch, "update":update}));
+    }
+}

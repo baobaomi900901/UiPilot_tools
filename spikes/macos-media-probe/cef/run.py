@@ -26,7 +26,7 @@ def info(app, name, identifier):
     return macos / name
 
 
-def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concurrent=False, smoke_client=False, templates_client=False, first_endpoint=False, live_probe=False):
+def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concurrent=False, smoke_client=False, templates_client=False, first_endpoint=False, live_probe=False, demo=False):
     app = root / (NAME+'.app')
     host = info(app, NAME, 'org.uipilot.cef-media-probe')
     folder = app / 'Contents/Frameworks'
@@ -43,6 +43,7 @@ def assemble(cef, wrapper, root, assets=False, sdk=False, templates=False, concu
         with (root/'fixture.inc').open('a') as out:
             out.write('static constexpr char kConcurrent[] = "data:text/html;base64,'+fixture+'";\n')
         common.append('-DUIPILOT_CEF_CONCURRENT')
+    if demo: common.append('-DUIPILOT_CEF_DEMO_PANEL')
     if templates: common.append('-DUIPILOT_CEF_TEMPLATES')
     if sdk: common.append('-DUIPILOT_CEF_SDK')
     if assets: common.append('-DUIPILOT_CEF_ASSETS')
@@ -146,6 +147,7 @@ def main():
     modes.add_argument('--interactive',action='store_true',help='exercise resized OSR, coalesced frames and local-only input')
     modes.add_argument('--frames',action='store_true',help='present two original Templates frames in an isolated offscreen native view')
     modes.add_argument('--templates',action='store_true',help='exercise the original Templates editor, QuickJS actions and private storage')
+    modes.add_argument('--three-demos', action='store_true', help='run the three fixed frozen Windows references against local Mac acceptance components')
     modes.add_argument('--sdk',action='store_true',help='exercise document-start SDK transport and first updates')
     modes.add_argument('--assets',action='store_true',help='run isolated original package asset loading instead of media probes')
     parser.add_argument('archive',type=Path)
@@ -164,10 +166,20 @@ def main():
         subprocess.run([args.cmake,'-S',cef,'-B',build,'-G','Unix Makefiles',
                         '-DCMAKE_BUILD_TYPE=Release','-DUSE_SANDBOX=ON'],check=True)
         subprocess.run([args.cmake,'--build',build,'--target','libcef_dll_wrapper','-j','6'],check=True)
-        if args.assets or args.sdk or templates:
+        sdk = args.sdk or args.three_demos
+        if args.assets or sdk or templates:
             from assets import export
-            export(root,args.sdk or templates)
-        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or args.sdk or templates,args.sdk or templates,templates,concurrent=args.concurrent or args.concurrent_crash,smoke_client=args.smoke_client,templates_client=args.templates_client or args.templates_endpoint or args.templates_runtime_client,first_endpoint=args.templates_endpoint,live_probe=args.templates_runtime_client)
+            export(root,sdk or templates,args.three_demos)
+        host = assemble(cef,build/'libcef_dll_wrapper/libcef_dll_wrapper.a',root,args.assets or sdk or templates,sdk or templates,templates,concurrent=args.concurrent or args.concurrent_crash,smoke_client=args.smoke_client,templates_client=args.templates_client or args.templates_endpoint or args.templates_runtime_client,first_endpoint=args.templates_endpoint,live_probe=args.templates_runtime_client,demo=args.three_demos)
+        if args.three_demos:
+            from templates import driver_binary, exercise as exercise_templates
+            driver = driver_binary()
+            outcome = subprocess.run([driver, 'three_demo_return_frozen_service_and_copy'], check=True, stdout=subprocess.PIPE, text=True)
+            if '1 passed;' not in outcome.stdout:
+                raise RuntimeError('missing MainResult service test')
+            print('frozen MainResult published; copy admitted once into test sink', flush=True)
+            exercise_templates(host, root, driver, demo=True)
+            return
         if args.templates_runtime_client:
             from templates import driver_binary
             from templates_live_probe import exercise_live

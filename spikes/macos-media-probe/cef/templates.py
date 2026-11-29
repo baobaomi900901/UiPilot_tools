@@ -19,12 +19,12 @@ def driver_binary(live=False):
     return binaries[0]
 
 
-def exercise(host, root, driver, frames=False, interactive=False, ime=False):
+def exercise(host, root, driver, frames=False, interactive=False, ime=False, demo=False):
     home = root/'templates-home'
     tmp = home/'tmp'
     tmp.mkdir(mode=0o700, parents=True)
     env = {'HOME':str(home),'CFFIXED_USER_HOME':str(home),'TMPDIR':str(tmp),'PATH':'/usr/bin:/bin'}
-    native = subprocess.Popen([driver,'cef_templates_action_driver','--ignored','--nocapture'],
+    native = subprocess.Popen([driver,'cef_demo_panel_driver' if demo else 'cef_templates_action_driver','--ignored','--nocapture'],
         env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
         start_new_session=True)
     try:
@@ -35,13 +35,13 @@ def exercise(host, root, driver, frames=False, interactive=False, ime=False):
         with ExitStack() as stack:
             mode = (lambda root, env: interactive_frames(root, env, ime)) if interactive or ime else native_frames
             sink, extra = stack.enter_context(mode(root, env)) if frames or interactive or ime else (None, {})
-            exercise_browser(host, env | extra, response, request, sink, native)
+            exercise_browser(host, env | extra, response, request, sink, native, demo)
     finally:
         terminate(native)
         native.stdout.close()
 
 
-def exercise_browser(host, env, response, request, sink, native):
+def exercise_browser(host, env, response, request, sink, native, demo):
     fd = (sink.fileno(),) if sink else ()
     if "UIPILOT_QA_SLOT" in env: fd += (int(env["UIPILOT_QA_SLOT"]),)
     browser = subprocess.Popen([host], start_new_session=True, pass_fds=(response, request, *fd),
@@ -56,11 +56,22 @@ def exercise_browser(host, env, response, request, sink, native):
         expected = ['template-previewed-and-saved','retired-sdk-call-denied',
                     'late-reply-replayed-before-current','late-reply-rejected',
                     'template-reopened-loaded-and-previewed','retired-sdk-call-denied']
+        if demo:
+            expected = []
+            for epoch in (1, 2):
+                for surface in ('panel', 'window'):
+                    ops = ['keys.ready','ready','take','storage','storage','ack'] if surface == 'panel' else ['take','ack']
+                    for op in ops:
+                        expected.append(f'CEF_OP {surface} {epoch} {op}')
+                    expected.extend([surface+'-original-dom-updated','retired-sdk-call-denied'])
+            observed = [line for line in output if line.startswith('CEF_OP ') or line.endswith(('original-dom-updated','sdk-call-denied'))]
+            if observed != expected or output.count('late-reply-rejected') != 3 or output.count('late-reply-replayed-before-current') != 3:
+                raise RuntimeError('incomplete three-demo receipts')
         if 'UIPILOT_QA_IME' in env:
             expected = ['ime-old-composition-denied','ime-invalid-utf16-denied',
                         'ime-trusted-input-committed','ime-retiring-composition-cancelled',
                         *expected[:4],'ime-retired-epoch-denied',*expected[4:]]
-        if browser.returncode or output != expected:
+        if browser.returncode or (not demo and output != expected):
             raise RuntimeError('original Templates browser did not complete the expected interaction')
         if native.wait(timeout=10):
             raise RuntimeError('Rust endpoint failed its persistence or lifecycle checks')
