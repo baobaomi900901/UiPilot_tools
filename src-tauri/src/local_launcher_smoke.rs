@@ -3,6 +3,20 @@ use crate::public_plugins::management_macos::{ManagementState, SourceKind};
 use std::{fs, path::PathBuf, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
+static LOCKED_AT_START: OnceLock<bool> = OnceLock::new();
+fn session_locked() -> bool {
+    use core_foundation::{base::{CFType, TCFType}, boolean::CFBoolean, dictionary::{CFDictionary, CFDictionaryRef}, string::CFString};
+    #[link(name="CoreGraphics",kind="framework")]
+    unsafe extern "C" { fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef; }
+    let raw = unsafe { CGSessionCopyCurrentDictionary() };
+    if raw.is_null() { return false; }
+    let session = unsafe { CFDictionary::<CFString,CFType>::wrap_under_create_rule(raw) };
+    session.find(&CFString::new("CGSSessionScreenIsLocked"))
+        .and_then(|value| value.downcast::<CFBoolean>()).is_some_and(bool::from)
+}
+pub(crate) fn locked_ipc() -> bool {
+    active() && LOCKED_AT_START.get() == Some(&true) && session_locked()
+}
 static OUTCOME:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(3);
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static DIRECTORY: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
@@ -24,6 +38,7 @@ pub fn run()->i32 {
     let Ok(dir)=tempfile::Builder::new().prefix("com.uipilot.launcher.local-qa.smoke-")
         .tempdir_in(home.join("Library/Application Support")) else {return 3};
     if ROOT.set(dir.path().to_owned()).is_err() {return 3;}
+    let _ = LOCKED_AT_START.set(session_locked());
     *DIRECTORY.lock().unwrap()=Some(dir);
     crate::macos_host::run();
     cleanup();OUTCOME.load(std::sync::atomic::Ordering::Acquire)
@@ -82,11 +97,11 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             let Some(thread) = objc2::MainThreadMarker::new() else { return; };
             let own = objc2_app_kit::NSApplication::sharedApplication(thread);
             #[allow(deprecated)]
-            own.activateIgnoringOtherApps(true);
+            if !locked_ipc() { own.activateIgnoringOtherApps(true); }
             crate::macos_host::show(&host);
         }).is_err() { return false; }
         wait(||crate::macos_host::visible_invocation(app).is_some_and(|id|Some(id)!=old) &&
-            main.is_visible().unwrap_or(false) && main.is_focused().unwrap_or(false) &&
+            main.is_visible().unwrap_or(false) && (main.is_focused().unwrap_or(false) || locked_ipc()) &&
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
     for (name,query) in [("return","demo-return"),("panel","demo-panel"),("window","/demo-win QaWindow")] {
@@ -132,7 +147,9 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
 pub(crate) fn start(app:AppHandle) {
     std::thread::spawn(move ||{
         let result=drive(&app);
-        match result { Ok(())=>println!("{{\"status\":\"launcherSmokePassed\"}}"),
+        match result { Ok(()) if LOCKED_AT_START.get() == Some(&true) =>
+                println!("{{\"status\":\"launcherSmokePassed\",\"scope\":\"lockedSessionIpc\",\"focusTested\":false}}"),
+            Ok(())=>println!("{{\"status\":\"launcherSmokePassed\",\"scope\":\"focusedLauncher\",\"focusTested\":true}}"),
             Err(stage)=>println!("{{\"status\":\"launcherSmokeFailed\",\"stage\":\"{stage}\"}}") }
         let code=if result.is_ok(){0}else{3};
         OUTCOME.store(code,std::sync::atomic::Ordering::Release);

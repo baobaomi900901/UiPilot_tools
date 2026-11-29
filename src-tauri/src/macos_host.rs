@@ -193,6 +193,8 @@ fn recheck_focus(app: &AppHandle, id: u64, delay: Duration) {
             if window.is_focused().unwrap_or(false) {
                 state.lock().expect("presentation state").observe_focus();
             } else {
+                #[cfg(feature="macos-plugin-local-qa")]
+                if crate::local_launcher_smoke::locked_ipc() { return; }
                 if !state.lock().expect("presentation state").should_hide_on_blur(id) { return; }
                 if crate::macos_plugin_management::dialog_active() { return; }
                 #[cfg(feature = "macos-find-preview")]
