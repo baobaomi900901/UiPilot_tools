@@ -3,10 +3,15 @@ use crate::public_plugins::management_macos::{ManagementState, SourceKind};
 use std::{fs, path::PathBuf, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
+static OUTCOME:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(3);
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static DIRECTORY: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
 pub(crate) fn active()->bool { ROOT.get().is_some() }
 pub(crate) fn identifier()->Option<&'static str> { ROOT.get()?.file_name()?.to_str() }
+pub(crate) fn finish()->! {
+    cleanup();
+    std::process::exit(OUTCOME.load(std::sync::atomic::Ordering::Acquire));
+}
 pub(crate) fn cleanup() {
     if let Some(dir)=DIRECTORY.lock().unwrap().take() { let _=dir.close(); }
 }
@@ -21,7 +26,7 @@ pub fn run()->i32 {
     if ROOT.set(dir.path().to_owned()).is_err() {return 3;}
     *DIRECTORY.lock().unwrap()=Some(dir);
     crate::macos_host::run();
-    cleanup();3
+    cleanup();OUTCOME.load(std::sync::atomic::Ordering::Acquire)
 }
 const PACKAGES:[(&str,&[u8]);3]=[
  ("com.uipilot.demo-return",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-return-1.0.2-mac-qa.uipilot-plugin")),
@@ -83,8 +88,24 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
         if !enter(&main,"launcher-query-") {return Err("selection");}
         match name {
             "return"=>{
-                if !input(&main,"launcher-main-result-suffix-","QaReturn") || !enter(&main,"launcher-main-result-suffix-")
-                    || !wait(||evaluate(&main,"return Array.from(document.querySelectorAll('[role=option]')).some(e=>e.textContent.includes('QaReturn')&&e.textContent.includes('Demo return result'))")) {return Err("mainResult");}
+                if !wait(||evaluate(&main,"return !!document.querySelector('input[id^=launcher-main-result-suffix-]:enabled')")) {return Err("returnCapsule");}
+                stage("returnCapsule");
+                if !input(&main,"launcher-main-result-suffix-","QaReturn") {return Err("returnTextEntry");}
+                stage("returnTextEntry");
+                if !enter(&main,"launcher-main-result-suffix-") {return Err("returnSubmit");}
+                stage("returnSubmit");
+                if !wait(||evaluate(&main,"return Array.from(document.querySelectorAll('[role=option]')).some(e=>e.textContent.includes('QaReturn')&&e.textContent.includes('Demo return result'))")) {
+                    let flags=[
+                        ("capsule", "return !!document.querySelector('[id^=launcher-main-result-suffix-]')"),
+                        ("argument","return document.querySelector('[id^=launcher-main-result-suffix-]')?.value==='QaReturn'"),
+                        ("row","return !!document.querySelector('[role=option]')"),
+                        ("returnedTitle","return [...document.querySelectorAll('.result-title')].some(e=>e.textContent.includes('QaReturn'))"),
+                        ("returnedSubtitle","return [...document.querySelectorAll('.result-subtitle')].some(e=>e.textContent.includes('Demo return result'))"),
+                        ("noResults","return document.body.textContent.includes('没有结果')"),
+                    ];
+                    for (flag,js) in flags {println!("{{\"launcherSmokeCheck\":\"{flag}\",\"observed\":{}}}", evaluate(&main,js));}
+                    return Err("mainResult");
+                }
             }
             "panel"|"window"=>{
                 let window=name=="window";
@@ -101,6 +122,8 @@ pub(crate) fn start(app:AppHandle) {
         let result=drive(&app);
         match result { Ok(())=>println!("{{\"status\":\"launcherSmokePassed\"}}"),
             Err(stage)=>println!("{{\"status\":\"launcherSmokeFailed\",\"stage\":\"{stage}\"}}") }
-        app.exit(if result.is_ok(){0}else{3});
+        let code=if result.is_ok(){0}else{3};
+        OUTCOME.store(code,std::sync::atomic::Ordering::Release);
+        app.exit(code);
     });
 }

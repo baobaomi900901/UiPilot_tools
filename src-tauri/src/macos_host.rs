@@ -633,7 +633,7 @@ pub fn run() {
         .run(|app, event| {
             match event {
                 #[cfg(feature="macos-plugin-local-qa")]
-                tauri::RunEvent::Exit => crate::local_launcher_smoke::cleanup(),
+                tauri::RunEvent::Exit if crate::local_launcher_smoke::active() => crate::local_launcher_smoke::finish(),
                 tauri::RunEvent::Reopen { .. } => show(app),
                 tauri::RunEvent::ExitRequested { code, api, .. } => {
                     crate::macos_apps::end_invocation(app);
