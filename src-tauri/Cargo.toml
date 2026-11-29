@@ -30,6 +30,8 @@ macos-login-item-preview = []
 # Requires an explicit process flag and a validated product/service signature pair.
 macos-plugin-renderer-acceptance = ["dep:tempfile"]
 macos-plugin-runtime-acceptance = ["dep:tiff", "dep:tempfile", "objc2-app-kit/NSColorSpace"]
+# Fixed-path, ad-hoc-signed developer bundle with exact-code peer authentication.
+macos-plugin-local-qa = ["macos-plugin-runtime-acceptance"]
 macos-g0-validator = ["dep:objc2-screen-capture-kit", "dep:objc2-core-graphics"]
 macos-find-system-qa = ["macos-find-preview"]
 macos-find-qa-probe = ["macos-find-system-qa"]

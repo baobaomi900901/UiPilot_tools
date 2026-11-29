@@ -228,7 +228,13 @@ impl LauncherRuntime {
         Self::construct(management, registry, None, PublicActivationMode::Submit.request_timeout())
     }
     pub(crate) fn for_host(management: Arc<ManagementState>, registry: ResultRegistry) -> Arc<Self> {
-        #[cfg(feature = "macos-plugin-runtime-acceptance")]
+        #[cfg(feature = "macos-plugin-local-qa")]
+        if std::env::args_os().count() == 1 && crate::plugin_runtime_local_qa_preflight() {
+            management.enable_signed_network_candidate();
+            return Self::construct(management, registry, Some(Arc::new(xpc::SignedAcceptance)),
+                                   PublicActivationMode::Submit.request_timeout());
+        }
+        #[cfg(all(feature = "macos-plugin-runtime-acceptance", not(feature = "macos-plugin-local-qa")))]
         if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-runtime-acceptance"))
             && std::env::args_os().count() == 2 && crate::plugin_runtime_preflight() {
             management.enable_signed_network_candidate();

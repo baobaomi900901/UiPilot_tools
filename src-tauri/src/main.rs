@@ -12,6 +12,27 @@ mod renderer_smoke;
 
 fn main() {
     #[cfg(target_os = "macos")]
+    if let Some(mode @ ("--plugin-runtime-local-qa-preflight" | "--plugin-runtime-local-qa-smoke")) = std::env::args().nth(1).as_deref() {
+        if std::env::args_os().count() != 2 { std::process::exit(2); }
+        #[cfg(feature = "macos-plugin-local-qa")]
+        {
+            if mode == "--plugin-runtime-local-qa-smoke" {
+                let (code, report) = uipilot_lib::plugin_runtime_local_qa_smoke();
+                println!("{report}");
+                std::process::exit(code);
+            }
+            let eligible = uipilot_lib::plugin_runtime_local_qa_preflight();
+            println!("{}", if eligible { r#"{"status":"localQaEligible","connectionsCreated":0}"# } else { r#"{"status":"localQaIdentityRejected","connectionsCreated":0}"# });
+            std::process::exit(if eligible { 0 } else { 3 });
+        }
+        #[cfg(not(feature = "macos-plugin-local-qa"))]
+        {
+            let _ = mode;
+            println!(r#"{"status":"localQaBuildRequired","connectionsCreated":0}"#);
+            std::process::exit(2);
+        }
+    }
+    #[cfg(target_os = "macos")]
     if std::env::args_os().skip(1).any(|arg| arg == "--plugin-renderer-signed-smoke" || arg == "--plugin-renderer-signed-media-smoke" || arg == "--plugin-renderer-signed-templates-smoke" || arg == "--plugin-renderer-signed-templates-runtime-smoke") {
         let (status, starts, code) = if std::env::args_os().count() != 2 {
             ("invalidArguments",0,2)

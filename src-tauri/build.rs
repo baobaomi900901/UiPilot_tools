@@ -38,14 +38,31 @@ fn main() {
         for file in ["paste.m","selection.m","speech.m", "timer_audio.m", "notification.m", "host.m", "identity.m", "identity.h", "product.h", "exit_watch.c", "exit_watch.h"] {
             println!("cargo:rerun-if-changed=macos-plugin-runtime/{file}");
         }
-        if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_RENDERER_ACCEPTANCE").is_some() {
+        let local_qa = std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_LOCAL_QA").is_some();
+        if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_RENDERER_ACCEPTANCE").is_some() || local_qa {
             for path in ["smoke.c","smoke.h","peer.m"] {
                 println!("cargo:rerun-if-changed=macos-plugin-renderer/{path}");
             }
-            cc::Build::new().file("macos-plugin-renderer/smoke.c").compile("uipilot_renderer_smoke");
+            let mut smoke = cc::Build::new();
+            if local_qa { smoke.define("UIPILOT_RUNTIME_LOCAL_QA", None); }
+            smoke.file("macos-plugin-renderer/smoke.c").compile("uipilot_renderer_smoke");
             cc::Build::new().file("macos-plugin-renderer/peer.m").flag("-fobjc-arc").compile("uipilot_renderer_peer");
         }
+        if local_qa {
+            for file in ["panel_view.mm", "panel_pixels.h", "panel_channel.h"] {
+                println!("cargo:rerun-if-changed=macos-plugin-renderer/{file}");
+            }
+            cc::Build::new().cpp(true).file("macos-plugin-renderer/panel_view.mm")
+                .flag("-std=c++20").flag("-fobjc-arc").flag("-mmacosx-version-min=15.7.4")
+                .compile("uipilot_renderer_panel_view");
+            println!("cargo:rustc-link-lib=framework=QuartzCore");
+            println!("cargo:rustc-link-lib=framework=CoreGraphics");
+            println!("cargo:rustc-link-lib=framework=AppKit");
+        }
         let mut build = cc::Build::new();
+        if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_LOCAL_QA").is_some() {
+            build.define("UIPILOT_RUNTIME_LOCAL_QA", None);
+        }
         if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_RUNTIME_ACCEPTANCE").is_some() {
             cc::Build::new().file("macos-plugin-runtime/exit_watch.c").compile("uipilot_runtime_exit_watch");
             build.define("UIPILOT_RUNTIME_ACCEPTANCE", None);

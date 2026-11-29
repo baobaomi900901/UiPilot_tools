@@ -118,8 +118,28 @@ pub fn plugin_runtime_preflight() -> bool {
     unsafe { uipilot_runtime_host_preflight() }
 }
 
+#[cfg(all(target_os = "macos", feature = "macos-plugin-local-qa"))]
+pub fn plugin_runtime_local_qa_preflight() -> bool {
+    unsafe extern "C" { fn uipilot_runtime_local_qa_host_preflight() -> bool; }
+    unsafe { uipilot_runtime_local_qa_host_preflight() }
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-plugin-local-qa"))]
+pub fn plugin_runtime_local_qa_smoke() -> (i32, String) {
+    if !plugin_runtime_local_qa_preflight() {
+        return (3, r#"{"status":"localQaIdentityRejected","connectionsCreated":0}"#.into());
+    }
+    match public_plugins::launcher_runtime_macos::signed_smoke::run() {
+        Ok(()) => (0, r#"{"status":"localQaSmokePassed","commandsPublished":2,"sandboxDenied":true}"#.into()),
+        Err(phase) => (4, phase.report().replace("signedSmokeFailed", "localQaSmokeFailed")),
+    }
+}
+
 #[cfg(all(target_os = "macos", feature = "macos-plugin-runtime-acceptance"))]
 pub fn plugin_runtime_signed_smoke() -> (i32, &'static str) {
+    if cfg!(feature = "macos-plugin-local-qa") {
+        return (2, r#"{"status":"signedBuildRequired","connectionsCreated":0}"#);
+    }
     if !std::env::args_os().skip(1).eq([std::ffi::OsString::from("--plugin-runtime-signed-smoke")]) {
         return (2, r#"{"status":"invalidArguments","connectionsCreated":0}"#);
     }

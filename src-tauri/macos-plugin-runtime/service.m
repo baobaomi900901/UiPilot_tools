@@ -1,4 +1,7 @@
 #import "product.h"
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#include "local_worker.h"
+#endif
 #ifdef UIPILOT_SANDBOX_SMOKE
 #include "sandbox_smoke.h"
 #endif
@@ -57,6 +60,32 @@ static size_t dataCall(const void *rawOwner, const uint8_t *bytes, size_t count,
 static const size_t maxRequest = 24 * 1024 * 1024;
 static const size_t maxResult = 65536;
 
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+static bool admitWorker(const void *rawOwner, pid_t pid) {
+    RequestOwner *owner = (__bridge RequestOwner *)rawOwner;
+    xpc_connection_t peer = owner->connection;
+    if (!peer || isRetired(rawOwner) || pid <= 0) return false;
+    xpc_object_t frame = xpc_dictionary_create_empty();
+    xpc_dictionary_set_uint64(frame, "workerPid", (uint64_t)pid);
+    __block bool admitted = false;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    xpc_connection_send_message_with_reply(peer, frame, sessions, ^(xpc_object_t reply) {
+        admitted = xpc_get_type(reply) == XPC_TYPE_DICTIONARY && xpc_dictionary_get_count(reply) == 1 &&
+            xpc_dictionary_get_value(reply,"workerAdmitted") &&
+            xpc_get_type(xpc_dictionary_get_value(reply,"workerAdmitted")) == XPC_TYPE_BOOL &&
+            xpc_dictionary_get_bool(reply,"workerAdmitted");
+        dispatch_semaphore_signal(done);
+    });
+    double end = NSProcessInfo.processInfo.systemUptime + 30;
+    while (!isRetired(rawOwner) && NSProcessInfo.processInfo.systemUptime < end) {
+        if (!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_MSEC))) {
+            return admitted && !isRetired(rawOwner);
+        }
+    }
+    return false;
+}
+#endif
+
 // At most one active execution per service process. The serial queue owns
 // connection state; evaluating a module never blocks cancellation or admission.
 static void configurePeer(xpc_connection_t peer) {
@@ -74,14 +103,41 @@ static void configurePeer(xpc_connection_t peer) {
         if (!connection || !active) return;
         if (awaitingFinish) {
             if (xpc_get_type(event) != XPC_TYPE_DICTIONARY || xpc_dictionary_get_count(event) != 1 ||
-                xpc_dictionary_get_uint64(event, "finish") != 1) _exit(1);
+                xpc_dictionary_get_uint64(event, "finish") != 1) {
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+                atomic_store(&owner->retired,true);
+                active = NO;
+                [peers removeObject:connection];
+                xpc_connection_cancel(connection);
+                return;
+#else
+                _exit(1);
+#endif
+            }
             xpc_object_t terminal = xpc_dictionary_create_reply(event);
-            if (!terminal) _exit(1);
+            if (!terminal) {
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+                atomic_store(&owner->retired,true);
+                active = NO;
+                [peers removeObject:connection];
+                xpc_connection_cancel(connection);
+                return;
+#else
+                _exit(1);
+#endif
+            }
             awaitingFinish = NO;
             active = NO;
             xpc_dictionary_set_uint64(terminal, "ending", 1);
             xpc_connection_send_message(connection, terminal);
-            xpc_connection_send_barrier(connection, ^{ _exit(0); });
+            xpc_connection_send_barrier(connection, ^{
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+                [peers removeObject:connection];
+                xpc_connection_cancel(connection);
+#else
+                _exit(0);
+#endif
+            });
             return;
         }
         if (xpc_get_type(event) != XPC_TYPE_DICTIONARY || consumed || executing ||
@@ -110,6 +166,11 @@ static void configurePeer(xpc_connection_t peer) {
             @autoreleasepool {
                 NSMutableData *result = [NSMutableData dataWithLength:maxResult];
                 size_t used;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+                NSURL *worker = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/MacOS/PluginEngine"];
+                used = uipilot_local_worker_run(worker.fileSystemRepresentation,request.bytes,request.length,
+                    result.mutableBytes,result.length,isRetired,dataCall,admitWorker,(__bridge void *)owner);
+#else
 #ifdef UIPILOT_SANDBOX_SMOKE
                 if (((const uint8_t *)request.bytes)[0] == 0) {
                     static const char receipt[] = "sandbox-denied-v1";
@@ -119,23 +180,50 @@ static void configurePeer(xpc_connection_t peer) {
 #endif
                 used = uipilot_service_evaluate(request.bytes, request.length,
                                                        result.mutableBytes, result.length, isRetired, dataCall, (__bridge void *)owner);
+#endif
                 dispatch_async(sessions, ^{
                     // One execution per service process, including failures. Do not
                     // admit a second plugin into a process that ran the first.
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+                    executing = NO;
+                    if (!active || !used || used > maxResult) {
+                        atomic_store(&owner->retired,true);
+                        active = NO;
+                        [peers removeObject:connection];
+                        xpc_connection_cancel(connection);
+                        return;
+                    }
+#else
                     if (!active || !used || used > maxResult) _exit(1);
+#endif
                     awaitingFinish = YES;
                     xpc_dictionary_set_uint64(reply, "version", 1);
                     xpc_dictionary_set_data(reply, "result", result.bytes, used);
                     xpc_connection_send_message(connection, reply);
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), sessions, ^{
-                        if (awaitingFinish) _exit(1);
+                        if (awaitingFinish) {
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+                            atomic_store(&owner->retired,true);
+                            active = NO;
+                            [peers removeObject:connection];
+                            xpc_connection_cancel(connection);
+#else
+                            _exit(1);
+#endif
+                        }
                     });
                 });
             }
         });
     });
     // Peer is borrowed from xpc_main; configure its identity before activation.
-    if (xpc_connection_set_peer_team_identity_requirement(peer, UIPILOT_RUNTIME_HOST) != 0) {
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+    NSString *requirement = uipilot_runtime_local_peer_requirement(NO);
+    BOOL authenticated = requirement && xpc_connection_set_peer_code_signing_requirement(peer, requirement.UTF8String) == 0;
+#else
+    BOOL authenticated = xpc_connection_set_peer_team_identity_requirement(peer, UIPILOT_RUNTIME_HOST) == 0;
+#endif
+    if (!authenticated) {
         active = NO;
         [peers removeObject:peer];
         xpc_connection_cancel(peer);

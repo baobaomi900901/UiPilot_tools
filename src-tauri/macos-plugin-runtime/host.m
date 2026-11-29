@@ -9,6 +9,12 @@ bool uipilot_runtime_host_preflight(void) {
     }
 }
 
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+bool uipilot_runtime_local_qa_host_preflight(void) {
+    return uipilot_runtime_host_preflight();
+}
+#endif
+
 #ifdef UIPILOT_RUNTIME_ACCEPTANCE
 #import "exit_watch.h"
 #include <unistd.h>
@@ -33,6 +39,18 @@ extern bool uipilot_port_call(const void *port, const uint8_t *bytes, size_t cou
 @implementation DataPortLease
 - (void)dealloc { if (port) uipilot_port_release(port); }
 @end
+
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+@interface LocalWorkerExit : NSObject {
+@public int watcher;
+@public pid_t pid;
+}
+@end
+@implementation LocalWorkerExit
+- (instancetype)init { self = [super init]; if (self) watcher = -1; return self; }
+- (void)dealloc { if (watcher >= 0) close(watcher); }
+@end
+#endif
 
 typedef bool (^SendBody)(const uint8_t *, size_t);
 static bool sendBody(const void *raw, const uint8_t *bytes, size_t count) {
@@ -72,10 +90,33 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
         DataPortLease *lease = [DataPortLease new];
         if (rustPort) uipilot_port_retain(rustPort);
         lease->port = rustPort;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+        LocalWorkerExit *worker = [LocalWorkerExit new];
+#endif
         __weak xpc_connection_t weakPeer = connection;
         xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
             if (terminal || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= end) return;
             xpc_connection_t peer = weakPeer;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+            xpc_object_t workerPid = xpc_get_type(event) == XPC_TYPE_DICTIONARY ? xpc_dictionary_get_value(event,"workerPid") : NULL;
+            if (peer && workerPid && xpc_dictionary_get_count(event) == 1 && xpc_get_type(workerPid) == XPC_TYPE_UINT64) {
+                uint64_t child = xpc_dictionary_get_uint64(event,"workerPid");
+                xpc_object_t reply = xpc_dictionary_create_reply(event);
+                bool admitted = !worker->pid && child > 0 && child <= INT_MAX && reply &&
+                    uipilot_runtime_local_worker_attest((pid_t)child,xpc_connection_get_pid(peer));
+                if (admitted) {
+                    worker->watcher = uipilot_watch_exit((pid_t)child);
+                    admitted = worker->watcher >= 0;
+                }
+                if (admitted) worker->pid = (pid_t)child;
+                if (reply) {
+                    xpc_dictionary_set_bool(reply,"workerAdmitted",admitted);
+                    xpc_connection_send_message(peer,reply);
+                }
+                if (!admitted) { terminal = YES; dispatch_semaphore_signal(done); }
+                return;
+            }
+#endif
             size_t length = 0;
             const void *data = NULL;
             if (lease->port && peer && !dataPending && xpc_get_type(event) == XPC_TYPE_DICTIONARY &&
@@ -113,7 +154,13 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
                 }
             });
         });
-        if (xpc_connection_set_peer_team_identity_requirement(connection, UIPILOT_RUNTIME_SERVICE) != 0) {
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+        NSString *requirement = uipilot_runtime_local_peer_requirement(YES);
+        bool authenticated = requirement && xpc_connection_set_peer_code_signing_requirement(connection, requirement.UTF8String) == 0;
+#else
+        bool authenticated = xpc_connection_set_peer_team_identity_requirement(connection, UIPILOT_RUNTIME_SERVICE) == 0;
+#endif
+        if (!authenticated) {
             xpc_connection_cancel(connection);
             xpc_connection_activate(connection); // Dispose the owned inactive connection.
             return 0;
@@ -158,8 +205,14 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
         // A reply, disconnect, or PID alone cannot establish normal termination.
         // Pin an OS exit watch before requesting (and authenticating) the last
         // reply. If exit-status access is unavailable, publish nothing.
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+        const pid_t pid = worker->pid;
+        int watcher = worker->watcher;
+        worker->watcher = -1;
+#else
         const pid_t pid = xpc_connection_get_pid(connection);
         int watcher = uipilot_watch_exit(pid);
+#endif
         if (watcher < 0) {
             xpc_connection_cancel(connection);
             return 0;
