@@ -163,6 +163,14 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
                     let check = format!("const el=document.activeElement; return document.hasFocus() && el?.matches('input[id^=launcher-panel-suffix-]:enabled') && el.dataset.panelEpoch === '{epoch}' && el.value === 'QaCaret' && el.selectionStart === el.value.length && el.selectionEnd === el.value.length");
                     if !evaluate(&main, &check) { return Err("panelCommandFSuffix"); }
                     stage("panelCommandFFocusedSuffix");
+                    for (right, caret) in [(false, 6), (true, 7)] {
+                        if !crate::public_plugins::panel_native_macos::cef_launcher::smoke_suffix_arrow(app, epoch, right) {
+                            return Err("panelSuffixNativeArrow");
+                        }
+                        let check = format!("const el=document.activeElement;return el?.dataset.panelEpoch === '{epoch}' && el.value === 'QaCaret' && el.selectionStart === {caret} && el.selectionEnd === {caret}");
+                        if !wait(|| evaluate(&main, &check)) { return Err("panelSuffixArrowCaret"); }
+                    }
+                    stage("panelSuffixArrows");
                 }
             }
             _=>unreachable!()

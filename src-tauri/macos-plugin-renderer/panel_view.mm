@@ -357,6 +357,29 @@ extern "C" bool uipilot_panel_view_focus(void* handle,void* target) {
          destination.window==window && [window makeFirstResponder:destination];
 }
 
+// Used only by the focused same-bundle LOCAL launcher smoke.
+extern "C" bool uipilot_cef_smoke_suffix_arrow(void* handle, void* target, bool right) {
+  if (!NSThread.isMainThread || !handle || !target) return false;
+  UiInstalledPanelView* panel=(__bridge UiInstalledPanelView*)handle;
+  WKWebView* web=(__bridge WKWebView*)target;
+  NSWindow* window=panel.window;
+  NSResponder* responder=window.firstResponder;
+  if (panel.hidden || !window.keyWindow || window.attachedSheet || NSApp.modalWindow ||
+      web.window!=window || ![responder isKindOfClass:NSView.class] ||
+      ![(NSView*)responder isDescendantOf:web]) return false;
+  unichar glyph=right?NSRightArrowFunctionKey:NSLeftArrowFunctionKey;
+  NSString* characters=[NSString stringWithCharacters:&glyph length:1];
+  const NSEventType types[] = {NSEventTypeKeyDown,NSEventTypeKeyUp};
+  for (NSEventType type : types) {
+    if (window.firstResponder!=responder) return false;
+    NSEvent* event=[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:NSEventModifierFlagFunction
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+        characters:characters charactersIgnoringModifiers:characters isARepeat:NO keyCode:right?124:123];
+    if (type==NSEventTypeKeyDown) [responder keyDown:event]; else [responder keyUp:event];
+  }
+  return true;
+}
+
 // Only the trusted launcher WKWebView may deliver the host-owned hide event.
 // The content process supplies neither script nor selector nor window identity.
 extern "C" void uipilot_cef_panel_hide(void* handle,void* web,uint64_t epoch,bool commit,

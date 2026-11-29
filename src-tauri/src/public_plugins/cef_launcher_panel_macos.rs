@@ -975,6 +975,20 @@ pub(crate) fn smoke_return_focus(app: &AppHandle) -> Option<u64> {
     None
 }
 
+pub(crate) fn smoke_suffix_arrow(app: &AppHandle, epoch: u64, right: bool) -> bool {
+    if !crate::local_launcher_smoke::active() { return false; }
+    let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|acks| acks[0].as_ref()?.upgrade()) else { return false; };
+    let Some(main) = app.get_webview_window("main") else { return false; };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    main.with_webview(move |web| {
+        unsafe extern "C" { fn uipilot_cef_smoke_suffix_arrow(view: *mut c_void, web: *mut c_void, right: bool) -> bool; }
+        let view = panel.view.load(Ordering::Acquire) as *mut c_void;
+        let sent = panel.epoch == epoch && panel.current() &&
+            unsafe { uipilot_cef_smoke_suffix_arrow(view, web.inner(), right) };
+        let _ = tx.try_send(sent);
+    }).is_ok() && rx.recv_timeout(Duration::from_secs(2)).ok() == Some(true)
+}
+
 pub(crate) fn smoke_paint_state(app:&AppHandle, window:bool) {
     if !crate::local_launcher_smoke::active() {return;}
     let active=SMOKE_ACKS.lock().ok().and_then(|rows|rows[window as usize].as_ref()?.upgrade());
