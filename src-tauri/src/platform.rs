@@ -135,6 +135,18 @@ pub fn plugin_runtime_local_qa_smoke() -> (i32, String) {
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "macos-plugin-local-qa"))]
+pub fn plugin_runtime_local_qa_renderer_smoke() -> (i32, &'static str) {
+    if !plugin_runtime_local_qa_preflight() {
+        return (3, r#"{"status":"localQaIdentityRejected","rendererStarts":0}"#);
+    }
+    if public_plugins::panel_native_macos::cef_launcher::probe() {
+        (0, r#"{"status":"localQaRendererReady","panel":true,"window":true,"pluginCommandsExecuted":0}"#)
+    } else {
+        (4, r#"{"status":"localQaRendererFailed"}"#)
+    }
+}
+
 #[cfg(all(target_os = "macos", feature = "macos-plugin-runtime-acceptance"))]
 pub fn plugin_runtime_signed_smoke() -> (i32, &'static str) {
     if cfg!(feature = "macos-plugin-local-qa") {
