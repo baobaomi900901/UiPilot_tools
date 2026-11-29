@@ -207,12 +207,22 @@ pub(crate) async fn search_apps(
         let id = invocation_id.parse::<u64>().map_err(|_| Error::stale())?;
         if id.to_string() != invocation_id { return Err(Error::stale()); }
         let theme = runtime_theme(app.state::<SettingsStore>().snapshot().theme, window.theme().ok());
+        #[cfg(feature="macos-plugin-local-qa")]
+        let verify_return=crate::local_launcher_smoke::active() && query=="/demo-return QaReturn";
+        #[cfg(feature="macos-plugin-local-qa")]
+        if verify_return {println!("{{\"returnSearch\":true,\"submit\":{},\"origin\":{}}}",submit==Some(true),completion_origin.is_some());}
         let runtime_query = query.clone();
         let host = app.clone();
         let route = tauri::async_runtime::spawn_blocking(move || runtime.route_bound(&root, id, query_sequence, &runtime_query, theme, submit.unwrap_or(false), completion_origin, stable_command_target.as_ref(),
             |entry| crate::macos_host::command_hotkeys::entry_for(&host, id).as_ref() == Some(entry)))
-            .await.map_err(|_| Error::unavailable())?
-            .map_err(plugin_query_error)?;
+            .await.map_err(|_| Error::unavailable())?;
+        #[cfg(feature="macos-plugin-local-qa")]
+        if verify_return {
+            let stage=match &route {Ok(Route::Published(r)) if r.items.is_empty()=>"empty",Ok(Route::Published(_))=>"rows",
+                Ok(Route::Stale)=>"stale",Ok(_)=>"other",Err(e)=>plugin_query_error(*e).code};
+            println!("{{\"returnRoute\":\"{stage}\"}}");
+        }
+        let route=route.map_err(plugin_query_error)?;
         match route {
             Route::Published(response) => return Ok(Some(response)),
             Route::Stale => return Ok(None),

@@ -40,13 +40,14 @@ fn install(app:&AppHandle)->Option<()> {
     for (plugin,bytes) in PACKAGES {
         let path=root.join(format!("{plugin}.uipilot-plugin"));
         fs::write(&path,bytes).ok()?;
+        stage(plugin);
         let preview=host.with(root,|m|{
             let revision=m.list()?.revision;
             let select=m.reserve(SourceKind::Archive,&revision)?;
             m.selected(select,Some(&path))
-        }).ok()??;
+        }).map_err(|e|eprintln!("fixture selection: {e:?}")).ok()??;
         if preview.plugin.plugin_id!=plugin {return None;}
-        host.commit_install(root,host.epoch().ok()?,&preview.token,&preview.expected_revision,preview.required_permissions).ok()?;
+        host.commit_install(root,host.epoch().ok()?,&preview.token,&preview.expected_revision,preview.required_permissions).map_err(|e|eprintln!("fixture install: {e:?}")).ok()?;
     }
     Some(())
 }
@@ -64,7 +65,7 @@ fn evaluate(main:&WebviewWindow, code:&str)->bool {
         rx.recv_timeout(Duration::from_secs(2)).ok()==Some(true)
 }
 fn input(main:&WebviewWindow,prefix:&str,text:&str)->bool {
-    wait(||evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.focus();e.select();return document.execCommand('insertText',false,'{text}')&&e.value==='{text}'")))
+    wait(||evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.focus();e.select();let trusted=false;const observe=v=>{{trusted=v.isTrusted&&v instanceof InputEvent}};e.addEventListener('input',observe,{{once:true}});const inserted=document.execCommand('insertText',false,'{text}');e.removeEventListener('input',observe);return inserted&&trusted&&e.value==='{text}'")))
 }
 fn enter(main:&WebviewWindow,prefix:&str)->bool {
     evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true,cancelable:true}}));return true"))
