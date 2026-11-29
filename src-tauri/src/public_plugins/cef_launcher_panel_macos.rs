@@ -450,11 +450,16 @@ unsafe extern "C" fn release_owner(p: *const c_void) {
     drop(unsafe { Arc::from_raw(p.cast::<Active>()) });
 }
 
+fn smoke_stage(point: &str) {
+    if crate::local_launcher_smoke::active() { println!("{{\"rendererStage\":\"{point}\"}}"); }
+}
+
 impl PanelPresentation for Owner {
     fn ready(&self) -> bool {
         self.runtime.available()
     }
     fn open(&self, ticket: PanelLaunch) -> Option<PanelIdentity> {
+        smoke_stage("open");
         if !self.ready() {
             return None;
         }
@@ -487,6 +492,7 @@ impl PanelPresentation for Owner {
             session: epoch,
         };
         let (doc, identity) = self.runtime.mount_panel(&self.root, ticket, &destination)?;
+        smoke_stage("mounted");
         self.attach_browser(
             epoch,
             browser,
@@ -606,6 +612,7 @@ impl Owner {
         });
         let admitted = (|| {
             let rows = state.endpoint.assets()?;
+            smoke_stage("assets");
             if !state.write(json!({"op":"mount","resources":rows})) {
                 return None;
             }
@@ -728,6 +735,7 @@ impl Owner {
                 match packet["op"].as_str() {
                     Some("loaded") if !loaded => {
                         loaded = true;
+                        smoke_stage("loaded");
                     }
                     Some("call") if packet["id"].as_u64() == sequence.checked_add(1) => {
                         sequence += 1;
@@ -738,6 +746,11 @@ impl Owner {
                             break;
                         }
                         let value = state.dispatch(body);
+                        if crate::local_launcher_smoke::active() {
+                            let op = match body { "keys.ready"|"ready"|"take" => body,
+                                s if s.starts_with('{') || s.starts_with("ack\n") => "ack", _ => "other" };
+                            println!("{{\"rendererCall\":\"{op}\",\"admitted\":{}}}",value.is_some());
+                        }
                         if crate::local_launcher_smoke::active() && value.as_deref()==Some("true") &&
                             ((window && body.starts_with("ack\n")) || (!window && body.starts_with('{'))) {
                             if let Ok(mut rows)=SMOKE_ACKS.lock(){rows[window as usize]=Some(Arc::downgrade(&state));}

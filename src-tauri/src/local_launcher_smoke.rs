@@ -136,6 +136,12 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             }
             "panel"|"window"=>{
                 let window=name=="window";
+                if !window {
+                    if !wait(||evaluate(&main,"return !!document.querySelector('input[id^=launcher-panel-suffix-]:enabled')")) {
+                        return Err("panelMount");
+                    }
+                    stage("panelMount");
+                }
                 if !wait(||crate::public_plugins::panel_native_macos::cef_launcher::smoke_painted(app,window)) {return Err(if window{"windowAckPaint"}else{"panelAckPaint"});}
             }
             _=>unreachable!()
