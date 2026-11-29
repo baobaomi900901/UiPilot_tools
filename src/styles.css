@@ -3057,6 +3057,10 @@ label,
   margin-top: 8px;
 }
 
+.settings-screenshot-directory-actions .ant-btn:disabled {
+  opacity: 0.6;
+}
+
 .builtin-feature-icon {
   color: var(--uipilot-ui-icon-blue);
   background: var(--uipilot-ui-surface-card);

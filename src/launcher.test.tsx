@@ -5602,8 +5602,8 @@ describe('settings ownership', () => {
     installMatchMedia(false)
     const { core, client } = await settingsCore()
     const mounted = await mountLauncherView(core)
-    expect(mounted.host.textContent).toContain('截图默认位置')
-    expect(mounted.host.querySelector<HTMLInputElement>('input[aria-label="截图默认位置"]')?.value).toBe('C:\\Users\\demo\\OneDrive\\Desktop')
+    expect(mounted.host.textContent).toContain('截图保存位置')
+    expect(mounted.host.querySelector<HTMLInputElement>('input[aria-label="截图保存位置"]')?.value).toBe('C:\\Users\\demo\\OneDrive\\Desktop')
     vi.mocked(client.selectScreenshotSaveDirectory).mockResolvedValueOnce({ directory: 'D:\\Shots', path: 'D:\\Shots' })
     await act(async () => { await core.selectScreenshotSaveDirectory() })
     expect(core.getSnapshot().settings?.screenshotSaveDirectory).toBe('D:\\Shots')
@@ -5613,6 +5613,30 @@ describe('settings ownership', () => {
     expect(client.setScreenshotSaveDirectory).toHaveBeenCalledWith({ input: { directory: null } })
     expect(core.getSnapshot().settings?.screenshotSaveDirectory).toBeNull()
     await mounted.unmount()
+  })
+  it('shows the desktop screenshot directory on Mac with unavailable directory actions', async () => {
+    installMatchMedia(false)
+    const { core, emit } = await startedCore(settingsFixture, {
+      ...previewCapabilities,
+      platform: 'macos',
+      screenshot: false,
+    })
+    emit(shown('mac-settings', 'settings'))
+    await vi.waitFor(() => expect(core.getSnapshot().settings?.loadStatus).toBe('ready'))
+    const mounted = await mountLauncherView(core)
+    try {
+      const input = mounted.host.querySelector<HTMLInputElement>('input[aria-label="截图保存位置"]')!
+      expect(input.value).toBe('~/Desktop')
+      expect(input.readOnly).toBe(true)
+      const buttons = Array.from(mounted.host.querySelectorAll<HTMLButtonElement>('.settings-screenshot-directory-actions button'))
+      expect(buttons.map(button => [button.textContent, button.disabled])).toEqual([
+        ['选择文件夹', true],
+        ['恢复到默认（桌面）', true],
+      ])
+      expect(mounted.host.querySelector('input[aria-label="截图快捷键"]')).toBeNull()
+    } finally {
+      await mounted.unmount()
+    }
   })
   it('keeps the old screenshot directory on cancellation and persistence failure', async () => {
     const { core, client } = await settingsCore()
@@ -8061,7 +8085,7 @@ describe('React view and accessibility', () => {
     expect(mounted.host.querySelector('input[name^="settings-hotkey-"]')).toBeTruthy()
     expect(mounted.host.querySelector('.plugin-inventory')).toBeNull()
     expect(mounted.host.textContent).toContain('恢复初始化')
-    expect(mounted.host.textContent).not.toContain('保存')
+    expect([...mounted.host.querySelectorAll('button')].map(button => button.textContent?.replace(/\s+/g, ''))).not.toContain('保存')
     expect(mounted.host.textContent).not.toContain('重新加载设置')
     expect(mounted.host.querySelector('button[aria-label="关闭"]')).toBeNull()
     await activateSettingsTab(mounted.host, '权限')

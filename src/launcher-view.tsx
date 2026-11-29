@@ -2145,6 +2145,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     plugins?.status === 'error' || (plugins?.items.length ?? 0) > 0
   const busy = settings?.operation !== undefined
   const locked = busy || settings?.readOnly === true
+  const screenshotDirectoryAvailable = core.capabilities.screenshot
+  const screenshotDirectoryPath = screenshotDirectoryAvailable ? settings?.screenshotSaveDirectoryPath : '~/Desktop'
   const generalSettingsPanel = (
     <OverlayScrollbarsComponent className="settings-tab-panel settings-general-panel" options={settingsScrollbarOptions}>
       <div className="settings-scroll-content">
@@ -2175,7 +2177,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               {core.capabilities.platform === 'macos' && <MacHotkeyStatusNotice read={core.client.macosHotkeyStatus} revision={hotkeyStatusRevision} />}
             </Form.Item>
             {core.capabilities.macSelectionShortcutSettings && <Form.Item label="划词翻译"><TranslationSelectionHotkey platform="macos" client={core.client} disabled={locked} onRecordingPhase={handleHotkeyRecordingPhase} /></Form.Item>}
-            {core.capabilities.screenshot && <>
+            {core.capabilities.screenshot && (
               <Form.Item label="截图快捷键" htmlFor="settings-screenshot-hotkey" help={settings.screenshotHotkeyStatus === 'unavailable' ? '快捷键不可用，请重新录制或清除后重试。' : settings.screenshotHotkeyStatus === 'active' ? '已启用' : '未设置'}>
                 <HotkeyRecorderInput
                   label="截图快捷键"
@@ -2190,21 +2192,23 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 />
                 <Button aria-label="清除截图快捷键" disabled={locked || settings.screenshotHotkey === null} onClick={() => void core.saveScreenshotHotkey(null)}>清除</Button>
               </Form.Item>
-              <Form.Item label="截图默认位置" htmlFor="settings-screenshot-save-directory">
+            )}
+            {(screenshotDirectoryAvailable || core.capabilities.platform === 'macos') && (
+              <Form.Item label="截图保存位置" htmlFor="settings-screenshot-save-directory">
                 <Input
                   id="settings-screenshot-save-directory"
-                  aria-label="截图默认位置"
+                  aria-label="截图保存位置"
                   readOnly
-                  value={settings.screenshotSaveDirectoryPath ?? ''}
-                  title={settings.screenshotSaveDirectoryPath ?? undefined}
+                  value={screenshotDirectoryPath ?? ''}
+                  title={screenshotDirectoryPath ?? undefined}
                   placeholder="保存目录不可用"
                 />
                 <div className="settings-screenshot-directory-actions">
-                  <Button disabled={locked} loading={settings.operation === 'screenshotDirectory'} onClick={() => void core.selectScreenshotSaveDirectory()}>选择文件夹</Button>
-                  <Button disabled={locked || settings.screenshotSaveDirectory === null} onClick={() => void core.restoreScreenshotSaveDirectory()}>恢复桌面</Button>
+                  <Button disabled={locked || !screenshotDirectoryAvailable} loading={settings.operation === 'screenshotDirectory'} onClick={() => void core.selectScreenshotSaveDirectory()}>选择文件夹</Button>
+                  <Button disabled={locked || !screenshotDirectoryAvailable || settings.screenshotSaveDirectory === null} onClick={() => void core.restoreScreenshotSaveDirectory()}>恢复到默认（桌面）</Button>
                 </div>
               </Form.Item>
-            </>}
+            )}
             {core.capabilities.loginItems && <MacLoginItemControl
               key={`${snapshot.invocationId}:${snapshot.viewEpoch}`}
               client={core.client.macosLoginItem} disabled={locked} />}
