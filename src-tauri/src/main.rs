@@ -41,7 +41,7 @@ fn main() {
         #[cfg(not(feature = "macos-plugin-local-qa"))]
         {
             let _ = mode;
-            println!(r#"{"status":"localQaBuildRequired","connectionsCreated":0}"#);
+            println!(r#"{{"status":"localQaBuildRequired","connectionsCreated":0}}"#);
             std::process::exit(2);
         }
     }
