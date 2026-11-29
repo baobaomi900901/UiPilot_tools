@@ -92,7 +92,11 @@ def exercise(browser_path, root, theme, frame_dir):
                         if test(observed): return observed
                         time.sleep(.025)
                     raise AssertionError(f'Unexpected rendered thumb {thumb()}')
-                initial=wait(lambda t:t and t[0]<=6)
+                # An initial unthemed paint can already contain the thumb.
+                # Wait for the SDK update's opaque background before measuring
+                # or saving the frame, rather than accepting that stale paint.
+                background=bytes((10,8,7,255) if theme=='dark' else (248,247,247,255))
+                initial=wait(lambda t:t and t[0]<=6 and pixels[24:28]==background)
                 if frame_dir: save_frame(frame_dir / f"demo-panel-{theme}.png",pixels)
                 x=473
                 def click(y,down): send(op='mouse',x=x,y=y,down=down)
