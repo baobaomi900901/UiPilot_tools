@@ -346,7 +346,7 @@ extern "C" uint32_t uipilot_cef_view_paint_state(void* handle) {
   }
   return bits;
 }
-extern "C" bool uipilot_cef_smoke_painted(void* handle) {
+extern "C" bool uipilot_cef_smoke_painted(void* handle, bool panelTheme) {
   if(!handle || !NSThread.isMainThread) return false;
   UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
   if(view.hidden || !view->lastFrame || !view.layer.contents) return false;
@@ -358,6 +358,11 @@ extern "C" bool uipilot_cef_smoke_painted(void* handle) {
   bool varied=false;
   for(CFIndex i=4;i+3<length;i+=4) {
     if(bytes[i+3] && memcmp(bytes,bytes+i,4)) {varied=true;break;}
+  }
+  if (panelTheme && varied) {
+    const UInt8 light[] = {248,247,247,255};
+    const UInt8 dark[] = {10,8,7,255};
+    varied = !memcmp(bytes, light, 4) || !memcmp(bytes, dark, 4);
   }
   CFRelease(data);return varied;
 }

@@ -53,7 +53,7 @@ unsafe extern "C" {
         owner: *const c_void,
         release: unsafe extern "C" fn(*const c_void),
     ) -> *mut c_void;
-    fn uipilot_cef_smoke_painted(view:*mut c_void) -> bool;
+    fn uipilot_cef_smoke_painted(view:*mut c_void, panel_theme:bool) -> bool;
     fn uipilot_cef_window_present(handle: *mut c_void) -> bool;
     fn uipilot_renderer_panel_stop(pid: i32) -> bool;
     fn uipilot_panel_view_mapping_size() -> usize;
@@ -937,10 +937,12 @@ pub(crate) fn smoke_painted(app:&AppHandle,window:bool)->bool {
     let active=SMOKE_ACKS.lock().ok().and_then(|rows|rows[window as usize].as_ref()?.upgrade());
     let Some(active)=active else{return false};
     let (send,recv)=std::sync::mpsc::sync_channel(1);
-    app.run_on_main_thread(move ||{
+    let painted = app.run_on_main_thread(move ||{
         let view=active.view.load(Ordering::Acquire);
-        let _=send.try_send(view!=0 && active.current() && unsafe{uipilot_cef_smoke_painted(view as *mut c_void)});
-    }).is_ok() && recv.recv_timeout(Duration::from_secs(2)).ok()==Some(true)
+        let _=send.try_send(view!=0 && active.current() && unsafe{uipilot_cef_smoke_painted(view as *mut c_void,!window)});
+    }).is_ok() && recv.recv_timeout(Duration::from_secs(2)).ok()==Some(true);
+    if painted && !window { crate::local_launcher_smoke::panel_timing("opaquePaintObserved"); }
+    painted
 }
 
 pub(crate) fn probe() -> bool {
