@@ -210,8 +210,13 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
                     if smoke_visible_window(app, first, true).map(|(epoch, _, _)| epoch) != Some(reused) {
                         return Err("windowExplicitClose");
                     }
-                    measure_window(app, "reopen", submit_window("/demo-win QaWindowReopen")?, reused)
+                    let (reopened, reopened_shell) = measure_window(app, "reopen", submit_window("/demo-win QaWindowReopen")?, reused)
                         .ok_or("windowReopenPaint")?;
+                    // Measure the common case where the user reads the window before issuing another command.
+                    std::thread::sleep(Duration::from_secs(3));
+                    let (_, later_shell) = measure_window(app, "reuseAfterPause", submit_window("/demo-win QaWindowLater")?, reopened)
+                        .ok_or("windowLaterReusePaint")?;
+                    if later_shell != reopened_shell { return Err("windowLaterReusedShell"); }
                     stage("windowReuseAndReopen");
                     stage(name);
                     continue;
