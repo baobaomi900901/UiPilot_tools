@@ -405,6 +405,12 @@ impl Active {
             return None;
         }
         let (kind, out) = ep.route(op, data.as_bytes())?;
+        if op == 2 && kind == 1 && out.as_slice() == b"true" {
+            let preference = self.app.state::<crate::settings::SettingsStore>().snapshot().theme;
+            let system = self.app.get_webview_window("main").and_then(|w| w.theme().ok());
+            let theme = crate::macos_apps::runtime_theme(preference, system);
+            return self.current().then(|| json!(theme).to_string());
+        }
         (kind == 1 && self.current())
             .then(|| String::from_utf8(out).ok())
             .flatten()

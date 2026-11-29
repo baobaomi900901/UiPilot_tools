@@ -128,7 +128,7 @@ pub(crate) fn end_invocation(app: &AppHandle) {
     service.runtime.invalidate_current();
 }
 
-fn runtime_theme(preference: crate::settings::ThemePreference, system: Option<tauri::Theme>) -> InvocationTheme {
+pub(crate) fn runtime_theme(preference: crate::settings::ThemePreference, system: Option<tauri::Theme>) -> InvocationTheme {
     use crate::settings::ThemePreference;
     match preference {
         ThemePreference::Dark => InvocationTheme::Dark,

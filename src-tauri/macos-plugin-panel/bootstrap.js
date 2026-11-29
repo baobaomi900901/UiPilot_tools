@@ -54,6 +54,10 @@
     } catch {}
     if (active && settledRequest === requestId) await post('share.received\n' + stringify({ requestId, transferId: event.transferId, accepted }))
   }
+  let receivedUpdate = false
+  const applyTheme = update => {
+    /*__MACOS_THEME__*/
+  }
   const take = async () => {
     settledRequest = undefined
     if (!active || !updateHandler) return
@@ -68,7 +72,8 @@
           images?.prepare(update.sessionEpoch)
           sessionEpoch = update.sessionEpoch
           actions.reset()
-          /*__MACOS_THEME__*/
+          receivedUpdate = true
+          applyTheme(update)
           await updateHandler(immutable(update))
           if (!active) return
           const notice = freeze({ sessionEpoch: update.sessionEpoch, requestId: update.requestId })
@@ -182,7 +187,13 @@
   const sendReady = () => {
     if (!active || !updateHandler || readySent || (requiresKeys && !keyRegistered)) return
     readySent = true
-    void post('ready').then(take).catch(() => {})
+    void post('ready').then(reply => {
+      if (!active) return
+      if (!receivedUpdate && (reply === '"dark"' || reply === '"light"')) {
+        applyTheme({theme:parse(reply)})
+      }
+      return take()
+    }).catch(() => {})
   }
   const takeKeys = async () => {
     if (!active || !keyHandler) return

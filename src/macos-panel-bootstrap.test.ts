@@ -4,13 +4,15 @@ import { expect, it, vi } from 'vitest'
 
 const sharedMenu = ['../src-tauri/src/public_plugins/panel_action_json.js','context-actions-ui.js','panel-context-actions.js'].map(file => readFileSync(new URL(file, import.meta.url),'utf8')).join('\n').replaceAll('export function','function')
 const script = readFileSync(new URL('../src-tauri/macos-plugin-panel/bootstrap.js', import.meta.url), 'utf8').replace('/*__PANEL_CONTEXT_ACTIONS__*/', () => sharedMenu)
+const themeSource = readFileSync(new URL('../src-tauri/macos-plugin-panel/theme.js', import.meta.url), 'utf8')
 const update = { sessionEpoch: '7', requestId: 'public-request-0000000000000001', data: { note: '示例' } }
 
-function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false, receives = false, offers = false, actions = false) {
+function documentPort(take: () => Promise<string>, ack = async (_payload: string) => 'true', keys = false, receives = false, offers = false, actions = false, readyReply = 'true') {
+  const style = {setProperty: vi.fn()}
   const post = vi.fn(async (message: string) => {
     expect(message.startsWith('fixed-synthetic-key\n')).toBe(true)
     const payload = message.slice(message.indexOf('\n') + 1)
-    return payload === 'take' ? take() : payload === 'ready' ? 'true' : ack(payload)
+    return payload === 'take' ? take() : payload === 'ready' ? readyReply : ack(payload)
   })
   const events = new Map<string, () => void>()
   const window = {
@@ -33,8 +35,8 @@ function documentPort(take: () => Promise<string>, ack = async (_payload: string
       onReady(callback: (value: unknown) => void): void
     }
   }
-  runInNewContext(`(${script})('fixed-synthetic-key',${keys},${receives},${offers},null,${actions})`, { window, TextEncoder, setTimeout, document: {addEventListener:vi.fn()} })
-  return { window, events, post }
+  runInNewContext(`(${script.replace('/*__MACOS_THEME__*/', () => themeSource)})('fixed-synthetic-key',${keys},${receives},${offers},null,${actions})`, { window, TextEncoder, setTimeout, document: {addEventListener:vi.fn(), documentElement:{style}} })
+  return { window, events, post, style }
 }
 
 it('delivers one frozen update to its own document and acknowledges only after its handler finishes', async () => {
@@ -319,3 +321,18 @@ it('settles routed history paste before the host may deliver the record', async 
   order.push('caller resolved')
   await vi.waitFor(()=>expect(order).toEqual(['prepare','caller resolved','observed']))
 })
+
+it.each([['"dark"', '#07080a'], ['"light"', '#f7f7f8'], ['true', null], ['"unknown"', null]])(
+  'uses the accepted initial theme %s while the first response is still pending',
+  async (initial, background) => {
+    const received = vi.fn()
+    const take = vi.fn(async () => 'null')
+    const {window, style, post} = documentPort(take, undefined, false, false, false, false, initial!)
+    window.uipilotPluginPanel.onUpdate(received)
+    await vi.waitFor(() => expect(take).toHaveBeenCalledOnce())
+    if (background) expect(style.setProperty).toHaveBeenCalledWith('--uipilot-color-background', background)
+    else expect(style.setProperty).not.toHaveBeenCalled()
+    expect(received).not.toHaveBeenCalled()
+    expect(post).toHaveBeenCalledTimes(2)
+  },
+)
