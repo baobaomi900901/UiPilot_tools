@@ -142,7 +142,10 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
                     }
                     stage("panelMount");
                 }
-                if !wait(||crate::public_plugins::panel_native_macos::cef_launcher::smoke_painted(app,window)) {return Err(if window{"windowAckPaint"}else{"panelAckPaint"});}
+                if !wait(||crate::public_plugins::panel_native_macos::cef_launcher::smoke_painted(app,window)) {
+                    crate::public_plugins::panel_native_macos::cef_launcher::smoke_paint_state(app,window);
+                    return Err(if window{"windowAckPaint"}else{"panelAckPaint"});
+                }
             }
             _=>unreachable!()
         }

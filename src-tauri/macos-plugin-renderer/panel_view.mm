@@ -287,6 +287,18 @@ extern "C" void uipilot_cef_panel_hide(void* handle,void* web,uint64_t epoch,boo
   }];
 }
 
+extern "C" uint32_t uipilot_cef_view_paint_state(void* handle) {
+  if (!handle || !NSThread.isMainThread) return 0;
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  uint32_t bits=1 | (!view.hidden ? 2 : 0) | (view->lastFrame ? 4 : 0) | (view.layer.contents ? 8 : 0);
+  auto* slot=view->slot;
+  if (slot && !__atomic_exchange_n(&slot->busy,1,__ATOMIC_ACQUIRE)) {
+    if (slot->sequence) bits |= 16;
+    if (slot->width==ceil(view.bounds.size.width) && slot->height==ceil(view.bounds.size.height)) bits |= 32;
+    __atomic_store_n(&slot->busy,0,__ATOMIC_RELEASE);
+  }
+  return bits;
+}
 extern "C" bool uipilot_cef_smoke_painted(void* handle) {
   if(!handle || !NSThread.isMainThread) return false;
   UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;

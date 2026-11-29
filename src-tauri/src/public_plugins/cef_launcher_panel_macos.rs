@@ -525,6 +525,7 @@ impl PanelPresentation for Owner {
     }
     fn bounds(&self, id: u64, r: Bounds) -> bool {
         let Some(s) = self.get(id) else { return false };
+        smoke_stage("bounds");
         let w = r.width.ceil() as u32;
         let h = r.height.ceil() as u32;
         if w > 2048 || h > 1536 || !s.send(json!({"op":"resize","width":w,"height":h})) {
@@ -819,6 +820,17 @@ fn renderer_path() -> Option<PathBuf> {
 /// Reuse the production candidate's authenticated, isolated blank-page handshake.
 /// The supervisor reaps only its private child group. No launcher or user store opens.
 static SMOKE_ACKS:Mutex<[Option<std::sync::Weak<Active>>;2]>=Mutex::new([None,None]);
+pub(crate) fn smoke_paint_state(app:&AppHandle, window:bool) {
+    if !crate::local_launcher_smoke::active() {return;}
+    let active=SMOKE_ACKS.lock().ok().and_then(|rows|rows[window as usize].as_ref()?.upgrade());
+    let _=app.run_on_main_thread(move || {
+        unsafe extern "C" {fn uipilot_cef_view_paint_state(view:*mut c_void) -> u32;}
+        let bits=active.filter(|a|a.current()).map_or(0,|a| unsafe{
+            uipilot_cef_view_paint_state(a.view.load(Ordering::Acquire) as *mut c_void)
+        });
+        println!("{{\"nativePaintState\":{bits}}}");
+    });
+}
 pub(crate) fn smoke_painted(app:&AppHandle,window:bool)->bool {
     if !crate::local_launcher_smoke::active(){return false;}
     let active=SMOKE_ACKS.lock().ok().and_then(|rows|rows[window as usize].as_ref()?.upgrade());
