@@ -3155,7 +3155,7 @@ describe('shown and search ownership', () => {
   })
 
   it('accepts only the current single-use operations ticket with an unchanged panel input', async () => {
-    const { core, client, emit } = await startedCore()
+    const { core, client, emit, emitPanelFocus } = await startedCore()
     installMatchMedia(false)
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
     let receive: (payload: unknown) => void = () => {}
@@ -3202,6 +3202,15 @@ describe('shown and search ownership', () => {
       const second = vi.mocked(client.openPluginPanelActions).mock.lastCall![0]
       await act(async () => { receive(second); receive(second) })
       expect(client.submitPluginPanel).toHaveBeenCalledOnce()
+
+      window.dispatchEvent(new Event('blur'))
+      expect(document.activeElement).toBe(input)
+      await act(async () => emitPanelFocus({ sessionEpoch: first.sessionEpoch, focusRequestId: '7' }))
+      expect(client.acknowledgePluginPanelFocusHostInput).toHaveBeenCalledWith({
+        sessionEpoch: first.sessionEpoch, focusRequestId: '7', focused: true,
+      })
+      await act(async () => trigger.click())
+      expect(vi.mocked(client.openPluginPanelActions).mock.lastCall![0].source).toBe('hostInput')
     } finally { await mounted.unmount(); core.destroy() }
   })
 

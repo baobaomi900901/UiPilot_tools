@@ -736,6 +736,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     if (input?.isConnected) {
       input.focus()
       focused = document.activeElement === input
+      if (focused) panelActionSource.current = 'hostInput'
       if (focused && core.capabilities.platform === 'macos') {
         input.setSelectionRange(input.value.length, input.value.length)
       }
