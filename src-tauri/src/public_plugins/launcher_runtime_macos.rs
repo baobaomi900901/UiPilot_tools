@@ -596,6 +596,8 @@ impl LauncherRuntime {
         let trace=|point:&str|{if crate::local_launcher_smoke::active() && input=="QaReturn" {println!("{{\"returnRun\":\"{point}\"}}");}};
         #[cfg(not(feature="macos-plugin-local-qa"))]
         let trace=|_:&str|{};
+        #[cfg(feature="macos-plugin-local-qa")]
+        let wire_input_is_smoke = input == "QaReturn";
         trace("opening");
         let request_id = format!("public-request-{number:016x}");
         let deadline = Instant::now() + self.timeout.min(command.mode.request_timeout());
@@ -741,6 +743,13 @@ impl LauncherRuntime {
         // requiring this worker to reacquire the management IO mutex.
         drop(running);
         if !self.current(&admission, &epoch) || run.control.cancelled.load(Ordering::Acquire) {
+            #[cfg(feature="macos-plugin-local-qa")]
+            if crate::local_launcher_smoke::active() && wire_input_is_smoke {
+                let lane = self.lane.lock().unwrap();
+                println!("{{\"returnRetirement\":true,\"sameInvocation\":{},\"sameSequence\":{},\"sameLane\":{},\"sameEpoch\":{},\"cancelled\":{}}}",
+                    lane.invocation == Some(invocation), lane.sequence == sequence, Arc::ptr_eq(&lane.admission, &admission),
+                    self.management.runtime_epoch_current(epoch), run.control.cancelled.load(Ordering::Acquire));
+            }
             trace("retired");return Ok(Route::Stale);
         }
         if matches!(result, Err(Error::PluginTimeout)) {
