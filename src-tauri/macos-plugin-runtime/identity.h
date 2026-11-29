@@ -10,7 +10,10 @@ BOOL uipilot_runtime_identity(NSURL *host, NSString *hostID, NSString *serviceID
 NSString *uipilot_runtime_local_peer_requirement(BOOL service);
 bool uipilot_runtime_local_renderer_parent(void);
 bool uipilot_runtime_local_renderer_attest(pid_t pid, const char *path);
-bool uipilot_runtime_local_worker_attest(pid_t pid, pid_t broker);
+@class UiRuntimeAdmission;
+UiRuntimeAdmission *uipilot_runtime_local_admission(void);
+NSString *uipilot_runtime_local_service_requirement(UiRuntimeAdmission *);
+bool uipilot_runtime_local_worker_attest(UiRuntimeAdmission *, pid_t pid, pid_t broker);
 #endif
 #ifdef __cplusplus
 }

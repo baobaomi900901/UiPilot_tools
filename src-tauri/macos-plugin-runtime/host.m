@@ -77,8 +77,15 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
         // A logical deadline never restarts at receipt, acknowledgement, or exit.
         const uint64_t proofEnd = end + (absoluteEnd ? 250ULL * NSEC_PER_MSEC : 0);
         if (!bytes || !count || count > 24*1024*1024 || !out || capacity != 65536 ||
-            !cancelled || !budgetMs || budgetMs > 30000 || cancelled(owner) ||
-            !uipilot_runtime_host_preflight() || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= end)
+            !cancelled || !budgetMs || budgetMs > 30000 || cancelled(owner))
+            return 0;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+        UiRuntimeAdmission *admission=uipilot_runtime_local_admission();
+        if (!admission) return 0;
+#else
+        if (!uipilot_runtime_host_preflight()) return 0;
+#endif
+        if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= end)
             return 0;
         dispatch_queue_t queue = dispatch_queue_create("com.uipilot.launcher.plugin-runtime.request", DISPATCH_QUEUE_SERIAL);
         xpc_connection_t connection = xpc_connection_create(UIPILOT_RUNTIME_SERVICE, queue);
@@ -103,7 +110,7 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
                 uint64_t child = xpc_dictionary_get_uint64(event,"workerPid");
                 xpc_object_t reply = xpc_dictionary_create_reply(event);
                 bool admitted = !worker->pid && child > 0 && child <= INT_MAX && reply &&
-                    uipilot_runtime_local_worker_attest((pid_t)child,xpc_connection_get_pid(peer));
+                    uipilot_runtime_local_worker_attest(admission,(pid_t)child,xpc_connection_get_pid(peer));
                 if (admitted) {
                     worker->watcher = uipilot_watch_exit((pid_t)child);
                     admitted = worker->watcher >= 0;
@@ -159,7 +166,7 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
             });
         });
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
-        NSString *requirement = uipilot_runtime_local_peer_requirement(YES);
+        NSString *requirement = uipilot_runtime_local_service_requirement(admission);
         bool authenticated = requirement && xpc_connection_set_peer_code_signing_requirement(connection, requirement.UTF8String) == 0;
 #else
         bool authenticated = xpc_connection_set_peer_team_identity_requirement(connection, UIPILOT_RUNTIME_SERVICE) == 0;

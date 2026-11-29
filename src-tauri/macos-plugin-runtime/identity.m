@@ -123,44 +123,54 @@ static NSDictionary *runningIdentity(NSString *identifier, BOOL service, BOOL pr
     NSDictionary *info=status==errSecSuccess?checkedInfo((SecStaticCodeRef)selfCode,service,productHost):nil;
     if (rule) CFRelease(rule); CFRelease(selfCode); return info;
 }
-BOOL uipilot_runtime_identity(NSURL *host, NSString *hostID, NSString *serviceID, NSString *relativeService, BOOL runningService, BOOL productHost) {
+static NSArray *validatedPair(NSURL *host, NSString *hostID, NSString *serviceID, NSString *relativeService, BOOL runningService, BOOL productHost) {
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
-    if (!productHost || ![host.path isEqual:localHostURL().path] || !ownedLocalBundle(host)) return NO;
+    if (!productHost || ![host.path isEqual:localHostURL().path] || !ownedLocalBundle(host)) return nil;
 #endif
     NSDictionary *running=runningIdentity(runningService ? serviceID : hostID, runningService, productHost);
-    if (!running) return NO;
+    if (!running) return nil;
     NSURL *service=[host URLByAppendingPathComponent:relativeService isDirectory:YES];
     NSDictionary *h=trusted(host,hostID,NO,productHost);
-    if (!h) return NO;
+    if (!h) return nil;
     NSDictionary *s=trusted(service,serviceID,YES,productHost);
-    if (!s) return NO;
+    if (!s) return nil;
     NSString *teamKey=(__bridge NSString *)kSecCodeInfoTeamIdentifier;
     NSString *hashKey=(__bridge NSString *)kSecCodeInfoUnique;
     NSDictionary *onDisk=runningService?s:h;
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
     (void)teamKey;
-    return [running[hashKey] isEqual:onDisk[hashKey]];
+    return [running[hashKey] isEqual:onDisk[hashKey]] ? @[h,s] : nil;
 #else
     return [h[teamKey] isEqual:s[teamKey]] && [running[teamKey] isEqual:onDisk[teamKey]] &&
-           [running[hashKey] isEqual:onDisk[hashKey]];
+           [running[hashKey] isEqual:onDisk[hashKey]] ? @[h,s] : nil;
 #endif
 }
 
+BOOL uipilot_runtime_identity(NSURL *host, NSString *hostID, NSString *serviceID, NSString *relativeService, BOOL runningService, BOOL productHost) {
+    return validatedPair(host,hostID,serviceID,relativeService,runningService,productHost)!=nil;
+}
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
-NSString *uipilot_runtime_local_peer_requirement(BOOL service) {
-    NSURL *host = localHostURL();
-    BOOL runningService = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@UIPILOT_RUNTIME_SERVICE];
-    if (!uipilot_runtime_identity(host,@UIPILOT_RUNTIME_HOST,@UIPILOT_RUNTIME_SERVICE,
-                                  UIPILOT_RUNTIME_BUNDLE,runningService,YES)) return nil;
-    NSURL *peer = service ? [host URLByAppendingPathComponent:UIPILOT_RUNTIME_BUNDLE] : host;
-    NSString *identifier = service ? @UIPILOT_RUNTIME_SERVICE : @UIPILOT_RUNTIME_HOST;
-    NSDictionary *info = trusted(peer,identifier,service,YES);
-    NSData *hash = info[(__bridge NSString *)kSecCodeInfoUnique];
+static NSString *hashRequirement(NSString *identifier,NSData *hash) {
     if (hash.length != 20) return nil;
     NSMutableString *hex = [NSMutableString string];
     for (NSUInteger i=0; i<hash.length; ++i) [hex appendFormat:@"%02x",((const uint8_t *)hash.bytes)[i]];
     return [NSString stringWithFormat:@"identifier \"%@\" and cdhash H\"%@\"",identifier,hex];
 }
+
+NSString *uipilot_runtime_local_peer_requirement(BOOL service) {
+    BOOL inService=[NSBundle.mainBundle.bundleIdentifier isEqualToString:@UIPILOT_RUNTIME_SERVICE];
+    NSArray *pair=validatedPair(localHostURL(),@UIPILOT_RUNTIME_HOST,@UIPILOT_RUNTIME_SERVICE,UIPILOT_RUNTIME_BUNDLE,inService,YES);
+    NSDictionary *peer=pair[service ? 1 : 0];
+    return hashRequirement(service ? @UIPILOT_RUNTIME_SERVICE : @UIPILOT_RUNTIME_HOST,peer[(__bridge NSString*)kSecCodeInfoUnique]);
+}
+
+@interface UiRuntimeAdmission : NSObject
+@property(nonatomic,copy) NSString *peer;
+@property(nonatomic,copy) NSData *workerHash;
+@property(nonatomic,copy) NSURL *worker;
+@end
+@implementation UiRuntimeAdmission
+@end
 
 static BOOL liveMatches(pid_t pid, NSURL *bundle, NSString *identifier, NSData *hash) {
     if (pid <= 0 || hash.length != 20) return NO;
@@ -229,13 +239,11 @@ bool uipilot_runtime_local_renderer_attest(pid_t pid, const char *path) {
     }
 }
 
-bool uipilot_runtime_local_worker_attest(pid_t pid, pid_t broker) {
+UiRuntimeAdmission *uipilot_runtime_local_admission(void) {
     @autoreleasepool {
         NSURL *host = localHostURL();
-        if (!uipilot_runtime_identity(host,@UIPILOT_RUNTIME_HOST,@UIPILOT_RUNTIME_SERVICE,UIPILOT_RUNTIME_BUNDLE,NO,YES)) return false;
-        struct proc_bsdinfo process;
-        if (broker <= 0 || proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&process,sizeof(process)) != sizeof(process) ||
-            process.pbi_ppid != (uint32_t)broker) return false;
+        NSString *peer=uipilot_runtime_local_peer_requirement(YES);
+        if (!peer) return nil;
         NSURL *worker = [host URLByAppendingPathComponent:@"Contents/XPCServices/PluginRuntime.xpc/Contents/MacOS/PluginEngine"];
         NSString *identifier = @"com.uipilot.launcher.plugin-engine";
         SecStaticCodeRef code = NULL;
@@ -244,6 +252,7 @@ bool uipilot_runtime_local_worker_attest(pid_t pid, pid_t broker) {
         BOOL valid = rule && SecStaticCodeCreateWithPath((__bridge CFURLRef)worker,0,&code) == errSecSuccess &&
             SecStaticCodeCheckValidity(code,kSecCSStrictValidate|kSecCSNoNetworkAccess,rule) == errSecSuccess &&
             SecCodeCopySigningInformation(code,kSecCSSigningInformation,&raw) == errSecSuccess;
+        UiRuntimeAdmission *admission=nil;
         if (valid) {
             NSDictionary *info = (__bridge NSDictionary *)raw;
             NSDictionary *rights = info[(__bridge NSString *)kSecCodeInfoEntitlementsDict];
@@ -258,12 +267,25 @@ bool uipilot_runtime_local_worker_attest(pid_t pid, pid_t broker) {
                         (__bridge CFTypeRef)flag == kCFBooleanTrue;
                 }
             }
-            valid = valid && liveMatches(pid,worker,identifier,info[(__bridge NSString *)kSecCodeInfoUnique]);
+            NSData *hash=info[(__bridge NSString*)kSecCodeInfoUnique];
+            if (valid && hash.length==20) {
+                admission=[UiRuntimeAdmission new];admission.peer=peer;admission.worker=worker;admission.workerHash=hash;
+            }
         }
         if (raw) CFRelease(raw);
         if (code) CFRelease(code);
         if (rule) CFRelease(rule);
-        return valid;
+        return admission;
     }
+}
+NSString *uipilot_runtime_local_service_requirement(UiRuntimeAdmission *admission) {
+    return admission.peer;
+}
+bool uipilot_runtime_local_worker_attest(UiRuntimeAdmission *admission,pid_t pid,pid_t broker) {
+    struct proc_bsdinfo process;
+    return admission && broker>0 && pid>1 &&
+        proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&process,sizeof(process))==sizeof(process) &&
+        process.pbi_ppid==(uint32_t)broker &&
+        liveMatches(pid,admission.worker,@"com.uipilot.launcher.plugin-engine",admission.workerHash);
 }
 #endif

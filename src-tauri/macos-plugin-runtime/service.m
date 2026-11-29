@@ -247,10 +247,15 @@ static void acceptPeer(xpc_connection_t peer) {
 
 int main(void) {
     @autoreleasepool {
+#ifndef UIPILOT_RUNTIME_LOCAL_QA
         NSURL *app = NSBundle.mainBundle.bundleURL;
         for (unsigned i = 0; i < 3; ++i) app = app.URLByDeletingLastPathComponent;
         if (!uipilot_runtime_identity(app, @UIPILOT_RUNTIME_HOST, @UIPILOT_RUNTIME_SERVICE,
                                       UIPILOT_RUNTIME_BUNDLE, YES, YES)) return 3;
+#endif
+        // Local configurePeer checks the full bundle and our running identity
+        // for every connection before activation, including the first.
+
         sessions = dispatch_queue_create("com.uipilot.launcher.plugin-runtime.sessions", DISPATCH_QUEUE_SERIAL);
         peers = [NSMutableSet set];
         xpc_main(acceptPeer);
