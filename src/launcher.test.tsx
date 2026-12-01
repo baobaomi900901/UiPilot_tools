@@ -5213,6 +5213,39 @@ describe('IME ownership', () => {
     expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'updated', resultId: 'one' })
   })
 
+  it('keeps Mac preview rows in their committed group while a new candidate is composed', async () => {
+    installMatchMedia(false)
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    const { core, client, emit } = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos' })
+    const row = { resultId: 'row', title: 'Before', activation: executeActivation }
+    vi.mocked(client.searchApps).mockResolvedValueOnce({ requestId: 'before', items: [row] })
+      .mockResolvedValueOnce({ requestId: 'after', items: [{ ...row, title: 'After' }] })
+    emit(shown('ime-group'))
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    const view = await mountLauncherView(core)
+    try {
+      const control = core.getSnapshot().queryControl
+      await act(async () => {
+        core.text({ kind: 'compositionStart', control })
+        core.text({ kind: 'compositionInput', control, value: 'H', inputType: 'insertCompositionText' })
+      })
+      const preview = view.host.querySelector<HTMLElement>('[role="option"]')!
+      expect(preview.textContent).toContain('Before')
+      expect(preview.hasAttribute('inert')).toBe(true)
+      expect(preview.closest('[role="group"]')?.getAttribute('aria-labelledby')).toBe('launcher-all-title')
+      preview.click()
+      expect(client.executeResult).not.toHaveBeenCalled()
+      await act(async () => {
+        core.text({ kind: 'compositionInput', control, value: '好', inputType: 'insertCompositionText' })
+        core.text({ kind: 'compositionBoundary', control })
+      })
+      expect(core.getSnapshot().query).toBe('好')
+      expect(view.host.querySelector('[role="option"]')?.textContent).toContain('After')
+      expect(view.host.querySelector('[role="option"]')?.hasAttribute('inert')).toBe(false)
+      expect(client.searchApps).toHaveBeenCalledTimes(2)
+    } finally { await view.unmount() }
+  })
+
   it('permanently retires the pre-composition search even when draft text returns', async () => {
     const { core, client, emit } = await startedCore()
     const old = deferred<SearchResponse | null>()
