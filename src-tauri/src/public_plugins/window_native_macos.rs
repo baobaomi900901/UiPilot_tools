@@ -868,19 +868,21 @@ mod tests {
         timers.attach_output(Box::new(Speaker(send)));
         assert!(host.register_timers(timers.clone()));
         let runtime=LauncherRuntime::local_service(host.clone());
-        #[cfg(not(feature = "macos-plugin-local-qa"))]
+        #[cfg(not(any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-presentation")))]
         {
             let pkg=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("examples/public-plugins/com.uipilot.pomodoro/package");
             let sealed=PanelContent::released_fixture(&pkg,false,&PublicPluginHost{platform:PublicPlatform::Windows,version:[0,22,0],api_version:1}).unwrap();
             host.with(root,|m|{m.seed_candidate_panel(sealed);Ok(())}).unwrap();
         }
-        #[cfg(feature = "macos-plugin-local-qa")]
+        #[cfg(any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-presentation"))]
         {
             use crate::public_plugins::management_macos::SourceKind;
             host.enable_signed_network_candidate();
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/launcher-local-qa/pomodoro-1.2.0-local-qa.uipilot-plugin");
             let preview = host.with(root, |m| {
+                #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+                m.use_signed_window_test_profile();
                 let revision = m.list()?.revision;
                 let selection = m.reserve(SourceKind::Archive, &revision)?;
                 m.selected(selection, Some(&fixture))
@@ -907,6 +909,7 @@ mod tests {
             serde_json::from_slice::<Value>(&end.route(32,&bytes).unwrap().1).unwrap()
         };
         let start=json!({"operation":"start","input":{"durationMs":600_000,"completionMessage":"离线计时完成"}});
+        assert_eq!(timer(&first,"stale-request",json!({"operation":"getState"}))["error"],"ExpiredWindowSessionError");
         assert_eq!(timer(&first,&rid,json!({"operation":"getState"}))["data"]["phase"],"idle");
         assert_eq!(timer(&first,&rid,start.clone())["error"],"ExpiredWindowSessionError");
         assert!(first.doc.acknowledge(&rid));
@@ -927,7 +930,7 @@ mod tests {
         assert_eq!(timer(&second,&rid,json!({"operation":"getState"}))["data"]["phase"],"fired");
         assert!(second.doc.acknowledge(&rid));
         assert_eq!(timer(&second,&rid,json!({"operation":"reset"}))["data"]["phase"],"idle");
-        #[cfg(feature = "macos-plugin-local-qa")]
+        #[cfg(any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-presentation"))]
         for (n, permission) in [
             crate::manifest::PublicPermission::TimerControl,
             crate::manifest::PublicPermission::NotificationsPublish,

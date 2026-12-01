@@ -404,7 +404,7 @@ fn offline_runtime_action_panel_keeps_per_document_declarations_and_version_gate
     }
 }
 
-#[cfg(feature = "macos-plugin-local-qa")]
+#[cfg(any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-presentation"))]
 #[test]
 fn local_pomodoro_fixture_matches_release_assets_and_alarm_requires_all_grants() {
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -414,6 +414,12 @@ fn local_pomodoro_fixture_matches_release_assets_and_alarm_requires_all_grants()
     assert!(read_archive(&archive, &host()).is_err());
     assert!(read_directory_profile(&source, &host(), true).is_err());
     let verified = read_archive_profile(&archive, &host(), true).unwrap();
+    #[cfg(feature = "macos-plugin-signed-presentation")]
+    {
+        assert!(read_signed_surface_source(&archive, &host(), false, 1).is_err());
+        assert!(read_signed_surface_source(&source, &host(), true, 2).is_err());
+        assert_eq!(read_signed_surface_source(&archive, &host(), false, 2).unwrap().digest(), verified.digest());
+    }
     let release = directory_tree(&source).unwrap();
     assert_eq!(release.resources.keys().collect::<Vec<_>>(), verified.resources.keys().collect::<Vec<_>>());
     for (path, bytes) in verified.resources() {

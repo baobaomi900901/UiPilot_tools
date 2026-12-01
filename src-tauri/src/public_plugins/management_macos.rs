@@ -744,6 +744,9 @@ impl Management {
         result?;
         self.list()
     }
+    #[cfg(all(test,feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+    pub(super) fn use_signed_window_test_profile(&mut self) { self.signed_surfaces = Some(2); }
+
     pub(crate) fn permission(
         &mut self,
         id: &str,

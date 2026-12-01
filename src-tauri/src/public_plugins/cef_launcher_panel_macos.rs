@@ -154,7 +154,7 @@ struct Active {
 fn signed_document_operation(window:bool, body:&str)->bool {
     let op=body.split_once('\n').map_or(body,|(op,_)|op);
     if matches!(op,"take"|"storage"|"storage.begin"|"storage.chunk"|"storage.commit"|"storage.read"|"storage.abort") {return true;}
-    if window {return op=="ack";}
+    if window {return op=="ack" || op=="timer";}
     body.starts_with('{') || matches!(op,"ready"|"keys.ready"|"keys.take"|"keys.done"|"status"|"host.focus"|
         "actions.ready"|"actions.submit"|"actions.restore"|"host.hide.admit"|"host.hide.observed"|"host.hide.commit")
 }

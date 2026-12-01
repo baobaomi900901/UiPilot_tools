@@ -675,7 +675,8 @@ impl PublicManifestV1 {
             PublicOutputMode::Panel if self.window.is_none() && self.permissions==[PublicPermission::UiPanel] &&
                 self.panel.as_ref().is_some_and(|p| p.entry=="dist/panel.html" && !p.runtime_actions) => Some(PublicOutputMode::Panel),
             PublicOutputMode::Window if self.panel.is_none() && self.permissions.contains(&PublicPermission::UiWindow) &&
-                self.permissions.iter().all(|p| matches!(p, PublicPermission::UiWindow | PublicPermission::NotificationsPublish)) &&
+                self.permissions.iter().all(|p| matches!(p, PublicPermission::UiWindow | PublicPermission::NotificationsPublish) ||
+                    (*p == PublicPermission::TimerControl && self.permissions.contains(&PublicPermission::NotificationsPublish))) &&
                 self.window.as_ref().is_some_and(|w|w.entry=="dist/window.html" && !w.runtime_actions) => Some(PublicOutputMode::Window),
             _=>None,
         }
@@ -856,7 +857,7 @@ pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOut
             && manifest.permissions.contains(&PublicPermission::UiWindow)
             && manifest.permissions.iter().all(|p| {
                 matches!(p, PublicPermission::UiWindow | PublicPermission::NotificationsPublish)
-                    || (cfg!(feature = "macos-plugin-local-qa")
+                    || (cfg!(any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-presentation"))
                         && *p == PublicPermission::TimerControl
                         && manifest.permissions.contains(&PublicPermission::NotificationsPublish))
             })
