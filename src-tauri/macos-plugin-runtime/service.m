@@ -1,4 +1,5 @@
 #import "product.h"
+#import "finish_protocol.h"
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
 #include "local_worker.h"
 #endif
@@ -97,13 +98,26 @@ static void configurePeer(xpc_connection_t peer) {
     __block BOOL active = YES;
     __block BOOL consumed = NO;
     __block BOOL awaitingFinish = NO;
+    __block BOOL awaitingReceipt = NO;
     __weak xpc_connection_t weakPeer = peer;
     xpc_connection_set_event_handler(peer, ^(xpc_object_t event) {
         xpc_connection_t connection = weakPeer;
         if (!connection || !active) return;
+        if (awaitingReceipt) {
+            BOOL confirmed = uipilot_finish_matches(event, "finishReceived");
+            awaitingReceipt = NO;
+            active = NO;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+            if (!confirmed) atomic_store(&owner->retired,true);
+            [peers removeObject:connection];
+            xpc_connection_cancel(connection);
+#else
+            _exit(confirmed ? 0 : 1);
+#endif
+            return;
+        }
         if (awaitingFinish) {
-            if (xpc_get_type(event) != XPC_TYPE_DICTIONARY || xpc_dictionary_get_count(event) != 1 ||
-                xpc_dictionary_get_uint64(event, "finish") != 1) {
+            if (!uipilot_finish_matches(event, "finish")) {
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
                 atomic_store(&owner->retired,true);
                 active = NO;
@@ -127,17 +141,11 @@ static void configurePeer(xpc_connection_t peer) {
 #endif
             }
             awaitingFinish = NO;
-            active = NO;
-            xpc_dictionary_set_uint64(terminal, "ending", 1);
+            awaitingReceipt = YES;
+            xpc_dictionary_set_uint64(terminal, "ending", UIPILOT_FINISH_VERSION);
+            // A send barrier would only establish local send completion. Closing
+            // here can race the host's reply handler and lose the terminal ACK.
             xpc_connection_send_message(connection, terminal);
-            xpc_connection_send_barrier(connection, ^{
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
-                [peers removeObject:connection];
-                xpc_connection_cancel(connection);
-#else
-                _exit(0);
-#endif
-            });
             return;
         }
         if (xpc_get_type(event) != XPC_TYPE_DICTIONARY || consumed || executing ||
@@ -201,7 +209,7 @@ static void configurePeer(xpc_connection_t peer) {
                     xpc_dictionary_set_data(reply, "result", result.bytes, used);
                     xpc_connection_send_message(connection, reply);
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), sessions, ^{
-                        if (awaitingFinish) {
+                        if (awaitingFinish || awaitingReceipt) {
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
                             atomic_store(&owner->retired,true);
                             active = NO;

@@ -17,6 +17,7 @@ bool uipilot_runtime_local_qa_host_preflight(void) {
 
 #ifdef UIPILOT_RUNTIME_ACCEPTANCE
 #import "exit_watch.h"
+#import "finish_protocol.h"
 #include <unistd.h>
 #include <time.h>
 #include <string.h>
@@ -260,17 +261,19 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
         dispatch_semaphore_t ending = dispatch_semaphore_create(0);
         __block BOOL acknowledged = NO;
         xpc_object_t finish = xpc_dictionary_create_empty();
-        xpc_dictionary_set_uint64(finish, "finish", 1);
+        xpc_dictionary_set_uint64(finish, "finish", UIPILOT_FINISH_VERSION);
         xpc_connection_send_message_with_reply(connection, finish, queue, ^(xpc_object_t reply) {
             WINDOW_XPC_STAGE("finishReply");
-            acknowledged = xpc_get_type(reply) == XPC_TYPE_DICTIONARY &&
-                xpc_dictionary_get_count(reply) == 1 && xpc_dictionary_get_uint64(reply, "ending") == 1;
+            acknowledged = uipilot_finish_matches(reply, "ending");
             dispatch_semaphore_signal(ending);
         });
         BOOL valid = NO;
         while (!cancelled(owner) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < finishEnd) {
             if (!dispatch_semaphore_wait(ending, dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_MSEC))) {
-                if (!acknowledged) break;
+                if (!acknowledged || cancelled(owner) || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= finishEnd) break;
+                // Only this authenticated request can release its service. This
+                // receipt has no data port and does not prove the watched exit.
+                uipilot_send_finish_receipt(connection);
                 while (!cancelled(owner) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < finishEnd) {
                     int result = uipilot_poll_exit(watcher, pid);
                     if (result == 0) continue;

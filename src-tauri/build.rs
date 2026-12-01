@@ -35,7 +35,7 @@ fn main() {
     }
     #[cfg(target_os = "macos")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        for file in ["paste.m","selection.m","speech.m", "timer_audio.m", "notification.m", "host.m", "identity.m", "identity.h", "product.h", "exit_watch.c", "exit_watch.h"] {
+        for file in ["paste.m","selection.m","speech.m", "timer_audio.m", "notification.m", "host.m", "identity.m", "identity.h", "product.h", "finish_protocol.h", "exit_watch.c", "exit_watch.h"] {
             println!("cargo:rerun-if-changed=macos-plugin-runtime/{file}");
         }
         let local_qa = std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_LOCAL_QA").is_some();

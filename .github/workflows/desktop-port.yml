@@ -105,6 +105,7 @@ jobs:
           cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --features macos-plugin-signed-presentation --bin uipilot
           cargo build --locked --offline --manifest-path src-tauri/Cargo.toml --features macos-plugin-signed-presentation --bin uipilot
           python3 scripts/test-macos-launcher-fixtures.py
+          python3 scripts/test-macos-runtime-finish.py
           python3 scripts/test-stage-macos-keychain.py
           xcrun clang -fobjc-arc -fblocks -Wall -Wextra -Werror src-tauri/macos-plugin-runtime/identity{,_test}.m -framework Foundation -framework Security -o "$RUNNER_TEMP/uipilot-identity-test"
           "$RUNNER_TEMP/uipilot-identity-test"
