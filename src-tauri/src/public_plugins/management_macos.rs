@@ -411,6 +411,15 @@ fn record_persistence(mut attempt: Option<super::diagnostics::Attempt<'_>>, resu
     }
 }
 impl Management {
+    fn history_grants(&self) -> crate::clipboard_history::macos_owner::Grants {
+        // A signed host without a live Panel transport must not collect for persisted QA grants.
+        let roles = if self.main_results_only || cfg!(all(feature = "macos-plugin-signed-presentation", not(feature = "macos-plugin-local-qa"))) {
+            Some(self.signed_surfaces.unwrap_or(0))
+        } else {
+            self.signed_surfaces
+        };
+        self.host.history_grants(roles)
+    }
     fn load(appdata: &Path) -> Result<Self> {
         let base = ensure_management_root(appdata).map_err(|_| Error::Storage)?;
         let inventory = ensure_private_child(&base, "inventory").map_err(|_| Error::Storage)?;
@@ -422,7 +431,8 @@ impl Management {
             registered_shortcut: None,
             observations: Default::default(),
             network_candidate: false,
-            main_results_only: false, signed_surfaces:None,
+            main_results_only: false,
+            signed_surfaces: None,
             host: MacPluginLifecycle::load(&inventory, &storage, &settings)?,
             appdata: appdata.to_owned(),
             quicklinks: Arc::new(crate::quicklinks::QuicklinksStore::new(appdata.to_owned())),
@@ -441,11 +451,21 @@ impl Management {
             last_operation: self.observations.latest(id),
         })
     }
-    fn allows_surface(&self, manifest:&PublicManifestV1, mode:PublicOutputMode)->bool {
-        !self.main_results_only && self.signed_surfaces.map_or_else(
-            ||presented_surface(manifest,mode),
-            |roles| signed_package_surface(manifest, roles) == Some(mode))
+    fn allows_surface(&self, manifest: &PublicManifestV1, mode: PublicOutputMode) -> bool {
+        if self.main_results_only { return false; }
+        match self.signed_surfaces {
+            Some(roles) => signed_package_surface(manifest, roles) == Some(mode),
+            None => presented_surface(manifest, mode),
+        }
     }
+
+    fn allows_installed_commands(&self, manifest: &PublicManifestV1) -> bool {
+        if self.main_results_only { return manifest.signed_main_result_package(); }
+        self.signed_surfaces.is_none_or(|roles| {
+            manifest.signed_main_result_package() || signed_package_surface(manifest, roles).is_some()
+        })
+    }
+
     pub(crate) fn list(&mut self) -> Result<Snapshot> {
         if self
             .pending
@@ -459,8 +479,7 @@ impl Management {
         self.shortcut_catalog = rows
             .iter()
             .filter(|row| row.enabled && !row.cleanup_pending && row.fault.is_none())
-            .filter(|row| (!self.main_results_only && self.signed_surfaces.is_none()) || row.manifest.signed_main_result_package() ||
-                self.signed_surfaces.is_some_and(|roles|signed_package_surface(&row.manifest, roles).is_some()))
+            .filter(|row| self.allows_installed_commands(&row.manifest))
             .flat_map(|row| {
                 row.manifest
                     .normalized_commands()
@@ -491,10 +510,10 @@ impl Management {
             authority_revision: authority_revision.clone(),
             revision: revision.to_string(),
             plugins: rows.into_iter().map(|installed|{
-                let allowed=self.signed_surfaces.map(|roles|signed_package_surface(&installed.manifest, roles).is_some());
-                let mut row=view(installed);
-                if self.main_results_only || allowed==Some(false) {
-                    for command in &mut row.commands { command.surface=None; }
+                let supported = self.signed_surfaces.is_none_or(|roles| signed_package_surface(&installed.manifest, roles).is_some());
+                let mut row = view(installed);
+                if self.main_results_only || !supported {
+                    for command in &mut row.commands { command.surface = None; }
                 }
                 if let Some(registered) = &self.registered_shortcut {
                     for command in &mut row.commands {
@@ -585,12 +604,15 @@ impl Management {
             return Ok(None);
         };
         let host = PublicPluginHost::current(PublicPlatform::Macos);
-        let package = if let Some(roles)=self.signed_surfaces {
-            super::package_macos::read_signed_surface_source(path,&host,matches!(selection.kind,SourceKind::Directory),roles)
-        } else {match selection.kind {
-            SourceKind::Archive => read_archive_profile(path, &host, self.network_candidate),
-            SourceKind::Directory => read_directory_profile(path, &host, self.network_candidate),
-        }}
+        let package = match self.signed_surfaces {
+            Some(roles) => super::package_macos::read_signed_surface_source(
+                path, &host, matches!(selection.kind, SourceKind::Directory), roles,
+            ),
+            None => match selection.kind {
+                SourceKind::Archive => read_archive_profile(path, &host, self.network_candidate),
+                SourceKind::Directory => read_directory_profile(path, &host, self.network_candidate),
+            },
+        }
         .map_err(|error| match error {
             super::manifest::PublicPackageError::InvalidPackage => Error::InvalidPackage,
             super::manifest::PublicPackageError::IncompatiblePlatform => Error::IncompatiblePlatform,
@@ -1101,7 +1123,7 @@ impl ManagementState {
             m.expected(revision)?;
             if enabled {
                 if let Some(package) = m.host.disabled_package(id, m.network_candidate || m.signed_surfaces.is_some())? {
-                    if m.signed_surfaces.is_some_and(|roles| !package.manifest().signed_main_result_package() && signed_package_surface(package.manifest(), roles).is_none()) {
+                    if m.signed_surfaces.is_some() && !m.allows_installed_commands(package.manifest()) {
                         return Err(Error::RuntimeNotReady);
                     }
                     let active = self.start_page_probe(&epoch)?;
@@ -1279,7 +1301,7 @@ impl ManagementState {
         manager.registered_shortcut = self.registered_shortcut.get().cloned();
         manager.network_candidate = self.network_candidate.load(Ordering::Acquire);
         let runtime=self.panel_runtime.get().and_then(std::sync::Weak::upgrade);
-        manager.signed_surfaces=runtime.as_ref().and_then(|r|r.signed_surfaces());
+        manager.signed_surfaces = runtime.as_ref().and_then(|runtime| runtime.signed_surfaces());
         manager.main_results_only = runtime
             .is_some_and(|runtime| runtime.main_results_only());
         if !Arc::ptr_eq(&manager.epoch, &epoch.0) {
@@ -1303,7 +1325,7 @@ impl ManagementState {
             let grants = if matches!(&result, Err(Error::Storage | Error::CommitUncertain)) {
                 Default::default()
             } else {
-                manager.host.history_grants()
+                manager.history_grants()
             };
             owner.update(appdata, grants);
         }
@@ -1487,7 +1509,7 @@ impl ManagementState {
 
     fn panel_content_for(&self,m:&mut Management,root:&Path,plugin:&str,generation:u64,revision:u64,session_epoch:u64,
         history:Option<&Arc<crate::clipboard_history::MacHistory>>)->Result<super::package_macos::PanelContent> {
-            if let Some(owner) = self.history_owner.get() { owner.update(root, m.host.history_grants()); }
+            if let Some(owner) = self.history_owner.get() { owner.update(root, m.history_grants()); }
             let owned_history = self.history_owner.get().and_then(|owner| owner.current(root));
             let mut content = m.host.panel_content(root, history.or(owned_history.as_ref()), plugin, generation, revision, session_epoch)?;
             #[cfg(feature="macos-plugin-runtime-acceptance")]

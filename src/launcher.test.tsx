@@ -13363,3 +13363,31 @@ it('moves Mac main query results with private-use arrows without editing the que
     expect(input.value).toBe('A🐱中')
   } finally {await mounted.unmount();core.destroy()}
 })
+
+it('refreshes the current Mac query when authenticated presentation roles arrive after launcher startup', async () => {
+  const { client, emit } = fakeClient()
+  let notify!: (panels: boolean, windows: boolean) => void
+  const stop = vi.fn()
+  client.watchMacPluginPresentation = async (handler) => { notify = handler; return stop }
+  const core = createLauncherCore(client, undefined, { ...previewCapabilities, platform: 'macos', plugins: false,
+    pluginManagement: true, builtinFeatures: false, macPluginMainResults: true, macPluginPanels: false, macPluginWindows: false })
+  try {
+    await core.start()
+    emit(shown('pending-presentation'))
+    core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/notes', inputType: 'insertText' })
+    await vi.waitFor(() => expect(vi.mocked(client.searchApps).mock.calls.some(([query]) => query.query === '/notes')).toBe(true))
+    const searches = () => vi.mocked(client.searchApps).mock.calls.filter(([query]) => query.query === '/notes').length
+    const before = searches()
+    notify(false, false)
+    expect(core.capabilities.macPluginPanels).toBe(false)
+    expect(searches()).toBe(before)
+    notify(true, false)
+    expect(core.capabilities.macPluginPanels).toBe(true)
+    expect(core.capabilities.macPluginWindows).toBe(false)
+    await vi.waitFor(() => expect(searches()).toBeGreaterThan(before))
+    expect(core.getSnapshot().query).toBe('/notes')
+  } finally {
+    core.destroy()
+    expect(stop).toHaveBeenCalledOnce()
+  }
+})

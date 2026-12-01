@@ -1,5 +1,5 @@
-//! Local acceptance host only. Each installed Panel has a separately attested
-//! browser process, anonymous socket and pixel file. No page chooses a path.
+//! Installed Panel and Window presentation on Mac. Each document has a separately
+//! attested Browser, anonymous socket and pixel file. No page chooses a path.
 #[cfg(feature="macos-plugin-local-qa")]
 #[path = "cef_window_picker_macos.rs"]
 mod window_picker;
@@ -155,7 +155,7 @@ fn signed_document_operation(window:bool, body:&str)->bool {
     let op=body.split_once('\n').map_or(body,|(op,_)|op);
     if matches!(op,"take"|"storage"|"storage.begin"|"storage.chunk"|"storage.commit"|"storage.read"|"storage.abort") {return true;}
     if window {return op=="ack" || op=="timer";}
-    body.starts_with('{') || matches!(op,"ready"|"keys.ready"|"keys.take"|"keys.done"|"status"|"host.focus"|
+    history_operation(body).is_some() || body.starts_with('{') || matches!(op,"ready"|"keys.ready"|"keys.take"|"keys.done"|"status"|"host.focus"|
         "actions.ready"|"actions.submit"|"actions.restore"|"host.hide.admit"|"host.hide.observed"|"host.hide.commit")
 }
 fn history_operation(body: &str) -> Option<(u32, &str)> {
@@ -487,7 +487,9 @@ unsafe extern "C" fn release_owner(p: *const c_void) {
 
 impl PanelPresentation for Owner {
     fn ready(&self) -> bool {
-        self.runtime.available()
+        self.runtime.available() && self.runtime.signed_surfaces().is_none_or(|roles| {
+            roles & crate::public_plugins::package_macos::SIGNED_PANEL_ROLE != 0
+        })
     }
     fn open(&self, ticket: PanelLaunch) -> Option<PanelIdentity> {
         smoke_stage("open");
@@ -996,40 +998,62 @@ pub(crate) fn probe() -> bool {
 }
 
 pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc<ManagementState>) {
-    let Some(root) = app.path().app_data_dir().ok() else {
-        return;
-    };
     #[cfg(feature="macos-plugin-local-qa")]
-    let Some(renderer) = local_renderer::launcher() else { return };
+    if let Some(renderer) = local_renderer::launcher() {
+        register_presenters(app, runtime, host, renderer);
+    }
     #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
-    let Some(renderer) = crate::public_plugins::cef_renderer_signed_macos::launcher() else {return;};
-    // A missing or mismatched component must not advertise effective presentation.
+    {
+        // Bundle verification and both private CEF process handshakes can block.
+        // The launcher and ordinary search remain available during discovery.
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let Some(renderer) = crate::public_plugins::cef_renderer_signed_macos::launcher() else { return };
+            let roles = register_presenters(&app, runtime, host.clone(), renderer);
+            if roles != 0 {
+                host.signed_renderer_roles.store(roles, Ordering::Release);
+                let _ = tauri::Emitter::emit_to(&app, "main", "mac-plugin-presentation-ready", ());
+            }
+        });
+    }
+}
+
+fn register_presenters(
+    app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc<ManagementState>, renderer: RendererLauncher,
+) -> u8 {
+    let Some(root) = app.path().app_data_dir().ok() else { return 0 };
     let panel = renderer.open(false).filter(Browser::checkout_valid);
     let window = renderer.open(true).filter(Browser::checkout_valid);
-    if panel.is_none() && window.is_none() { return; }
+    if panel.is_none() && window.is_none() { return 0; }
     let panel_ready = panel.is_some();
     let owner = Arc::new(Owner {
-        app: app.clone(), root, renderer, runtime, host:host.clone(),
+        app: app.clone(),
+        root,
+        renderer,
+        runtime,
+        host,
         next: AtomicU64::new(1),
         warm: RendererSpare::from_optional(panel),
         active: Mutex::new(None),
         #[cfg(feature="macos-plugin-local-qa")]
         share_view: Default::default(),
     });
-    #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
-    let roles = u8::from(panel_ready) | (u8::from(window.is_some()) << 1);
+    use crate::public_plugins::package_macos::{SIGNED_PANEL_ROLE, SIGNED_WINDOW_ROLE};
+    let mut roles = 0;
     if let Some(window) = window {
-        app.manage(Arc::new(WindowTransfers::new(Arc::new(WindowOwner {
+        let window_owner = WindowOwner {
             owner: owner.clone(),
             warm: RendererSpare::ready(window),
-        }))));
+        };
+        let transfers = WindowTransfers::new(Arc::new(window_owner));
+        if app.manage(Arc::new(transfers)) {
+            roles |= SIGNED_WINDOW_ROLE;
+        }
     }
-    if panel_ready {
-        app.manage(owner.clone());
-        app.manage(owner as Presenter);
+    if panel_ready && app.manage(owner.clone()) && app.manage(owner as Presenter) {
+        roles |= SIGNED_PANEL_ROLE;
     }
-    #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
-    host.signed_renderer_roles.store(roles, Ordering::Release);
+    roles
 }
 
 struct WindowOwner {
@@ -1063,7 +1087,9 @@ struct WindowReservation {
 }
 impl WindowRenderer for WindowOwner {
     fn ready(&self) -> bool {
-        self.owner.runtime.available()
+        self.owner.runtime.available() && self.owner.runtime.signed_surfaces().is_none_or(|roles| {
+            roles & crate::public_plugins::package_macos::SIGNED_WINDOW_ROLE != 0
+        })
     }
     fn reserve(&self, plugin: &str, window_flags: u8) -> Option<Box<dyn ReservedWindow>> {
         // A rapid reopen may arrive before the preceding reservation has

@@ -59,6 +59,25 @@ export const client: LauncherClient = {
   listenShown: (handler) => listen('launcher://shown', (event) => handler(event.payload)),
   listenHidden: (handler) => listen('launcher://hidden', () => handler()),
   listenBuiltinFeaturesChanged: (handler) => listen('builtin-features://changed', () => handler()),
+  watchMacPluginPresentation: async (handler) => {
+    let sequence = 0
+    let active = true
+    const refresh = async () => {
+      const request = ++sequence
+      try {
+        const caps = parseHostCapabilities(await invoke<unknown>('get_host_capabilities'))
+        if (active && sequence === request && caps?.platform === 'macos') {
+          handler(caps.macPluginPanels === true, caps.macPluginWindows === true)
+        }
+      } catch {
+        // Keep the last authenticated capability snapshot.
+      }
+    }
+    const unlisten = await listen('mac-plugin-presentation-ready', () => { void refresh() })
+    // Registration may follow completion of both handshakes.
+    void refresh()
+    return () => { active = false; unlisten() }
+  },
   listenPublicPluginPermissionsChanged: (handler) => listen('public-plugin-permissions-changed', () => handler()),
   listenMessageStateChanged: (handler) =>
     listen('message-center://state-changed', (event) => handler(event.payload)),

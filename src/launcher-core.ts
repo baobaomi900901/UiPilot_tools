@@ -956,8 +956,10 @@ function projectSnapshot(model: Model, compositionPreview?: readonly ViewResult[
 
 export function createLauncherCore(client: LauncherClient, maximumQuerySequence = Number.MAX_SAFE_INTEGER,
   capabilities: HostCapabilities = previewCapabilities): LauncherCore {
-  const pluginPanelsAvailable = capabilities.plugins || (capabilities.platform === 'macos' && capabilities.macPluginPanels === true)
-  const pluginWindowsAvailable = capabilities.plugins || (capabilities.platform === 'macos' && capabilities.macPluginWindows === true)
+  let pluginPanelsAvailable = capabilities.plugins || (capabilities.platform === 'macos' && capabilities.macPluginPanels === true)
+  let pluginWindowsAvailable = capabilities.plugins || (capabilities.platform === 'macos' && capabilities.macPluginWindows === true)
+  const watchPresentation = capabilities.platform === 'macos' && capabilities.macPluginMainResults === true &&
+    (!pluginPanelsAvailable || !pluginWindowsAvailable) && client.watchMacPluginPresentation !== undefined
   const messageCenter = createMessageCenterCore(client)
   const model: Model = {
     view: 'launcher',
@@ -1065,6 +1067,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   let unlisten: (() => void) | undefined
   let unlistenHidden: (() => void) | undefined
+  let unlistenPresentation: (() => void) | undefined
   let unlistenBuiltinFeaturesChanged: (() => void) | undefined
   let unlistenScreenshotError: (() => void) | undefined
   let unlistenPanelError: (() => void) | undefined
@@ -3675,7 +3678,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function preparePanelHostInputFocusListener(): Promise<boolean> {
-    if (!pluginPanelsAvailable) return Promise.resolve(true)
+    if (!pluginPanelsAvailable && !watchPresentation) return Promise.resolve(true)
     if (panelFocusListenerRegistration) return panelFocusListenerRegistration
     panelFocusListenerRegistration = (async () => {
       let registered: (() => void) | undefined
@@ -4694,6 +4697,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     }
     let registered: (() => void) | undefined
     let hiddenRegistered: (() => void) | undefined
+    let presentationRegistered: (() => void) | undefined
     let builtinFeaturesChangedRegistered: (() => void) | undefined
     let panelErrorsRegistered: (() => void) | undefined
     let panelStatusRegistered: (() => void) | undefined
@@ -4703,10 +4707,23 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       registered = await client.listenShown(shown)
       hiddenRegistered = await client.listenHidden(hidden)
       if (capabilities.builtinFeatures) builtinFeaturesChangedRegistered = await client.listenBuiltinFeaturesChanged?.(builtinFeaturesChanged)
-      if (pluginPanelsAvailable) {
+      if (pluginPanelsAvailable || watchPresentation) {
         panelErrorsRegistered = await client.listenPluginPanelError(handlePanelError)
         panelStatusRegistered = await client.listenPluginPanelStatus?.(handlePanelStatus)
         panelResetsRegistered = await client.listenPluginPanelReset(handlePanelReset)
+      }
+      if (watchPresentation) {
+        presentationRegistered = await client.watchMacPluginPresentation?.((panels, windows) => {
+          if (destroyed || (panels === pluginPanelsAvailable && windows === pluginWindowsAvailable)) return
+          capabilities = { ...capabilities, macPluginPanels: panels, macPluginWindows: windows }
+          pluginPanelsAvailable = panels
+          pluginWindowsAvailable = windows
+          if (model.view === 'launcher' && model.launcherMode === 'applications' && model.invocationId) {
+            cancelSlashSearch()
+            if (advanceApplicationSequence()) deferCurrentSearch(false)
+          }
+          publish(true)
+        })
       }
       if (capabilities.screenshot) screenshotErrorsRegistered = await client.listenScreenshotError((payload) => {
         const error = exactPlainRecord(payload, ['code', 'invocationId', 'querySequence'])
@@ -4719,6 +4736,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     } catch {
       registered?.()
       hiddenRegistered?.()
+      presentationRegistered?.()
       builtinFeaturesChangedRegistered?.()
       panelErrorsRegistered?.()
       panelStatusRegistered?.()
@@ -4732,6 +4750,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     if (destroyed) {
       registered()
       hiddenRegistered()
+      presentationRegistered?.()
       builtinFeaturesChangedRegistered?.()
       panelErrorsRegistered?.()
       panelStatusRegistered?.()
@@ -4741,6 +4760,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     }
     unlisten = registered
     unlistenHidden = hiddenRegistered
+    unlistenPresentation = presentationRegistered
     unlistenBuiltinFeaturesChanged = builtinFeaturesChangedRegistered
     unlistenPanelError = panelErrorsRegistered
     unlistenPanelStatus = panelStatusRegistered
@@ -4811,6 +4831,8 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     unlisten = undefined
     unlistenHidden?.()
     unlistenHidden = undefined
+    unlistenPresentation?.()
+    unlistenPresentation = undefined
     unlistenBuiltinFeaturesChanged?.()
     unlistenBuiltinFeaturesChanged = undefined
     unlistenScreenshotError?.()
@@ -4916,7 +4938,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   return {
     client,
-    capabilities,
+    get capabilities() { return capabilities },
     submitMacImage,
     resetMacImageSearch,
     getSnapshot,

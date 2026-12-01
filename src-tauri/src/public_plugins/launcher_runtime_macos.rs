@@ -90,7 +90,7 @@ struct RuntimeInput<I = PluginInvocation> {
     deadline: Instant,
 }
 trait RuntimeTransport: Send + Sync {
-    fn signed_surfaces(&self)->Option<u8>{None}
+    fn signed_surfaces(&self) -> Option<u8> { None }
     fn supports_presentation_services(&self) -> bool { true }
     fn timeout_proof(&self) -> bool { false }
     fn readiness(&self, _: &[u8], _: &AtomicBool) -> Option<Vec<u8>> { None }
@@ -243,9 +243,9 @@ impl LauncherRuntime {
         #[cfg(all(feature = "macos-plugin-signed-mainresult", not(feature = "macos-plugin-local-qa")))]
         if signed_mainresult::normal_startup(std::env::args_os().count(), crate::plugin_runtime_preflight) {
             #[cfg(feature="macos-plugin-signed-presentation")]
-            let transport:Arc<dyn RuntimeTransport>=Arc::new(signed_mainresult::SignedPresentation(Arc::downgrade(&management)));
+            let transport: Arc<dyn RuntimeTransport> = Arc::new(signed_mainresult::SignedPresentation::new(&management));
             #[cfg(not(feature="macos-plugin-signed-presentation"))]
-            let transport:Arc<dyn RuntimeTransport>=Arc::new(signed_mainresult::SignedMainResult);
+            let transport: Arc<dyn RuntimeTransport> = Arc::new(signed_mainresult::SignedMainResult);
             return Self::construct(management, registry, Some(transport),
                                    PublicActivationMode::Submit.request_timeout());
         }
@@ -322,13 +322,18 @@ impl LauncherRuntime {
     }
     pub(super) fn check_staged(&self, token: &str, graph: &super::runtime_modules::RuntimeModuleGraph, profile: (bool,bool,bool), active: &AtomicBool) -> bool {
         let Some(transport) = self.transport.as_ref().filter(|_| self.available() && active.load(Ordering::Acquire)) else { return false };
-        if (!transport.supports_presentation_services() || transport.signed_surfaces().is_some()) && profile != (false, false, false) { return false; }
+        let signed_profile = !transport.supports_presentation_services() || transport.signed_surfaces().is_some();
+        if signed_profile && profile != (false, false, false) {
+            return false;
+        }
         let Ok(frame) = serde_json::to_vec(&serde_json::json!({"version":1,"readiness":token,"graph":graph,"panelActions":profile.0,"windowActions":profile.1,"resultActions":profile.2,"remainingMs":5000})) else { return false };
         let deadline = Instant::now() + Duration::from_secs(5);
         frame.len() <= super::runtime_modules::MAX_MODULE_INIT_BYTES && transport.readiness(&frame, active)
             .is_some_and(|bytes| bytes == serde_json::json!({"ready":token}).to_string().as_bytes()) && active.load(Ordering::Acquire) && Instant::now() < deadline
     }
-    pub(crate) fn signed_surfaces(&self)->Option<u8>{self.transport.as_ref().and_then(|t|t.signed_surfaces())}
+    pub(crate) fn signed_surfaces(&self) -> Option<u8> {
+        self.transport.as_ref().and_then(|transport| transport.signed_surfaces())
+    }
     pub(crate) fn main_results_only(&self) -> bool {
         self.transport.as_ref().is_some_and(|transport| !transport.supports_presentation_services())
     }
