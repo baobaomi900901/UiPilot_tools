@@ -157,3 +157,9 @@ open -n -W -a "$NEW_FIXED_PATH_APP" \
 ### 跨应用划词翻译
 
 在固定路径打开本机 QA App，安装翻译 QA 归档，启用插件和「读取选中文字」，并在 macOS 的「隐私与安全性 → 辅助功能」允许这个 App。在 UiPilot「设置 → 通用」录制划词快捷键，确认显示「划词快捷键已启用」。在文本编辑器选中一段自写的非敏感文字，保持编辑器在前台并按该快捷键。预期进入原版翻译面板，源文本与选区一致。无服务凭据时仍可验收取词和预填。关闭「读取选中文字」后应暂停。锁屏回执不能证明系统全局按键或跨应用选区读取已通过。
+
+### 在同一候选上重复运行桌面回归
+
+在已解锁的专用 Mac 桌面运行 `python3 scripts/verify-macos-launcher-qa.py "$NEW_FIXED_PATH_APP" "$QA_OUTPUT/new-logs"`。最后一个参数为尚未创建的日志目录。脚本依次检查预检、XPC 和七个启动器场景；每个场景核对独有的检查点、进程退出状态和真实焦点回执。番茄钟在这里使用三秒计时，完整十分钟到期另行验收。
+
+手动触发 Desktop port verification 工作流时可选 `macos_launcher_qa`。在相应 Mac runner 上准备固定校验值的 arm64 CEF 压缩包与 CMake，通过仓库变量 `UIPILOT_CEF_ARCHIVE` 和 `UIPILOT_CMAKE_BIN` 指定两者在 runner 上的绝对路径。工作流临时构建固定路径的 QA App，上传逐场景日志。普通内测 DMG 由同一工作流先行独立构建。

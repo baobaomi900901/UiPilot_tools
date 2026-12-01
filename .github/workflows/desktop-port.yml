@@ -1,5 +1,11 @@
 name: Desktop port verification
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      macos_launcher_qa:
+        description: Run local-QA launcher scenarios on an unlocked Mac runner
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -22,6 +28,13 @@ jobs:
         with:
           name: shared-plugins-${{ github.sha }}
           path: shared-plugins/
+          if-no-files-found: error
+      - name: Match Mac QA launcher fixtures to the standard archives
+        run: python3 scripts/package-macos-business-qa.py shared-plugins mac-business-qa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-business-plugins-local-qa-${{ github.sha }}
+          path: mac-business-qa/
           if-no-files-found: error
   macos:
     needs: shared_plugin
@@ -75,6 +88,31 @@ jobs:
           name: macos-arm64-internal-${{ github.sha }}
           path: ${{ steps.mac_candidate.outputs.path }}
           if-no-files-found: error
+      - name: Stage isolated XPC and CEF launcher QA
+        if: inputs.macos_launcher_qa
+        env:
+          CEF_ARCHIVE: ${{ vars.UIPILOT_CEF_ARCHIVE }}
+          CMAKE_BIN: ${{ vars.UIPILOT_CMAKE_BIN }}
+        run: |
+          test -f "$CEF_ARCHIVE" && test -x "$CMAKE_BIN" || { echo "Configure runner CEF and CMake paths"; exit 1; }
+          qa_dir=$(mktemp -d "$RUNNER_TEMP/uipilot-launcher.XXXXXXXX")
+          echo "UIPILOT_QA_DIR=$qa_dir" >> "$GITHUB_ENV"
+          npm run tauri -- build --target aarch64-apple-darwin --bundles app --features macos-plugin-local-qa,macos-screenshot-preview --config src-tauri/tauri.macos-screenshot.conf.json -- --locked
+          python3 scripts/stage-macos-plugin-local-qa.py "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/macos/UiPilot_tools.app" "$qa_dir/UiPilot-QA.app" --cef-archive "$CEF_ARCHIVE" --cmake "$CMAKE_BIN"
+      - uses: actions/download-artifact@v4
+        if: inputs.macos_launcher_qa
+        with:
+          name: mac-business-plugins-local-qa-${{ github.sha }}
+          path: ${{ env.UIPILOT_QA_DIR }}/plugins
+      - name: Verify focused launcher and six business scenarios
+        if: inputs.macos_launcher_qa
+        run: python3 scripts/verify-macos-launcher-qa.py "$UIPILOT_QA_DIR/UiPilot-QA.app" "$UIPILOT_QA_DIR/logs" --business-plugins "$UIPILOT_QA_DIR/plugins"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && inputs.macos_launcher_qa && env.UIPILOT_QA_DIR != '' }}
+        with:
+          name: macos-launcher-qa-logs-${{ github.sha }}
+          path: ${{ env.UIPILOT_QA_DIR }}/logs/
+          if-no-files-found: warn
   windows:
     needs: shared_plugin
     runs-on: [self-hosted, Windows, X64, uipilot-provider]

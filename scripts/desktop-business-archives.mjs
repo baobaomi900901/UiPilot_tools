@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,7 +12,9 @@ if (!directory || rest.length || !(action === 'pack' && !platform ||
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(root, 'packages/plugin-cli/dist/cli.mjs');
-const output = path.resolve(directory);
+const destination = path.resolve(directory);
+if (action === 'pack') mkdirSync(destination);
+const output = realpathSync(destination);
 const names = ['clipboard-history', 'notes', 'ocr', 'pomodoro', 'translate'];
 const archives = names.map(name => ({
   filename: name + '.uipilot-plugin',
@@ -24,7 +26,6 @@ function pluginCli(...args) {
 }
 
 if (action === 'pack') {
-  mkdirSync(output);
   for (const { filename, source } of archives) {
     pluginCli('pack', source, '--platform', 'windows', '--output', path.join(output, filename));
   }
