@@ -15,6 +15,8 @@
 - 大于等于 16 MiB 的文件在同一个已校验文件描述符上用四个固定区段并行读取，按区段序号、偏移、长度和 SHA-256 摘要折叠。每个字节仍被读取；同时最多四个 256 KiB 缓冲区。该摘要仅供进程内静态签名快照比较，短读或文件身份变化均拒绝。
 - Apple 团队签名构建的要求独立保留。本机验收结果单独记录。
 
+本机验收包在退出后才更换组件。安装版的 Panel 和 Window 在 CEF 主进程禁用仅供 Chromium 运行中更新使用的 `MacAppCodeSignClone`，避免临时克隆的硬链接改变封装内渲染器可执行文件的链接数和变更时间。内容摘要、签名和运行身份检查采用原有规则。对照检查分别观察原版和优化版在 Panel、Window 启动时的元数据，再比较正常启动器各阶段耗时。[Chromium 克隆实现](https://chromium.googlesource.com/chromium/src/+/lkgr/chrome/browser/mac/code_sign_clone_manager.mm)
+
 ## 构建与无界面检查
 
 使用仓库既有 arm64 工具链及缓存依赖，从仓库根目录运行。
