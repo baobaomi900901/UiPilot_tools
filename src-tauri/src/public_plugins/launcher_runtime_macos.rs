@@ -242,6 +242,7 @@ impl LauncherRuntime {
         }
         #[cfg(all(feature = "macos-plugin-signed-mainresult", not(feature = "macos-plugin-local-qa")))]
         if signed_mainresult::normal_startup(std::env::args_os().count(), crate::plugin_runtime_preflight) {
+            management.enable_signed_network_candidate();
             #[cfg(feature="macos-plugin-signed-presentation")]
             let transport: Arc<dyn RuntimeTransport> = Arc::new(signed_mainresult::SignedPresentation::new(&management));
             #[cfg(not(feature="macos-plugin-signed-presentation"))]
@@ -337,7 +338,7 @@ impl LauncherRuntime {
                 _ => false,
             }
         });
-        if signed_profile && !signed_actions && profile != (false, false, false) {
+        if signed_profile && !signed_actions && (profile.0 || profile.1) {
             return false;
         }
         let Ok(frame) = serde_json::to_vec(&serde_json::json!({"version":1,"readiness":token,"graph":graph,"panelActions":profile.0,"windowActions":profile.1,"resultActions":profile.2,"remainingMs":5000})) else { return false };

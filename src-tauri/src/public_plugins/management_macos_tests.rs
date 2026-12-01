@@ -776,7 +776,7 @@ fn invalid_or_conflicting_command_changes_never_mutate_the_inventory() {
 
 #[cfg(all(feature = "macos-plugin-signed-mainresult", not(feature = "macos-plugin-local-qa")))]
 #[test]
-fn signed_mainresult_catalog_excludes_older_candidate_permissions_after_reopen() {
+fn signed_mainresult_catalog_restores_scoped_https_after_reopen() {
     let temp = Temp::new();
     let path = temp.0.join("package/plugin.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -794,8 +794,8 @@ fn signed_mainresult_catalog_excludes_older_candidate_permissions_after_reopen()
     manager.main_results_only = true;
     let snapshot = manager.list().unwrap();
     assert!(snapshot.plugins.iter().any(|plugin| plugin.plugin_id == ID));
-    assert!(manager.runtime_catalog.is_empty());
-    assert!(manager.shortcut_catalog.is_empty());
+    assert!(manager.runtime_catalog.iter().any(|c| c.plugin_id == ID));
+    assert!(manager.shortcut_catalog.iter().any(|c| c.plugin_id == ID));
 }
 
 #[test]

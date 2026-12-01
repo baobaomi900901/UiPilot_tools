@@ -130,11 +130,11 @@ impl Tree {
         Ok(())
     }
     fn finish(self, host: &PublicPluginHost, candidate: bool) -> Result<VerifiedPackage> {
-        self.finish_with_surfaces(host, candidate, 0)
+        self.finish_with_surfaces(host, candidate, None)
     }
 
     fn finish_with_surfaces(
-        self, host: &PublicPluginHost, candidate: bool, signed_surfaces: u8,
+        self, host: &PublicPluginHost, candidate: bool, signed_surfaces: Option<u8>,
     ) -> Result<VerifiedPackage> {
         if self
             .resources
@@ -149,12 +149,11 @@ impl Tree {
             .ok_or(PublicPackageError::InvalidPackage)?;
         validate_mac_json(manifest_bytes).ok_or(PublicPackageError::InvalidPackage)?;
         // Product enabling of one CEF surface must never enable any other candidate capability.
-        let product_surface = signed_surfaces != 0
-            && serde_json::from_slice(manifest_bytes)
-                .ok()
-                .and_then(|manifest| signed_package_surface(&manifest, signed_surfaces))
-                .is_some();
-        let mac_https_candidate = candidate || product_surface;
+        let product_candidate = signed_surfaces.is_some_and(|roles| {
+            serde_json::from_slice::<PublicManifestV1>(manifest_bytes).is_ok_and(|manifest|
+                manifest.signed_main_result_package() || signed_package_surface(&manifest, roles).is_some())
+        });
+        let mac_https_candidate = candidate || product_candidate;
         let manifest = parse_manifest_profile(manifest_bytes, host, mac_https_candidate)?;
         let basic = mac_https_candidate.then(|| super::manifest::basic_mac_surface(&manifest)).flatten();
         let history=mac_https_candidate && super::manifest::is_mac_history_panel(&manifest);
@@ -534,7 +533,7 @@ pub(super) fn read_signed_surface_source(
     path: &Path, host: &PublicPluginHost, directory: bool, roles: u8,
 ) -> Result<VerifiedPackage> {
     let tree = if directory { directory_tree(path)? } else { archive_tree(path)? };
-    tree.finish_with_surfaces(host, false, roles)
+    tree.finish_with_surfaces(host, false, Some(roles))
 }
 pub(super) fn read_archive_profile(path: &Path, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
     archive_tree(path)?.finish(host, mac_https_candidate)

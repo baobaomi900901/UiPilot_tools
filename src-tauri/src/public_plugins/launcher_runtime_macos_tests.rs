@@ -1342,10 +1342,15 @@ fn both_reference_bearer_scripts_use_installed_consent_and_exact_owner_after_reo
         manifest["runtime"]["entry"] = json!("runtime.js");
         temp.edit(|m| *m = manifest);
         fs::copy(root.join("dist/runtime.js"),temp.0.join("package/runtime.js")).unwrap();
-        let first = ManagementState::default();
+        let first = Arc::new(ManagementState::default());
+        let signed_runtime = |host, registry| LauncherRuntime::local_service_with_roles(
+            host, registry, Duration::from_secs(5), Some(Arc::new(std::sync::atomic::AtomicU8::new(0))),
+        );
+        let initial_runtime = signed_runtime(first.clone(), registry());
         first.enable_signed_network_candidate();
         temp.install(&first);
-        drop(first);
+        drop(initial_runtime);
+        first.finish_test_host();
         let state = Arc::new(ManagementState::default());
         state.enable_signed_network_candidate();
         let (broker, sent) = offline_broker(vec![(200,b"synthetic response".to_vec())]);
@@ -1365,7 +1370,7 @@ fn both_reference_bearer_scripts_use_installed_consent_and_exact_owner_after_reo
             Ok(())
         }).unwrap();
         let registry=registry();
-        let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
+        let runtime=signed_runtime(state.clone(),registry.clone());
         start(&runtime,&registry);
         let query = format!("/{name} request");
         let Route::Published(ok)=launch(&runtime,&temp.0,1,&query,true).unwrap() else {panic!("missing command")};
@@ -1537,7 +1542,6 @@ fn scoped_main_result_paste_requires_submit_write_and_exact_surface() {
 fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
     let temp=Temp::new();
     let host=Arc::new(ManagementState::default());
-    let runtime=LauncherRuntime::local_service(host.clone());
     let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.text-snippet/package").canonicalize().unwrap();
     use std::io::Write;
     use super::super::manifest::PublicPermission::ClipboardPaste;
@@ -1566,6 +1570,12 @@ fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
         assert!(prepare(m,&upgrade).is_err());
         Ok(())
     }).unwrap();
+    // Use normal signed inventory admission with no CEF roles. Only the Apple
+    // XPC peer is substituted by the local product service ABI in this test.
+    let signed_runtime = |host: Arc<ManagementState>| LauncherRuntime::local_service_with_roles(
+        host, registry(), Duration::from_secs(30), Some(Arc::new(std::sync::atomic::AtomicU8::new(0))),
+    );
+    let runtime = signed_runtime(host.clone());
     host.enable_signed_network_candidate();
     host.with(&temp.0,|m|{
         let initial=prepare(m,&base)?.unwrap();
@@ -1603,7 +1613,7 @@ fn released_snippet_publishes_opaque_action_metadata_from_the_command_entry() {
     host.finish_test_host();
     let host=Arc::new(ManagementState::default());
     host.enable_signed_network_candidate();
-    let runtime=LauncherRuntime::local_service(host.clone());
+    let runtime=signed_runtime(host.clone());
     assert!(!host.paste_capture_needed());
     host.warm_paste_inventory(&temp.0).unwrap();
     assert!(host.paste_capture_needed());

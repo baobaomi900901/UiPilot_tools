@@ -487,7 +487,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
-    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r| r.presentation_services_available()) {
+    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r| r.available()) {
         // Capture eligibility must be known before the first launcher steals focus.
         // A locked or invalid inventory leaves that invocation without a paste target.
         if let Ok(root) = app.path().app_data_dir() {

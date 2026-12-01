@@ -373,10 +373,11 @@ impl MacPluginLifecycle {
         }
         Ok(self.authority_revision())
     }
-    pub(super) fn paste_capture_needed(&self) -> bool {
+    pub(super) fn paste_capture_needed(&self, signed_main_results: bool) -> bool {
         self.runtime.is_some() && self.document.plugins.iter().any(|(id,row)| {
             let Some(package)=self.packages.get(id) else { return false };
             let manifest=package.manifest();
+            if signed_main_results && !manifest.signed_main_result_package() { return false; }
             let granted = |p: &PublicPermission| row.grants.contains(p) && manifest.permissions.contains(p);
             row.enabled && !row.cleanup_pending && ((manifest.runtime.result_actions &&
                 [PublicPermission::ClipboardWrite,PublicPermission::ClipboardPaste].iter().all(granted)) ||

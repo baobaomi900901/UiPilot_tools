@@ -250,9 +250,9 @@ python3 scripts/stage-macos-plugin-renderer.py "$source_app" "$new_app" "$offici
 
 | 能力 | 正常签名入口与本机 QA 的边界 |
 | --- | --- |
-| 多命令、结果动作 | 正式 MainResult 支持符合普通 Mac 校验的单命令和按稳定 ID 选取的多命令。可执行基础结果复制。正式入口排除 `runtime.resultActions`、网络、分享与图片输入，也没有转发结果的 `onAction`。本机 QA 有独立的结果动作传输，可覆盖 text-snippet 的复制、打开 URL、显式贴回及各自授权。将这些动作一般化到正式入口仍需开发。[结果动作宿主](../../src-tauri/src/public_plugins/launcher_actions_macos.rs) · [QA 传输](../../src-tauri/src/public_plugins/xpc_runtime_macos.rs) |
-| HTTPS、凭据、企业集成 | 正式 Panel 接受符合 OCR 或翻译契约的权限、端点与服务组合。通用 MainResult HTTPS、按主机绑定的 Bearer、任意业务 Panel 网络组合不在正式入口。QA 的 submit MainResult 另有 HTTPS 和限定服务准入。仓库的 auth-check 指向 httpbun.com，要求公开测试值，不能作为企业内网、SSO 或客户密钥链路的实测。企业包须逐项核对清单与目标服务。[认证夹具清单](../../examples/public-plugins/com.uipilot.demo-auth-check/package/plugin.json) · [示例目录](../plugin-sdk/plugin-examples.md) |
+| 多命令、结果动作 | 正式 MainResult 和本机 QA 采用稳定命令 ID；符合动作清单的 text-snippet 可从结果菜单显式复制、打开 URL、贴回原窗口，或通过 onAction 发布新结果。宿主检查当前结果、一次性动作及各项授权。动作模式排除网络、分享和图片。[结果动作宿主](../../src-tauri/src/public_plugins/launcher_actions_macos.rs) · [QA 传输](../../src-tauri/src/public_plugins/xpc_runtime_macos.rs) |
+| HTTPS、凭据、企业集成 | 正式 Panel 接受符合 OCR 或翻译契约的权限、端点与服务组合。正式和 QA 均可为单个 submit MainResult 提供获批 HTTPS 目标与按主机绑定的 Bearer 凭据引用。原 demo-http、auth-check、demo-credentials 使用离线传输复核请求与撤权；正式入口仍排除任意网络 Panel 和 MainResult 宿主服务凭据。仓库的 auth-check 指向 httpbun.com，要求公开测试值，不能作为企业内网、SSO 或客户密钥链路的实测。企业包须逐项核对清单与目标服务。[认证夹具清单](../../examples/public-plugins/com.uipilot.demo-auth-check/package/plugin.json) · [示例目录](../plugin-sdk/plugin-examples.md) |
 | 页面入口、静态资源与动作 | v1 校验允许合法的相对 HTML 入口；正式 CEF 呈现另限 `dist/panel.html` 或 `dist/window.html`。页面快照供给入口 HTML、包内 CSS/JS，排除 Runtime 入口。模块相对加载不等于可以读取任意包资源。正式 Panel 的 Runtime 动作仅转发 OCR/翻译组合，Window 动作仅转发文件窗口组合；QA 的 Templates 动作回执不覆盖正式通用 Panel。[快照资源选择](../../src-tauri/src/public_plugins/package_macos.rs) · [CEF 操作分派](../../src-tauri/src/public_plugins/cef_launcher_panel_macos.rs) |
 | 分享、图片、文件 | SDK 的分享接收类型为 `text/plain`。正式入口核对来源和接收角色，可验证 OCR 文本送入翻译；其他自定义来源、接收器仍需正式准入和分派支持。图片随当前 OCR 请求交付；文件通过当前独立 Window 的 `files.openText` 选择器读取授权文本，需相应 Window 动作声明。历史面板的文件列表则受单独的目录授权约束。以上均不授予页面通用文件路径或图片读取权。[清单与角色](../../src-tauri/src/public_plugins/manifest.rs) · [文档分派](../../src-tauri/src/public_plugins/cef_launcher_panel_macos.rs) |
 
-**签名机验收**应在同团队正式包里核对宿主、XPC、CEF 角色、正常启动器文档回执与撤权，并用明确授权的服务账户另验在线 OCR/翻译及钥匙串。跨应用 AX 选区、贴回目标和系统选择器需要实机授权与焦点条件。证书可用于验证已经实现的路径；上表所列的通用动作、网络、分享和自定义页面入口仍有独立代码缺口。
+**签名机验收**应在同团队正式包里核对宿主、XPC、CEF 角色、正常启动器文档回执与撤权，并用明确授权的服务账户另验在线 OCR/翻译及钥匙串。跨应用 AX 选区、贴回目标和系统选择器需要实机授权与焦点条件。证书可用于验证已经实现的路径；动作与网络的组合、一般分享角色及自定义页面入口仍有独立代码缺口。

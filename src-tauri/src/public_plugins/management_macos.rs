@@ -605,7 +605,7 @@ impl Management {
             return Ok(None);
         };
         let host = PublicPluginHost::current(PublicPlatform::Macos);
-        let package = match self.signed_surfaces {
+        let package = match self.signed_surfaces.or(self.main_results_only.then_some(0)) {
             Some(roles) => super::package_macos::read_signed_surface_source(
                 path, &host, matches!(selection.kind, SourceKind::Directory), roles,
             ),
@@ -1124,7 +1124,7 @@ impl ManagementState {
             m.expected(revision)?;
             if enabled {
                 if let Some(package) = m.host.disabled_package(id, m.network_candidate || m.signed_surfaces.is_some())? {
-                    if m.signed_surfaces.is_some() && !m.allows_installed_commands(package.manifest()) {
+                    if (m.main_results_only || m.signed_surfaces.is_some()) && !m.allows_installed_commands(package.manifest()) {
                         return Err(Error::RuntimeNotReady);
                     }
                     let active = self.start_page_probe(&epoch)?;
@@ -1170,7 +1170,7 @@ impl ManagementState {
             let runtime = self.panel_runtime.get().and_then(Weak::upgrade).filter(|r| r.available());
             let manifest = pending.prepared.package().manifest();
             let signed_surface = m.signed_surfaces.and_then(|roles| signed_package_surface(manifest, roles));
-            if m.signed_surfaces.is_some() && signed_surface.is_none() && !manifest.signed_main_result_package() {
+            if (m.main_results_only || m.signed_surfaces.is_some()) && signed_surface.is_none() && !manifest.signed_main_result_package() {
                 return Err(Error::RuntimeNotReady);
             }
             if pending.refresh || m.network_candidate || signed_surface.is_some() {
@@ -1412,7 +1412,9 @@ impl ManagementState {
         Ok(lease.clone())
     }
     pub(crate) fn paste_capture_needed(&self) -> bool {
-        self.inner.try_lock().is_ok_and(|state| state.as_ref().is_some_and(|m| m.host.paste_capture_needed()))
+        let signed = self.panel_runtime.get().and_then(Weak::upgrade)
+            .is_some_and(|runtime| runtime.main_results_only() || runtime.signed_surfaces().is_some());
+        self.inner.try_lock().is_ok_and(|state| state.as_ref().is_some_and(|m| m.host.paste_capture_needed(signed)))
     }
     pub(crate) fn reset_shares(&self) {
         if let Ok(mut panels) = self.panels.lock() { panels.close(); }

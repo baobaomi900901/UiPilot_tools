@@ -657,8 +657,12 @@ impl PublicManifestV1 {
     #[cfg(target_os = "macos")]
     pub(crate) fn signed_main_result_package(&self) -> bool {
         let host = PublicPluginHost::current(PublicPlatform::Macos);
-        validate_manifest(self, &host, false).is_ok()
-            && !self.runtime.result_actions && self.share.is_none() && self.network.is_none()
+        validate_manifest(self, &host, true).is_ok()
+            && self.panel.is_none() && self.window.is_none() && self.share.is_none()
+            && self.permissions.iter().all(|permission| matches!(permission,
+                PublicPermission::ClipboardWrite | PublicPermission::ClipboardPaste |
+                PublicPermission::UrlOpen | PublicPermission::NetworkHttps))
+            && !(self.runtime.result_actions && self.network.is_some())
             && self.normalized_commands().all(|(_, cmd)| {
                 cmd.output_mode == PublicOutputMode::MainResult && cmd.input_capabilities.is_empty()
             })
