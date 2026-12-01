@@ -17,6 +17,7 @@ impl Output for NativeOutput {
         let started = unsafe { uipilot_timer_audio_start(bytes.as_ptr(), bytes.len()) };
         #[cfg(feature="macos-plugin-local-qa")]
         if started { crate::local_launcher_smoke::pomodoro::observe_audio(true); }
+        else { crate::local_launcher_smoke::pomodoro::audio_event("nativePlaybackUnavailable"); }
         started
     }
     fn stop(&mut self) {
@@ -59,6 +60,8 @@ impl Alarm {
     pub(super) fn admit(&self, audio: TimerAudioCompletion) {
         let mut s = self.state.lock().unwrap();
         if s.terminal || s.focused || s.desired.is_some() {
+            #[cfg(feature="macos-plugin-local-qa")]
+            crate::local_launcher_smoke::pomodoro::audio_event(if s.focused { "suppressedByFocus" } else { "alarmAlreadyOwnedOrClosed" });
             let _ = self.timers.confirm_audio_without_start(&audio.ticket);
         } else {
             s.desired = Some(audio);
@@ -119,6 +122,8 @@ impl Alarm {
                 .admit_audio_start(&audio.ticket)
                 .unwrap_or(false)
             {
+                #[cfg(feature="macos-plugin-local-qa")]
+                crate::local_launcher_smoke::pomodoro::audio_event("roundNoLongerCurrent");
                 s.desired = None;
                 continue;
             }

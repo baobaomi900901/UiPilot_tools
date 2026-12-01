@@ -18,6 +18,11 @@ pub(crate) fn observe_timer(reply: Option<&str>) {
         *PHASE.lock().unwrap() = phase.to_owned();
     }
 }
+pub(crate) fn audio_event(event: &'static str) {
+    if selected() {
+        println!("{}", serde_json::json!({"pomodoroAudio":event}));
+    }
+}
 pub(crate) fn observe_audio(started: bool) {
     if selected() {
         if started { AUDIO.store(1, Ordering::Release); }
@@ -48,7 +53,7 @@ pub(super) fn drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bo
     let deadline = Instant::now() + Duration::from_secs(if quick { 18 } else { 630 });
     while !(phase("fired") && messages.smoke_has_pomodoro_message() && AUDIO.load(Ordering::Acquire) == 1) {
         if Instant::now() >= deadline {
-            println!("{}", serde_json::json!({"pomodoroTimeout":{"phase":PHASE.lock().unwrap().as_str(),"message":messages.smoke_has_pomodoro_message(),"nativeAudio":AUDIO.load(Ordering::Acquire)}}));
+            println!("{}", serde_json::json!({"pomodoroTimeout":{"phase":PHASE.lock().unwrap().as_str(),"message":messages.smoke_has_pomodoro_message(),"nativeAudio":AUDIO.load(Ordering::Acquire),"lockedAtStart":locked_at_start,"lockedAtTimeout":super::session_locked(),"mainFocused":main.is_focused().unwrap_or(false)}}));
             return Err("pomodoroDueMessageAndPlayback");
         }
         std::thread::sleep(Duration::from_millis(200));
