@@ -12,7 +12,7 @@ The signed normal-start path can be built and its closed behavior checked on a m
 
 Both staging steps check the signed copy before publishing it to the requested destination. Runtime staging requires the executable to confirm `eligibleNotConnected` when using an Apple identity. Renderer staging checks the same Runtime receipt again after the final host signature when the input already contains PluginRuntime.xpc. Its separate renderer receipt is `eligibleNotStarted`. Ad-hoc staging requires a refusal from each component, with zero XPC connections and zero renderer starts.
 
-The signed renderer currently accepts fixed verification documents. Installed Panel and Window documents in the local QA build use a different private channel and fixed-path code identity. Before enabling them in a distributable bundle, verify the installed-document path with same-team Apple identities, the suspended child identity and executable path, the caller identity, and the original plugin input/permission rules. Positive execution and process exit checks below require the intended Apple-signed bundle.
+The renderer acceptance commands use fixed verification documents. The separate `macos-plugin-signed-presentation` feature admits installed documents through normal startup after each renderer role passes same-team verification. Its launcher scope and outstanding signing-machine checks are listed below. Local QA uses a fixed-path code identity. To verify the same signed host with Data Protection Keychain access, add the precise provisioning profile after Runtime and CEF staging. [Combined host instructions](../../docs/testing/macos-keychain-signed-qa.md)
 
 ### Headless signed transport check
 

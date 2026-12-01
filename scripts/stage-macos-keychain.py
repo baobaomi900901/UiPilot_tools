@@ -128,5 +128,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         stage(args.ordinary_app, args.profile, args.identity_sha1.upper(), args.new_app, args.plugin_host)
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, str(error) + "\n")
