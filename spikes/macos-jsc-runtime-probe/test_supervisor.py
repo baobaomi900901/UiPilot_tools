@@ -68,4 +68,3 @@ class NativeHelper(unittest.TestCase):
                 self.assertNotEqual(old.pid, fresh.pid)
 
 if __name__ == '__main__': unittest.main()
-

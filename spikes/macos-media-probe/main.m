@@ -75,14 +75,14 @@
     if(view){
         @try { [view stopLoading];[view evaluateJavaScript:@"if(window.probeStop)window.probeStop();" completionHandler:nil];
             [view setAllMediaPlaybackSuspended:YES completionHandler:nil];
-        } @catch(NSException *exception){(void)exception;[self log:@"清理：原生异常（不确定）"];} 
+        } @catch(NSException *exception){(void)exception;[self log:@"清理：原生异常（不确定）"];}
         [view.configuration.userContentController removeScriptMessageHandlerForName:@"probe"];
         view.navigationDelegate=nil;view.UIDelegate=nil;[view removeFromSuperview];
     }
     self.fixtureHTML=nil;self.fixtureURL=nil;self.nonce=nil;
     if(reason)[self log:reason];
 }
-- (void)cancel:(id)sender {(void)sender;[self stop:@"已退役当前案例并请求停止/销毁；迟到回调无权加载。"];} 
+- (void)cancel:(id)sender {(void)sender;[self stop:@"已退役当前案例并请求停止/销毁；迟到回调无权加载。"];}
 - (void)windowWillClose:(NSNotification *)notification {(void)notification;[self stop:nil];[NSApp terminate:nil];}
 - (void)applicationWillTerminate:(NSNotification *)notification {(void)notification;[self stop:nil];}
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {(void)sender;return YES;}
@@ -124,14 +124,14 @@
                     [s start:YES sequence:NO delay:NO];
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                         ProbeApp *owner=weakSelf;if(!owner)return;
-                        [owner completeSuspension:weakView ticket:ticket]; 
+                        [owner completeSuspension:weakView ticket:ticket];
                     });
                     return;
                 }
                 [s completeSuspension:weakView ticket:ticket];
             });
         }];
-    } @catch(NSException *exception){(void)exception;[self stop:@"准备原生异常：不再加载，结果不确定。"];} 
+    } @catch(NSException *exception){(void)exception;[self stop:@"准备原生异常：不再加载，结果不确定。"];}
 }
 - (void)completeSuspension:(WKWebView *)view ticket:(ProbeTicket)ticket {
     if(![self owns:view ticket:ticket] || !probe_suspend_completed(&_life,ticket)) {
@@ -173,7 +173,7 @@
         if(next){
             s.sequenceStep++;ProbeTicket newTicket=probe_begin(&s->_life,(uintptr_t)(__bridge void *)v,NO);
             [s load:v ticket:newTicket reload:s.sequenceStep==1];
-        }else{[s stop:@"原生截止：请求暂停并销毁。WebContent 进程更换未强制触发，未验证。"];} 
+        }else{[s stop:@"原生截止：请求暂停并销毁。WebContent 进程更换未强制触发，未验证。"];}
     });
 }
 - (void)readNative:(WKWebView *)view ticket:(ProbeTicket)ticket stage:(NSString *)stage {
@@ -184,7 +184,7 @@
             NSString *raw=@"Unknown";switch(state){case WKMediaPlaybackStateNone:raw=@"None";break;case WKMediaPlaybackStatePlaying:raw=@"Playing";break;case WKMediaPlaybackStatePaused:raw=@"Paused";break;case WKMediaPlaybackStateSuspended:raw=@"Suspended";break;}
             [s log:[NSString stringWithFormat:@"原生 %@：%@（活动状态，非开关读回）",stage,raw]];
         });
-    }];} @catch(NSException *exception){(void)exception;[self stop:@"读取原生状态异常：不确定。"];} 
+    }];} @catch(NSException *exception){(void)exception;[self stop:@"读取原生状态异常：不确定。"];}
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     (void)controller;NSDictionary *body=[message.body isKindOfClass:NSDictionary.class]?message.body:nil;
@@ -222,9 +222,9 @@
 }
 - (void)webView:(WKWebView *)view requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type decisionHandler:(void (^)(WKPermissionDecision))handler {(void)view;(void)origin;(void)frame;(void)type;handler(WKPermissionDecisionDeny);}
 - (WKWebView *)webView:(WKWebView *)view createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {(void)view;(void)configuration;(void)action;(void)features;return nil;}
-- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {if(view==self.webView && navigation==self.expectedNavigation)[self readNative:view ticket:_life.current stage:@"固定页面加载后"];} 
-- (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {(void)error;if(view==self.webView && navigation==self.expectedNavigation)[self stop:@"导航失败：不确定。"];} 
+- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {if(view==self.webView && navigation==self.expectedNavigation)[self readNative:view ticket:_life.current stage:@"固定页面加载后"];}
+- (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {(void)error;if(view==self.webView && navigation==self.expectedNavigation)[self stop:@"导航失败：不确定。"];}
 - (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {[self webView:view didFailNavigation:navigation withError:error];}
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {if(view==self.webView)[self stop:@"WebContent 进程终止：已退役；恢复未验证。"];} 
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {if(view==self.webView)[self stop:@"WebContent 进程终止：已退役；恢复未验证。"];}
 @end
 int main(void) {@autoreleasepool {NSApplication *application=NSApplication.sharedApplication;[application setActivationPolicy:NSApplicationActivationPolicyRegular];ProbeApp *delegate=[ProbeApp new];application.delegate=delegate;[application run];}return 0;}

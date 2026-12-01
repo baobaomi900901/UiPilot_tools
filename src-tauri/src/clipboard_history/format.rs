@@ -37,4 +37,3 @@ pub(crate) fn normalize_clipboard_formats(
         .text
         .map(|text| ClipboardCapture::text(text, captured_at))
 }
-
