@@ -6,7 +6,7 @@ Windows 和 Mac 启动器 Panel 插件，查询并复制宿主管理的最近 50
 
 ## 合同与安装
 
-插件 1.2.1 要求 Host 0.17.0+，使用 submit / panel，hostKeyFocus 为 content。Host Keys 为 ArrowDown、ArrowUp、Tab、Shift+Tab、Delete，不接管输入框 Enter。权限为 ui.panel、clipboard.history.read、clipboard.history.copy。
+插件 1.2.2 的清单要求 Host 0.17.0+，使用 submit / panel，hostKeyFocus 为 content。Host Keys 为 ArrowDown、ArrowUp、Tab、Shift+Tab、Delete，不接管输入框 Enter。权限为 ui.panel、clipboard.history.read、clipboard.history.copy。
 
 在「设置 → 插件 → 公开插件」选择本目录 package 开发目录，确认历史读取与复制权限，再运行 /clipboard-history。已有粘贴授权不会自动授予复制权限。
 

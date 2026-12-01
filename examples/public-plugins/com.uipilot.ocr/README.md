@@ -4,11 +4,11 @@
 
 在主窗口面板中预览图片、识别并编辑文字，复制当前编辑后的全文。第一版使用主程序已配置的百度 OCR，布局和交互参考翻译插件。
 
-- 插件：`com.uipilot.ocr`，版本 `1.1.0`，默认命令 `/ocr`。
-- 要求：Windows、UiPilot `0.22.0+`；API/schema v1。
+- 插件：`com.uipilot.ocr`，版本 `1.1.1`，默认命令 `/ocr`。
+- 要求：Windows 或 macOS，UiPilot `0.22.0+`；API/schema v1。
 - 形态：`submit + panel`，声明 `image.ocr` 输入能力和 `panel.runtimeActions`。
 - 权限：`ui.panel`、`clipboard.write`、`network.https`、`credentials.baiduOcr`；网络主机为 `aip.baidubce.com`。
-- 安装包：`com.uipilot.ocr-1.1.0.uipilot-plugin`。
+- 安装包：`com.uipilot.ocr-1.1.1.uipilot-plugin`。
 
 ## 两种入口
 
@@ -55,8 +55,8 @@ node packages/plugin-cli/dist/cli.mjs validate examples/public-plugins/com.uipil
 打包时输出目录须已存在，输出文件名须未占用：
 
 ```powershell
-node packages/plugin-cli/dist/cli.mjs pack examples/public-plugins/com.uipilot.ocr/package --output artifacts/sharing-delivery/com.uipilot.ocr-1.1.0.uipilot-plugin --platform windows
-node packages/plugin-cli/dist/cli.mjs validate artifacts/sharing-delivery/com.uipilot.ocr-1.1.0.uipilot-plugin --platform windows
+node packages/plugin-cli/dist/cli.mjs pack examples/public-plugins/com.uipilot.ocr/package --output com.uipilot.ocr-1.1.1.uipilot-plugin --platform windows
+node packages/plugin-cli/dist/cli.mjs validate com.uipilot.ocr-1.1.1.uipilot-plugin --platform windows
 ```
 
 自动测试使用合成图片、假服务和假剪贴板，覆盖 Runtime、面板状态与实际桥接代码。原生验收由用户手动进行：两种入口、真实图片粘贴、百度识别、编辑后复制、快速换图、清除、关闭重开、键盘与焦点，以及 Light/Dark 显示。离线通过不代表这些原生场景已经验收；本任务不使用 Computer Use。

@@ -2,7 +2,7 @@
 
 双平台发行候选 1.5.1 从同一份 `package/` 打包，可用于 Windows 和具备对应签名运行角色的 Mac 宿主。此次升级保留原插件 ID、启动命令、权限集合和业务资源。
 
-Windows UiPilot **0.22.0+** 启动器 Panel 插件。保留插件 ID `com.uipilot.translate` 和默认启动命令 `translate`，使用宿主管理的有道翻译服务；支持[有道官方文本翻译文档](https://ai.youdao.com/DOCSIRMA/html/trans/api/wbfy/index.html)列出的全部 **112 种语言**（2026-11-03 核对、去重），源语言另有自动检测。语言目录见 `docs/plugin-sdk/youdao-languages.json`，其中 **83 种**标注支持自动识别，其余需手动选择。服务选择器目前只有有道翻译。
+UiPilot **0.22.0+** 双平台启动器 Panel 插件。保留插件 ID `com.uipilot.translate` 和默认启动命令 `translate`，使用宿主管理的有道翻译服务；支持[有道官方文本翻译文档](https://ai.youdao.com/DOCSIRMA/html/trans/api/wbfy/index.html)列出的全部 **112 种语言**（2026-11-03 核对、去重），源语言另有自动检测。语言目录见 `docs/plugin-sdk/youdao-languages.json`，其中 **83 种**标注支持自动识别，其余需手动选择。服务选择器目前只有有道翻译。
 
 ## 操作
 
