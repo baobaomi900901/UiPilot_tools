@@ -77,6 +77,7 @@ pub(crate) struct Delivery {
 }
 fn panel(row: &InstalledView) -> bool {
     row.enabled
+        && row.fault.is_none()
         && !row.cleanup_pending
         && row.manifest.panel.is_some()
         && row
@@ -152,9 +153,14 @@ impl Shares {
         }
     }
     fn live(&mut self, id: u64, revision: u64, now: Instant) -> Option<&mut Transfer> {
+        // An old worker or receiver may settle after a new inventory revision
+        // already started another transfer. Its revision cannot invalidate that transfer.
+        if self.active.as_ref()?.id != id {
+            return None;
+        }
         self.inventory_changed(revision);
         self.expire(now);
-        self.active.as_mut().filter(|s| s.id == id)
+        self.active.as_mut()
     }
     pub(crate) fn begin(
         &mut self,

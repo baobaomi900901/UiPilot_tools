@@ -138,6 +138,11 @@ fn limits_grants_invalidation_and_deadline_release_the_only_payload() {
     shares.inventory_changed(3);
     assert!(shares.active.is_none());
     rows[1].grants.insert(PublicPermission::UiPanel);
+    rows[1].fault = Some(crate::public_plugins::PublicPluginFault::RuntimeUnavailable);
+    let faulted = shares.begin(&source, 3, &rows, text("a")).unwrap();
+    assert!(faulted.receivers.is_empty());
+    shares.end(faulted.id());
+    rows[1].fault = None;
     let choice = shares
         .begin(&source, 3, &rows, text(&"X".repeat(8192)))
         .unwrap();
@@ -176,4 +181,47 @@ fn cancelling_or_closing_a_native_chooser_releases_only_its_own_transfer() {
     assert!(shares.active.is_some());
     shares.document_closed(&target);
     assert!(shares.active.is_none());
+}
+
+#[test]
+fn retired_opening_cannot_reset_another_revision_or_deliver_into_reused_identity_fields() {
+    let rows = [package(OCR), package(TRANSLATE)];
+    let mut shares = Shares::default();
+    let source = source();
+    let target = target();
+    let now = Instant::now();
+    let old = shares.begin(&source, 1, &rows, text("retired")).unwrap();
+    let old_opening = shares.select(old.id(), 1, &source, &target.plugin, "translate", now).unwrap();
+    shares.end(old.id());
+    let fresh = shares.begin(&source, 2, &rows, text("fresh")).unwrap();
+    let new_opening = shares.select(fresh.id(), 2, &source, &target.plugin, "translate", now).unwrap();
+    assert!(!shares.source_current(&old_opening, 1, |_| true));
+    assert!(!shares.attach_target(&old_opening, 1, &target, "initial", now));
+    shares.abort_opening(&old_opening);
+    shares.end(old.id());
+    assert!(shares.source_current(&new_opening, 2, |d| d.same(&source)));
+    assert!(shares.attach_target(&new_opening, 2, &target, "initial", now));
+    let event = shares.claim_settled(2, &target, "initial", now).unwrap();
+    assert_eq!(event.payload.text, "fresh");
+    assert!(shares.received(old.id(), 1, &target, "initial", true, now).is_none());
+    assert_eq!(shares.received(fresh.id(), 2, &target, "initial", true, now), Some(Receipt::Accepted));
+}
+
+#[test]
+fn lost_or_timed_out_receivers_release_the_payload_and_disallow_late_receipts() {
+    let rows = [package(OCR), package(TRANSLATE)];
+    let mut shares = Shares::default();
+    let source = source();
+    let now = Instant::now();
+    for timed_out in [false, true] {
+        let target = target();
+        let choice = shares.begin(&source, 4, &rows, text("private text")).unwrap();
+        let opening = shares.select(choice.id(), 4, &source, &target.plugin, "translate", now).unwrap();
+        assert!(shares.attach_target(&opening, 4, &target, "initial", now));
+        assert!(shares.claim_settled(4, &target, "initial", now).is_some());
+        if timed_out { shares.expire(now + Duration::from_secs(31)); }
+        else { shares.document_closed(&target); }
+        assert!(!shares.current_id(choice.id()));
+        assert!(shares.received(choice.id(), 4, &target, "initial", true, now).is_none());
+    }
 }

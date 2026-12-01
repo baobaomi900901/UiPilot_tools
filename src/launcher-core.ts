@@ -990,6 +990,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   let shareTimer: ReturnType<typeof setTimeout> | undefined
   let shareOwner = 0
   let shareSelecting = false
+  let shareEnding: string | undefined
   let sharePollInFlight = false
   const shareLocked = () => !!model.share && model.share.phase !== 'accepted'
   async function pollShare(): Promise<void> {
@@ -1002,6 +1003,12 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       const next = await client.getPluginShareState()
       if (destroyed || owner !== shareOwner || viewEpoch !== model.viewEpoch || model.view !== 'launcher' || !model.panel) return
       if (next && next.sourceEpoch !== model.panel.sessionEpoch && next.target?.sessionEpoch !== model.panel.sessionEpoch && next.transferId !== model.share?.transferId) return
+      if (!next && capabilities.platform === 'macos' && model.share &&
+          shareEnding !== model.share.transferId &&
+          (model.share.phase === 'opening' || model.share.phase === 'delivering')) {
+        resetPanelUi('分享中断，请重新打开插件。')
+        return
+      }
       if (JSON.stringify(next) === JSON.stringify(model.share ?? null)) return
       model.share = next ?? undefined
       if (next) {
@@ -1043,8 +1050,9 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
   async function endShare(): Promise<void> {
     const share = model.share
-    if (!share || !client.endPluginShare) return
+    if (!share || shareEnding === share.transferId || !client.endPluginShare) return
     const owner = ++shareOwner
+    shareEnding = share.transferId
     try {
       await client.endPluginShare({ transferId: share.transferId })
       if (destroyed || owner !== shareOwner) return
@@ -1052,6 +1060,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       if (share.phase !== 'choosing') resetPanelUi('')
       publish(true)
     } catch { if (!destroyed) { model.status = '分享未能关闭，请重试'; publish(true) } }
+    finally { if (shareEnding === share.transferId) shareEnding = undefined }
   }
 
   let unlisten: (() => void) | undefined

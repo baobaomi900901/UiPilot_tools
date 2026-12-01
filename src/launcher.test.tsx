@@ -12674,6 +12674,17 @@ describe('single Panel share ownership', () => {
       expect(a.core.getSnapshot().panel?.sessionEpoch).toBe(a.view.sourceEpoch)
     } finally { a.core.destroy() }
   })
+  it('retires a Mac panel when the native target disappears during share handoff', async () => {
+    const a = await setup({ ...previewCapabilities, platform: 'macos', plugins: false,
+      pluginManagement: true, macPluginPanels: true, macPluginShare: true })
+    try {
+      a.setState({ ...a.view, phase: 'delivering', receivers: [] })
+      await vi.waitFor(() => expect(a.core.getSnapshot().share?.phase).toBe('delivering'))
+      a.setState(null)
+      await vi.waitFor(() => expect(a.core.getSnapshot().panel).toBeUndefined())
+      expect(a.core.getSnapshot().share).toBeUndefined()
+    } finally { a.core.destroy() }
+  })
   it('target loading/receive error retains target label and blocks ordinary input without source rollback', async () => {
     installMatchMedia(false)
     const a = await setup(); a.setState(a.view)

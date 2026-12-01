@@ -39,7 +39,9 @@ impl TransferView {
         // The main UI applies bounds as soon as it sees a new identity. Keep the
         // native overlay on the source until the receiver document acknowledges.
         state["target"] = if self.phase == Phase::Accepted {
-            self.target.as_ref().map_or(Value::Null, |(_, identity)| identity.clone())
+            self.target
+                .as_ref()
+                .map_or(Value::Null, |(_, identity)| identity.clone())
         } else {
             Value::Null
         };
@@ -350,8 +352,16 @@ mod tests {
 
     fn source_view(phase: Phase) -> TransferView {
         let (source, choice) = valid_source_choice();
-        TransferView { choice, source, source_session:1, epoch: ManagementState::default().epoch().unwrap(),
-            request:"request".into(), phase, target: None, target_label: None }
+        TransferView {
+            choice,
+            source,
+            source_session: 1,
+            epoch: ManagementState::default().epoch().unwrap(),
+            request: "request".into(),
+            phase,
+            target: None,
+            target_label: None,
+        }
     }
 
     #[test]
