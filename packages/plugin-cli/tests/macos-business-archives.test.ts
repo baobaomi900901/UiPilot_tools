@@ -39,3 +39,24 @@ it.each(['clipboard-history', 'pomodoro', 'ocr', 'translate'])(
     }
   },
 )
+
+it('enforces the same desktop business contracts for Windows and the explicit signed Mac profile', async () => {
+  const { validateManifest } = await import('../src/manifest.js')
+  const cases = JSON.parse(await readFile(join(repository, 'docs/plugin-sdk/tests/desktop-business-candidates.json'), 'utf8')) as {
+    label: string; source: string; set?: Record<string, unknown>; valid: boolean
+  }[]
+  for (const fixture of cases) {
+    const manifest = JSON.parse(await readFile(join(repository, 'examples/public-plugins/com.uipilot.' + fixture.source, 'package/plugin.json'), 'utf8'))
+    manifest.supportedPlatforms = ['windows', 'macos']
+    for (const [pointer, value] of Object.entries(fixture.set ?? {})) {
+      const keys = pointer.slice(1).split('/')
+      const field = keys.pop()!
+      const parent = keys.reduce((node, key) => node[key], manifest)
+      parent[field] = value
+    }
+    const bytes = Buffer.from(JSON.stringify(manifest))
+    expect(validateManifest(bytes, 'windows').ok, fixture.label).toBe(fixture.valid)
+    expect(validateManifest(bytes, 'macos', undefined, 'macos-signed').ok, fixture.label).toBe(fixture.valid)
+    expect(validateManifest(bytes, 'macos').ok, fixture.label).toBe(fixture.source === 'notes')
+  }
+})

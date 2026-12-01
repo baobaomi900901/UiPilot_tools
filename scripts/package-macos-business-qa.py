@@ -27,6 +27,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("standard_archives", type=Path)
     parser.add_argument("new_output_directory", type=Path)
+    parser.add_argument("--desktop-candidates", action="store_true",
+                        help="Publish one identical candidate archive per plugin for both Windows and signed Mac")
     args = parser.parse_args()
     shared = args.standard_archives.resolve(strict=True)
     output = args.new_output_directory.resolve()
@@ -57,13 +59,23 @@ def main():
             raise ValueError(f"Launcher fixture differs from current standard package for {plugin}")
         candidate = standard if "macos" in manifest["supportedPlatforms"] else mac_qa
         suffix = "" if candidate == standard else "-mac-qa"
+        if args.desktop_candidates:
+            suffix = "-desktop-candidate"
         packages.append((candidate, f"{plugin}-{manifest['version']}{suffix}.uipilot-plugin"))
 
     output.mkdir()
     try:
         sums = []
         for source, name in packages:
-            shutil.copyfile(source, output / name)
+            published = output / name
+            shutil.copyfile(source, published)
+            if args.desktop_candidates:
+                cli = ["node", ROOT / "packages/plugin-cli/dist/cli.mjs", "validate", published]
+                for profile in (["--platform", "windows"], ["--platform", "macos", "--profile", "macos-signed"]):
+                    report = json.loads(subprocess.check_output([*cli, *profile, "--json"]))
+                    identity = report["plugin"]
+                    if (not report["valid"] or name != f"{identity['pluginId']}-{identity['version']}-desktop-candidate.uipilot-plugin"):
+                        raise ValueError(f"Unexpected candidate identity: {published}")
             sums.append(f"{hashlib.sha256((output / name).read_bytes()).hexdigest()}  {name}\n")
         (output / "SHA256SUMS").write_bytes("".join(sums).encode("utf-8"))
     except BaseException:

@@ -78,7 +78,7 @@ def verify(executable, output, name, flags, env, expected, checkpoints):
     print(f"{name} passed  {receipt}", flush=True)
 
 
-def verify_archives(executable, output, directory, env):
+def verify_archives(executable, output, directory, env, desktop_candidates=False):
     packages = sorted(directory.glob("*.uipilot-plugin"))
     sources = {}
     for name in BUSINESS:
@@ -88,6 +88,8 @@ def verify_archives(executable, output, directory, env):
         if manifest["pluginId"] != plugin_id:
             raise SystemExit(f"Unexpected source plugin ID in {source}")
         suffix = "" if "macos" in manifest["supportedPlatforms"] else "-mac-qa"
+        if desktop_candidates:
+            suffix = "-desktop-candidate"
         filename = f"{plugin_id}-{manifest['version']}{suffix}.uipilot-plugin"
         sources[filename] = (plugin_id, manifest["version"])
     if {p.name for p in packages} != sources.keys():
@@ -110,6 +112,7 @@ def main():
     parser.add_argument("app", type=Path)
     parser.add_argument("new_log_directory", type=Path)
     parser.add_argument("--business-plugins", type=Path, help="Directory from package-macos-business-qa.py")
+    parser.add_argument("--desktop-candidates", action="store_true", help="Expect the common desktop candidate archive names")
     args = parser.parse_args()
     executable = (args.app / "Contents/MacOS/UiPilot_tools").resolve(strict=True)
     output = args.new_log_directory
@@ -123,7 +126,7 @@ def main():
     verify(executable, output, "runtime", ["--plugin-runtime-local-qa-smoke"], env,
            {"status": "localQaSmokePassed", "sandboxDenied": True}, [])
     if args.business_plugins:
-        verify_archives(executable, output, args.business_plugins, env)
+        verify_archives(executable, output, args.business_plugins, env, args.desktop_candidates)
     for name, variable, checkpoints in SCENARIOS:
         scenario_env = env.copy()
         if variable:

@@ -2,7 +2,7 @@ import validateSchema, { type StandaloneValidationError } from './generated/mani
 import { normalizeNfc } from './unicode.js'
 import { withCommandDiagnostics } from './report.js'
 import { StrictJsonError, parseStrictJson } from './strict-json.js'
-import { PLUGIN_CLI_HOST_VERSION, type PluginPlatform, type PluginValidationIssueCode } from './contracts.js'
+import { PLUGIN_CLI_HOST_VERSION, type PluginPlatform, type PluginValidationProfile, type PluginValidationIssueCode } from './contracts.js'
 
 export type PublicPermission =
   | 'selection.read'
@@ -486,10 +486,45 @@ function permissionAvailable(permission: PublicPermission, platform: PluginPlatf
   )
 }
 
+// Match the capability shapes implemented by the signed Mac business surfaces.
+// API/minimum-host checks and resource validation still run for both platforms.
+function sharedBusinessSurface(m: PublicManifestV1): 'panel' | 'timer' | 'history' | 'provider' | undefined {
+  const c = m.command
+  if (m.supportedPlatforms.length !== 2 || !m.supportedPlatforms.includes('windows') || !m.supportedPlatforms.includes('macos') ||
+      m.commands || !c || c.activationMode !== 'submit' || m.runtime.resultActions) return
+  const same = (actual: readonly string[], expected: readonly string[]) =>
+    actual.length === expected.length && expected.every(value => actual.includes(value))
+  const inputs = c.inputCapabilities ?? []
+  const plain = !m.network && !m.share && !inputs.length
+  if (c.outputMode === 'window' && plain && !m.panel && m.window?.entry === 'dist/window.html' &&
+      !m.window.runtimeActions && same(m.permissions, ['ui.window', 'notifications.publish', 'timer.control'])) return 'timer'
+  const panel = m.panel
+  if (c.outputMode !== 'panel' || m.window || !panel || panel.entry !== 'dist/panel.html') return
+  if (!panel.runtimeActions && plain) {
+    if (same(m.permissions, ['ui.panel'])) return 'panel'
+    if (same(m.permissions, ['ui.panel', 'clipboard.history.read']) ||
+        same(m.permissions, ['ui.panel', 'clipboard.history.read', 'clipboard.history.copy'])) return 'history'
+  }
+  if (!panel.runtimeActions || !m.network || m.network.credentials != null || m.share?.source !== true) return
+  const keys = panel.hostKeys ?? []
+  const receivers = m.share.receivers
+  if (m.pluginId === 'com.uipilot.ocr' && same(inputs, ['image.ocr']) && receivers === undefined &&
+      (panel.hostKeyFocus ?? 'content') === 'content' && same(keys, ['Enter', 'Tab', 'Shift+Tab']) &&
+      same(m.network.httpsHosts, ['aip.baidubce.com']) &&
+      same(m.permissions, ['ui.panel', 'clipboard.write', 'network.https', 'credentials.baiduOcr'])) return 'provider'
+  if (m.pluginId === 'com.uipilot.translate' && !inputs.length && !keys.length && receivers?.length === 1 &&
+      receivers[0]!.id === 'translate' && receivers[0]!.commandId === 'default' &&
+      same(receivers[0]!.types, ['text/plain']) && receivers[0]!.maxBytes === 8192 &&
+      same(m.network.httpsHosts, ['openapi.youdao.com']) &&
+      same(m.permissions, ['ui.panel', 'selection.read', 'clipboard.write', 'speech.speak', 'network.https',
+        'credentials.youdaoTranslation', 'credentials.baiduOcr', 'credentials.deepseek'])) return 'provider'
+}
+
 export function validateManifest(
   bytes: Uint8Array,
   platform: PluginPlatform,
   hostVersion: readonly [number, number, number] = canonicalVersion(PLUGIN_CLI_HOST_VERSION)!,
+  profile?: PluginValidationProfile,
 ): ManifestValidationResult {
   let value: unknown
   try {
@@ -507,7 +542,7 @@ export function validateManifest(
       ],
     }
   }
-  const result = validateParsedManifest(value, platform, hostVersion)
+  const result = validateParsedManifest(value, platform, hostVersion, profile)
   return withCommandDiagnostics(result, record(value) && Object.hasOwn(value, 'commands'))
 }
 
@@ -515,6 +550,7 @@ function validateParsedManifest(
   value: unknown,
   platform: PluginPlatform,
   hostVersion: readonly [number, number, number],
+  profile?: PluginValidationProfile,
 ): ManifestValidationResult {
   if (!validateSchema(value)) {
     const identities = diagnosticCommandIds(value)
@@ -537,22 +573,28 @@ function validateParsedManifest(
     })
   }
   const minimumHost = canonicalVersion(manifest.minimumHostVersion)
+  const signed = profile === 'macos-signed' && platform === 'macos'
+  const shared = platform === 'windows' || signed ? sharedBusinessSurface(manifest) : undefined
+  const windowsOnly = manifest.supportedPlatforms.length === 1 && manifest.supportedPlatforms[0] === 'windows'
+  const providerPlatform = windowsOnly || shared === 'provider'
+  const historyPlatform = windowsOnly || shared === 'history'
   if (
+    (profile !== undefined && (!signed || !shared)) ||
     manifest.apiVersion !== 1 ||
     !minimumHost ||
-    (manifest.share !== undefined && (versionGreater(SHARE_MIN_HOST, minimumHost) || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows' || manifest.commands !== undefined || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.panel == null || !manifest.permissions.includes('ui.panel'))) ||
-    (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length) && (versionGreater([0, 20, 0], minimumHost) || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows')) ||
+    (manifest.share !== undefined && (versionGreater(SHARE_MIN_HOST, minimumHost) || !providerPlatform || manifest.commands !== undefined || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.panel == null || !manifest.permissions.includes('ui.panel'))) ||
+    (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length) && (versionGreater([0, 20, 0], minimumHost) || !providerPlatform)) ||
     (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length && command.outputMode === 'panel') && (versionGreater([0, 21, 0], minimumHost) || manifest.commands !== undefined || manifest.panel?.runtimeActions !== true || !manifest.permissions.includes('ui.panel'))) ||
-    (manifest.permissions.includes('files.openText') && (versionGreater([0, 13, 0], minimumHost) || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows' || !manifest.permissions.includes('ui.window') || !manifest.window || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'window' || manifest.commands !== undefined)) ||
-    (manifest.permissions.includes('speech.speak') && (versionGreater([0, 18, 0], minimumHost) || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows' || !manifest.permissions.includes('ui.panel') || !manifest.panel || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.commands !== undefined)) ||
-    (manifest.permissions.includes('clipboard.history.copy') && (versionGreater([0, 17, 0], minimumHost) || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows')) ||
-    (manifest.permissions.includes('selection.read') && (versionGreater([0, 16, 0], minimumHost) || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows')) ||
-    (manifest.permissions.some(permission => permission.startsWith('credentials.')) && (versionGreater([0, 15, 0], minimumHost) || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows')) ||
-    (manifest.permissions.includes('clipboard.paste') && (versionGreater([0, 14, 0], minimumHost) || !manifest.runtime.resultActions || !manifest.permissions.includes('clipboard.write') || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows')) ||
-    (manifest.permissions.includes('url.open') && (versionGreater([0, 12, 0], minimumHost) || !manifest.runtime.resultActions || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows')) ||
-    (manifest.runtime.resultActions === true && (versionGreater([0, 10, 0], minimumHost) || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows' || normalizedCommands(manifest).some(({ command }) => command.outputMode !== 'mainResult'))) ||
-    (manifest.window?.runtimeActions === true && (versionGreater([0, 9, 0], minimumHost) || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows')) ||
-    (manifest.panel?.runtimeActions === true && (versionGreater([0, 6, 0], minimumHost) || manifest.supportedPlatforms.length !== 1 || manifest.supportedPlatforms[0] !== 'windows')) ||
+    (manifest.permissions.includes('files.openText') && (versionGreater([0, 13, 0], minimumHost) || !windowsOnly || !manifest.permissions.includes('ui.window') || !manifest.window || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'window' || manifest.commands !== undefined)) ||
+    (manifest.permissions.includes('speech.speak') && (versionGreater([0, 18, 0], minimumHost) || !providerPlatform || !manifest.permissions.includes('ui.panel') || !manifest.panel || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.commands !== undefined)) ||
+    (manifest.permissions.includes('clipboard.history.copy') && (versionGreater([0, 17, 0], minimumHost) || !historyPlatform)) ||
+    (manifest.permissions.includes('selection.read') && (versionGreater([0, 16, 0], minimumHost) || !providerPlatform)) ||
+    (manifest.permissions.some(permission => permission.startsWith('credentials.')) && (versionGreater([0, 15, 0], minimumHost) || !providerPlatform)) ||
+    (manifest.permissions.includes('clipboard.paste') && (versionGreater([0, 14, 0], minimumHost) || !manifest.runtime.resultActions || !manifest.permissions.includes('clipboard.write') || !windowsOnly)) ||
+    (manifest.permissions.includes('url.open') && (versionGreater([0, 12, 0], minimumHost) || !manifest.runtime.resultActions || !windowsOnly)) ||
+    (manifest.runtime.resultActions === true && (versionGreater([0, 10, 0], minimumHost) || !windowsOnly || normalizedCommands(manifest).some(({ command }) => command.outputMode !== 'mainResult'))) ||
+    (manifest.window?.runtimeActions === true && (versionGreater([0, 9, 0], minimumHost) || !windowsOnly)) ||
+    (manifest.panel?.runtimeActions === true && (versionGreater([0, 6, 0], minimumHost) || !providerPlatform)) ||
     versionGreater(minimumHost, hostVersion) ||
     (manifest.commands !== undefined && versionGreater(MULTI_COMMAND_MIN_HOST, minimumHost)) ||
     (manifest.command?.outputMode === 'panel' && versionGreater([0, 3, 0], minimumHost)) ||
@@ -571,7 +613,7 @@ function validateParsedManifest(
       ...(manifest.commands !== undefined ? { location: { kind: 'jsonPointer' as const, value: manifest.apiVersion !== 1 ? '/apiVersion' : '/minimumHostVersion' } } : {}),
     })
   }
-  if (manifest.permissions.some((permission) => !permissionAvailable(permission, platform))) {
+  if (!(signed && shared) && manifest.permissions.some((permission) => !permissionAvailable(permission, platform))) {
     issues.push({ code: 'PERMISSION_UNSUPPORTED', message: `Plugin declares a permission unavailable on ${platform}.`,
       ...(manifest.commands !== undefined ? { location: { kind: 'jsonPointer' as const, value: '/permissions' } } : {}),
     })

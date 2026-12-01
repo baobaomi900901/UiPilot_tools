@@ -781,7 +781,7 @@ it('requires Host 0.16.0 for Delete host keys', async () => {
    expect(validate(value)).toMatchObject({ ok: true })
    expect(validate({ ...value, minimumHostVersion: '0.16.0' })).toMatchObject({ ok: false, issues: [{ code: 'API_INCOMPATIBLE' }] })
    expect(validate({ ...value, permissions: ['ui.panel', 'clipboard.history.copy'] })).toMatchObject({ ok: false, issues: [{ code: 'MANIFEST_SEMANTIC_INVALID' }] })
-   expect(validate({ ...value, supportedPlatforms: ['windows', 'macos'] })).toMatchObject({ ok: false })
+   expect(validate({ ...value, supportedPlatforms: ['windows', 'macos'] })).toMatchObject({ ok: true })
    expect(validate({ ...value, command: { ...value.command, activationMode: 'live' } })).toMatchObject({ ok: false })
    expect(validate({ ...value, command: { ...value.command, outputMode: 'mainResult' }, panel: undefined })).toMatchObject({ ok: false })
  })

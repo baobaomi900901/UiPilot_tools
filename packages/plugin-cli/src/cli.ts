@@ -3,6 +3,7 @@ import type {
   PackPackage,
   PluginCliErrorV1,
   PluginPlatform,
+  PluginValidationProfile,
   PluginValidationIssue,
   PluginValidationReportV1,
   ValidatePackage,
@@ -11,7 +12,7 @@ import type {
 export type ParsedCli =
   | { kind: 'help' }
   | { kind: 'error'; message: string }
-  | { kind: 'validate'; source: string; platform: PluginPlatform; json: boolean }
+  | { kind: 'validate'; source: string; platform: PluginPlatform; json: boolean; profile?: PluginValidationProfile }
   | { kind: 'pack'; source: string; output: string; platform: PluginPlatform; json: boolean }
 
 export interface CliResult {
@@ -19,7 +20,7 @@ export interface CliResult {
   stdout: string
 }
 
-export const HELP_TEXT = `Usage: uipilot-plugin validate <source> [--platform windows|macos] [--json]
+export const HELP_TEXT = `Usage: uipilot-plugin validate <source> [--platform windows|macos] [--profile macos-signed] [--json]
 
 Validate a UiPilot public plugin directory or .uipilot-plugin archive.
 
@@ -42,6 +43,7 @@ export function parseCli(argv: readonly string[], hostPlatform: NodeJS.Platform)
   let source: string | undefined
   let output: string | undefined
   let selectedPlatform: PluginPlatform | undefined
+  let profile: PluginValidationProfile | undefined
   let json = false
 
   for (let index = 1; index < argv.length; index += 1) {
@@ -54,6 +56,13 @@ export function parseCli(argv: readonly string[], hostPlatform: NodeJS.Platform)
       }
       output = destination
       index += 1
+      continue
+    }
+    if (value === '--profile') {
+      if (command !== 'validate' || profile || argv[++index] !== 'macos-signed') {
+        return { kind: 'error', message: 'Use --profile macos-signed once with validate --platform macos.' }
+      }
+      profile = 'macos-signed'
       continue
     }
     if (value === '--json') {
@@ -85,7 +94,8 @@ export function parseCli(argv: readonly string[], hostPlatform: NodeJS.Platform)
     }
   }
   if (command === 'pack' && output !== undefined) return { kind: 'pack', source, output, platform, json }
-  return { kind: 'validate', source, platform, json }
+  if (profile && platform !== 'macos') return { kind: 'error', message: '--profile macos-signed requires --platform macos.' }
+  return { kind: 'validate', source, platform, json, ...(profile ? { profile } : {}) }
 }
 
 export function renderCliError(
@@ -111,7 +121,8 @@ function renderHumanIssue(issue: PluginValidationIssue, commandContext: boolean)
 export function renderHumanReport(report: PluginValidationReportV1): string {
   if (report.valid) {
     const identity = report.plugin ? ` ${report.plugin.pluginId}@${report.plugin.version}` : ''
-    return `Valid UiPilot public plugin${identity}.`
+    const profile = report.target.profile ? ` for the ${report.target.profile} static profile` : ''
+    return `Valid UiPilot public plugin${identity}${profile}.`
   }
   const lines = [`Invalid UiPilot public plugin (${report.issues.length} issue${report.issues.length === 1 ? '' : 's'}).`]
   for (const issue of report.issues) {
@@ -158,7 +169,7 @@ export async function runCli(
       }
       return { exitCode: report.created ? 0 : 1, stdout: text + '\n' }
     }
-    const report = await validatePackage({ source: parsed.source, platform: parsed.platform })
+    const report = await validatePackage({ source: parsed.source, platform: parsed.platform, ...(parsed.profile ? { profile: parsed.profile } : {}) })
     return {
       exitCode: report.valid ? 0 : 1,
       stdout: `${parsed.json ? JSON.stringify(report) : renderHumanReport(report)}\n`,

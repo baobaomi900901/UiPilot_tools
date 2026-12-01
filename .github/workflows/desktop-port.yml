@@ -35,16 +35,16 @@ jobs:
           name: shared-plugins-${{ github.sha }}
           path: shared-plugins/
           if-no-files-found: error
-      - name: Match Mac QA launcher fixtures to the standard archives
+      - name: Publish common desktop candidates and validate both static profiles
         id: qa_inventory
         run: |
-          python3 scripts/package-macos-business-qa.py shared-plugins mac-business-qa
-          echo "sha256=$(sha256sum mac-business-qa/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          cat mac-business-qa/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/package-macos-business-qa.py shared-plugins desktop-candidates --desktop-candidates
+          echo "sha256=$(sha256sum desktop-candidates/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          cat desktop-candidates/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: mac-business-plugins-local-qa-${{ github.sha }}
-          path: mac-business-qa/
+          name: desktop-business-candidates-${{ github.sha }}
+          path: desktop-candidates/
           if-no-files-found: error
   macos:
     needs: shared_plugin
@@ -53,6 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify native toolchain
         run: |
@@ -73,6 +74,19 @@ jobs:
         with:
           name: shared-plugins-${{ github.sha }}
           path: ${{ runner.temp }}/shared-plugins
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-business-candidates-${{ github.sha }}
+          path: ${{ runner.temp }}/desktop-candidates
+      - name: Validate common archive bytes through the signed Mac host package reader
+        env:
+          EXPECTED_SUMS_SHA256: ${{ needs.shared_plugin.outputs.qa_sums_sha256 }}
+          UIPILOT_DESKTOP_CANDIDATES: ${{ runner.temp }}/desktop-candidates
+        run: |
+          printf '%s  %s\n' "$EXPECTED_SUMS_SHA256" "$UIPILOT_DESKTOP_CANDIDATES/SHA256SUMS" | shasum -a 256 -c -
+          set -o pipefail
+          cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --features macos-plugin-signed-presentation --lib signed_mac_admits_published_desktop_candidates -- --ignored --show-output | tee "$RUNNER_TEMP/signed-mac-candidate-check.log"
+          grep -Eq '^test .*::signed_mac_admits_published_desktop_candidates \.\.\. ok$' "$RUNNER_TEMP/signed-mac-candidate-check.log"
       - name: Verify shared business archives and validate Mac-compatible plugins
         env:
           EXPECTED_SUMS_SHA256: ${{ needs.shared_plugin.outputs.shared_sums_sha256 }}
@@ -119,18 +133,9 @@ jobs:
           echo "UIPILOT_QA_DIR=$qa_dir" >> "$GITHUB_ENV"
           npm run tauri -- build --target aarch64-apple-darwin --bundles app --features macos-plugin-local-qa,macos-screenshot-preview --config src-tauri/tauri.macos-screenshot.conf.json -- --locked
           python3 scripts/stage-macos-plugin-local-qa.py "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/macos/UiPilot_tools.app" "$qa_dir/UiPilot-QA.app" --cef-archive "$CEF_ARCHIVE" --cmake "$CMAKE_BIN"
-      - uses: actions/download-artifact@v4
-        if: inputs.macos_launcher_qa
-        with:
-          name: mac-business-plugins-local-qa-${{ github.sha }}
-          path: ${{ env.UIPILOT_QA_DIR }}/plugins
       - name: Verify focused launcher and six business scenarios
         if: inputs.macos_launcher_qa
-        env:
-          EXPECTED_SUMS_SHA256: ${{ needs.shared_plugin.outputs.qa_sums_sha256 }}
-        run: |
-          printf '%s  %s\n' "$EXPECTED_SUMS_SHA256" "$UIPILOT_QA_DIR/plugins/SHA256SUMS" | shasum -a 256 -c -
-          python3 scripts/verify-macos-launcher-qa.py "$UIPILOT_QA_DIR/UiPilot-QA.app" "$UIPILOT_QA_DIR/logs" --business-plugins "$UIPILOT_QA_DIR/plugins"
+        run: python3 scripts/verify-macos-launcher-qa.py "$UIPILOT_QA_DIR/UiPilot-QA.app" "$UIPILOT_QA_DIR/logs" --business-plugins "$RUNNER_TEMP/desktop-candidates" --desktop-candidates
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && inputs.macos_launcher_qa && env.UIPILOT_QA_DIR != '' }}
         with:
@@ -144,6 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify native toolchain and independent Provider checkout
         run: |
@@ -189,14 +195,27 @@ jobs:
           "$($installer.Name) SHA-256 $hash" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
       - name: Run local checks
         run: npm run verify:local
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-business-candidates-${{ github.sha }}
+          path: ${{ runner.temp }}/desktop-candidates
       - name: Run selected native Windows plugin suites and record per-test receipts
+        env:
+          EXPECTED_SUMS_SHA256: ${{ needs.shared_plugin.outputs.qa_sums_sha256 }}
+          UIPILOT_DESKTOP_CANDIDATES: ${{ runner.temp }}/desktop-candidates
         run: |
+          $ledger = Join-Path $env:UIPILOT_DESKTOP_CANDIDATES 'SHA256SUMS'
+          if ((Get-FileHash -LiteralPath $ledger -Algorithm SHA256).Hash -ne $env:EXPECTED_SUMS_SHA256) { throw 'Wrong desktop candidate inventory' }
           $build = cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --no-run --message-format=json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $artifacts = @($build | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
             $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'uipilot_lib' -and $_.profile.test -and $_.executable
           })
           if ($artifacts.Count -ne 1) { throw 'Expected one native Windows library test executable' }
+          $case = 'public_plugins::tests::windows_admits_published_desktop_candidates'
+          $nativeReceipt = & $artifacts[0].executable --ignored --exact $case --show-output --test-threads=1 --color never
+          if ($LASTEXITCODE -or $nativeReceipt -notcontains "test $case ... ok") { throw 'Native Windows archive admission did not pass' }
+          $nativeReceipt
           & .\scripts\run-windows-plugin-tests.ps1 -TestExecutable $artifacts[0].executable -ReportPath (Join-Path $env:RUNNER_TEMP "windows-execution-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.log")
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4

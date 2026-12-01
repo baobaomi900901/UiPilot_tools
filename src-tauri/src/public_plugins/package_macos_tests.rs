@@ -476,3 +476,25 @@ fn signed_translation_accepts_only_the_frozen_provider_host_and_share_receiver()
     manifest["share"]["receivers"][0]["maxBytes"] = json!(16384);
     assert!(read_signed_surface_source(&pack(&manifest), &host(), false, 1).is_err());
 }
+
+#[cfg(feature = "macos-plugin-signed-presentation")]
+#[path = "desktop_archive_test_support.rs"]
+mod desktop_archive_test_support;
+
+#[cfg(feature = "macos-plugin-signed-presentation")]
+#[test]
+#[ignore = "requires published desktop candidate artifacts"]
+fn signed_mac_admits_published_desktop_candidates() {
+    desktop_archive_test_support::verify_published_candidates(|path| {
+        let package = read_signed_surface_source(path, &host(), false, SIGNED_PANEL_ROLE | SIGNED_WINDOW_ROLE)
+            .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
+        let mode = package.manifest().signed_surface().expect("signed renderer surface");
+        let opposite = match mode {
+            PublicOutputMode::Window => SIGNED_PANEL_ROLE,
+            PublicOutputMode::Panel => SIGNED_WINDOW_ROLE,
+            _ => panic!("unexpected candidate surface"),
+        };
+        assert!(read_signed_surface_source(path, &host(), false, opposite).is_err());
+        (package.manifest().plugin_id.clone(), package.manifest().version.clone())
+    });
+}

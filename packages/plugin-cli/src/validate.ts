@@ -1,5 +1,5 @@
 import { CssValidationError, validateCssReferences } from './css-validator.js'
-import type { PluginPlatform, PluginValidationReportV1 } from './contracts.js'
+import type { PluginPlatform, PluginValidationProfile, PluginValidationReportV1 } from './contracts.js'
 import { PLUGIN_CLI_HOST_VERSION } from './contracts.js'
 import { validateManifest, type ManifestValidationIssue, type PublicManifestV1 } from './manifest.js'
 import type { PackageSnapshot } from './package-policy.js'
@@ -112,6 +112,7 @@ export function validateSnapshot(
   snapshot: PackageSnapshot,
   sourcePath: string,
   platform: PluginPlatform,
+  profile?: PluginValidationProfile,
 ): PluginValidationReportV1 {
   const issues = new IssueCollector()
   const manifestBytes = snapshot.files.get('plugin.json')
@@ -126,7 +127,7 @@ export function validateSnapshot(
       message: 'plugin.json is missing from the package root.',
     })
   } else {
-    const result = validateManifest(manifestBytes, platform)
+    const result = validateManifest(manifestBytes, platform, undefined, profile)
     manifest = result.manifest
     commandDiagnostics = hasCommandDiagnostics(result)
     result.issues.forEach((issue, index) => {
@@ -151,7 +152,7 @@ export function validateSnapshot(
     schemaVersion: 1,
     valid: finished.issues.length === 0,
     source: { kind: snapshot.kind, path: sourcePath },
-    target: { platform, hostVersion: PLUGIN_CLI_HOST_VERSION, apiVersion: 1 },
+    target: { platform, ...(profile ? { profile } : {}), hostVersion: PLUGIN_CLI_HOST_VERSION, apiVersion: 1 },
     ...(manifest
       ? {
           plugin: {

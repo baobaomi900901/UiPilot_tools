@@ -679,7 +679,7 @@ impl PublicManifestV1 {
         match command.output_mode {
             PublicOutputMode::Panel if self.window.is_none()
                 && (self.permissions == [PublicPermission::UiPanel] ||
-                    (is_mac_history_panel(self) && !self.permissions.contains(&PublicPermission::ClipboardHistoryPaste))) &&
+                    is_signed_history_panel(self)) &&
                 self.panel.as_ref().is_some_and(|p| p.entry=="dist/panel.html" && !p.runtime_actions) => Some(PublicOutputMode::Panel),
             PublicOutputMode::Window if is_mac_file_window(self) && self.window.as_ref().is_some_and(|w| w.entry == "dist/window.html") => Some(PublicOutputMode::Window),
             PublicOutputMode::Window if self.panel.is_none() && self.permissions.contains(&PublicPermission::UiWindow) &&
@@ -938,6 +938,13 @@ pub(super) fn is_mac_file_window(manifest: &PublicManifestV1) -> bool {
             .all(|p| manifest.permissions.contains(p))
 }
 
+fn is_signed_history_panel(manifest: &PublicManifestV1) -> bool {
+    is_mac_history_panel(manifest)
+        && !manifest.permissions.contains(&PublicPermission::ClipboardHistoryPaste)
+        && manifest.panel.as_ref().is_some_and(|panel| panel.entry == "dist/panel.html")
+        && manifest.legacy_command().is_some_and(|command| command.input_capabilities.is_empty())
+}
+
 pub(super) fn is_mac_history_panel(manifest: &PublicManifestV1) -> bool {
     manifest
         .supported_platforms
@@ -1147,9 +1154,16 @@ fn validate_manifest(
         && host.platform == PublicPlatform::Macos
         && basic_mac_surface(manifest) == Some(PublicOutputMode::Panel);
     let local_provider = local_panel && mac_provider_panel(manifest);
+    // Windows already implements these bridges. A second declared platform is
+    // allowed only for the same shape admitted by the signed Mac host.
+    let windows_only = manifest.supported_platforms == [PublicPlatform::Windows];
+    let shared_windows_target = host.platform == PublicPlatform::Windows
+        && manifest.supported_platforms.contains(&PublicPlatform::Macos);
+    let windows_provider = windows_only || (shared_windows_target && is_signed_provider_panel(manifest));
+    let windows_history = windows_only || (shared_windows_target && is_signed_history_panel(manifest));
     if manifest.share.is_some()
         && (minimum_host < SHARE_MIN_HOST
-            || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_panel)
+            || (!windows_provider && !local_panel)
             || !manifest.legacy_command().is_some_and(|command| {
                 command.activation_mode == PublicActivationMode::Submit
                     && command.output_mode == PublicOutputMode::Panel
@@ -1162,7 +1176,7 @@ fn validate_manifest(
     if manifest
         .normalized_commands()
         .any(|(_, command)| !command.input_capabilities.is_empty())
-        && (minimum_host < [0, 20, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_provider))
+        && (minimum_host < [0, 20, 0] || (!windows_provider && !local_provider))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1205,7 +1219,7 @@ fn validate_manifest(
     let scoped_youdao = scoped_https && manifest.network.as_ref().is_some_and(|n| n.https_hosts.iter().any(|h| h == "openapi.youdao.com"))
         && manifest.permissions.iter().filter(|p| p.is_host_service()).all(|p| *p == PublicPermission::CredentialsYoudaoTranslation);
     if manifest.permissions.iter().any(|p| p.is_host_service())
-        && (minimum_host < [0, 15, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_youdao && !local_provider))
+        && (minimum_host < [0, 15, 0] || (!windows_provider && !scoped_youdao && !local_provider))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1213,7 +1227,7 @@ fn validate_manifest(
         .permissions
         .contains(&PublicPermission::SpeechSpeak)
         && (minimum_host < [0, 18, 0]
-            || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_panel)
+            || (!windows_provider && !local_panel)
             || !manifest.permissions.contains(&PublicPermission::UiPanel)
             || manifest.panel.is_none()
             || !manifest.legacy_command().is_some_and(|c| {
@@ -1224,7 +1238,7 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     if has_clipboard_history_copy
-        && (minimum_host < [0, 17, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_history))
+        && (minimum_host < [0, 17, 0] || (!windows_history && !scoped_history))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1282,14 +1296,14 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.panel.as_ref().is_some_and(|p| p.runtime_actions)
-        && (minimum_host < [0, 6, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_panel))
+        && (minimum_host < [0, 6, 0] || (!windows_provider && !local_panel))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest
         .permissions
         .contains(&PublicPermission::SelectionRead)
-        && (minimum_host < [0, 16, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_provider))
+        && (minimum_host < [0, 16, 0] || (!windows_provider && !local_provider))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1867,6 +1881,8 @@ mod schema_tests {
         assert_eq!(parse(&invalid), Err(PublicPackageError::InvalidPackage));
         invalid = value.clone();
         invalid["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);
+        assert!(parse(&invalid).is_ok());
+        invalid["permissions"].as_array_mut().unwrap().push(serde_json::json!("clipboard.history.paste"));
         assert_eq!(parse(&invalid), Err(PublicPackageError::IncompatibleApi));
         invalid = value;
         invalid["command"]["outputMode"] = serde_json::json!("mainResult");
@@ -1888,6 +1904,35 @@ mod schema_tests {
             parse(&value),
             Err(PublicPackageError::IncompatibleApi)
         ));
+    }
+
+    #[test]
+    fn desktop_business_candidate_contract_on_windows_and_signed_mac() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../../../docs/plugin-sdk/tests/desktop-business-candidates.json")).unwrap();
+        macro_rules! manifest_bytes {
+            ($slug:literal) => { include_bytes!(concat!("../../../examples/public-plugins/com.uipilot.", $slug, "/package/plugin.json")).as_slice() };
+        }
+        for case in cases {
+            let bytes = match case["source"].as_str().unwrap() {
+                "notes" => manifest_bytes!("notes"), "pomodoro" => manifest_bytes!("pomodoro"),
+                "clipboard-history" => manifest_bytes!("clipboard-history"), "ocr" => manifest_bytes!("ocr"),
+                "translate" => manifest_bytes!("translate"), _ => unreachable!(),
+            };
+            let mut manifest: Value = serde_json::from_slice(bytes).unwrap();
+            manifest["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);
+            if let Some(changes) = case["set"].as_object() {
+                for (pointer, value) in changes { *manifest.pointer_mut(pointer).unwrap() = value.clone(); }
+            }
+            let expected = case["valid"].as_bool().unwrap();
+            let bytes = serde_json::to_vec(&manifest).unwrap();
+            assert_eq!(parse_manifest(&bytes, &PublicPluginHost::current(PublicPlatform::Windows)).is_ok(), expected, "Windows: {}", case["label"]);
+            #[cfg(all(target_os = "macos", feature = "macos-plugin-signed-presentation"))]
+            {
+                let admitted = parse_manifest_profile(&bytes, &PublicPluginHost::current(PublicPlatform::Macos), true)
+                    .is_ok_and(|parsed| parsed.signed_surface().is_some());
+                assert_eq!(admitted, expected, "Mac signed: {}", case["label"]);
+            }
+        }
     }
 
     #[test]

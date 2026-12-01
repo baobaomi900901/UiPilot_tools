@@ -2,7 +2,7 @@ import { lstat, open } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { readArchiveSnapshot } from './archive-reader.js'
-import type { PluginPlatform, PluginValidationReportV1, ValidationRequest } from './contracts.js'
+import type { PluginValidationReportV1, ValidationRequest } from './contracts.js'
 import { PLUGIN_CLI_HOST_VERSION } from './contracts.js'
 import { readDirectorySnapshot } from './directory-reader.js'
 import { PACKAGE_LIMITS, PackagePolicyError } from './package-policy.js'
@@ -19,8 +19,7 @@ export interface SourceValidationOptions {
 }
 
 function failure(
-  source: string,
-  platform: PluginPlatform,
+  request: ValidationRequest,
   kind: 'directory' | 'archive' | 'unknown',
   code: PluginValidationReportV1['issues'][number]['code'],
   message: string,
@@ -28,8 +27,8 @@ function failure(
   return {
     schemaVersion: 1,
     valid: false,
-    source: { kind, path: source },
-    target: { platform, hostVersion: PLUGIN_CLI_HOST_VERSION, apiVersion: 1 },
+    source: { kind, path: request.source },
+    target: { platform: request.platform, ...(request.profile ? { profile: request.profile } : {}), hostVersion: PLUGIN_CLI_HOST_VERSION, apiVersion: 1 },
     truncated: false,
     issues: [{ code, message }],
   }
@@ -94,10 +93,10 @@ export async function validatePackage(
   try {
     metadata = await lstat(filesystemSource)
   } catch {
-    return failure(source, platform, 'unknown', 'SOURCE_INVALID', 'Source does not exist or is unreadable.')
+    return failure(request, 'unknown', 'SOURCE_INVALID', 'Source does not exist or is unreadable.')
   }
   if (metadata.isSymbolicLink()) {
-    return failure(source, platform, 'unknown', 'SOURCE_INVALID', 'Source links are not allowed.')
+    return failure(request, 'unknown', 'SOURCE_INVALID', 'Source links are not allowed.')
   }
 
   let kind: 'directory' | 'archive' | 'unknown' = 'unknown'
@@ -105,21 +104,21 @@ export async function validatePackage(
     if (metadata.isDirectory()) {
       kind = 'directory'
       const snapshot = await readDirectorySnapshot(filesystemSource, { hostPlatform, probe: options.probe })
-      return validateSnapshot(snapshot, source, platform)
+      return validateSnapshot(snapshot, source, platform, request.profile)
     }
     if (!metadata.isFile() || !filesystemSource.endsWith('.uipilot-plugin')) {
-      return failure(source, platform, 'unknown', 'SOURCE_INVALID', 'Source must be a plugin directory or .uipilot-plugin file.')
+      return failure(request, 'unknown', 'SOURCE_INVALID', 'Source must be a plugin directory or .uipilot-plugin file.')
     }
     kind = 'archive'
     const bytes = await readArchiveFile(filesystemSource, hostPlatform, options.probe)
-    return validateSnapshot(readArchiveSnapshot(bytes), source, platform)
+    return validateSnapshot(readArchiveSnapshot(bytes), source, platform, request.profile)
   } catch (error) {
     if (error instanceof PackagePolicyError) {
       const reportedKind = error.code === 'SOURCE_INVALID' ? (kind === 'archive' ? 'archive' : 'unknown') : kind
-      return failure(source, platform, reportedKind, error.code, error.message)
+      return failure(request, reportedKind, error.code, error.message)
     }
     if (isNodeSystemError(error)) {
-      return failure(source, platform, kind, kind === 'archive' ? 'ARCHIVE_INVALID' : 'SOURCE_INVALID', 'Source could not be validated.')
+      return failure(request, kind, kind === 'archive' ? 'ARCHIVE_INVALID' : 'SOURCE_INVALID', 'Source could not be validated.')
     }
     throw error
   }

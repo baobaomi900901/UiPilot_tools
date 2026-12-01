@@ -1,5 +1,13 @@
 # UiPilot Public Plugin API v1
 
+## Shared desktop business candidates
+
+A V1 package can declare both `windows` and `macos` for the installed clipboard-history read/copy Panel or the maintained OCR and translation Panel capability combinations. Windows checks the same permission set, document type, action and input declarations, service hosts and share configuration as the corresponding signed Mac candidate. Existing Windows-only releases retain their original rules. The Notes storage Panel and Pomodoro timer Window also use the same candidate bytes on both platforms.
+
+The `macos-signed` validator profile is explicit and reports static eligibility. Installation and use on Mac require the signed presentation build, verification of the requested Panel or Window role, and the user's current grants. The clipboard-history profile covers list, change notifications, remove, clear and explicit copy. Routed paste has its own permission and remains outside this candidate. OCR and translation require their declared provider identities and credentials for live requests. Each host continues to enforce its own permission, document and generation checks.
+
+The signed business-candidate CLI profile currently covers Panel and Window candidates. The production signed MainResult runtime has its own admission for result actions and scoped HTTPS/Bearer. A Windows package using the text-snippet result-action, URL and paste combination still requires a Windows-only declaration.
+
 New to public plugin development? Start with the [third-party plugin developer tutorial](./public-plugin-developer-guide.md), then use this document as the complete contract reference.
 
 Public plugins are static packages loaded by UiPilot. A plugin owns one hidden Runtime and either one legacy slash command (optionally with a singleton content window or launcher panel), or Host 0.5.0+ main-result commands sharing the package. Removing or disabling the package removes all its commands; the host does not provide command-specific fallbacks.

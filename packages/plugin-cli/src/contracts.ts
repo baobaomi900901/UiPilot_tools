@@ -39,6 +39,8 @@ export interface PluginValidationIssue {
   commandId?: string
 }
 
+export type PluginValidationProfile = 'macos-signed'
+
 export interface PluginValidationReportV1 {
   schemaVersion: 1
   valid: boolean
@@ -48,6 +50,7 @@ export interface PluginValidationReportV1 {
   }
   target: {
     platform: PluginPlatform
+    profile?: PluginValidationProfile
     hostVersion: PluginCliHostVersion
     apiVersion: 1
   }
@@ -75,13 +78,14 @@ export interface PluginCliErrorV1 {
 }
 
 export interface ValidationRequest {
+  profile?: PluginValidationProfile
   source: string
   platform: PluginPlatform
 }
 
 export type ValidatePackage = (request: ValidationRequest) => Promise<PluginValidationReportV1>
 
-export interface PackRequest extends ValidationRequest {
+export interface PackRequest extends Pick<ValidationRequest, 'source' | 'platform'> {
   output: string
 }
 

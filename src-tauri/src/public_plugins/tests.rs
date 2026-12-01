@@ -4573,3 +4573,17 @@ process.stdin.on('end', async () => {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     print!("{}", String::from_utf8_lossy(&output.stdout));
 }
+
+#[path = "desktop_archive_test_support.rs"]
+mod desktop_archive_test_support;
+
+#[test]
+#[ignore = "requires published desktop candidate artifacts"]
+fn windows_admits_published_desktop_candidates() {
+    let root = TestRoot::new("desktop-candidate-archives");
+    desktop_archive_test_support::verify_published_candidates(|path| {
+        let package = super::package::stage(super::PublicPackageSource::Archive(path.to_owned()), &root.0.join("staging"),
+            &PublicPluginHost::current(PublicPlatform::Windows)).unwrap();
+        (package.manifest.plugin_id.clone(), package.manifest.version.clone())
+    });
+}

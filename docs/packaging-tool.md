@@ -15,6 +15,17 @@
 
 本地复验时，先执行 `npm run build --workspace @uipilot/plugin-cli`。对打包输出目录分别执行 `node scripts/desktop-business-archives.mjs verify <目录> windows` 和 `node scripts/desktop-business-archives.mjs verify <目录> macos`，即可核对文件集合、哈希和对应平台的包清单。要导出本机 Mac 验收包，运行 `python3 scripts/package-macos-business-qa.py <标准归档目录> <新的验收目录>`，随后用固定路径 QA App 的 `--plugin-local-qa-validate` 逐包核对宿主准入。
 
+### 生成同一份双平台业务候选
+
+先运行 `npm run build --workspace @uipilot/plugin-cli`，再运行以下两条命令。两个输出目录均由脚本新建。
+
+```sh
+node scripts/desktop-business-archives.mjs pack shared-plugins
+python3 scripts/package-macos-business-qa.py shared-plugins desktop-candidates --desktop-candidates
+```
+
+`desktop-candidates/` 包含五份以 `-desktop-candidate.uipilot-plugin` 结尾的归档和一份 SHA-256 清单。Windows 与 Mac 使用清单中的同一文件。普通发布归档继续按各业务插件现有版本的发布清单生成。脚本逐包运行 Windows CLI 校验和显式的 `--platform macos --profile macos-signed` 静态校验。工作流还用 Windows 原生安装准备流程、Mac 签名构建的归档读取器分别核对同一清单。Apple 签名、渲染器身份、权限及真实服务调用仍需使用对应构建实测。
+
 ### 包含插件 Runtime、渲染器与钥匙串的 Mac 分发候选
 
 从同一提交使用 `macos-plugin-signed-presentation` 构建 arm64 宿主，依次组装同团队签名的 XPC、支持已安装文档的 CEF；需要数据保护钥匙串的版本再绑定宿主 profile。构建与授权参数见 [Runtime/CEF 操作说明](../src-tauri/macos-plugin-runtime/README.md) 和 [钥匙串组装说明](testing/macos-keychain-signed-qa.md)。

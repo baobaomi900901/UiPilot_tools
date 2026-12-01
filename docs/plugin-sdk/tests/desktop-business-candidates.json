@@ -1,0 +1,15 @@
+[
+  {"label":"maintained Notes","source":"notes","valid":true},
+  {"label":"maintained Pomodoro","source":"pomodoro","valid":true},
+  {"label":"maintained history","source":"clipboard-history","valid":true},
+  {"label":"maintained OCR","source":"ocr","valid":true},
+  {"label":"maintained translation","source":"translate","valid":true},
+  {"label":"future OCR package version","source":"ocr","set":{"/version":"2.0.0"},"valid":true},
+  {"label":"history copy plus paste","source":"clipboard-history","set":{"/permissions":["ui.panel","clipboard.history.read","clipboard.history.copy","clipboard.history.paste"]},"valid":false},
+  {"label":"history with unrelated clipboard write","source":"clipboard-history","set":{"/permissions":["ui.panel","clipboard.history.read","clipboard.history.copy","clipboard.write"]},"valid":false},
+  {"label":"OCR changed network host","source":"ocr","set":{"/network/httpsHosts":["other.example"]},"valid":false},
+  {"label":"OCR changed focus routing","source":"ocr","set":{"/panel/hostKeyFocus":"host"},"valid":false},
+  {"label":"OCR declared arbitrary identifier","source":"ocr","set":{"/pluginId":"com.example.ocr"},"valid":false},
+  {"label":"translation receiver changed size","source":"translate","set":{"/share/receivers/0/maxBytes":8193},"valid":false},
+  {"label":"translation below sharing API minimum","source":"translate","set":{"/minimumHostVersion":"0.21.0"},"valid":false}
+]
