@@ -1,0 +1,64 @@
+[
+  { "module": "public_plugins::timers::tests" },
+  { "module": "public_plugins::manifest::schema_tests" },
+  {
+    "module": "public_plugins::activation::tests",
+    "cases": [
+      "prepare_tokens_are_caller_bound_expire_and_cancel_cleanup_staging",
+      "commit_waits_for_ready_and_failed_updates_keep_old_generation_and_assets",
+      "recovery_target_binds_identity_version_revision_and_full_config",
+      "enable_readiness_runs_without_mutation_lock_and_cleans_stale_runtime",
+      "disable_update_and_uninstall_cancel_pending_delayed_messages",
+      "abort_before_uninstall_commit_requires_runtime_recovery_with_new_identity"
+    ]
+  },
+  {
+    "module": "result_registry::tests",
+    "cases": [
+      "plugin_epoch_reservation_blocks_tokens_and_cancel_restores_current_epoch",
+      "committed_plugin_epoch_rejects_old_token_and_clears_plugin_result",
+      "current_ids_resolve_rust_owned_action_without_serializing_it",
+      "valid_new_query_immediately_invalidates_published_results",
+      "public_copy_handles_keep_command_identity_and_same_result_ids_never_alias"
+    ]
+  },
+  { "module": "public_plugins::scheduler::tests" },
+  { "module": "public_plugins::main_result_contract::tests" },
+  { "module": "public_plugins::result_action::tests" },
+  { "module": "public_plugins::result_action::lifecycle_tests" },
+  { "module": "public_plugins::panel_action::tests" },
+  {
+    "module": "plugin_panel::tests",
+    "cases": [
+      "session_epoch_bumps_and_teardown_drops_live_session",
+      "panel_mount_content_focus_noise_before_visible_does_not_hide",
+      "actions_focus_transfer_is_session_bound_consumed_once_and_cleared_on_failure",
+      "host_input_focus_current_request_acks_only_the_confirmed_main_revision",
+      "plugin_mutation_teardown_only_removes_the_matching_live_session",
+      "host_key_ready_gate_rejects_missing_receiver_and_sticky_empty_registration"
+    ]
+  },
+  {
+    "module": "plugin_window::tests",
+    "cases": [
+      "singleton_reuse_keeps_instance_one_and_stale_ready_or_ack_cannot_advance",
+      "window_session_is_read_only_until_visible_and_old_generations_expire",
+      "content_ready_and_ack_are_bound_to_exact_label_and_current_request",
+      "refocus_cancels_blur_hiding",
+      "pin_close_and_generation_invalidation_are_host_owned",
+      "uninstall_close_waits_for_call_lease_and_removes_window_owner"
+    ]
+  },
+  { "module": "plugin_panel::sharing::tests" },
+  { "module": "plugin_share::tests" },
+  {
+    "module": "public_plugins::tests",
+    "cases": [
+      "panel_action_update_and_ack_remain_busy_until_host_settlement",
+      "panel_action_busy_does_not_replace_running_command_or_waiter",
+      "panel_action_all_session_removal_entries_retire_the_exact_registration",
+      "window_action_admission_requires_content_exact_document_active_session_and_idle_runtime",
+      "window_action_document_hooks_revoke_latest_reused_session_and_ignore_old_document"
+    ]
+  }
+]
