@@ -333,7 +333,7 @@ export interface PluginPanelActionInvocation {
   requestId: string
   action: string
   payload: JsonValue
-  context: { platform: 'windows'; theme: 'dark' | 'light'; invokedAt: string }
+  context: PluginInvocation['context']
 }
 export interface PluginPanelActionResponse { requestId: string; data: JsonValue }
 export type PluginPanelActionHandler = (
@@ -347,7 +347,7 @@ export interface PluginWindowActionInvocation {
   requestId: string
   action: string
   payload: JsonValue
-  context: { platform: 'windows'; theme: 'dark' | 'light'; invokedAt: string }
+  context: PluginInvocation['context']
 }
 export interface PluginWindowActionResponse { requestId: string; data: JsonValue }
 export type PluginWindowActionHandler = (
@@ -657,7 +657,7 @@ export interface PluginActionInvocation {
   actionId: string
   payload: JsonValue
   input: string
-  context: { platform: 'windows'; theme: 'dark' | 'light'; invokedAt: string }
+  context: PluginInvocation['context']
 }
 /** Export onAction as well as onCommand, including copy-only packages. Fresh frozen request-bound API. */
 export type PluginActionHandler = (

@@ -1,8 +1,8 @@
 import type { JsonValue, PluginWindowActionHandler, PluginRuntimeModule, UiPilotPluginWindowApiV1 } from '../../../docs/plugin-sdk/uipilot-plugin-api-v1.js'
 const handler: PluginWindowActionHandler = async (invocation, api) => {
-  const platform: 'windows' = invocation.context.platform
+  const platforms: ReadonlyArray<typeof invocation.context.platform> = ['windows', 'macos']
   await api.storage.get('draft')
-  void platform
+  void platforms
   return { requestId: invocation.requestId, data: invocation.payload }
 }
 const runtime: PluginRuntimeModule = { onCommand: async (i) => ({ requestId: i.requestId, data: null }), onWindowAction: handler }

@@ -173,7 +173,7 @@ text-snippet 1.2.0 的原始 Runtime 已通过候选启动器验证四类动作�
 
 Notes 原页面在专用测试中创建笔记、关闭后重新打开并读回。安装快照上的 Panel 与同插件 Runtime、Window 共用 5 MiB 私有存储；替换文档后旧调用失效。原剪贴板历史页面已覆盖删除、清空与修订更新。签名候选按显式读取授权启动文本收集器，与 Panel 共用同一份存储。系统通用剪贴板尚待人工验证。图片和文件历史另行验收。独立 Window 的 SDK close 仅关闭发起调用的文档。
 
-开发者类型和运行值仍有差异。Windows 公开 SDK 将 Panel、Window 和 onAction 的调用上下文平台声明为 `windows`；Mac 候选发送 `macos`。该差异尚未进入公开的双端发布合同。正式准入和同包生产通过计数维持 3 个双端声明、0 个双端生产通过、Windows 现行 17 包。
+当前 SDK 的 `onPanelAction`、`onWindowAction` 和 `onAction` 与 `onCommand` 共用上下文类型。执行回调时 Windows 提供 `windows`，Mac 提供 `macos`。可以安装或运行哪些能力仍由插件清单、宿主模式和权限控制。
 
 签名候选可通过正常归档入口安装显式声明 macOS 的 text-snippet 验收包。1.1.0 与 1.2.0 验收包分别采用对应 Windows 版本的原始 Runtime，升级需单独同意新增的 `clipboard.paste`。复制、运行时保存、打开链接与粘贴共享宿主结果句柄；插件无法自选目标或按键。领取粘贴后，写入、激活及投递仍需同一库存修订有效。隐藏启动器保留这一次授权，撤权后重新授权也不能恢复旧收据。普通 Mac 导入和已发布 Windows 包的平台声明保持原约束。真实系统授权和跨应用文字插入待人工验收。
 
