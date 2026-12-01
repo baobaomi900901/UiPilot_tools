@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,8 +13,6 @@ if (!directory || rest.length || !(action === 'pack' && !platform ||
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(root, 'packages/plugin-cli/dist/cli.mjs');
 const destination = path.resolve(directory);
-if (action === 'pack') mkdirSync(destination);
-const output = realpathSync(destination);
 const names = ['clipboard-history', 'notes', 'ocr', 'pomodoro', 'translate'];
 const archives = names.map(name => ({
   filename: name + '.uipilot-plugin',
@@ -25,39 +23,46 @@ function pluginCli(...args) {
   execFileSync(process.execPath, [cli, ...args], { stdio: 'inherit' });
 }
 
-if (action === 'pack') {
-  for (const { filename, source } of archives) {
-    pluginCli('pack', source, '--platform', 'windows', '--output', path.join(output, filename));
-  }
+const expected = archives.map(entry => entry.filename);
+function checksums(output) {
+  const actual = readdirSync(output).filter(name => name.endsWith('.uipilot-plugin')).sort();
+  if (actual.join('\n') !== expected.join('\n')) throw new Error('Business plugin archive set is incomplete or unexpected');
+  return archives.map(({ filename }) => {
+    const bytes = readFileSync(path.join(output, filename));
+    return createHash('sha256').update(bytes).digest('hex') + '  ' + filename + '\n';
+  }).join('');
 }
 
-const expected = archives.map(entry => entry.filename);
-const actual = readdirSync(output).filter(name => name.endsWith('.uipilot-plugin')).sort();
-if (actual.join('\n') !== expected.join('\n')) throw new Error('Business plugin archive set is incomplete or unexpected');
-
-const sums = archives.map(({ filename }) => {
-  const bytes = readFileSync(path.join(output, filename));
-  return createHash('sha256').update(bytes).digest('hex') + '  ' + filename + '\n';
-}).join('');
-const sumsFile = path.join(output, 'SHA256SUMS');
 if (action === 'pack') {
-  // The inventory is complete only after every pack command succeeded.
-  writeFileSync(sumsFile, sums, { flag: 'wx' });
+  mkdirSync(destination);
+  const output = realpathSync(destination);
+  try {
+    for (const { filename, source } of archives) {
+      pluginCli('pack', source, '--platform', 'windows', '--output', path.join(output, filename));
+    }
+    writeFileSync(path.join(output, 'SHA256SUMS'), checksums(output), { flag: 'wx' });
+  } catch (error) {
+    rmSync(destination, { recursive: true, force: true });
+    throw error;
+  }
 } else {
-  if (readFileSync(sumsFile, 'utf8') !== sums) throw new Error('Business plugin SHA256SUMS mismatch');
+  const output = realpathSync(destination);
+  if (readFileSync(path.join(output, 'SHA256SUMS'), 'utf8') !== checksums(output)) {
+    throw new Error('Business plugin SHA256SUMS mismatch');
+  }
   for (const { filename, source } of archives) {
     const { pluginId, version, supportedPlatforms } = JSON.parse(readFileSync(path.join(source, 'plugin.json'), 'utf8'));
-    if (!supportedPlatforms.includes(platform)) {
-      if (platform === 'windows' || filename === 'notes.uipilot-plugin') {
-        throw new Error(filename + ' is missing expected ' + platform + ' support');
-      }
-      continue;
+    if (pluginId !== path.basename(path.dirname(source)) || !supportedPlatforms.includes('windows') ||
+        (filename === 'notes.uipilot-plugin' && !supportedPlatforms.includes('macos'))) {
+      throw new Error('Unexpected business plugin ID or supportedPlatforms in ' + source);
     }
-    const args = [cli, 'validate', path.join(output, filename), '--platform', platform, '--json'];
+    // Windows-only business archives still need an identity check on the Mac job.
+    const target = supportedPlatforms.includes(platform) ? platform : 'windows';
+    const args = [cli, 'validate', path.join(output, filename), '--platform', target, '--json'];
     const { plugin } = JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8' }));
     if (plugin.pluginId !== pluginId || plugin.version !== version) {
       throw new Error(filename + ' does not match the source plugin ID and version');
     }
-    console.log(`Verified ${pluginId}@${version} (${platform})`);
+    console.log(`Verified ${pluginId}@${version} (${target})`);
   }
 }

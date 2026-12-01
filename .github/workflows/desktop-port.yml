@@ -10,6 +10,9 @@ permissions:
   contents: read
 jobs:
   shared_plugin:
+    outputs:
+      shared_sums_sha256: ${{ steps.shared_inventory.outputs.sha256 }}
+      qa_sums_sha256: ${{ steps.qa_inventory.outputs.sha256 }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,9 +23,12 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run build --workspace @uipilot/plugin-cli
+      - run: python3 scripts/test_desktop_port_qa.py
       - name: Pack maintained business plugins once
+        id: shared_inventory
         run: |
           node scripts/desktop-business-archives.mjs pack shared-plugins
+          echo "sha256=$(sha256sum shared-plugins/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           cat shared-plugins/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -30,7 +36,11 @@ jobs:
           path: shared-plugins/
           if-no-files-found: error
       - name: Match Mac QA launcher fixtures to the standard archives
-        run: python3 scripts/package-macos-business-qa.py shared-plugins mac-business-qa
+        id: qa_inventory
+        run: |
+          python3 scripts/package-macos-business-qa.py shared-plugins mac-business-qa
+          echo "sha256=$(sha256sum mac-business-qa/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          cat mac-business-qa/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: mac-business-plugins-local-qa-${{ github.sha }}
@@ -58,12 +68,16 @@ jobs:
         run: |
           npm ci
           cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+          cargo fetch --locked --manifest-path src-tauri/macos-plugin-runtime/engine/Cargo.toml
       - uses: actions/download-artifact@v4
         with:
           name: shared-plugins-${{ github.sha }}
           path: ${{ runner.temp }}/shared-plugins
       - name: Verify shared business archives and validate Mac-compatible plugins
+        env:
+          EXPECTED_SUMS_SHA256: ${{ needs.shared_plugin.outputs.shared_sums_sha256 }}
         run: |
+          printf '%s  %s\n' "$EXPECTED_SUMS_SHA256" "$RUNNER_TEMP/shared-plugins/SHA256SUMS" | shasum -a 256 -c -
           npm run build --workspace @uipilot/plugin-cli
           node scripts/desktop-business-archives.mjs verify "$RUNNER_TEMP/shared-plugins" macos
       - name: Run local checks and signed internal bundle smoke
@@ -73,7 +87,12 @@ jobs:
           cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-plugin-local-qa,macos-screenshot-preview
           cargo test --locked --offline --manifest-path src-tauri/macos-plugin-runtime/engine/Cargo.toml
           cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-plugin-signed-mainresult signed_mainresult
-          cargo build --locked --offline --manifest-path src-tauri/Cargo.toml --bin uipilot --features macos-plugin-signed-mainresult,macos-plugin-signed-installed-acceptance
+          cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --features macos-plugin-signed-presentation --lib
+          cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --features macos-plugin-signed-presentation --bin uipilot
+          cargo build --locked --offline --manifest-path src-tauri/Cargo.toml --features macos-plugin-signed-presentation --bin uipilot
+          python3 scripts/test-stage-macos-keychain.py
+          xcrun clang -fobjc-arc -fblocks -Wall -Wextra -Werror src-tauri/macos-plugin-runtime/identity{,_test}.m -framework Foundation -framework Security -o "$RUNNER_TEMP/uipilot-identity-test"
+          "$RUNNER_TEMP/uipilot-identity-test"
           cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-find-preview
           cargo check --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-find-system-qa
           node --test scripts/platform-launcher.test.mjs scripts/macos-host-acl.test.mjs scripts/verify-macos-bundle.test.mjs
@@ -106,7 +125,11 @@ jobs:
           path: ${{ env.UIPILOT_QA_DIR }}/plugins
       - name: Verify focused launcher and six business scenarios
         if: inputs.macos_launcher_qa
-        run: python3 scripts/verify-macos-launcher-qa.py "$UIPILOT_QA_DIR/UiPilot-QA.app" "$UIPILOT_QA_DIR/logs" --business-plugins "$UIPILOT_QA_DIR/plugins"
+        env:
+          EXPECTED_SUMS_SHA256: ${{ needs.shared_plugin.outputs.qa_sums_sha256 }}
+        run: |
+          printf '%s  %s\n' "$EXPECTED_SUMS_SHA256" "$UIPILOT_QA_DIR/plugins/SHA256SUMS" | shasum -a 256 -c -
+          python3 scripts/verify-macos-launcher-qa.py "$UIPILOT_QA_DIR/UiPilot-QA.app" "$UIPILOT_QA_DIR/logs" --business-plugins "$UIPILOT_QA_DIR/plugins"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && inputs.macos_launcher_qa && env.UIPILOT_QA_DIR != '' }}
         with:
@@ -123,6 +146,9 @@ jobs:
           persist-credentials: false
       - name: Verify native toolchain and independent Provider checkout
         run: |
+          $target = Join-Path $env:RUNNER_TEMP ("uipilot-win-" + [Guid]::NewGuid().ToString('N'))
+          [void] (New-Item -ItemType Directory -Path $target -ErrorAction Stop)
+          "CARGO_TARGET_DIR=$target" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           if (-not ((rustc -vV) -contains 'host: x86_64-pc-windows-msvc')) { throw 'Native MSVC toolchain required' }
           node -e "if(process.arch !== 'x64' || Number(process.versions.node.split('.')[0]) < 22) process.exit(1)"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -137,7 +163,11 @@ jobs:
           name: shared-plugins-${{ github.sha }}
           path: ${{ runner.temp }}/shared-plugins
       - name: Verify shared business archives and validate Windows-compatible plugins
+        env:
+          EXPECTED_SUMS_SHA256: ${{ needs.shared_plugin.outputs.shared_sums_sha256 }}
         run: |
+          $sums = Join-Path $env:RUNNER_TEMP 'shared-plugins/SHA256SUMS'
+          if ((Get-FileHash -LiteralPath $sums -Algorithm SHA256).Hash -ne $env:EXPECTED_SUMS_SHA256) { throw 'Wrong shared plugin inventory' }
           npm run build --workspace @uipilot/plugin-cli
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/desktop-business-archives.mjs verify (Join-Path $env:RUNNER_TEMP 'shared-plugins') windows

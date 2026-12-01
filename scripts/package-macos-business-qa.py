@@ -44,7 +44,12 @@ def main():
     for name in BUSINESS:
         standard = shared / f"{name}.uipilot-plugin"
         manifest, payload = read_package(standard)
-        plugin = manifest["pluginId"]
+        plugin = f"com.uipilot.{name}"
+        source = ROOT / "examples/public-plugins" / plugin / "package"
+        resources = {p.relative_to(source).as_posix(): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+        source_manifest = json.loads(resources.pop("plugin.json"))
+        if manifest != source_manifest or payload != resources:
+            raise ValueError(f"Standard archive differs from maintained package for {plugin}")
         mac_qa = fixtures.get(plugin, standard)
         expected = dict(manifest, supportedPlatforms=list(dict.fromkeys([*manifest["supportedPlatforms"], "macos"])))
         qa_manifest, qa_payload = read_package(mac_qa)
@@ -55,11 +60,16 @@ def main():
         packages.append((candidate, f"{plugin}-{manifest['version']}{suffix}.uipilot-plugin"))
 
     output.mkdir()
-    sums = []
-    for source, name in packages:
-        shutil.copyfile(source, output / name)
-        sums.append(f"{hashlib.sha256((output / name).read_bytes()).hexdigest()}  {name}\n")
-    (output / "SHA256SUMS").write_text("".join(sums), encoding="utf-8")
+    try:
+        sums = []
+        for source, name in packages:
+            shutil.copyfile(source, output / name)
+            sums.append(f"{hashlib.sha256((output / name).read_bytes()).hexdigest()}  {name}\n")
+        (output / "SHA256SUMS").write_bytes("".join(sums).encode("utf-8"))
+    except BaseException:
+        # This invocation owns the directory exclusively after mkdir succeeded.
+        shutil.rmtree(output)
+        raise
 
 
 if __name__ == "__main__":
