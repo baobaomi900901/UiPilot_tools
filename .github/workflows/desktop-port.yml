@@ -60,7 +60,7 @@ jobs:
       - name: Run local checks and signed internal bundle smoke
         run: |
           npm run verify:local
-          cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-plugin-local-qa
+          cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-plugin-local-qa,macos-screenshot-preview
           cargo test --locked --offline --manifest-path src-tauri/macos-plugin-runtime/engine/Cargo.toml
           cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-find-preview
           cargo check --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-find-system-qa
