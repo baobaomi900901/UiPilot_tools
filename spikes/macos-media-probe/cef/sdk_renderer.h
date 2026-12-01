@@ -3,7 +3,7 @@
 #include "include/cef_v8.h"
 #include "sdk.inc"
 #include <map>
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
 #include "sdk_storage.h"
 #endif
 
@@ -46,7 +46,7 @@ class RendererPort final : public CefV8Handler {
     CefRefPtr<CefV8Value> make;
     CefRefPtr<CefV8Exception> wrapError;
 
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
     const char* makePost = kStoragePost;
 #else
     const char* makePost = "(send => body => new Promise((resolve,reject) => send(body,resolve,reject)))";

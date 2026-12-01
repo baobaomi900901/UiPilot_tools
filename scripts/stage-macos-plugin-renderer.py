@@ -139,6 +139,11 @@ def stage(source, destination, archive, cmake, identity, installed_documents=Fal
         if installed_documents:
             cxx.append('-DUIPILOT_SIGNED_INSTALLED')
         browser=manifest(component,name,identifier)
+        if installed_documents:
+            info_path=component/'Contents/Info.plist'
+            role_info=plistlib.loads(info_path.read_bytes())
+            role_info['UiPilotInstalledDocumentProtocol']=1
+            info_path.write_bytes(plistlib.dumps(role_info))
         run(*cxx,COMPONENT/'browser.mm',wrapper,'-framework','Cocoa','-framework','Security','-o',browser)
         subprocess_bin=work/'cef-child'
         run(*cxx,ROOT/'spikes/macos-media-probe/cef/helper.cc',wrapper,'-framework','Cocoa','-o',subprocess_bin)

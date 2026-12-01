@@ -17,6 +17,9 @@ use std::{
 
 pub(super) trait RendererAuthority: Send + Sync {
     fn pixel_bytes(&self) -> usize;
+    fn permits_profile(&self, _window: bool, _flags: u8, _image_epoch: u64) -> bool {
+        true
+    }
     /// Return only after verifying this specific child and its connection.
     fn start_verified(
         &self,
@@ -28,6 +31,7 @@ pub(super) trait RendererAuthority: Send + Sync {
 
 pub(super) struct VerifiedPeer {
     pipe: UnixStream,
+    validate: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     reap: Option<Box<dyn FnOnce() -> Result<(), &'static str> + Send>>,
 }
 impl VerifiedPeer {
@@ -37,8 +41,17 @@ impl VerifiedPeer {
     ) -> Self {
         Self {
             pipe,
+            validate: None,
             reap: Some(Box::new(reap)),
         }
+    }
+    #[cfg(feature = "macos-plugin-signed-presentation")]
+    pub(super) fn with_document_validation(
+        mut self,
+        validate: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.validate = Some(Box::new(validate));
+        self
     }
     fn close(&mut self) -> Result<(), &'static str> {
         let Some(reap) = self.reap.take() else {
@@ -66,6 +79,14 @@ pub(super) struct Browser {
     _home: tempfile::TempDir,
 }
 impl Browser {
+    pub(super) fn checkout_valid(&self) -> bool {
+        peer_live(self.pipe())
+            && self
+                .process
+                .validate
+                .as_ref()
+                .is_none_or(|validate| validate())
+    }
     pub(super) fn pipe(&self) -> &UnixStream {
         &self.process.pipe
     }
@@ -90,7 +111,11 @@ impl RendererLauncher {
         flags: u8,
         image_epoch: u64,
     ) -> Result<Browser, &'static str> {
-        if flags > 127 || ((flags & 16) != 0) != (image_epoch != 0) || (independent && flags > 3) {
+        if flags > 127
+            || ((flags & 16) != 0) != (image_epoch != 0)
+            || (independent && flags > 3)
+            || !self.0.permits_profile(independent, flags, image_epoch)
+        {
             return Err("sdkProfile");
         }
         let home = tempfile::tempdir().map_err(|_| "localSetup")?;
@@ -339,6 +364,38 @@ mod renderer_process_tests {
             }))
         }
     }
+    #[cfg(feature = "macos-plugin-signed-presentation")]
+    #[test]
+    fn an_idle_verified_peer_must_still_be_current_at_document_checkout() {
+        use std::sync::atomic::AtomicBool;
+        let (pipe, peer) = UnixStream::pair().unwrap();
+        let valid = Arc::new(AtomicBool::new(true));
+        let checked = valid.clone();
+        let reaped = Arc::new(AtomicUsize::new(0));
+        let retired = reaped.clone();
+        let process = VerifiedPeer::new(pipe, move || {
+            retired.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .with_document_validation(move || checked.load(Ordering::SeqCst));
+        let home = tempfile::tempdir().unwrap();
+        let browser = Browser {
+            process,
+            flags: 0,
+            origin: "fixture".into(),
+            pixels: tempfile::tempfile_in(home.path()).unwrap(),
+            _home: home,
+        };
+        assert!(browser.checkout_valid());
+        valid.store(false, Ordering::SeqCst);
+        assert!(!browser.checkout_valid());
+        valid.store(true, Ordering::SeqCst);
+        drop(peer);
+        assert!(!browser.checkout_valid());
+        drop(browser);
+        assert_eq!(reaped.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn shared_lifecycle_sends_profile_only_to_an_attested_peer_and_reaps_once() {
         let seen = Arc::new(Mutex::new(Vec::new()));

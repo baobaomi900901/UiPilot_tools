@@ -33,6 +33,7 @@ macos-plugin-signed-installed-acceptance = ["macos-plugin-renderer-acceptance", 
 macos-plugin-runtime-acceptance = ["dep:tiff", "dep:tempfile", "objc2-app-kit/NSColorSpace"]
 # Opt-in normal startup for Apple-signed MainResult packages and same-team XPC.
 macos-plugin-signed-mainresult = ["macos-plugin-runtime-acceptance"]
+macos-plugin-signed-presentation = ["macos-plugin-signed-mainresult", "macos-plugin-signed-installed-acceptance"]
 # Fixed-path, ad-hoc-signed developer bundle with exact-code peer authentication.
 macos-plugin-local-qa = ["macos-plugin-runtime-acceptance"]
 macos-g0-validator = ["dep:objc2-screen-capture-kit", "dep:objc2-core-graphics"]

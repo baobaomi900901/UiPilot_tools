@@ -4,14 +4,15 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-bool uipilot_renderer_attest(pid_t pid,const char* path,const char* team,const char* hash) {
+static bool attest(pid_t pid,const char* path,const char* team,const char* hash,NSString* role) {
   @autoreleasepool {
     SecCodeRef live=NULL;
     SecStaticCodeRef code=NULL;
     SecRequirementRef req=NULL;
     NSDictionary* attrs=@{(__bridge NSString*)kSecGuestAttributePid:@(pid)};
-    NSString* condition=[NSString stringWithFormat:@"anchor apple generic and identifier \"com.uipilot.launcher.plugin-renderer\" and certificate leaf[subject.OU] = \"%s\" and cdhash H\"%s\"",team,hash];
+    NSString* condition=[NSString stringWithFormat:@"anchor apple generic and identifier \"%@\" and certificate leaf[subject.OU] = \"%s\" and cdhash H\"%s\"",role,team,hash];
     CFURLRef location=NULL;
     bool ok=SecCodeCopyGuestWithAttributes(NULL,(__bridge CFDictionaryRef)attrs,0,&live)==errSecSuccess &&
       SecRequirementCreateWithString((__bridge CFStringRef)condition,0,&req)==errSecSuccess &&
@@ -32,4 +33,11 @@ bool uipilot_renderer_attest(pid_t pid,const char* path,const char* team,const c
     if(live)CFRelease(live);
     return ok;
   }
+}
+
+bool uipilot_renderer_attest(pid_t pid,const char* path,const char* team,const char* hash) {
+  return attest(pid,path,team,hash,@"com.uipilot.launcher.plugin-renderer");
+}
+bool uipilot_renderer_host_attest(const char* path,const char* team,const char* hash) {
+  return attest(getpid(),path,team,hash,@"com.uipilot.launcher");
 }

@@ -170,6 +170,9 @@ mod lifecycle_registry_macos_tests;
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[path = "public_plugins/cef_renderer_macos.rs"]
 pub(crate) mod cef_renderer_macos;
+#[cfg(feature = "macos-plugin-signed-presentation")]
+#[path = "public_plugins/cef_renderer_signed_macos.rs"]
+pub(crate) mod cef_renderer_signed_macos;
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[path = "public_plugins/panel_native_macos.rs"]
 pub(crate) mod panel_native_macos;

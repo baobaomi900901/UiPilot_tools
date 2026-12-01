@@ -36,15 +36,17 @@ constexpr size_t replyBytes = 65536 + 4096;
 constexpr size_t requestBytes = 4096;
 constexpr size_t replyBytes = 8192;
 #endif
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
 constexpr int maxSequence = INT_MAX;
 #else
 constexpr int maxSequence = 128;
 #endif
 constexpr size_t requestLimit(bool panel, std::string_view wire, size_t prefix) {
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
   constexpr std::string_view storageChunk = "storage.chunk\n";
   if (wire.substr(prefix).starts_with(storageChunk)) return prefix + storageChunk.size() + 48 + 32768;
+#endif
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
   if (wire.substr(prefix).starts_with("action\n")) return prefix+7+65792;
   if(panel) {
     if(wire.compare(prefix,12,"share.begin\n")==0) return prefix+12+65536;
@@ -55,10 +57,16 @@ constexpr size_t requestLimit(bool panel, std::string_view wire, size_t prefix) 
   return requestBytes;
 }
 constexpr size_t replyLimit(bool panel, std::string_view operation) {
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
+  if (operation.starts_with("storage.read\n")) return 32768;
+#endif
+#ifdef UIPILOT_SIGNED_INSTALLED
+  // The SDK serializes a request-bound Runtime result plus the Window/Panel context.
+  if (operation=="take") return 65536 + 4096;
+#endif
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
   if (!panel && operation.starts_with("file\n")) return 6 * 8192 + 4096; // Escaped JSON and basename.
   if (!panel && operation.starts_with("action\n")) return 65536 + 4096;
-  if (operation.starts_with("storage.read\n")) return 32768;
   if (panel && operation == "speech\n{\"operation\":\"voices\"}") return 2 * 1024 * 1024; // Same bound as the native voice catalog.
   if (panel && operation == "image.take") return 65536; // 40 KiB encoded preview plus bounded descriptor.
   if (panel && operation.starts_with("history.list\n")) return 2 * 1024 * 1024;
@@ -68,13 +76,20 @@ constexpr size_t replyLimit(bool panel, std::string_view operation) {
 #endif
   return replyBytes;
 }
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
 static_assert(requestLimit(true, "status\n", 0) == requestBytes);
 static_assert(requestLimit(false, "timer\n", 0) == requestBytes);
 static_assert(requestLimit(true, "storage\n", 0) == requestBytes);
 static_assert(requestLimit(true, "storage.read\n", 0) == requestBytes);
 static_assert(replyLimit(true, "storage.chunk\n") == replyBytes);
 static_assert(replyLimit(false, "storage.readAnything\n") == replyBytes);
+static_assert(requestLimit(false, "storage.chunk\n", 0) >= 32768);
+static_assert(replyLimit(true, "storage.read\n") == 32768);
+#endif
+#ifdef UIPILOT_SIGNED_INSTALLED
+static_assert(requestLimit(true, "action\n", 0) == requestBytes);
+static_assert(replyLimit(true, "history.list\n") == replyBytes);
+static_assert(replyLimit(false, "file\n") == replyBytes);
 #endif
 }
 #endif
