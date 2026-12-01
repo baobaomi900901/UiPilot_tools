@@ -11,13 +11,15 @@ class RendererPort final : public CefV8Handler {
  public:
   RendererPort(std::string entry, std::string key, bool panel)
       : entry_(std::move(entry)), key_(std::move(key)), panel_(panel) {}
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
   bool configureWindow(int flags) {
     if (panel_ || flags < 0 || flags > 3) return false;
     windowArgs_ = std::string("',") + ((flags&1) ? "true" : "false") +
         "," + ((flags&2) ? "true)" : "false)");
     return true;
   }
+#endif
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
   bool configurePanel(int flags, const std::string& epoch) {
     if(!panel_ || flags<0 || flags>127 || epoch.empty() || epoch.size()>20 ||
        epoch.find_first_not_of("0123456789")!=std::string::npos ||
@@ -181,7 +183,8 @@ class SdkRenderer final : public AssetSchemes, public CefRenderProcessHandler {
       port->configureBasicInstalledPanel(info->GetInt("panelFlags")==1);
     }
     if (info->HasKey("windowFlags") && (!window || info->GetType("windowFlags")!=VTYPE_INT ||
-        info->GetInt("windowFlags")!=0)) return;
+        (info->GetInt("windowFlags")!=0 && info->GetInt("windowFlags")!=3) ||
+        !port->configureWindow(info->GetInt("windowFlags")))) return;
 #endif
     ports_.emplace(b->GetIdentifier(),port);
   }

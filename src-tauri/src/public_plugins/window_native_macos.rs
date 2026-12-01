@@ -72,7 +72,7 @@ pub(super) fn basic_renderer_call(host:Arc<ManagementState>,doc:Arc<WindowDocume
     let (kind,bytes)=WindowEndpoint{host,doc,picker:Box::new(NoPicker)}.route(op,data)?;
     (kind==1).then(||String::from_utf8(bytes).ok()).flatten()
 }
-#[cfg(feature="macos-plugin-local-qa")]
+#[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
 pub(super) fn renderer_open_file(host:Arc<ManagementState>,doc:Arc<WindowDocument>,request:&str,picker:Box<dyn Picker>) -> Option<String> {
     if request.len()>WindowEndpoint::limit(29) {return None;}
     let (kind,bytes) = WindowEndpoint {host,doc,picker}.route(29,request.as_bytes())?;
@@ -441,6 +441,8 @@ mod tests {
         .unwrap();
         host.enable_signed_network_candidate();
         host.with(root, |m| {
+            #[cfg(all(feature="macos-plugin-signed-presentation", not(feature="macos-plugin-local-qa")))]
+            m.use_signed_window_test_profile();
             let cancel = prepare(m)?.unwrap();
             assert_eq!(cancel.required_permissions, vec![UiWindow, FilesOpenText]);
             m.cancel(&cancel.token)?;
@@ -530,6 +532,24 @@ mod tests {
             runtime.begin_invocation(2);
         }
         assert!(doc.content.files_granted);
+        #[cfg(any(feature="macos-plugin-signed-presentation", feature="macos-plugin-local-qa"))]
+        {
+            let file = root.join("selected.json");
+            fs::write(&file, b"[1]").unwrap();
+            let picker = || Box::new(FakePicker {
+                path: Some(file.clone()), choose: Arc::new(|| {}), focus: Default::default(),
+            }) as Box<dyn Picker>;
+            let reply = |rid| serde_json::from_str::<Value>(
+                &renderer_open_file(host.clone(), doc.clone(), rid, picker()).unwrap()).unwrap();
+            assert_eq!(reply("wrong-request")["error"], "ExpiredWindowSessionError");
+            let imported = reply(&doc.context.request_id);
+            assert_eq!(imported["data"], json!({"name":"selected.json","text":"[1]","byteLength":3}));
+            let body = serde_json::to_vec(&json!({"requestId":doc.context.request_id,
+                "action":"format","payload":{"text":imported["data"]["text"]}})).unwrap();
+            let formatted = basic_renderer_call(host.clone(), doc.clone(), 30, &body).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&formatted).unwrap()["data"]["formatted"], "[\n  1\n]");
+        }
+
         assert!(doc.resource("dist/runtime.js").is_none());
         assert_eq!(
             doc.resource("dist/window.html").unwrap().1,

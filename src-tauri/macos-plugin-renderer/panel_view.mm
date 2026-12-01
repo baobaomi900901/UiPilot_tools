@@ -318,7 +318,6 @@ extern "C" void uipilot_panel_view_share_hidden(void* handle,bool hidden) {
 }
 // The plugin never receives a path. Only this view's attached system sheet
 // can grant transient read access, which ends after the bounded native read.
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
 extern "C" bool uipilot_cef_pick_text(void* handle,void* context,
     void (*complete)(void*,int32_t,const uint8_t*,size_t)) {
   if(!NSThread.isMainThread || !handle || !context || !complete) return false;
@@ -345,12 +344,14 @@ extern "C" bool uipilot_cef_pick_text(void* handle,void* context,
   }];
   return true;
 }
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
 extern "C" bool uipilot_cef_smoke_cancel_sheet(void* handle) {
   if(!NSThread.isMainThread || !handle) return false;
   UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
   if(!view.filePicker || view.shell.active!=view || view.shell.attachedSheet!=view.filePicker) return false;
   [view.filePicker cancel:nil];return true;
 }
+#endif
 extern "C" void uipilot_cef_finish_picker(void* handle,bool focus) {
   if(!NSThread.isMainThread || !handle) return;
   UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
@@ -358,14 +359,11 @@ extern "C" void uipilot_cef_finish_picker(void* handle,bool focus) {
   if(focus && view.shell.active==view && view.shell.visible && view->input)
     [view.shell makeFirstResponder:view];
 }
-#endif
 extern "C" void uipilot_panel_view_close(void* handle) {
   if(!NSThread.isMainThread || !handle) return;
   UiInstalledPanelView* view=(__bridge_transfer UiInstalledPanelView*)handle;
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
   [view.filePicker cancel:nil];
   uipilot_cef_finish_picker(handle,false);
-#endif
   [view cancelPointer];
   [NSNotificationCenter.defaultCenter removeObserver:view.blurObserver];
   view.blurObserver=nil;

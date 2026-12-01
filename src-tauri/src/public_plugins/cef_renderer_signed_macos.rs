@@ -74,7 +74,7 @@ pub(super) fn launcher() -> Option<RendererLauncher> {
 
 impl RendererAuthority for SignedAuthority {
     fn permits_profile(&self, window: bool, flags: u8, image_epoch: u64) -> bool {
-        image_epoch == 0 && (flags == 0 || (!window && flags == 1))
+        image_epoch == 0 && (flags == 0 || (!window && flags == 1) || (window && flags == 3))
     }
     fn pixel_bytes(&self) -> usize {
         // Shared with the existing signed installed-document channel (panel_pixels.h).

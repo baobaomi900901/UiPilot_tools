@@ -676,6 +676,7 @@ impl PublicManifestV1 {
                 self.panel.as_ref().is_some_and(|p| p.entry=="dist/panel.html" && !p.runtime_actions) => Some(PublicOutputMode::Panel),
             PublicOutputMode::Window if self.panel.is_none() && self.permissions.contains(&PublicPermission::UiWindow) &&
                 self.permissions.iter().all(|p| matches!(p, PublicPermission::UiWindow | PublicPermission::NotificationsPublish) ||
+            PublicOutputMode::Window if is_mac_file_window(self) && self.window.as_ref().is_some_and(|w| w.entry == "dist/window.html") => Some(PublicOutputMode::Window),
                     (*p == PublicPermission::TimerControl && self.permissions.contains(&PublicPermission::NotificationsPublish))) &&
                 self.window.as_ref().is_some_and(|w|w.entry=="dist/window.html" && !w.runtime_actions) => Some(PublicOutputMode::Window),
             _=>None,
@@ -834,7 +835,7 @@ pub(super) fn mac_provider_panel(manifest: &PublicManifestV1) -> bool {
 pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOutputMode> {
     let command = manifest.legacy_command()?;
     if mac_provider_panel(manifest) { return Some(PublicOutputMode::Panel); }
-    if cfg!(feature="macos-plugin-local-qa") && is_mac_file_window(manifest) { return Some(PublicOutputMode::Window); }
+    if cfg!(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation")) && is_mac_file_window(manifest) { return Some(PublicOutputMode::Window); }
     if !manifest.supported_platforms.contains(&PublicPlatform::Macos)
         || command.activation_mode != PublicActivationMode::Submit
         || !command.input_capabilities.is_empty()

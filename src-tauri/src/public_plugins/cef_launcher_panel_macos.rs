@@ -1,6 +1,5 @@
 //! Installed Panel and Window presentation on Mac. Each document has a separately
 //! attested Browser, anonymous socket and pixel file. No page chooses a path.
-#[cfg(feature="macos-plugin-local-qa")]
 #[path = "cef_window_picker_macos.rs"]
 mod window_picker;
 #[path = "cef_storage_macos.rs"]
@@ -154,7 +153,7 @@ struct Active {
 fn signed_document_operation(window:bool, body:&str)->bool {
     let op=body.split_once('\n').map_or(body,|(op,_)|op);
     if matches!(op,"take"|"storage"|"storage.begin"|"storage.chunk"|"storage.commit"|"storage.read"|"storage.abort") {return true;}
-    if window {return op=="ack" || op=="timer";}
+    if window {return matches!(op, "ack" | "timer" | "action");}
     history_operation(body).is_some() || body.starts_with('{') || matches!(op,"ready"|"keys.ready"|"keys.take"|"keys.done"|"status"|"host.focus"|
         "actions.ready"|"actions.submit"|"actions.restore"|"host.hide.admit"|"host.hide.observed"|"host.hide.commit")
 }
@@ -887,7 +886,6 @@ impl Owner {
                         let Some(body) = packet["body"].as_str() else {
                             break;
                         };
-                        #[cfg(feature="macos-plugin-local-qa")]
                         if window && body.starts_with("file\n") {
                             if !window_picker::enqueue(&state, sequence, &body[5..]) { break; }
                             continue;
