@@ -50,7 +50,7 @@ import {
 export const client: LauncherClient = {
   macLauncherImage: {
     commands: (invocationId, sequence) => invoke('list_macos_launcher_image_commands', { invocationId, sequence }),
-    import: (invocationId, sequence, source, displayedImageId) => invoke('import_macos_launcher_image', { invocationId, sequence, source, displayedImageId }),
+    import: (invocationId, sequence, source, displayedImageId, panelEpoch) => invoke('import_macos_launcher_image', { invocationId, sequence, source, displayedImageId, ...(panelEpoch ? {panelEpoch} : {}) }),
     clear: (invocationId, sequence) => invoke('clear_macos_launcher_image', { invocationId, sequence }),
   },
   macPluginManagement: createMacPluginManagementClient(invoke),

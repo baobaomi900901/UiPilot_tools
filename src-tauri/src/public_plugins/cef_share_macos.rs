@@ -36,11 +36,13 @@ impl TransferView {
         if self.phase != Phase::Choosing {
             state["receivers"] = json!([]);
         }
-        state["target"] = self
-            .target
-            .as_ref()
-            .map(|(_, v)| v.clone())
-            .unwrap_or(Value::Null);
+        // The main UI applies bounds as soon as it sees a new identity. Keep the
+        // native overlay on the source until the receiver document acknowledges.
+        state["target"] = if self.phase == Phase::Accepted {
+            self.target.as_ref().map_or(Value::Null, |(_, identity)| identity.clone())
+        } else {
+            Value::Null
+        };
         state["targetLabel"] = json!(self.target_label);
         state["error"] = if self.phase == Phase::Error {
             json!("分享未完成")
@@ -122,6 +124,13 @@ pub(super) fn begin(active: &Arc<Active>, endpoint: &Endpoint, bytes: &str) -> O
     Some(true)
 }
 
+fn retire_if_owned(slot: &mut Option<TransferView>, session: u64) -> Option<u64> {
+    if slot.as_ref()?.owner_session() == session {
+        return Some(slot.take()?.choice.id());
+    }
+    None
+}
+
 pub(super) fn retired(app: &AppHandle, session: u64) {
     let Some(host) = owner(app) else { return };
     let Ok(mut slot) = host.share_view.lock() else {
@@ -129,8 +138,7 @@ pub(super) fn retired(app: &AppHandle, session: u64) {
     };
     // During a successful hand-off the transfer already belongs to the new
     // document when the previous browser is retired.
-    if slot.as_ref().is_some_and(|v| v.owner_session() == session) {
-        let id = slot.take().unwrap().choice.id();
+    if let Some(id) = retire_if_owned(&mut slot, session) {
         if let Ok(mut shares) = host.host.shares.lock() {
             shares.end(id);
         }
@@ -333,4 +341,38 @@ pub(crate) fn share_end(app: &AppHandle, transfer: &str) -> bool {
         _ => host.close(view.target.map_or(view.source_session, |(s, _)| s)),
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::public_plugins::share_macos::tests::valid_source_choice;
+
+    fn source_view(phase: Phase) -> TransferView {
+        let (source, choice) = valid_source_choice();
+        TransferView { choice, source, source_session:1, epoch: ManagementState::default().epoch().unwrap(),
+            request:"request".into(), phase, target: None, target_label: None }
+    }
+
+    #[test]
+    fn closing_source_cancels_chooser_or_error_without_polling() {
+        for phase in [Phase::Choosing, Phase::Error, Phase::Opening] {
+            let mut slot = Some(source_view(phase));
+            assert_eq!(retire_if_owned(&mut slot, 6), None);
+            assert_eq!(retire_if_owned(&mut slot, 1), Some(1));
+            assert!(slot.is_none());
+        }
+    }
+
+    #[test]
+    fn closing_source_after_target_attachment_preserves_the_new_receiver() {
+        let mut view = source_view(Phase::Delivering);
+        view.target = Some((2, json!({"sessionEpoch":"2"})));
+        assert_eq!(view.json().unwrap()["target"], Value::Null);
+        view.phase = Phase::Accepted;
+        assert_eq!(view.json().unwrap()["target"]["sessionEpoch"], "2");
+        let mut slot = Some(view);
+        assert_eq!(retire_if_owned(&mut slot, 1), None);
+        assert_eq!(retire_if_owned(&mut slot, 2), Some(1));
+    }
 }

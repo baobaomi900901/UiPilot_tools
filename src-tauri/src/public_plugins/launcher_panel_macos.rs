@@ -26,12 +26,14 @@ pub(in crate::public_plugins) struct PanelCommand {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PanelIdentity {
-    session_epoch: String,
+    pub(crate) session_epoch: String,
     plugin_id: String,
     command_label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     input_placeholder: Option<String>,
     host_keys: Vec<PanelHostKeyDeclaration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_capabilities: Option<[&'static str; 1]>,
 }
 impl PanelCommand {
     pub(in crate::public_plugins) fn identity(&self, session: u64) -> PanelIdentity {
@@ -41,6 +43,7 @@ impl PanelCommand {
             command_label: self.name.clone(),
             input_placeholder: self.placeholder.clone(),
             host_keys: self.keys.clone(),
+            input_capabilities: self.images.then_some(["image.ocr"]),
         }
     }
 }

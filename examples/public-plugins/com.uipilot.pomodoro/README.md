@@ -31,7 +31,11 @@ To run the installed QA app with a disposable plugin inventory, set
 `--plugin-local-qa-launcher-smoke`. The check uses the real ten-minute timer,
 reads its completion from the message center, checks the native playback
 response and brings the launcher forward to stop playback. Audible output
-requires a listening check on the target Mac.
+requires a listening check on the target Mac. A locked session uses Reset to
+verify native playback cancellation and records that the physical focus step
+remains pending. For a quick diagnostic, set `UIPILOT_POMODORO_SMOKE=quick`.
+This starts the final round through the public Window SDK with a three-second
+duration, while the full test starts ten minutes using the plugin UI.
 
 ## Verify
 

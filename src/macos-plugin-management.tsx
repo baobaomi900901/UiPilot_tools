@@ -1,3 +1,4 @@
+import { macProviderPermissions } from './macos-plugin-management-client'
 import { HistoryFolderSettings } from './macos-history-folder-settings'
 import { PluginInventoryHeader, PluginInventoryRow } from './plugin-inventory-view'
 import { PluginIcon } from './plugin-icon'
@@ -81,6 +82,10 @@ function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
   if (permission === 'url.open') return '允许通过默认浏览器打开 HTTP 或 HTTPS 链接'
   if (permission === 'clipboard.history.paste') return '在插件面板按回车时，将选中的历史记录粘贴到原窗口'
   if (permission === 'clipboard.history.copy') return '将选中的历史文本或图片复制到系统剪贴板；文件引用另需目录授权'
+  if (permission === 'credentials.baiduOcr') return '允许宿主使用已启用的百度 OCR 凭据'
+  if (permission === 'credentials.deepseek') return '允许宿主使用已启用的 DeepSeek 凭据'
+  if (permission === 'selection.read') return '读取启动器唤起前选中的文本'
+  if (permission === 'speech.speak') return '使用系统语音朗读文本'
   if (permission === 'ui.panel') return '显示插件面板'
   if (permission === 'clipboard.history.read') return '收集并读取最近的文本、PNG 和 TIFF 图片；文件引用另需目录授权'
   if (permission === 'credentials.youdaoTranslation') return '允许宿主使用已启用的有道翻译凭据'
@@ -129,7 +134,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
     if (row.permissions.some(p => p.permission === 'ui.panel')) {
       const historyPanel = row.permissions.some(p => p.permission === 'clipboard.history.read') &&
         row.permissions.every(p => ['ui.panel', 'clipboard.history.read', 'clipboard.history.copy'].includes(p.permission))
-      return panels && (row.permissions.length === 1 || historyPanel)
+      return panels && (row.permissions.length === 1 || historyPanel || macProviderPermissions(row.pluginId, row.permissions.map(p => p.permission)))
     }
     return mainResults
   }
@@ -523,7 +528,7 @@ export function MacPluginManagement({ client, ref, onStatusChange, initialTarget
       </form> : null}
       <label className="mac-plugin-switch"><span>{plugin.fault ? '重新启用' : '保存启用配置'}</span><ConfigurationSwitch aria-label={plugin.fault ? '重新启用' : '保存启用配置'} checked={plugin.enabled} busy={busy} disabled={configurationBlocked || dirty} onChange={enabled => setPluginEnabled(plugin.pluginId, enabled)} /></label>
       {plugin.permissions.length ? <section aria-label="插件权限"><h3>权限配置</h3>{plugin.permissions.map(p => <label key={p.permission} className="mac-plugin-switch"><span>{permissionLabel(p.permission, plugin)}{canRun(plugin) ? '' : '（运行可用后生效）'}</span><ConfigurationSwitch aria-label={permissionLabel(p.permission, plugin)} checked={p.granted} busy={busy} disabled={configurationBlocked || dirty} onChange={granted => {
-        if (granted && (p.permission==='network.https' || p.permission==='credentials.youdaoTranslation')) {
+        if (granted && (p.permission==='network.https' || p.permission.startsWith('credentials.'))) {
           setConsent({pluginId:plugin.pluginId,revision:snapshot.revision,permission:p.permission,scope:permissionLabel(p.permission,plugin)})
         } else void mutate(() => client.permission({ pluginId: plugin.pluginId, permission: p.permission, granted, expectedRevision: snapshot.revision }), '权限配置已保存。')
       }} /></label>)}</section> : null}

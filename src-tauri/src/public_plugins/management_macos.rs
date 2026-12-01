@@ -326,6 +326,7 @@ pub(crate) struct RuntimeCommand {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImageCommand {
+    pub(crate) panel: bool,
     pub(crate) runnable: bool,
     pub(crate) disabled_reason: Option<&'static str>,
     pub(crate) display_name: String,
@@ -353,6 +354,7 @@ fn image_commands(rows: &[InstalledView]) -> Vec<ImageCommand> {
                     Some("请在设置中授权百度服务主机")
                 } else { None };
                 result.push(ImageCommand {
+                    panel: command.output_mode == PublicOutputMode::Panel && presented_surface(&row.manifest,PublicOutputMode::Panel),
                     disabled_reason, baidu, display_name: row.manifest.name.clone(),
                     favorite: row.commands.get(id).is_some_and(|p| p.favorite),
                     runnable: false,
@@ -1587,7 +1589,7 @@ impl ManagementState {
             manager.list()?;
             let mut commands = image_commands(&manager.host.management_snapshot()?.1);
             for item in &mut commands {
-                item.runnable = item.disabled_reason.is_none() && runtime_available && manager.runtime_catalog.iter().any(|command| command.plugin_id == item.plugin_id && command.command_id == item.command_id);
+                item.runnable = item.disabled_reason.is_none() && runtime_available && (item.panel || manager.runtime_catalog.iter().any(|command| command.plugin_id == item.plugin_id && command.command_id == item.command_id));
             }
             Ok(commands)
         })

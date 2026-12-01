@@ -47,6 +47,36 @@ pub(crate) mod notifications_macos;
 mod icon;
 #[path = "public_plugins/package_macos.rs"]
 mod package_macos;
+/// Read the same immutable archive and capability profile as the local QA install preview.
+#[cfg(feature = "macos-plugin-local-qa")]
+pub fn local_qa_validate_archive(path: &std::path::Path) -> (i32, serde_json::Value) {
+    use serde_json::json;
+    if !crate::plugin_runtime_local_qa_preflight() {
+        return (3, json!({"status": "localQaIdentityRejected"}));
+    }
+    let host = manifest::PublicPluginHost::current(PublicPlatform::Macos);
+    let package = std::path::absolute(path)
+        .map_err(|_| PublicPackageError::InvalidPackage)
+        .and_then(|path| package_macos::read_archive_profile(&path, &host, true));
+    match package {
+        Ok(package) => (0, json!({
+            "status": "localQaPackageValid",
+            "pluginId": package.manifest().plugin_id,
+            "version": package.manifest().version,
+            "snapshotDigest": package.digest(),
+        })),
+        Err(error) => (4, json!({
+            "status": "localQaPackageRejected",
+            "reason": match error {
+                PublicPackageError::InvalidPackage => "invalidPackage",
+                PublicPackageError::IncompatiblePlatform => "incompatiblePlatform",
+                PublicPackageError::IncompatibleApi => "incompatibleApi",
+                PublicPackageError::UnsupportedPermission => "unsupportedPermission",
+            },
+        })),
+    }
+}
+
 #[path = "public_plugins/package_rules.rs"]
 mod package_rules;
 pub(crate) use data_scope::PluginDataScope;

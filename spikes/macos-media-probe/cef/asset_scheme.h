@@ -54,6 +54,9 @@ inline size_t requestLimit(bool panel, const std::string& wire, size_t prefix) {
 inline size_t replyLimit(bool panel, const std::string& operation) {
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
   if (panel && operation.starts_with("history.list\n")) return 2 * 1024 * 1024;
+  // Share and action payloads are independently bounded and can exceed the base SDK limit.
+  if (panel && (operation.starts_with("share.claim\n") || operation.starts_with("action\n")))
+    return 65536 + 4096;
 #endif
   return replyBytes;
 }

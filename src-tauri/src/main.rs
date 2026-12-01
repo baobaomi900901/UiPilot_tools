@@ -12,6 +12,26 @@ mod renderer_smoke;
 
 fn main() {
     #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-local-qa-validate")) {
+        let mut args = std::env::args_os().skip(2);
+        let Some(path) = args.next().filter(|_| args.next().is_none()) else {
+            println!(r#"{{"status":"invalidArguments"}}"#);
+            std::process::exit(2);
+        };
+        #[cfg(feature = "macos-plugin-local-qa")]
+        {
+            let (status, report) = uipilot_lib::local_qa_validate_archive(std::path::Path::new(&path));
+            println!("{report}");
+            std::process::exit(status);
+        }
+        #[cfg(not(feature = "macos-plugin-local-qa"))]
+        {
+            let _ = path;
+            println!(r#"{{"status":"localQaBuildRequired"}}"#);
+            std::process::exit(2);
+        }
+    }
+    #[cfg(target_os = "macos")]
     if std::env::args_os().skip(1).any(|arg| arg == "--plugin-local-qa-window-timing") {
         if std::env::args_os().count() != 2 { std::process::exit(2); }
         #[cfg(not(feature="macos-plugin-local-qa"))]

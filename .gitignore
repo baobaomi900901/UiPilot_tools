@@ -268,3 +268,5 @@ __marimo__/
 
 # Locally signed macOS smoke-test bundles
 /artifacts/macos-internal/
+!src-tauri/tests/fixtures/launcher-local-qa/com.uipilot.translate-1.5.0-mac-qa.uipilot-plugin
+!src-tauri/tests/fixtures/launcher-local-qa/com.uipilot.ocr-1.1.0-mac-qa.uipilot-plugin

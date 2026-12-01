@@ -1,6 +1,6 @@
 //! Exact launcher-smoke mode. The owned named board is never supplied through IPC.
 use super::{enter, evaluate, input, stage, wait, ManagementState};
-use crate::public_plugins::panel_native_macos::cef_launcher::{smoke_history_key, smoke_painted};
+use crate::public_plugins::panel_native_macos::cef_launcher::{smoke_business_panel_painted, smoke_history_key};
 use objc2_app_kit::NSPasteboard;
 use objc2_foundation::NSString;
 use serde_json::Value;
@@ -16,7 +16,7 @@ static KEY_DONE: AtomicBool = AtomicBool::new(false);
 static COPIED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn selected() -> bool {
-    super::active() && std::env::var_os("UIPILOT_CLIPBOARD_HISTORY_SMOKE").as_deref() == Some(std::ffi::OsStr::new("1"))
+    super::active() && matches!(std::env::var("UIPILOT_CLIPBOARD_HISTORY_SMOKE").as_deref(), Ok("1" | "read"))
 }
 pub(crate) fn access() -> MutexGuard<'static, ()> { LOCK.lock().unwrap() }
 
@@ -51,6 +51,11 @@ pub(super) fn release(app: &AppHandle) {
 pub(crate) fn observe(body: &str, reply: Option<&str>) {
     if body.starts_with("history.list\n") {
         let result = reply.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+        let entries = result.as_ref().and_then(|v| v.pointer("/snapshot/entries")).and_then(Value::as_array);
+        println!("{}", serde_json::json!({
+            "historyListCount": entries.map(Vec::len),
+            "historyListError": result.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str),
+        }));
         if result.as_ref().and_then(|v|v.pointer("/snapshot/entries/0/textPreview")).and_then(Value::as_str) == Some(SAMPLE) {
             LISTED.store(true, Ordering::Release);
         }
@@ -62,7 +67,8 @@ pub(crate) fn observe(body: &str, reply: Option<&str>) {
 }
 
 pub(super) fn drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
-    if super::locked_ipc() { return Err("historyNeedsFocusedSession"); }
+    let read_only = super::locked_ipc() && std::env::var("UIPILOT_CLIPBOARD_HISTORY_SMOKE").as_deref() == Ok("read");
+    if super::locked_ipc() && !read_only { return Err("historyNeedsFocusedSession"); }
     let host = app.state::<Arc<ManagementState>>();
     let owner = host.history_owner.get().ok_or("historyCollector")?;
     let root = super::ROOT.get().ok_or("historyRoot")?;
@@ -75,11 +81,16 @@ pub(super) fn drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bo
     if !show() || !input(main, "launcher-query-", "/clipboard-history")
         || !wait(||evaluate(main,"return document.querySelector('[role=option][aria-selected=true]')?.textContent.includes('clipboard-history')===true"))
         || !enter(main,"launcher-query-") { return Err("historyLauncher"); }
-    if !wait(|| LISTED.load(Ordering::Acquire) && smoke_painted(app,false)
-        && evaluate(main,"return document.activeElement?.matches('input[id^=launcher-panel-suffix-]')===true")) {
-        return Err("historyListAndPaint");
+    if !wait(|| LISTED.load(Ordering::Acquire)) { return Err("historyExpectedRecord"); }
+    if !wait(|| smoke_business_panel_painted(app)) { return Err("historyPaint"); }
+    if !read_only && !wait(|| evaluate(main,"return document.activeElement?.matches('input[id^=launcher-panel-suffix-]')===true")) {
+        return Err("historySuffixFocus");
     }
     stage("historyOriginalPanelListAndPaint");
+    if read_only {
+        stage("historyLockedReadOnly");
+        return Ok(());
+    }
     if !smoke_history_key(app,false) || !wait(|| KEY_DONE.load(Ordering::Acquire)) {return Err("historyContentFocus");}
     if !smoke_history_key(app,true) || !wait(|| COPIED.load(Ordering::Acquire)) {return Err("historyEnterCopy");}
     if !with_board(|board| {

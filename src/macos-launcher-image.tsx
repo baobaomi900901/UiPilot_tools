@@ -12,10 +12,10 @@ export interface LauncherImagePreview {
 
 export type ImagePasteSource = { kind: 'bytes'; mimeType: string; bytes: number[] }
 
-export interface ImageCommand { pluginId: string; commandId: string; name: string; displayName?: string; disabledReason?: string | null; runnable?: boolean }
+export interface ImageCommand { panel?: boolean; pluginId: string; commandId: string; name: string; displayName?: string; disabledReason?: string | null; runnable?: boolean }
 export interface MacLauncherImageClient {
   commands?(invocationId: string, sequence: number): Promise<ImageCommand[]>
-  import(invocationId: string, sequence: number, source: ImagePasteSource, displayedImageId?: string): Promise<LauncherImagePreview>
+  import(invocationId: string, sequence: number, source: ImagePasteSource, displayedImageId?: string, panelEpoch?: string): Promise<LauncherImagePreview>
   clear(invocationId: string, sequence: number): Promise<void>
 }
 

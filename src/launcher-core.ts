@@ -59,7 +59,7 @@ import { createMessageCenterCore } from './message-center-core'
 import { safePublicPluginIconUrl } from './plugin-icon-url'
 
 export interface LauncherCore {
-  readonly submitMacImage: (displayId: string, target: { pluginId: string; commandId: string }, current: () => boolean) => Promise<number | undefined>
+  readonly submitMacImage: (displayId: string, target: { pluginId: string; commandId: string; panel?: boolean; name?: string }, current: () => boolean) => Promise<number | undefined>
   readonly resetMacImageSearch: () => void
   readonly capabilities: HostCapabilities
   readonly client: LauncherClient
@@ -2118,7 +2118,8 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   async function importImage(file?: Blob): Promise<void> {
-    if (capabilities.platform !== 'windows' || shareLocked()) return
+    const macPanel = capabilities.platform === 'macos' && model.launcherMode === 'panel' && !!file && !!client.macLauncherImage
+    if ((!macPanel && capabilities.platform !== 'windows') || shareLocked()) return
     if (destroyed || model.view !== 'launcher' || model.hidePending || !model.invocationId || !client.importLauncherImage) return
     const panel = model.launcherMode === 'panel' ? model.panel : undefined
     if (model.launcherMode !== 'applications' && !panel) return
@@ -2145,7 +2146,9 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       await imageAuthorityRegistration
       if (!owns()) return
       if (!file && source.clipboardSequence === undefined) { imageImportPending = false; return }
-      const image = await client.importLauncherImage({ importSequence: owner.sequence, ...source,
+      const image = macPanel && owner.panelEpoch && file && source.bytes
+        ? await client.macLauncherImage!.import(owner.invocationId, owner.sequence, {kind:'bytes', bytes:source.bytes, mimeType:file.type}, undefined, owner.panelEpoch)
+        : await client.importLauncherImage({ importSequence: owner.sequence, ...source,
         ...(owner.panelEpoch === undefined ? {} : { panel: { sessionEpoch: owner.panelEpoch } }) })
       if (!owns()) return
       imageImportPending = false
@@ -2194,7 +2197,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     publish(true)
   }
 
-  async function submitMacImage(displayId: string, target: { pluginId: string; commandId: string }, current: () => boolean): Promise<number | undefined> {
+  async function submitMacImage(displayId: string, target: { pluginId: string; commandId: string; panel?: boolean; name?: string }, current: () => boolean): Promise<number | undefined> {
     if (!capabilities.macPluginMainResults || capabilities.platform !== 'macos' || !model.invocationId ||
       model.view !== 'launcher' || model.mainResultCommand || model.file || model.panel || !advanceApplicationSequence()) return
     const owner: ApplicationSearchOwner = { token: ++token, epoch: model.viewEpoch, invocationId: model.invocationId, sequence: model.querySequence, query: model.query, submit: false }
@@ -2203,6 +2206,20 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     pendingDefaultActivation = undefined
     clearResults()
     publish(true)
+    if (target.panel) {
+      if (!capabilities.macPluginPanels || !target.name) return
+      // Obtain a current catalog result ticket, just like an explicit Panel selection.
+      const response = await client.searchApps({ invocationId:owner.invocationId, query:`/${target.name}`, querySequence:owner.sequence })
+      if (!current() || !ownsSearch(owner) || !response) return
+      const row = response.items.find(item => item.activation.kind === 'panelActivation' &&
+        item.activation.pluginId === target.pluginId && item.activation.commandId === target.commandId)
+      if (!row) return
+      finishSearch(owner, {...response, items:[row]})
+      const accepted = model.results[0]
+      if (!accepted || accepted.activation.kind !== 'panelActivation' || !current()) return
+      openPanel(accepted, {id:displayId, current})
+      return owner.sequence
+    }
     const response = await client.searchApps({ invocationId: owner.invocationId, query: owner.query, querySequence: owner.sequence, submit: true,
       imageId: displayId, imageCommand: { pluginId: target.pluginId, commandId: target.commandId } })
     if (!current() || !ownsSearch(owner) || !response || response.mainResultCommand || response.windowTransferToken ||
@@ -3712,7 +3729,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     )
   }
 
-  function openPanel(result: PrivateApplicationResult): void {
+  function openPanel(result: PrivateApplicationResult, pasted?: { id: string; current: () => boolean }): void {
     if (
       destroyed ||
       model.view !== 'launcher' ||
@@ -3732,7 +3749,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       querySequence: model.querySequence,
       query: model.query,
       resultKey: result.key,
-      imageId: model.image?.id,
+      imageId: pasted?.id ?? model.image?.id,
       imageImportSequence,
       requestId: model.requestId,
       resultId: result.resultId,
@@ -3759,7 +3776,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     const ownsAction = () => !destroyed && owner.token === panelActionToken &&
       owner.viewEpoch === model.viewEpoch && owner.invocationId === model.invocationId
     const ownsQuery = () => ownsAction() && owner.control === model.queryControl &&
-      owner.imageId === model.image?.id && owner.imageImportSequence === imageImportSequence &&
+      (pasted ? pasted.current() : owner.imageId === model.image?.id) && owner.imageImportSequence === imageImportSequence &&
       owner.querySequence === model.querySequence && owner.query === model.query &&
       owner.query === model.queryControlValue && model.results.some(({ key }) => key === owner.resultKey)
     const releaseFailedHotkeyOpen = () => {

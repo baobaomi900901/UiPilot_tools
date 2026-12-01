@@ -629,6 +629,19 @@ struct Owner {
     share_view: Mutex<Option<launcher_share::TransferView>>,
 }
 impl Owner {
+    fn queue_actions(panel: &Active, source: &str, ticket: &str) -> bool {
+        let session = panel.epoch;
+        let Ok(mut pending) = panel.menu_ticket.lock() else { return false };
+        panel.smoke_menu_ready.store(false, Ordering::Release);
+        *pending = (source == "hostInput").then(|| ticket.to_owned());
+        if panel.send(json!({"op":"actions","sessionEpoch":session.to_string(),"source":source,"ticket":ticket})) {
+            smoke_stage("menuQueued");
+            return true;
+        }
+        pending.take();
+        false
+    }
+
     fn get(&self, id: u64) -> Option<Arc<Active>> {
         self.active
             .lock()
@@ -668,6 +681,16 @@ impl PanelPresentation for Owner {
         }
         opened
     }
+    fn image_target(&self, session: u64) -> Option<Arc<crate::macos_launcher_image_session::PanelImages>> {
+        let state = self.get(session)?;
+        if !state.current() || state.share_hidden.load(Ordering::Acquire) { return None; }
+        let DocumentPort::Panel(endpoint) = &state.endpoint else { return None };
+        let target = endpoint.host.panels.lock().ok()?.images(&endpoint.doc);
+        target
+    }
+    fn image_changed(&self, session: u64) -> bool {
+        self.get(session).is_some_and(|state| state.send(json!({"op":"imageChanged"})))
+    }
     fn current(&self, id: u64) -> bool {
         self.get(id).is_some_and(|s| s.current())
     }
@@ -691,15 +714,7 @@ impl PanelPresentation for Owner {
             return false;
         }
         smoke_stage("menuNativeFocused");
-        let Ok(mut pending) = panel.menu_ticket.lock() else { return false };
-        panel.smoke_menu_ready.store(false, Ordering::Release);
-        *pending = (source == "hostInput").then(|| ticket.to_owned());
-        if panel.send(json!({"op":"actions","sessionEpoch":session.to_string(),"source":source,"ticket":ticket})) {
-            smoke_stage("menuQueued");
-            return true;
-        }
-        pending.take();
-        false
+        Self::queue_actions(&panel, source, ticket)
     }
     fn wake(&self, id: u64) -> bool {
         self.get(id).is_some_and(|s| s.send(json!({"op":"wake"})))
@@ -1039,6 +1054,14 @@ impl Owner {
                             crate::local_launcher_smoke::panel_timing(stage);
                         }
                         let value = state.dispatch(body);
+                        if !window && crate::local_launcher_smoke::share::selected() {
+                            if let Some((operation,_)) = body.split_once('\n') {
+                                if matches!(operation, "share.begin" | "share.claim" | "share.received" | "share.failed" | "actions.ready") {
+                                    println!("{{\"shareRendererOperation\":\"{operation}\",\"completed\":{}}}", value.is_some());
+                                }
+                            }
+                        }
+                        if !window && crate::local_launcher_smoke::providers::selected() { crate::local_launcher_smoke::providers::observe(body,value.as_deref()); }
                         if !window && crate::local_launcher_smoke::history::selected() {
                             crate::local_launcher_smoke::history::observe(body, value.as_deref());
                         }
@@ -1230,6 +1253,39 @@ pub(crate) fn smoke_menu_submit(app: &AppHandle, epoch: u64) -> bool {
     false
 }
 
+/// Keyboard delivery goes through CEF so the SDK receives trusted Chromium events.
+pub(crate) fn smoke_share_action(app: &AppHandle) -> bool {
+    if !crate::local_launcher_smoke::share::selected() && !crate::local_launcher_smoke::providers::selected() { return false; }
+    let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade()) else {
+        return false;
+    };
+    let Some(host) = app.try_state::<Arc<Owner>>().map(|state| state.inner().clone()) else { return false; };
+    let menu_panel = panel.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if app.run_on_main_thread(move || {
+        // The lock screen cannot grant AppKit key-window focus. Exercise the real
+        // CEF menu and keyboard transport in this disposable smoke inventory.
+        let opened = if crate::local_launcher_smoke::locked_ipc() {
+            menu_panel.send(json!({"op":"focus"})) &&
+                Owner::queue_actions(&menu_panel, "hostInput", "local-share-smoke")
+        } else {
+            host.open_actions(menu_panel.epoch, "hostInput", "local-share-smoke")
+        };
+        let _ = tx.try_send(opened);
+    }).is_err() || rx.recv_timeout(Duration::from_secs(2)).ok() != Some(true) {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    while panel.current() && std::time::Instant::now() < deadline {
+        if panel.smoke_menu_ready.load(Ordering::Acquire) {
+            // The host-input menu orders Search, Share, then plugin actions.
+            return panel.send(json!({"op":"key","key":40})) && panel.send(json!({"op":"key","key":13}));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
 pub(crate) fn smoke_panel_escape(app: &AppHandle, epoch: u64) -> bool {
     if !crate::local_launcher_smoke::active() { return false; }
     let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade()) else { return false; };
@@ -1256,20 +1312,36 @@ pub(crate) fn smoke_paint_state(app:&AppHandle, window:bool) {
     });
 }
 pub(crate) fn smoke_painted(app:&AppHandle,window:bool)->bool {
+    smoke_surface_painted(app, window, !window)
+}
+
+// Business panels can draw a sidebar or border at the top-left. Their page
+// callback proves which data arrived; check the native layer for varied pixels.
+pub(crate) fn smoke_provider_dom(translate: bool) -> bool {
+    if !crate::local_launcher_smoke::providers::selected() { return false; }
+    SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade())
+        .is_some_and(|panel| panel.send(json!({"op":"smokeProviderDom","translate":translate})))
+}
+
+pub(crate) fn smoke_business_panel_painted(app: &AppHandle) -> bool {
+    smoke_surface_painted(app, false, false)
+}
+
+fn smoke_surface_painted(app: &AppHandle, window: bool, require_canvas_at_origin: bool) -> bool {
     if !crate::local_launcher_smoke::active(){return false;}
     let active=SMOKE_ACKS.lock().ok().and_then(|rows|rows[window as usize].as_ref()?.upgrade());
     let Some(active)=active else{return false};
     let (send,recv)=std::sync::mpsc::sync_channel(1);
     let painted = app.run_on_main_thread(move ||{
         let view=active.view.load(Ordering::Acquire);
-        let _=send.try_send(view!=0 && active.current() && unsafe{uipilot_cef_smoke_painted(view as *mut c_void,!window)});
+        let _=send.try_send(view!=0 && active.current() && unsafe{uipilot_cef_smoke_painted(view as *mut c_void,require_canvas_at_origin)});
     }).is_ok() && recv.recv_timeout(Duration::from_secs(2)).ok()==Some(true);
     if painted && !window { crate::local_launcher_smoke::panel_timing("opaquePaintObserved"); }
     painted
 }
 
 pub(crate) fn smoke_pomodoro_button(button: &str) -> bool {
-    if !crate::local_launcher_smoke::pomodoro::selected() || !matches!(button, "start" | "pause" | "reset") { return false; }
+    if !crate::local_launcher_smoke::pomodoro::selected() || !matches!(button, "start" | "pause" | "reset" | "shortStart") { return false; }
     let window = SMOKE_ACKS.lock().ok().and_then(|rows| rows[1].as_ref()?.upgrade());
     window.is_some_and(|s| matches!(&s.endpoint, DocumentPort::Window(_, d) if d.content.plugin_id == "com.uipilot.pomodoro")
         && s.send(json!({"op":"smokeTimerButton","button":button})))

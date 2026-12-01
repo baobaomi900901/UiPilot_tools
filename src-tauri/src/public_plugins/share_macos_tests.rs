@@ -36,6 +36,12 @@ fn source() -> Document {
 fn target() -> Document {
     Document::attached("com.uipilot.translate".into(), "default".into(), 2)
 }
+#[cfg(feature="macos-plugin-local-qa")]
+pub(in crate::public_plugins) fn valid_source_choice() -> (Document, Choice) {
+    let source = source();
+    let choice = Shares::default().begin(&source, 1, &[package(OCR), package(TRANSLATE)], text("test")).unwrap();
+    (source, choice)
+}
 #[test]
 fn official_ocr_to_translation_preserves_edits_and_only_the_selected_document_claims_once() {
     let mut shares = Shares::default();
@@ -70,6 +76,8 @@ fn official_ocr_to_translation_preserves_edits_and_only_the_selected_document_cl
         (&opening.plugin_id, &opening.command_id),
         (&target.plugin, &target.command)
     );
+    assert!(!shares.source_current(&opening, 1, |doc| doc.same(&super::tests::source())));
+    assert!(shares.source_current(&opening, 1, |doc| doc.same(&source)));
     assert!(!shares.target_ready(id, 1, &target, "init", now));
     assert!(shares.attach_target(&opening, 1, &target, "init", now));
     assert!(!shares.target_ready(id, 1, &super::tests::target(), "init", now));

@@ -8,6 +8,8 @@ pub(crate) trait PanelPresentation: Send + Sync {
     fn open(&self, ticket: PanelLaunch) -> Option<PanelIdentity>;
     fn current(&self, session: u64) -> bool;
     fn wake(&self, session: u64) -> bool;
+    fn image_target(&self, session: u64) -> Option<Arc<crate::macos_launcher_image_session::PanelImages>>;
+    fn image_changed(&self, session: u64) -> bool;
     fn open_actions(&self, session:u64, source:&str, ticket:&str) -> bool;
     fn close(&self, session: u64);
     fn bounds(&self, session: u64, bounds: Bounds) -> bool;
@@ -65,6 +67,7 @@ pub(crate) struct Open {
     query_sequence: u64,
     request_id: String,
     result_id: String,
+    image_id: Option<String>,
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -136,6 +139,7 @@ pub(crate) async fn open_plugin_panel(
         .app_data_dir()
         .map_err(|_| Error::unavailable())?;
     let owner = app.try_state::<Presenter>().map(|p| p.inner().clone());
+    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let ticket = runtime
             .prepare_panel(
@@ -149,10 +153,17 @@ pub(crate) async fn open_plugin_panel(
                 &input.result_id,
             )
             .ok_or_else(Error::stale)?;
-        owner
-            .ok_or_else(not_ready)?
-            .open(ticket)
-            .ok_or_else(not_ready)
+        let owner = owner.ok_or_else(not_ready)?;
+        if input.image_id.as_ref().is_some_and(|image| app.state::<crate::macos_launcher_image_session::Images>()
+            .confirmed(&input.invocation_id,image).is_none()) { return Err(Error::stale()); }
+        let identity = owner.open(ticket).ok_or_else(not_ready)?;
+        if let Some(image_id) = input.image_id {
+            let session = number(&identity.session_epoch)?;
+            let image = app.state::<crate::macos_launcher_image_session::Images>().confirmed(&input.invocation_id, &image_id);
+            let attached = image.and_then(|snapshot| owner.image_target(session)?.replace(Some(snapshot)));
+            if attached.is_none() { owner.close(session); return Err(Error::stale()); }
+        }
+        Ok(identity)
     })
     .await
     .map_err(|_| not_ready())?

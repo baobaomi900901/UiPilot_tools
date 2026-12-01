@@ -1,4 +1,4 @@
-((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions, shareMenu, clipboardDeclared,speechDeclared, launcherShare = false) => {
+((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions, shareMenu, clipboardDeclared,speechDeclared, launcherShare) => {
   'use strict'
   /*__PANEL_CONTEXT_ACTIONS__*/
   const channel = window.webkit.messageHandlers.uipilotPanel

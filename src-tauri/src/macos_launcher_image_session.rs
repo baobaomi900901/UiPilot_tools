@@ -17,6 +17,7 @@ struct State {
     sequence: u64,
     displayed: Option<(String, OwnedImage)>,
     staged: Option<(String, OwnedImage)>,
+    panel_import: u64,
 }
 
 type Retire = crate::credentials::macos::Retire;
@@ -255,10 +256,21 @@ impl PanelImages {
         images.0.lock().unwrap().sequence = 1;
         Self { images, owner: epoch.to_string() }
     }
+    fn reserve_import(&self, sequence: u64) -> Result<u64, &'static str> {
+        let mut state = self.images.0.lock().map_err(|_| "imageUnavailable")?;
+        if state.owner.as_ref() != Some(&self.owner) || sequence <= state.panel_import { return Err("expiredImage"); }
+        state.panel_import = sequence;
+        Ok(state.sequence)
+    }
     pub(crate) fn replace(&self, image: Option<ConfirmedImage>) -> Option<()> {
+        self.replace_current(image, None).map(drop)
+    }
+    fn replace_current(&self, image: Option<ConfirmedImage>, expected: Option<(u64,u64)>) -> Option<Option<Preview>> {
         let mut callbacks = Vec::new();
+        let preview;
         {
             let mut state = self.images.0.lock().ok()?;
+            if expected.is_some_and(|pair| pair != (state.panel_import, state.sequence)) { return None; }
             if state.owner.as_ref() != Some(&self.owner) { return None; }
             let revision = state.sequence.checked_add(1)?;
             retire(state.displayed.take(), &mut callbacks);
@@ -267,9 +279,10 @@ impl PanelImages {
                 format!("panel-image-{}-{revision}", self.owner),
                 OwnedImage {snapshot:image.0,live:Arc::new(true.into()),users:Vec::new()},
             ));
+            preview = expected.and_then(|_| state.displayed.as_ref().map(|(id, image)| Preview::new(id.clone(), &image.snapshot)));
         }
         for retire in callbacks { retire(); }
-        Some(())
+        Some(preview)
     }
     pub(crate) fn matches(&self, id: &str) -> bool {
         self.images.0.lock().is_ok_and(|s| s.owner.as_ref() == Some(&self.owner) && s.displayed.as_ref().is_some_and(|(shown,_)| shown==id))
@@ -328,21 +341,32 @@ pub(crate) async fn import_macos_launcher_image(
     sequence: u64,
     source: ImageSource,
     displayed_image_id: Option<String>,
+    panel_epoch: Option<String>,
 ) -> Result<Preview, &'static str> {
     crate::host_capabilities::require_main(&window)?;
-    window
-        .state::<Images>()
-        .reserve(&invocation_id, sequence, displayed_image_id.as_deref())?;
+    let panel = if let Some(epoch) = panel_epoch {
+        let id = epoch.parse::<u64>().map_err(|_| "expiredImage")?;
+        if id == 0 || id.to_string() != epoch || displayed_image_id.is_some() { return Err("expiredImage"); }
+        let presenter = window.try_state::<crate::macos_apps::launcher_panel::Presenter>().ok_or("expiredImage")?.inner().clone();
+        let target = presenter.image_target(id).ok_or("expiredImage")?;
+        let revision = target.reserve_import(sequence)?;
+        Some((presenter, id, target, revision))
+    } else {
+        window.state::<Images>().reserve(&invocation_id, sequence, displayed_image_id.as_deref())?;
+        None
+    };
+    let current = || {
+        if let Some((presenter, id, target, _)) = &panel {
+            crate::macos_host::visible_invocation(window.app_handle()).is_some_and(|v| v.to_string() == invocation_id)
+                && presenter.image_target(*id).is_some_and(|t| Arc::ptr_eq(&t,target))
+        } else {
+            window.state::<Images>().0.lock().is_ok_and(|s| s.owner.as_ref()==Some(&invocation_id) && s.sequence==sequence)
+        }
+    };
     static DECODE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _permit = DECODE.lock().await;
     crate::host_capabilities::require_main(&window)?;
-    {
-        let images = window.state::<Images>();
-        let state = images.0.lock().map_err(|_| "imageUnavailable")?;
-        if state.owner.as_ref() != Some(&invocation_id) || state.sequence != sequence {
-            return Err("expiredImage");
-        }
-    }
+    if !current() { return Err("expiredImage"); }
     let image = tauri::async_runtime::spawn_blocking(move || match source {
         ImageSource::Bytes { mime_type, bytes } => {
             let format = match mime_type.as_str() {
@@ -363,6 +387,12 @@ pub(crate) async fn import_macos_launcher_image(
         ImportError::Invalid => "invalidImage",
     })?;
     crate::host_capabilities::require_main(&window)?;
+    if !current() { return Err("expiredImage"); }
+    if let Some((presenter,id,target,revision)) = panel {
+        let preview = target.replace_current(Some(ConfirmedImage(Arc::new(image))), Some((sequence,revision)))
+            .flatten().ok_or("expiredImage")?;
+        return presenter.image_changed(id).then_some(preview).ok_or("expiredImage");
+    }
     window
         .state::<Images>()
         .finish(&invocation_id, sequence, image)
@@ -387,8 +417,10 @@ pub(crate) async fn list_macos_launcher_image_commands(
         .map_err(|_| "imageUnavailable")?;
     let runtime_available = crate::macos_apps::plugin_main_results_available(&window);
     let credentials = window.state::<Arc<crate::credentials::macos::Store<crate::macos_keychain::NativeKeychain>>>().inner().clone();
+    let panels_available = crate::macos_apps::panel_presentation_available(window.app_handle());
     let rows = tauri::async_runtime::spawn_blocking(move || {
         let mut rows = manager.installed_image_commands(&root, runtime_available)?;
+        for row in rows.iter_mut().filter(|row| row.panel) { row.runnable &= panels_available; }
         if rows.iter().any(|row| row.baidu && row.disabled_reason.is_none()) {
             let disabled = credentials.baidu_ocr_disabled_reason();
             for row in rows.iter_mut().filter(|row| row.baidu && row.disabled_reason.is_none()) {
@@ -427,6 +459,22 @@ mod tests {
             original: vec![pixel],
             preview: vec![pixel],
         }
+    }
+
+    #[test]
+    fn newer_paste_clear_and_retirement_each_invalidate_in_flight_panel_decode() {
+        let panel = PanelImages::new(12);
+        let next = || Some(ConfirmedImage(Arc::new(snapshot(7))));
+        let first = panel.reserve_import(9).unwrap();
+        let newer = panel.reserve_import(10).unwrap();
+        assert!(panel.replace_current(next(), Some((9,first))).is_none());
+        assert!(panel.replace_current(next(), Some((10,newer))).unwrap().is_some());
+        let before_clear = panel.reserve_import(11).unwrap();
+        panel.replace(None).unwrap();
+        assert!(panel.replace_current(next(), Some((11,before_clear))).is_none());
+        let before_close = panel.reserve_import(12).unwrap();
+        panel.close();
+        assert!(panel.replace_current(next(), Some((12,before_close))).is_none());
     }
 
     #[test]

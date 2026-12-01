@@ -118,6 +118,9 @@ pub fn qa_shared_workspace_identity() -> Result<String, &'static str> {
 mod macos_find_host;
 
 
+#[cfg(all(target_os = "macos", feature = "macos-plugin-local-qa"))]
+pub use public_plugins::local_qa_validate_archive;
+
 /// Local eligibility check for the actual signed host and its embedded service.
 #[cfg(target_os = "macos")]
 pub fn plugin_runtime_preflight() -> bool {

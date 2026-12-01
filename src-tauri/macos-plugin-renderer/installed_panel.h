@@ -237,6 +237,9 @@ class InstalledPanel final : public TemplatesClient {
       NSString* script=[NSString stringWithFormat:@"window.__UIPILOT_PLUGIN_PANEL_SPEECH_STATE__?.(%@)",json];
       frame->ExecuteJavaScript(script.UTF8String,target(),0);return true;
     }
+    if([op isEqual:@"imageChanged"] && !windowMode_ && packet.count==2) {
+      frame->ExecuteJavaScript("window.__UIPILOT_PANEL_IMAGE__?.()",target(),0);return true;
+    }
     if([op isEqual:@"historyChanged"] && !windowMode_ && packet.count==2) {
       frame->ExecuteJavaScript("window.__UIPILOT_PANEL_HISTORY_CHANGED__?.()",target(),0);return true;
     }
@@ -244,8 +247,19 @@ class InstalledPanel final : public TemplatesClient {
       // AppKit responder transitions own DOM focus. Key delivery never acquires it.
       frame->ExecuteJavaScript("window.__UIPILOT_PANEL_KEYS__?.()",target(),0);return true;
     }
+    if(!windowMode_ && [op isEqual:@"smokeProviderDom"] && packet.count==3 &&
+        packet[@"translate"] && CFGetTypeID((__bridge CFTypeRef)packet[@"translate"])==CFBooleanGetTypeID()) {
+      const char* check=[packet[@"translate"] boolValue]
+        ? "if(document.querySelector('#source-text')?.value==='QaShareEdited' && document.body.textContent.includes('有道翻译未授权')) window.uipilotPluginPanel.setStatus({message:'QaTranslateOriginalPrefillVisible'})"
+        : "if(document.querySelector('#ocr-text')?.readOnly && document.querySelector('#ocr-status')?.textContent.includes('授权百度 OCR')) window.uipilotPluginPanel.setStatus({message:'QaOcrOriginalErrorVisible'})";
+      frame->ExecuteJavaScript(check,target(),0);return true;
+    }
     if(windowMode_ && [op isEqual:@"smokeTimerButton"] && packet.count==3) {
       NSString* button=packet[@"button"];
+      if([button isEqual:@"shortStart"]) {
+        frame->ExecuteJavaScript("window.uipilotPluginWindow.timer.start({durationMs:3000,completionMessage:'QaPomodoro'})",target(),0);
+        return true;
+      }
       if(![button isEqual:@"start"] && ![button isEqual:@"pause"] && ![button isEqual:@"reset"]) return false;
       NSString* click=[NSString stringWithFormat:@"document.getElementById('%@')?.click()",button];
       frame->ExecuteJavaScript(click.UTF8String,target(),0); return true;

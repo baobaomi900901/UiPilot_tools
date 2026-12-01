@@ -432,3 +432,19 @@ fn local_pomodoro_fixture_matches_release_assets_and_alarm_requires_all_grants()
         assert!(window.resource(super::super::alarm_asset::ALARM_PATH).is_none());
     }
 }
+
+#[cfg(feature = "macos-plugin-local-qa")]
+#[test]
+fn real_cef_share_archives_require_local_profile_and_only_panel_grant() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = super::super::manifest::PublicPluginHost::current(super::super::manifest::PublicPlatform::Macos);
+    for (id, bytes) in crate::local_launcher_smoke::share::archives().unwrap() {
+        let path = temp.path().canonicalize().unwrap().join(format!("{id}.uipilot-plugin"));
+        fs::write(&path, bytes).unwrap();
+        assert!(read_archive(&path, &host).is_err());
+        let package = read_archive_profile(&path, &host, true).unwrap();
+        assert_eq!(package.manifest.plugin_id, id);
+        assert_eq!(package.manifest.permissions, [super::super::manifest::PublicPermission::UiPanel]);
+        assert!(PanelContent::from_installed(&package).is_ok());
+    }
+}

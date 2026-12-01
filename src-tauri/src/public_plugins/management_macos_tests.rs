@@ -2433,3 +2433,72 @@ fn installed_clipboard_history_launcher_panel_copies_only_on_private_board() {
     assert_eq!(history_copy_reply(&host, &document, id)["outcome"], "copied");
     assert_eq!(board.copied_text().as_deref(), Some("Private QA sample"));
 }
+
+#[cfg(feature = "macos-plugin-local-qa")]
+#[test]
+#[ignore = "two original provider archives and local QuickJS service"]
+fn installed_provider_panels_submit_from_verified_archives_without_credentials() {
+    use crate::public_plugins::{
+        launcher_runtime_macos::LauncherRuntime,
+        panel_native_macos::PanelDestination,
+        request_contract::PluginInvocationTheme,
+        webview_audio_guard::{complete_bootstrap, NativeNavigation, WebViewGuardAuthority, WebViewGuardError, WebViewGuardOwner},
+    };
+    struct Navigation;
+    impl NativeNavigation for Navigation {
+        fn navigate(&mut self) -> std::result::Result<(), WebViewGuardError> { Ok(()) }
+    }
+    let archives = PathBuf::from(std::env::var_os("UIPILOT_PROVIDER_QA_ARCHIVES").unwrap());
+    for (plugin, version, query) in [("com.uipilot.translate","1.5.0","/translate"), ("com.uipilot.ocr","1.1.0","/ocr")] {
+        let temp = Temp::new();
+        let archive = archives.join(format!("{plugin}-{version}-mac-qa.uipilot-plugin")).canonicalize().unwrap();
+        let host = Arc::new(ManagementState::default());
+        host.enable_signed_network_candidate();
+        let registry = crate::result_registry::ResultRegistries::default().main().clone();
+        let runtime = LauncherRuntime::local_service_with_registry(host.clone(), registry.clone(), std::time::Duration::from_secs(30));
+        let preview = host.with(&temp.0, |manager| {
+            let revision = manager.list()?.revision;
+            let ticket = manager.reserve(SourceKind::Archive, &revision)?;
+            manager.selected(ticket, Some(&archive))?.ok_or(Error::Stale)
+        }).unwrap();
+        assert!(preview.required_permissions.contains(&PublicPermission::NetworkHttps));
+        assert!(!preview.required_permissions.iter().any(|p| p.is_host_service()));
+        host.commit_install(&temp.0, host.epoch().unwrap(), &preview.token, &preview.expected_revision, preview.required_permissions).unwrap();
+        let (revision, rows) = host.launcher_surface_catalog(&temp.0, query, true, true, false).unwrap();
+        assert_eq!(rows.len(),1);
+        registry.on_show("1".into());
+        runtime.begin_invocation(1);
+        runtime.route(&temp.0,1,1,query,PluginInvocationTheme::Light,false,None).unwrap();
+        let token = registry.begin_query(crate::result_registry::QueryDomain::Application,"1",1).unwrap();
+        let (request,result) = registry.publish_if_latest(token,rows.into_iter().map(|r| crate::macos_apps::catalog_entry(r,revision)).collect(),
+            || true, |id,rows| (id,rows.into_iter().next().unwrap().0)).unwrap();
+        let ticket = runtime.prepare_panel(&temp.0,1,1,plugin,"default","",&request,&result).unwrap();
+        let authority = Arc::new(WebViewGuardAuthority::default());
+        let guard = authority.issue(WebViewGuardOwner::Content { label:"provider-panel".into(),plugin_id:plugin.into(),session_generation:1 }).unwrap();
+        complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
+        let (doc,_) = runtime.mount_panel(&temp.0,ticket,&PanelDestination::for_test(authority,guard,1)).unwrap();
+        {
+            let mut panels = host.panels.lock().unwrap();
+            if plugin == "com.uipilot.ocr" { assert!(panels.key_receiver(&doc)); }
+            assert!(panels.ready(&doc));
+        }
+        let (_,id) = runtime.submit_mounted_panel(&temp.0,1,1,"",PluginInvocationTheme::Light).unwrap();
+        assert_eq!(host.panels.lock().unwrap().take_update(&doc).unwrap().request_id,id);
+        assert!(host.panels.lock().unwrap().acknowledge(&doc,"1",&id));
+        let (action, denial) = if plugin == "com.uipilot.ocr" {
+            let launcher = crate::macos_launcher_image_session::Images::default();
+            let display = launcher.synthetic_display(1);
+            let panel = host.panels.lock().unwrap().images(&doc).unwrap();
+            panel.replace(launcher.confirmed("1",&display)).unwrap();
+            (json!({"requestId":id,"action":"recognize","imageId":"panel-image-1-2","payload":{"providerId":"baidu"}}),
+                "ServicePermissionDeniedError")
+        } else {
+            (json!({"requestId":id,"action":"translate","payload":{"providerId":"youdao","sourceLanguage":"auto","targetLanguage":"en","text":"sample"}}),
+                "SERVICE_PERMISSION_DENIED")
+        };
+        let result = runtime.panel_action(&doc,serde_json::from_value(action).unwrap()).unwrap();
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["code"], denial, "{result}");
+
+    }
+}

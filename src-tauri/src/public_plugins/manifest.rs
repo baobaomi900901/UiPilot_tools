@@ -777,8 +777,35 @@ fn valid_command(command: &PublicCommandV1) -> bool {
                 )))
 }
 
+pub(super) fn mac_provider_panel(manifest: &PublicManifestV1) -> bool {
+    use PublicPermission::*;
+    if !cfg!(feature = "macos-plugin-local-qa")
+        || !manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        || manifest.runtime.result_actions || manifest.window.is_some()
+        || !manifest.panel.as_ref().is_some_and(|panel| panel.runtime_actions)
+    {
+        return false;
+    }
+    let Some(command) = manifest.legacy_command() else { return false };
+    if command.activation_mode != PublicActivationMode::Submit || command.output_mode != PublicOutputMode::Panel {
+        return false;
+    }
+    let (host, permissions): (&str, &[PublicPermission]) = match manifest.plugin_id.as_str() {
+        "com.uipilot.translate" if command.input_capabilities.is_empty() =>
+            ("openapi.youdao.com", &[UiPanel, ClipboardWrite, SelectionRead, SpeechSpeak, NetworkHttps,
+                CredentialsYoudaoTranslation, CredentialsBaiduOcr, CredentialsDeepseek]),
+        "com.uipilot.ocr" if command.input_capabilities == [PublicInputCapability::ImageOcr] =>
+            ("aip.baidubce.com", &[UiPanel, ClipboardWrite, NetworkHttps, CredentialsBaiduOcr]),
+        _ => return false,
+    };
+    manifest.network.as_ref().is_some_and(|net| net.credentials.is_none() && net.https_hosts == [host])
+        && manifest.permissions.len() == permissions.len()
+        && permissions.iter().all(|permission| manifest.permissions.contains(permission))
+}
+
 pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOutputMode> {
     let command = manifest.legacy_command()?;
+    if mac_provider_panel(manifest) { return Some(PublicOutputMode::Panel); }
     if !manifest.supported_platforms.contains(&PublicPlatform::Macos)
         || command.activation_mode != PublicActivationMode::Submit
         || !command.input_capabilities.is_empty()
@@ -1030,6 +1057,7 @@ fn validate_manifest(
     let local_panel = cfg!(feature = "macos-plugin-local-qa") && mac_https_candidate
         && host.platform == PublicPlatform::Macos
         && basic_mac_surface(manifest) == Some(PublicOutputMode::Panel);
+    let local_provider = local_panel && mac_provider_panel(manifest);
     if manifest.share.is_some()
         && (minimum_host < SHARE_MIN_HOST
             || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_panel)
@@ -1045,7 +1073,7 @@ fn validate_manifest(
     if manifest
         .normalized_commands()
         .any(|(_, command)| !command.input_capabilities.is_empty())
-        && (minimum_host < [0, 20, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+        && (minimum_host < [0, 20, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_provider))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1088,7 +1116,7 @@ fn validate_manifest(
     let scoped_youdao = scoped_https && manifest.network.as_ref().is_some_and(|n| n.https_hosts.iter().any(|h| h == "openapi.youdao.com"))
         && manifest.permissions.iter().filter(|p| p.is_host_service()).all(|p| *p == PublicPermission::CredentialsYoudaoTranslation);
     if manifest.permissions.iter().any(|p| p.is_host_service())
-        && (minimum_host < [0, 15, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_youdao))
+        && (minimum_host < [0, 15, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_youdao && !local_provider))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1172,7 +1200,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .contains(&PublicPermission::SelectionRead)
-        && (minimum_host < [0, 16, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+        && (minimum_host < [0, 16, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_provider))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1242,7 +1270,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform) && !(local_panel && *permission == PublicPermission::SpeechSpeak) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
+        .any(|permission| !permission.is_available(host.platform) && !local_provider && !(local_panel && *permission == PublicPermission::SpeechSpeak) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }

@@ -434,4 +434,4 @@ impl Shares {
 
 #[cfg(test)]
 #[path = "share_macos_tests.rs"]
-mod tests;
+pub(super) mod tests;

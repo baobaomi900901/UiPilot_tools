@@ -144,7 +144,7 @@ function BoundInput({ core, control, imagePaste = false, consumeText, macResultN
         return true
       }) : bindCompositionKeys(input)
       const unbindText = bindNativeTextInput(input, control, record => { if (!consume.current?.(record)) core.text(record) })
-      const unbindImage = imagePaste && core.capabilities.platform !== 'macos' ? bindNativeImagePaste(input, (file) => { void core.importImage(file) }) : undefined
+      const unbindImage = imagePaste && (core.capabilities.platform !== 'macos' || !!input.dataset.panelEpoch) ? bindNativeImagePaste(input, (file) => { void core.importImage(file) }) : undefined
       unbind = () => { unbindText(); unbindImage?.() }
       onBound?.(input)
       return cleanup

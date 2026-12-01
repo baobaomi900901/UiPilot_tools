@@ -537,7 +537,7 @@ impl MacPluginLifecycle {
             .unwrap_or_default();
         let mut required: BTreeSet<_> = declared.difference(&previous).copied().collect();
         // Host credential services require a separate user grant after installation.
-        required.remove(&PublicPermission::CredentialsYoudaoTranslation);
+        required.retain(|permission| !permission.is_host_service());
         if let Some(new) = &package.manifest().network {
             if self.packages.get(&package.manifest().plugin_id).and_then(|p| p.manifest().network.as_ref())
                 .is_some_and(|old| new.https_hosts.iter().any(|h| !old.https_hosts.contains(h))
@@ -911,7 +911,7 @@ impl MacPluginLifecycle {
                     ocr_command: package.manifest().command_by_id(command_id).is_some_and(|c| c.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr)),
 
                     granted: grants.contains(&PublicPermission::CredentialsYoudaoTranslation) && package.manifest().permissions.contains(&PublicPermission::CredentialsYoudaoTranslation),
-                    legacy: package.manifest().legacy_command().is_some_and(|c| c.output_mode == super::manifest::PublicOutputMode::MainResult) && !package.manifest().runtime.result_actions,
+                    legacy: super::manifest::mac_provider_panel(package.manifest()) || package.manifest().legacy_command().is_some_and(|c| c.output_mode == super::manifest::PublicOutputMode::MainResult) && !package.manifest().runtime.result_actions,
                     extended: super::manifest::parse_canonical_version(&package.manifest().minimum_host_version).is_some_and(|v| v >= [0,18,0]),
                     multilingual: super::manifest::parse_canonical_version(&package.manifest().minimum_host_version).is_some_and(|v| v >= [0,19,0]),
                 },

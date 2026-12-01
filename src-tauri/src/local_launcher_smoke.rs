@@ -9,6 +9,11 @@ pub(crate) mod history;
 #[path = "local_pomodoro_smoke.rs"]
 pub(crate) mod pomodoro;
 
+#[path = "local_provider_smoke.rs"]
+pub(crate) mod providers;
+#[path = "local_share_smoke.rs"]
+pub(crate) mod share;
+
 static LOCKED_AT_START: OnceLock<bool> = OnceLock::new();
 fn session_locked() -> bool {
     use core_foundation::{base::{CFType, TCFType}, boolean::CFBoolean, dictionary::{CFDictionary, CFDictionaryRef}, string::CFString};
@@ -64,24 +69,35 @@ const PACKAGES:[(&str,&[u8]);3]=[
 fn install(app:&AppHandle)->Option<()> {
     let root=ROOT.get()?;
     if app.path().app_data_dir().ok()?.canonicalize().ok()?!=root.canonicalize().ok()? {return None;}
-    let host=app.state::<Arc<ManagementState>>();
-    let fixtures: &[(&str, &[u8])] = if history::selected() {
+    if share::selected() {
+        for (plugin, archive) in share::archives()? { install_archive(app, root, plugin, &archive)?; }
+        return Some(());
+    }
+    let fixtures: &[(&str, &[u8])] = if providers::selected() {
+        let (plugin, archive) = share::archives()?.into_iter().next()?;
+        install_archive(app,root,plugin,&archive)?;
+        providers::PACKAGES
+    } else if history::selected() {
         &[("com.uipilot.clipboard-history", include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.clipboard-history-1.2.1-mac-qa.uipilot-plugin"))]
     } else if pomodoro::selected() {
         &[("com.uipilot.pomodoro", include_bytes!("../tests/fixtures/launcher-local-qa/pomodoro-1.2.0-local-qa.uipilot-plugin"))]
     } else { &PACKAGES };
-    for &(plugin,bytes) in fixtures {
-        let path=root.join(format!("{plugin}.uipilot-plugin"));
-        fs::write(&path,bytes).ok()?;
-        stage(plugin);
-        let preview=host.with(root,|m|{
-            let revision=m.list()?.revision;
-            let select=m.reserve(SourceKind::Archive,&revision)?;
-            m.selected(select,Some(&path))
-        }).map_err(|e|eprintln!("fixture selection: {e:?}")).ok()??;
-        if preview.plugin.plugin_id!=plugin {return None;}
-        host.commit_install(root,host.epoch().ok()?,&preview.token,&preview.expected_revision,preview.required_permissions).map_err(|e|eprintln!("fixture install: {e:?}")).ok()?;
-    }
+    for &(plugin,bytes) in fixtures { install_archive(app, root, plugin, bytes)?; }
+    Some(())
+}
+fn install_archive(app: &AppHandle, root: &std::path::Path, plugin: &str, bytes: &[u8]) -> Option<()> {
+    let host=app.state::<Arc<ManagementState>>();
+    let path = root.join(format!("{plugin}.uipilot-plugin"));
+    fs::write(&path, bytes).ok()?;
+    stage(plugin);
+    let preview = host.with(root, |management| {
+        let revision = management.list()?.revision;
+        let selection = management.reserve(SourceKind::Archive, &revision)?;
+        management.selected(selection, Some(&path))
+    }).map_err(|e| eprintln!("fixture selection: {e:?}")).ok()??;
+    if preview.plugin.plugin_id != plugin { return None; }
+    host.commit_install(root, host.epoch().ok()?, &preview.token, &preview.expected_revision, preview.required_permissions)
+        .map_err(|e| eprintln!("fixture install: {e:?}")).ok()?;
     Some(())
 }
 fn wait(mut condition:impl FnMut()->bool)->bool {
@@ -163,6 +179,8 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             main.is_visible().unwrap_or(false) && (main.is_focused().unwrap_or(false) || locked_ipc()) &&
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
+    if providers::selected() { return providers::drive(app,&main,show); }
+    if share::selected() { return share::drive(app, &main, show); }
     if history::selected() { return history::drive(app,&main,show); }
     if pomodoro::selected() {
         return pomodoro::drive(app, &main, show);
