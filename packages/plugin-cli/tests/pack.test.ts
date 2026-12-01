@@ -40,6 +40,24 @@ describe('packPackage', () => {
     expect(validateSnapshot(readArchiveSnapshot(bytes), request.output, 'windows').valid).toBe(true)
     expect(await readdir(request.root)).toEqual(['result.uipilot-plugin', 'source'])
   })
+  it('packs a Mac-only signed-profile Window and verifies the resulting archive under that profile', async () => {
+    const request = await setup()
+    const input = join(request.source, 'plugin.json')
+    const manifest = JSON.parse(await readFile(input, 'utf8'))
+    manifest.supportedPlatforms = ['macos']
+    manifest.minimumHostVersion = '0.9.0'
+    manifest.command.outputMode = 'window'
+    manifest.window = { entry: 'dist/window.html', runtimeActions: true }
+    manifest.permissions = ['ui.window']
+    await writeFile(input, JSON.stringify(manifest))
+    await writeFile(join(request.source, 'dist/window.html'), '<!doctype html><title>Window</title>')
+    const mac = { ...request, platform: 'macos' as const }
+    expect(await packPackage(mac, options)).toMatchObject({ created: false })
+    const report = await packPackage({ ...mac, profile: 'macos-signed' }, options)
+    expect(report).toMatchObject({ created: true, validation: { valid: true, target: { profile: 'macos-signed' } } })
+    const bytes = await readFile(request.output)
+    expect(validateSnapshot(readArchiveSnapshot(bytes), request.output, 'macos', 'macos-signed').valid).toBe(true)
+  })
   it('publishes using the native filesystem and platform attribute adapter', async () => {
     const request = await setup()
     expect(await packPackage(request)).toMatchObject({ created: true, validation: { valid: true } })

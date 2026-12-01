@@ -315,7 +315,8 @@ it.each([false, true])('retains schema-invalid source context across directory/a
 
 it('binds the signed candidate profile to Mac validation and retains it in failure JSON', async () => {
   expect(parseCli(['validate', 'plugin.zip', '--platform', 'windows', '--profile', 'macos-signed'], 'linux').kind).toBe('error')
-  expect(parseCli(['pack', 'package', '--output', 'test.uipilot-plugin', '--platform', 'macos', '--profile', 'macos-signed'], 'linux').kind).toBe('error')
+  expect(parseCli(['pack', 'package', '--output', 'test.uipilot-plugin', '--platform', 'macos', '--profile', 'macos-signed'], 'linux')).toMatchObject({ kind: 'pack', profile: 'macos-signed' })
+  expect(parseCli(['pack', 'package', '--output', 'test.uipilot-plugin', '--platform', 'windows', '--profile', 'macos-signed'], 'linux').kind).toBe('error')
   expect(parseCli(['validate', 'input', '--platform', 'macos', '--profile', 'other'], 'linux').kind).toBe('error')
   const { validatePackage } = await import('../src/source-validation.js')
   const checked = await runCli(['validate', 'absent-file.uipilot-plugin', '--platform', 'macos', '--profile', 'macos-signed', '--json'], 'linux', validatePackage)

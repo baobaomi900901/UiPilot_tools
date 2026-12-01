@@ -13,7 +13,7 @@ export type ParsedCli =
   | { kind: 'help' }
   | { kind: 'error'; message: string }
   | { kind: 'validate'; source: string; platform: PluginPlatform; json: boolean; profile?: PluginValidationProfile }
-  | { kind: 'pack'; source: string; output: string; platform: PluginPlatform; json: boolean }
+  | { kind: 'pack'; source: string; output: string; platform: PluginPlatform; json: boolean; profile?: PluginValidationProfile }
 
 export interface CliResult {
   exitCode: 0 | 1 | 2
@@ -24,7 +24,7 @@ export const HELP_TEXT = `Usage: uipilot-plugin validate <source> [--platform wi
 
 Validate a UiPilot public plugin directory or .uipilot-plugin archive.
 
-       uipilot-plugin pack <source-directory> --output <file.uipilot-plugin> [--platform windows|macos] [--json]
+       uipilot-plugin pack <source-directory> --output <file.uipilot-plugin> [--platform windows|macos] [--profile macos-signed] [--json]
 
 Create a validated local plugin archive without overwriting an existing path.
 `
@@ -59,8 +59,8 @@ export function parseCli(argv: readonly string[], hostPlatform: NodeJS.Platform)
       continue
     }
     if (value === '--profile') {
-      if (command !== 'validate' || profile || argv[++index] !== 'macos-signed') {
-        return { kind: 'error', message: 'Use --profile macos-signed once with validate --platform macos.' }
+      if (profile || argv[++index] !== 'macos-signed') {
+        return { kind: 'error', message: 'Use --profile macos-signed once with --platform macos.' }
       }
       profile = 'macos-signed'
       continue
@@ -93,9 +93,10 @@ export function parseCli(argv: readonly string[], hostPlatform: NodeJS.Platform)
       message: 'Use --platform windows or --platform macos on this operating system.',
     }
   }
-  if (command === 'pack' && output !== undefined) return { kind: 'pack', source, output, platform, json }
   if (profile && platform !== 'macos') return { kind: 'error', message: '--profile macos-signed requires --platform macos.' }
-  return { kind: 'validate', source, platform, json, ...(profile ? { profile } : {}) }
+  const target = { source, platform, json, ...(profile ? { profile } : {}) }
+  if (command === 'pack' && output !== undefined) return { kind: 'pack', output, ...target }
+  return { kind: 'validate', ...target }
 }
 
 export function renderCliError(
@@ -148,7 +149,7 @@ export async function runCli(
   try {
     if (parsed.kind === 'pack') {
       if (!packPackage) throw new Error('Pack dependency is unavailable.')
-      const report = await packPackage({ source: parsed.source, output: parsed.output, platform: parsed.platform })
+      const report = await packPackage({ source: parsed.source, output: parsed.output, platform: parsed.platform, ...(parsed.profile ? { profile: parsed.profile } : {}) })
       let text: string
       if (parsed.json) text = JSON.stringify(report)
       else if (!report.created) {

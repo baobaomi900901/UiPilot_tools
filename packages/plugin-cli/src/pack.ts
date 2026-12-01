@@ -107,7 +107,7 @@ export async function packPackage(
     if (systemCode(error)) return failure('SOURCE_INVALID', 'Source directory is unavailable.')
     throw error
   }
-  validation = validateSnapshot(snapshot, source, request.platform)
+  validation = validateSnapshot(snapshot, source, request.platform, request.profile)
   if (!validation.valid) return failure('PACKAGE_INVALID', 'Package validation failed.')
   try {
     await checkOutput(source, output, options)
@@ -124,7 +124,7 @@ export async function packPackage(
   let bytes: Buffer
   try {
     bytes = writeArchiveSnapshot(snapshot)
-    const archiveValidation = validateSnapshot(readArchiveSnapshot(bytes), source, request.platform)
+    const archiveValidation = validateSnapshot(readArchiveSnapshot(bytes), source, request.platform, request.profile)
     if (!archiveValidation.valid) {
       validation = archiveValidation
       return failure('PACKAGE_INVALID', 'Generated archive validation failed.')

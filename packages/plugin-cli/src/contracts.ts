@@ -85,7 +85,7 @@ export interface ValidationRequest {
 
 export type ValidatePackage = (request: ValidationRequest) => Promise<PluginValidationReportV1>
 
-export interface PackRequest extends Pick<ValidationRequest, 'source' | 'platform'> {
+export interface PackRequest extends ValidationRequest {
   output: string
 }
 
