@@ -1,7 +1,6 @@
 #pragma once
-#ifndef UIPILOT_SIGNED_INSTALLED
-#include "notes_storage_smoke.h"
-#include "workbench_smoke.h"
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) && !defined(UIPILOT_SIGNED_INSTALLED)
+#include "local_page_diagnostics.h"
 #endif
 #include "panel_channel.h"
 #include "panel_pixels.h"
@@ -252,33 +251,9 @@ class InstalledPanel final : public TemplatesClient {
       // AppKit responder transitions own DOM focus. Key delivery never acquires it.
       frame->ExecuteJavaScript("window.__UIPILOT_PANEL_KEYS__?.()",target(),0);return true;
     }
-#ifndef UIPILOT_SIGNED_INSTALLED
-    if (windowMode_ && sdkFlags_==3 && [op isEqual:@"smokeWorkbench"] && packet.count==3) {
-      if ([packet[@"case"] isEqual:@"actions"]) frame->ExecuteJavaScript(kWorkbenchActions,target(),0);
-      else if ([packet[@"case"] isEqual:@"import"]) frame->ExecuteJavaScript(kWorkbenchImport,target(),0);
-      else return false;
-      return true;
-    }
-    if ([op isEqual:@"smokeNotesStorage"] && packet.count==2) {
-      frame->ExecuteJavaScript(windowMode_ ? kWindowStorageCheck : kNotesStorageCheck,target(),0);return true;
-    }
-    if(!windowMode_ && [op isEqual:@"smokeProviderDom"] && packet.count==3 &&
-        packet[@"translate"] && CFGetTypeID((__bridge CFTypeRef)packet[@"translate"])==CFBooleanGetTypeID()) {
-      const char* check=[packet[@"translate"] boolValue]
-        ? "if(document.querySelector('#source-text')?.value==='QaShareEdited' && document.body.textContent.includes('有道翻译未授权')) window.uipilotPluginPanel.setStatus({message:'QaTranslateOriginalPrefillVisible'})"
-        : "if(document.querySelector('#ocr-text')?.readOnly && document.querySelector('#ocr-status')?.textContent.includes('授权百度 OCR')) window.uipilotPluginPanel.setStatus({message:'QaOcrOriginalErrorVisible'})";
-      frame->ExecuteJavaScript(check,target(),0);return true;
-    }
-    if(windowMode_ && [op isEqual:@"smokeTimerButton"] && packet.count==3) {
-      NSString* button=packet[@"button"];
-      if([button isEqual:@"shortStart"]) {
-        frame->ExecuteJavaScript("window.uipilotPluginWindow.timer.start({durationMs:3000,completionMessage:'QaPomodoro'})",target(),0);
-        return true;
-      }
-      if(![button isEqual:@"start"] && ![button isEqual:@"pause"] && ![button isEqual:@"reset"]) return false;
-      NSString* click=[NSString stringWithFormat:@"document.getElementById('%@')?.click()",button];
-      frame->ExecuteJavaScript(click.UTF8String,target(),0); return true;
-    }
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) && !defined(UIPILOT_SIGNED_INSTALLED)
+    if ([op isKindOfClass:NSString.class] && [op hasPrefix:@"smoke"])
+      return runLocalPageDiagnostic(packet,frame,target(),windowMode_,sdkFlags_);
 #endif
     if(windowMode_ && [op isEqual:@"timerChanged"] && packet.count==2) {
       frame->ExecuteJavaScript("window.__UIPILOT_WINDOW_TIMER_CHANGED__?.()",target(),0);return true;

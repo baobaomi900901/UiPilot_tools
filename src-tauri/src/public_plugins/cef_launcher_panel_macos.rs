@@ -29,12 +29,11 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
     ffi::CString,
-    fs::File,
-    io::{Read, Write},
+    io::Write,
     net::Shutdown,
-    os::fd::{AsRawFd, FromRawFd},
-    os::unix::{ffi::OsStrExt, net::UnixStream},
-    path::{Path, PathBuf},
+    os::fd::AsRawFd,
+    os::unix::net::UnixStream,
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Mutex,
@@ -43,14 +42,6 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 unsafe extern "C" {
-    fn uipilot_renderer_panel_start(
-        exe: *const i8,
-        dir: *const i8,
-        pixels: i32,
-        independent: bool,
-        pid: *mut i32,
-        detail: *mut *const i8,
-    ) -> i32;
     fn uipilot_cef_window_reserve(plugin:*const i8,generation:u64)->*mut c_void;
     fn uipilot_cef_window_release(reservation:*mut c_void);
     fn uipilot_cef_window_open(
@@ -61,11 +52,8 @@ unsafe extern "C" {
         owner: *const c_void,
         release: unsafe extern "C" fn(*const c_void),
     ) -> *mut c_void;
-    fn uipilot_cef_smoke_painted(view:*mut c_void, panel_theme:bool) -> bool;
     fn uipilot_cef_window_present(handle: *mut c_void) -> bool;
     fn uipilot_cef_trace_visible(handle:*mut c_void, request:u64);
-    fn uipilot_renderer_panel_stop(pid: i32) -> i32;
-    fn uipilot_panel_view_mapping_size() -> usize;
     fn uipilot_panel_view_open(
         window: *mut c_void,
         fd: i32,
@@ -81,152 +69,16 @@ unsafe extern "C" {
     fn uipilot_panel_view_focus(view: *mut c_void, target: *mut c_void) -> bool;
 }
 
-pub(super) fn peer_live(pipe: &UnixStream) -> bool {
-    let mut event = libc::pollfd {
-        fd: pipe.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let status = unsafe { libc::poll(&mut event, 1, 0) };
-    if status < 0 || event.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-        return false;
-    }
-    if event.revents & libc::POLLIN != 0 {
-        let mut byte = 0u8;
-        let n = unsafe {
-            libc::recv(
-                pipe.as_raw_fd(),
-                (&mut byte as *mut u8).cast(),
-                1,
-                libc::MSG_PEEK | libc::MSG_DONTWAIT,
-            )
-        };
-        if n == 0 {
-            return false;
-        }
-    }
-    true
-}
-// The default prewarmed panel declares host keys. Other SDK profiles are
-// sent to a freshly attested blank browser before its renderer is created.
-const PREWARM_KEYS: u8 = 1;
-struct Browser {
-    flags: u8,
-    pid: i32,
-    pipe: UnixStream,
-    origin: String,
-    pixels: File,
-    _home: tempfile::TempDir,
-}
-impl Drop for Browser {
-    fn drop(&mut self) {
-        let _ = self.pipe.shutdown(Shutdown::Both);
-        if self.pid > 0 {
-            unsafe {
-                uipilot_renderer_panel_stop(self.pid);
-            }
-        }
-    }
-}
-fn receive(pipe: &UnixStream) -> Option<Value> {
-    receive_packet(pipe).ok()
-}
-
-fn receive_packet(mut pipe: &UnixStream) -> Result<Value, &'static str> {
-    let read_error = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::UnexpectedEof => "eof",
-        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => "timeout",
-        _ => "socketRead",
-    };
-    let mut size = [0u8; 4];
-    pipe.read_exact(&mut size).map_err(read_error)?;
-    let size = u32::from_be_bytes(size) as usize;
-    // The private JSON envelope escapes the SDK's already bounded message.
-    // The largest request is speech (100,000 bytes), plus JSON encoding.
-    if !(1..=256 * 1024).contains(&size) { return Err("invalidLength"); }
-    let mut bytes = vec![0; size];
-    pipe.read_exact(&mut bytes).map_err(read_error)?;
-    serde_json::from_slice(&bytes).map_err(|_| "invalidJson")
-}
-impl Browser {
-    fn open(executable: &Path, independent: bool) -> Option<Self> {
-        Self::open_checked(executable, independent).ok()
-    }
-    fn open_checked(executable: &Path, independent: bool) -> Result<Self, &'static str> {
-        Self::open_profile(executable, independent, if independent { 0 } else { PREWARM_KEYS }, 0)
-    }
-    fn open_profile(executable: &Path, independent: bool, flags: u8, image_epoch: u64) -> Result<Self, &'static str> {
-        let home = tempfile::tempdir().map_err(|_| "localSetup")?;
-        let pixels = tempfile::tempfile_in(home.path()).map_err(|_| "localSetup")?;
-        pixels
-            .set_len(unsafe { uipilot_panel_view_mapping_size() } as u64)
-            .map_err(|_| "localSetup")?;
-        let fd = unsafe { libc::fcntl(pixels.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 5) };
-        if fd < 0 {
-            return Err("localSetup");
-        }
-        let inherited = unsafe { File::from_raw_fd(fd) };
-        let exe = CString::new(executable.as_os_str().as_bytes()).map_err(|_| "localSetup")?;
-        let dir = CString::new(home.path().canonicalize().map_err(|_| "localSetup")?.as_os_str().as_bytes()).map_err(|_| "localSetup")?;
-        let mut pid = -1;
-        let mut detail = std::ptr::null();
-        let fd = unsafe {
-            uipilot_renderer_panel_start(
-                exe.as_ptr(),
-                dir.as_ptr(),
-                inherited.as_raw_fd(),
-                independent,
-                &mut pid,
-                &mut detail,
-            )
-        };
-        if fd < 0 {
-            return Err(match fd {
-                -2 => "spawn", -3 => "launchGroup", -4 if !detail.is_null() => {
-                    // The native verifier returns only static stage literals.
-                    unsafe { std::ffi::CStr::from_ptr(detail) }.to_str().unwrap_or("attestation")
-                }
-                -4 => "attestation", -5 => "resume",
-                _ => "socketSetup",
-            });
-        }
-        let mut child = Self {
-            flags,
-            pid,
-            pipe: unsafe { UnixStream::from_raw_fd(fd) },
-            origin: String::new(),
-            pixels,
-            _home: home,
-        };
-        child
-            .pipe
-            .set_read_timeout(Some(Duration::from_secs(8)))
-            .map_err(|_| "localSetup")?;
-        child
-            .pipe
-            .set_write_timeout(Some(Duration::from_secs(2)))
-            .map_err(|_| "localSetup")?;
-        child.pipe.write_all(&[flags]).and_then(|_| child.pipe.write_all(&image_epoch.to_be_bytes()))
-            .map_err(|_| "sdkProfile")?;
-        let blank = receive_packet(&child.pipe)?;
-        let origin = blank["origin"].as_str().ok_or("blankMalformed")?;
-        if blank.as_object().ok_or("blankMalformed")?.len() != 2
-            || blank["op"] != "blank"
-            || origin.len() != 36
-            || !origin.bytes().enumerate().all(|(i, b)| {
-                if matches!(i, 8 | 13 | 18 | 23) {
-                    b == b'-'
-                } else {
-                    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
-                }
-            })
-        {
-            return Err("blankMalformed");
-        }
-        child.origin = origin.into();
-        Ok(child)
-    }
-}
+pub(super) use crate::public_plugins::cef_renderer_macos::peer_live;
+use crate::public_plugins::cef_renderer_macos::{Browser,RendererLauncher,RendererSpare,PREWARM_KEYS,receive_packet};
+#[path = "cef_renderer_local_macos.rs"]
+mod local_renderer;
+#[cfg(feature="macos-plugin-local-qa")]
+#[path = "cef_launcher_diagnostics_macos.rs"]
+mod diagnostics;
+#[cfg(feature="macos-plugin-local-qa")]
+pub(crate) use diagnostics::*;
+use diagnostics::smoke_stage;
 enum DocumentPort {
     Panel(Endpoint),
     Window(Arc<ManagementState>, Arc<WindowDocument>),
@@ -284,10 +136,8 @@ struct Active {
     sender: std::sync::mpsc::SyncSender<Value>,
     focus: Mutex<Option<(u64, std::sync::mpsc::SyncSender<bool>)>>,
     focus_seq: AtomicU64,
-    smoke_focus_ack: AtomicU64,
-    smoke_menu_ready: AtomicBool,
+    diagnostics: diagnostics::Observations,
     image_dirty: AtomicBool,
-    smoke_updates: AtomicU64,
     menu_ticket: Mutex<Option<String>>,
     share_hidden: AtomicBool,
     hide: Mutex<Option<(u64,std::time::Instant,bool)>>,
@@ -374,9 +224,7 @@ impl Active {
         let focused = rx.recv_timeout(Duration::from_secs(2)).ok() == Some(true);
         self.focus.lock().ok()?.take();
         if !focused || !self.current() { return None; }
-        if crate::local_launcher_smoke::active() {
-            self.smoke_focus_ack.store(req, Ordering::Release);
-        }
+        self.diagnostics.focus_ack(req);
         Some("null".into())
     }
     fn launcher_hide(&self, owner:Arc<Self>,commit:bool)->Option<()> {
@@ -487,7 +335,7 @@ impl Active {
         if body.starts_with("host.hide.") {return self.hide_control(body);}
         if let Some(ticket) = body.strip_prefix("actions.ready\n") {
             if self.menu_ticket.lock().ok()?.as_deref() != Some(ticket) { return None; }
-            if crate::local_launcher_smoke::active() { self.smoke_menu_ready.store(true, Ordering::Release); }
+            self.diagnostics.menu_ready(true);
             return Some("null".into());
         }
         if let Some(ticket) = body.strip_prefix("actions.submit\n").or_else(|| body.strip_prefix("actions.restore\n")) {
@@ -572,74 +420,10 @@ unsafe extern "C" fn input(owner: *const c_void, bytes: *const u8, len: usize) -
             sent
         })
 }
-// Only unused, authenticated blank browsers can enter this slot. A document
-// always consumes its browser, even if navigation or mounting subsequently fails.
-enum SpareState<T> {
-    Empty,
-    Starting,
-    Ready(T),
-}
-
-struct RendererSpare<T> {
-    state: Mutex<SpareState<T>>,
-    finished: std::sync::Condvar,
-}
-
-impl<T: Send + 'static> RendererSpare<T> {
-    fn ready(value: T) -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(SpareState::Ready(value)),
-            finished: std::sync::Condvar::new(),
-        })
-    }
-
-    fn take(&self) -> Result<Option<T>, ()> {
-        self.take_with_timeout(Duration::from_secs(8))
-    }
-
-    fn take_with_timeout(&self, timeout: Duration) -> Result<Option<T>, ()> {
-        let state = self.state.lock().map_err(|_| ())?;
-        let (mut state, _) = self.finished.wait_timeout_while(state, timeout, |s| {
-            matches!(s, SpareState::Starting)
-        }).map_err(|_| ())?;
-        // Leave the outstanding producer intact. A timed-out open must not
-        // spawn a competing renderer or assign this blank to a stale ticket.
-        if matches!(*state, SpareState::Starting) {
-            return Err(());
-        }
-        match std::mem::replace(&mut *state, SpareState::Empty) {
-            SpareState::Ready(value) => Ok(Some(value)),
-            _ => Ok(None),
-        }
-    }
-
-    fn replenish(self: &Arc<Self>, open: impl FnOnce() -> Option<T> + Send + 'static) {
-        let Ok(mut state) = self.state.lock() else { return };
-        if !matches!(*state, SpareState::Empty) {
-            return;
-        }
-        *state = SpareState::Starting;
-        let weak = Arc::downgrade(self);
-        let job = std::thread::Builder::new().name("uipilot-renderer-spare".into()).spawn(move || {
-            let browser = open();
-            if let Some(pool) = weak.upgrade() {
-                if let Ok(mut state) = pool.state.lock() {
-                    *state = browser.map_or(SpareState::Empty, SpareState::Ready);
-                    pool.finished.notify_all();
-                }
-            }
-        });
-        if job.is_err() {
-            *state = SpareState::Empty;
-            self.finished.notify_all();
-        }
-    }
-}
-
 struct Owner {
     app: AppHandle,
     root: PathBuf,
-    exe: PathBuf,
+    renderer: RendererLauncher,
     runtime: Arc<LauncherRuntime>,
     host: Arc<ManagementState>,
     next: AtomicU64,
@@ -651,7 +435,7 @@ impl Owner {
     fn queue_actions(panel: &Active, source: &str, ticket: &str) -> bool {
         let session = panel.epoch;
         let Ok(mut pending) = panel.menu_ticket.lock() else { return false };
-        panel.smoke_menu_ready.store(false, Ordering::Release);
+        panel.diagnostics.menu_ready(false);
         *pending = (source == "hostInput").then(|| ticket.to_owned());
         if panel.send(json!({"op":"actions","sessionEpoch":session.to_string(),"source":source,"ticket":ticket})) {
             smoke_stage("menuQueued");
@@ -674,9 +458,7 @@ unsafe extern "C" fn release_owner(p: *const c_void) {
     drop(unsafe { Arc::from_raw(p.cast::<Active>()) });
 }
 
-fn smoke_stage(point: &str) {
-    if crate::local_launcher_smoke::active() { println!("{{\"rendererStage\":\"{point}\"}}"); }
-}
+
 
 impl PanelPresentation for Owner {
     fn ready(&self) -> bool {
@@ -695,8 +477,8 @@ impl PanelPresentation for Owner {
         let browser = self.panel_browser(command, epoch)?;
         let opened = self.open_panel_document(epoch, ticket, browser);
         if opened.is_none() {
-            let path = self.exe.clone();
-            self.warm.replenish(move || Browser::open(&path, false));
+            let renderer = self.renderer.clone();
+            self.warm.replenish(move || renderer.open(false));
         }
         opened
     }
@@ -824,10 +606,10 @@ impl Owner {
             | (u8::from(command.share_source) << 5)
             | (u8::from(command.share_receiver) << 6);
         if flags == PREWARM_KEYS {
-            self.warm.take().ok()?.filter(|browser| peer_live(&browser.pipe))
-                .or_else(|| Browser::open(&self.exe, false))
+            self.warm.take().ok()?.filter(|browser| peer_live(browser.pipe()))
+                .or_else(|| self.renderer.open(false))
         } else {
-            Browser::open_profile(&self.exe, false, flags, if command.images { epoch } else { 0 }).ok()
+            self.renderer.open_profile(false, flags, if command.images { epoch } else { 0 }).ok()
         }
     }
     fn open_panel_document(&self, epoch: u64, ticket: PanelLaunch, browser: Browser) -> Option<PanelIdentity> {
@@ -871,18 +653,16 @@ impl Owner {
             app: self.app.clone(),
             view: AtomicUsize::new(0),
             origin: browser.origin.clone(),
-            writer: Mutex::new(browser.pipe.try_clone().ok()?),
+            writer: Mutex::new(browser.pipe().try_clone().ok()?),
             storage: Default::default(),
             file_pending: AtomicBool::new(false),
-            shutdown: browser.pipe.try_clone().ok()?,
+            shutdown: browser.pipe().try_clone().ok()?,
             stopped: AtomicBool::new(false),
             sender: tx,
             focus: Mutex::new(None),
             focus_seq: AtomicU64::new(0),
-            smoke_focus_ack: AtomicU64::new(0),
-            smoke_menu_ready: AtomicBool::new(false),
+            diagnostics: Default::default(),
             image_dirty: AtomicBool::new(false),
-            smoke_updates: AtomicU64::new(0),
             menu_ticket: Default::default(),
             share_hidden: AtomicBool::new(launcher_share::initial_hidden(self,epoch)),
             hide: Mutex::new(None),
@@ -1005,7 +785,7 @@ impl Owner {
         let (confirmed, result) = std::sync::mpsc::sync_channel(1);
         let state_for_wait = state.clone();
         let spare = Arc::downgrade(&self.warm);
-        let executable = self.exe.clone();
+        let launcher = self.renderer.clone();
         std::thread::spawn(move || {
             let window = state.endpoint.shell().is_some();
             let timed_request = match &state.endpoint {
@@ -1048,14 +828,14 @@ impl Owner {
                     }
                 }
                 let mut poll = libc::pollfd {
-                    fd: browser.pipe.as_raw_fd(),
+                    fd: browser.pipe().as_raw_fd(),
                     events: libc::POLLIN,
                     revents: 0,
                 };
                 if unsafe { libc::poll(&mut poll, 1, 100) } == 0 {
                     continue;
                 }
-                let Some(packet) = receive(&browser.pipe) else {
+                let Some(packet) = receive_packet(browser.pipe()).ok() else {
                     break;
                 };
                 if packet["origin"] != state.origin {
@@ -1081,43 +861,9 @@ impl Owner {
                         if window && body == "close" {
                             break;
                         }
-                        if !window && crate::local_launcher_smoke::active() {
-                            let stage = if body == "take" { "take" }
-                                else if body.starts_with("storage\n") { "storage" }
-                                else if body.starts_with('{') { "ack" } else { "bridge" };
-                            crate::local_launcher_smoke::panel_timing(stage);
-                        }
+                        diagnostics::before_call(window,body);
                         let value = state.dispatch(body);
-                        if !window && crate::local_launcher_smoke::share::selected() {
-                            if let Some((operation,_)) = body.split_once('\n') {
-                                if matches!(operation, "share.begin" | "share.claim" | "share.received" | "share.failed" | "actions.ready") {
-                                    println!("{{\"shareRendererOperation\":\"{operation}\",\"completed\":{}}}", value.is_some());
-                                }
-                            }
-                        }
-                        if window && crate::local_launcher_smoke::workbench::selected() {
-                            crate::local_launcher_smoke::workbench::observe(body, value.as_deref());
-                        }
-                        if crate::local_launcher_smoke::storage::selected() {
-                            crate::local_launcher_smoke::storage::observe(window, body, value.as_deref());
-                        }
-                        if !window && crate::local_launcher_smoke::providers::selected() { crate::local_launcher_smoke::providers::observe(body,value.as_deref()); }
-                        if !window && crate::local_launcher_smoke::history::selected() {
-                            crate::local_launcher_smoke::history::observe(body, value.as_deref());
-                        }
-                        if window && body.starts_with("timer\n") && crate::local_launcher_smoke::pomodoro::selected() {
-                            crate::local_launcher_smoke::pomodoro::observe_timer(value.as_deref());
-                        }
-                        if crate::local_launcher_smoke::active() {
-                            let op = match body { "keys.ready"|"ready"|"take" => body,
-                                s if s.starts_with('{') || s.starts_with("ack\n") => "ack", _ => "other" };
-                            println!("{{\"rendererCall\":\"{op}\",\"admitted\":{}}}",value.is_some());
-                        }
-                        if crate::local_launcher_smoke::active() && value.as_deref()==Some("true") &&
-                            ((window && body.starts_with("ack\n")) || (!window && body.starts_with('{'))) {
-                            state.smoke_updates.fetch_add(1, Ordering::Release);
-                            if let Ok(mut rows)=SMOKE_ACKS.lock(){rows[window as usize]=Some(Arc::downgrade(&state));}
-                        }
+                        diagnostics::after_call(&state,window,body,value.as_deref());
                         let panel_ack = !window && !acknowledged && body.starts_with('{')
                             && value.as_deref() == Some("true");
                         if window && body.starts_with("ack\n") && value.as_deref() == Some("true") {
@@ -1130,8 +876,8 @@ impl Owner {
                         if panel_ack && state.current() {
                             acknowledged = true;
                             if let Some(pool) = spare.upgrade() {
-                                let path = executable.clone();
-                                pool.replenish(move || Browser::open(&path, false));
+                                let renderer = launcher.clone();
+                                pool.replenish(move || renderer.open(false));
                             }
                         }
                     }
@@ -1173,7 +919,7 @@ impl Owner {
             if !window {
                 if !acknowledged {
                     if let Some(pool) = spare.upgrade() {
-                        pool.replenish(move || Browser::open(&executable, false));
+                        pool.replenish(move || launcher.open(false));
                     }
                 }
                 let _ = state.app.emit_to(
@@ -1190,263 +936,21 @@ impl Owner {
         state_for_wait.current().then_some(())
     }
 }
-fn renderer_path() -> Option<PathBuf> {
-    let executable = std::env::current_exe().ok()?;
-    Some(
-        executable
-            .parent()?
-            .parent()?
-            .join("Helpers/UiPilot Plugin Renderer.app/Contents/MacOS/UiPilot Plugin Renderer"),
-    )
-}
-
-/// Reuse the production candidate's authenticated, isolated blank-page handshake.
-/// The supervisor reaps only its private child group. No launcher or user store opens.
-static SMOKE_ACKS:Mutex<[Option<std::sync::Weak<Active>>;2]>=Mutex::new([None,None]);
-pub(crate) fn smoke_return_focus(app: &AppHandle) -> Option<u64> {
-    if !crate::local_launcher_smoke::active() { return None; }
-    let panel = SMOKE_ACKS.lock().ok()?[0].as_ref()?.upgrade()?;
-    let expected = panel.focus_seq.load(Ordering::Acquire).checked_add(1)?;
-    let on_main = panel.clone();
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    app.run_on_main_thread(move || {
-        let view = on_main.view.load(Ordering::Acquire) as *mut c_void;
-        let sent = !view.is_null() && on_main.current()
-            && unsafe { uipilot_panel_view_focus(view, std::ptr::null_mut()) }
-            && on_main.send(json!({"op":"shortcut","key":70,"native":3,"mods":8}));
-        let _ = tx.try_send(sent);
-    }).ok()?;
-    if !rx.recv_timeout(Duration::from_secs(2)).ok()? { return None; }
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while panel.current() && std::time::Instant::now() < deadline {
-        if panel.smoke_focus_ack.load(Ordering::Acquire) == expected { return Some(panel.epoch); }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    None
-}
-
-pub(crate) fn smoke_suffix_arrow(app: &AppHandle, epoch: u64, right: bool) -> bool {
-    if !crate::local_launcher_smoke::active() { return false; }
-    let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|acks| acks[0].as_ref()?.upgrade()) else { return false; };
-    let Some(main) = app.get_webview_window("main") else { return false; };
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    main.with_webview(move |web| {
-        unsafe extern "C" { fn uipilot_cef_smoke_suffix_arrow(view: *mut c_void, web: *mut c_void, right: bool) -> bool; }
-        let view = panel.view.load(Ordering::Acquire) as *mut c_void;
-        let sent = panel.epoch == epoch && panel.current() &&
-            unsafe { uipilot_cef_smoke_suffix_arrow(view, web.inner(), right) };
-        let _ = tx.try_send(sent);
-    }).is_ok() && rx.recv_timeout(Duration::from_secs(2)).ok() == Some(true)
-}
-
-pub(crate) fn smoke_history_key(app: &AppHandle, content_enter: bool) -> bool {
-    if !crate::local_launcher_smoke::history::selected() { return false; }
-    let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade()) else { return false };
-    let Some(main) = app.get_webview_window("main") else { return false };
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    main.with_webview(move |web| {
-        unsafe extern "C" {
-            fn uipilot_smoke_wk_key(web: *mut c_void, code: u16) -> bool;
-            fn uipilot_cef_smoke_panel_key(view: *mut c_void, code: u16) -> bool;
-        }
-        let view = panel.view.load(Ordering::Acquire) as *mut c_void;
-        let sent = panel.current() && !view.is_null() && unsafe {
-            if content_enter { uipilot_cef_smoke_panel_key(view, 36) }
-            else { uipilot_smoke_wk_key(web.inner(), 125) }
-        };
-        let _ = send.try_send(sent);
-    }).is_ok() && receive.recv_timeout(Duration::from_secs(2)).ok() == Some(true)
-}
-
-pub(crate) fn smoke_menu_submit(app: &AppHandle, epoch: u64) -> bool {
-    if !crate::local_launcher_smoke::active() { return false; }
-    let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade()) else { return false };
-    let Some(main) = app.get_webview_window("main") else { return false };
-    let before = panel.smoke_updates.load(Ordering::Acquire);
-    let owner = panel.clone();
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    if main.with_webview(move |web| {
-        unsafe extern "C" { fn uipilot_smoke_wk_key(web: *mut c_void, code: u16) -> bool; }
-        let sent = owner.epoch == epoch && owner.current() && unsafe { uipilot_smoke_wk_key(web.inner(), 40) };
-        let _ = send.try_send(sent);
-    }).is_err() || receive.recv_timeout(Duration::from_secs(2)).ok() != Some(true) { return false; }
-    smoke_stage("menuKeyDeliveredToResponder");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let mut entered = false;
-    while panel.current() && std::time::Instant::now() < deadline {
-        let pending = panel.menu_ticket.lock().is_ok_and(|ticket| ticket.is_some());
-        if !entered && pending && panel.smoke_menu_ready.load(Ordering::Acquire) {
-            smoke_stage("menuDOMReady");
-            let owner = panel.clone();
-            let (send, receive) = std::sync::mpsc::sync_channel(1);
-            if app.run_on_main_thread(move || {
-                unsafe extern "C" { fn uipilot_cef_smoke_panel_key(view: *mut c_void, code: u16) -> bool; }
-                let view = owner.view.load(Ordering::Acquire) as *mut c_void;
-                let _ = send.try_send(owner.current() && unsafe { uipilot_cef_smoke_panel_key(view, 36) });
-            }).is_err() || receive.recv_timeout(Duration::from_secs(2)).ok() != Some(true) { return false; }
-            entered = true;
-        } else if entered && !pending && panel.smoke_updates.load(Ordering::Acquire) > before {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    false
-}
-
-/// Keyboard delivery goes through CEF so the SDK receives trusted Chromium events.
-pub(crate) fn smoke_share_action(app: &AppHandle) -> bool {
-    if !crate::local_launcher_smoke::share::selected() && !crate::local_launcher_smoke::providers::selected() { return false; }
-    let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade()) else {
-        return false;
-    };
-    let Some(host) = app.try_state::<Arc<Owner>>().map(|state| state.inner().clone()) else { return false; };
-    let menu_panel = panel.clone();
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    if app.run_on_main_thread(move || {
-        // The lock screen cannot grant AppKit key-window focus. Exercise the real
-        // CEF menu and keyboard transport in this disposable smoke inventory.
-        let opened = if crate::local_launcher_smoke::locked_ipc() {
-            menu_panel.send(json!({"op":"focus"})) &&
-                Owner::queue_actions(&menu_panel, "hostInput", "local-share-smoke")
-        } else {
-            host.open_actions(menu_panel.epoch, "hostInput", "local-share-smoke")
-        };
-        let _ = tx.try_send(opened);
-    }).is_err() || rx.recv_timeout(Duration::from_secs(2)).ok() != Some(true) {
-        return false;
-    }
-    let deadline = std::time::Instant::now() + Duration::from_secs(4);
-    while panel.current() && std::time::Instant::now() < deadline {
-        if panel.smoke_menu_ready.load(Ordering::Acquire) {
-            // The host-input menu orders Search, Share, then plugin actions.
-            return panel.send(json!({"op":"key","key":40})) && panel.send(json!({"op":"key","key":13}));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    false
-}
-
-pub(crate) fn smoke_panel_escape(app: &AppHandle, epoch: u64) -> bool {
-    if !crate::local_launcher_smoke::active() { return false; }
-    let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade()) else { return false; };
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    app.run_on_main_thread(move || {
-        unsafe extern "C" { fn uipilot_cef_smoke_panel_key(view: *mut c_void, code: u16) -> bool; }
-        let view = panel.view.load(Ordering::Acquire) as *mut c_void;
-        let sent = panel.epoch == epoch && panel.current() && !view.is_null() && unsafe {
-            uipilot_panel_view_focus(view, std::ptr::null_mut()) && uipilot_cef_smoke_panel_key(view, 53)
-        };
-        let _ = send.try_send(sent);
-    }).is_ok() && receive.recv_timeout(Duration::from_secs(2)).ok() == Some(true)
-}
-
-pub(crate) fn smoke_paint_state(app:&AppHandle, window:bool) {
-    if !crate::local_launcher_smoke::active() {return;}
-    let active=SMOKE_ACKS.lock().ok().and_then(|rows|rows[window as usize].as_ref()?.upgrade());
-    let _=app.run_on_main_thread(move || {
-        unsafe extern "C" {fn uipilot_cef_view_paint_state(view:*mut c_void) -> u32;}
-        let bits=active.filter(|a|a.current()).map_or(0,|a| unsafe{
-            uipilot_cef_view_paint_state(a.view.load(Ordering::Acquire) as *mut c_void)
-        });
-        println!("{{\"nativePaintState\":{bits}}}");
-    });
-}
-pub(crate) fn smoke_painted(app:&AppHandle,window:bool)->bool {
-    smoke_surface_painted(app, window, !window)
-}
-
-// Business panels can draw a sidebar or border at the top-left. Their page
-// callback proves which data arrived; check the native layer for varied pixels.
-pub(crate) fn smoke_workbench(app:&AppHandle,case:&str) -> bool {
-    if !crate::local_launcher_smoke::workbench::selected() {return false;}
-    let Some(state)=SMOKE_ACKS.lock().ok().and_then(|rows| rows[1].as_ref()?.upgrade()) else {return false;};
-    if !matches!(&state.endpoint, DocumentPort::Window(_,doc) if doc.content.plugin_id=="com.uipilot.json-workbench") {return false;}
-    if case=="cancel" {
-        let (tx,rx)=std::sync::mpsc::sync_channel(1);
-        return app.run_on_main_thread(move || {
-            unsafe extern "C" {fn uipilot_cef_smoke_cancel_sheet(view:*mut c_void)->bool;}
-            let view=state.view.load(Ordering::Acquire) as *mut c_void;
-            let ok=state.current() && !view.is_null() && unsafe{uipilot_cef_smoke_cancel_sheet(view)};
-            let _=tx.try_send(ok);
-        }).is_ok() && rx.recv_timeout(Duration::from_secs(2)).ok()==Some(true);
-    }
-    matches!(case,"actions"|"import") && state.send(json!({"op":"smokeWorkbench","case":case}))
-}
-
-pub(crate) fn smoke_notes_storage(window: bool) -> bool {
-    if !crate::local_launcher_smoke::storage::selected() { return false; }
-    SMOKE_ACKS.lock().ok().and_then(|rows| rows[window as usize].as_ref()?.upgrade())
-        .is_some_and(|doc| doc.send(json!({"op":"smokeNotesStorage"})))
-}
-
-pub(crate) fn smoke_provider_dom(translate: bool) -> bool {
-    if !crate::local_launcher_smoke::providers::selected() { return false; }
-    SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade())
-        .is_some_and(|panel| panel.send(json!({"op":"smokeProviderDom","translate":translate})))
-}
-
-pub(crate) fn smoke_business_panel_painted(app: &AppHandle) -> bool {
-    smoke_surface_painted(app, false, false)
-}
-
-fn smoke_surface_painted(app: &AppHandle, window: bool, require_canvas_at_origin: bool) -> bool {
-    if !crate::local_launcher_smoke::active(){return false;}
-    let active=SMOKE_ACKS.lock().ok().and_then(|rows|rows[window as usize].as_ref()?.upgrade());
-    let Some(active)=active else{return false};
-    let (send,recv)=std::sync::mpsc::sync_channel(1);
-    let painted = app.run_on_main_thread(move ||{
-        let view=active.view.load(Ordering::Acquire);
-        let _=send.try_send(view!=0 && active.current() && unsafe{uipilot_cef_smoke_painted(view as *mut c_void,require_canvas_at_origin)});
-    }).is_ok() && recv.recv_timeout(Duration::from_secs(2)).ok()==Some(true);
-    if painted && !window { crate::local_launcher_smoke::panel_timing("opaquePaintObserved"); }
-    painted
-}
-
-pub(crate) fn smoke_pomodoro_button(button: &str) -> bool {
-    if !crate::local_launcher_smoke::pomodoro::selected() || !matches!(button, "start" | "pause" | "reset" | "shortStart") { return false; }
-    let window = SMOKE_ACKS.lock().ok().and_then(|rows| rows[1].as_ref()?.upgrade());
-    window.is_some_and(|s| matches!(&s.endpoint, DocumentPort::Window(_, d) if d.content.plugin_id == "com.uipilot.pomodoro")
-        && s.send(json!({"op":"smokeTimerButton","button":button})))
-}
-
-pub(crate) fn smoke_visible_window(app: &AppHandle, after: u64, close: bool) -> Option<(u64, usize, bool)> {
-    if !crate::local_launcher_smoke::active() { return None; }
-    let window = SMOKE_ACKS.lock().ok()?[1].as_ref()?.upgrade()?;
-    if window.epoch <= after { return None; }
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    app.run_on_main_thread(move || {
-        unsafe extern "C" { fn uipilot_cef_smoke_visible_window(view: *mut c_void, close: bool) -> usize; }
-        let view = window.view.load(Ordering::Acquire) as *mut c_void;
-        let state = if !view.is_null() && window.current() {
-            let shell = unsafe { uipilot_cef_smoke_visible_window(view, close) };
-            (shell != 0).then(|| (window.epoch, shell, !close && unsafe { uipilot_cef_smoke_painted(view, false) }))
-        } else { None };
-        let _ = send.try_send(state);
-    }).ok()?;
-    receive.recv_timeout(Duration::from_secs(2)).ok()?
-}
-
 pub(crate) fn probe() -> bool {
-    let Some(exe) = renderer_path() else {
+    let Some(renderer) = local_renderer::launcher() else {
         eprintln!("rendererProbe role=host stage=rendererPath");
         return false;
     };
     for independent in [false, true] {
         let role = if independent { "window" } else { "panel" };
-        let mut browser = match Browser::open_checked(&exe, independent) {
+        let browser = match renderer.open_checked(independent) {
             Ok(browser) => browser,
             Err(stage) => {
                 eprintln!("rendererProbe role={role} stage={stage}");
                 return false;
             }
         };
-        let _ = browser.pipe.shutdown(Shutdown::Both);
-        let pid = std::mem::replace(&mut browser.pid, -1);
-        let stop = unsafe { uipilot_renderer_panel_stop(pid) };
-        if stop != 0 {
-            let stage = match stop {
-                -1 => "stopGroup", -2 => "stopExit", -3 => "stopAlone", _ => "stopReap",
-            };
+        if let Err(stage) = browser.close() {
             eprintln!("rendererProbe role={role} stage={stage}");
             return false;
         }
@@ -1458,15 +962,15 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
     let Some(root) = app.path().app_data_dir().ok() else {
         return;
     };
-    let Some(exe) = renderer_path() else { return };
+    let Some(renderer) = local_renderer::launcher() else { return };
     // A missing or mismatched component must not advertise effective presentation.
-    let Some(browser) = Browser::open(&exe, false) else {
+    let Some(browser) = renderer.open(false) else {
         return;
     };
     let owner = Arc::new(Owner {
         app: app.clone(),
         root,
-        exe,
+        renderer,
         runtime,
         host,
         next: AtomicU64::new(1),
@@ -1474,7 +978,7 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
         active: Mutex::new(None),
         share_view: Default::default(),
     });
-    if let Some(window) = Browser::open(&owner.exe, true) {
+    if let Some(window) = owner.renderer.open(true) {
         app.manage(Arc::new(WindowTransfers::new(Arc::new(WindowOwner {
             owner: owner.clone(),
             warm: RendererSpare::ready(window),
@@ -1493,13 +997,13 @@ struct WindowOwner {
 // discarded. An already mounted document never goes back in the pool.
 struct RefillWindowBlank {
     pool: std::sync::Weak<RendererSpare<Browser>>,
-    executable: PathBuf,
+    launcher: RendererLauncher,
 }
 impl Drop for RefillWindowBlank {
     fn drop(&mut self) {
         if let Some(pool) = self.pool.upgrade() {
-            let executable = self.executable.clone();
-            pool.replenish(move || Browser::open(&executable, true));
+            let launcher = self.launcher.clone();
+            pool.replenish(move || launcher.open(true));
         }
     }
 }
@@ -1520,16 +1024,16 @@ impl WindowRenderer for WindowOwner {
     fn reserve(&self, plugin: &str, window_flags: u8) -> Option<Box<dyn ReservedWindow>> {
         // A rapid reopen may arrive before the preceding reservation has
         // finished. Join the existing producer instead of starting a second one.
-        let executable = self.owner.exe.clone();
+        let launcher = self.owner.renderer.clone();
         let browser = if window_flags == 0 {
-            self.warm.replenish(move || Browser::open(&executable, true));
+            self.warm.replenish(move || launcher.open(true));
             self.warm.take().ok()??
         } else {
-            Browser::open_profile(&executable, true, window_flags, 0).ok()?
+            launcher.open_profile(true, window_flags, 0).ok()?
         };
         let refill = RefillWindowBlank {
             pool: Arc::downgrade(&self.warm),
-            executable: self.owner.exe.clone(),
+            launcher: self.owner.renderer.clone(),
         };
         let session = self
             .owner
@@ -1553,7 +1057,7 @@ impl WindowRenderer for WindowOwner {
             guard.clone(),
             session,
             &alive,
-            browser.pipe.try_clone().ok()?,
+            browser.pipe().try_clone().ok()?,
         );
         Some(Box::new(WindowReservation {
             owner: self.owner.clone(),
@@ -1608,42 +1112,5 @@ impl ReservedWindow for WindowReservation {
                 DocumentPort::Window(self.owner.host.clone(), doc),
             )
             .is_some()
-    }
-}
-
-#[cfg(test)]
-mod panel_spare_tests {
-    use super::RendererSpare;
-    use std::sync::mpsc;
-
-    #[test]
-    fn window_checkout_never_uses_panel_blank_and_failed_refill_retries_on_demand() {
-        let panel = RendererSpare::ready("panel");
-        let window = RendererSpare::ready("window-1");
-        assert_eq!(window.take().unwrap(), Some("window-1"));
-        window.replenish(|| None);
-        assert_eq!(window.take().unwrap(), None);
-        window.replenish(|| Some("window-2"));
-        assert_eq!(window.take().unwrap(), Some("window-2"));
-        assert_eq!(panel.take().unwrap(), Some("panel"));
-    }
-
-    #[test]
-    fn spare_is_fresh_single_use_and_coalesces_pending_refills() {
-        let pool = RendererSpare::ready(1);
-        assert_eq!(pool.take().unwrap(), Some(1));
-        let (release, wait) = mpsc::channel();
-        pool.replenish(move || wait.recv().ok());
-        assert!(pool.take_with_timeout(std::time::Duration::ZERO).is_err());
-        let waiter = pool.clone();
-        let thread = std::thread::spawn(move || waiter.take());
-        pool.replenish(|| panic!("duplicate blank build"));
-        release.send(2).unwrap();
-        assert_eq!(thread.join().unwrap(), Ok(Some(2)));
-        assert_eq!(pool.take().unwrap(), None);
-        pool.replenish(|| None);
-        assert_eq!(pool.take().unwrap(), None);
-        pool.replenish(|| Some(3));
-        assert_eq!(pool.take().unwrap(), Some(3));
     }
 }
