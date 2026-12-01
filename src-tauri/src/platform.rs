@@ -3,7 +3,7 @@
 
 // The Windows GNU library test executable imports Common Controls 6 before main.
 #[cfg(all(test, windows, target_env = "gnu"))]
-#[link(name = "resource.lib", kind = "static", modifiers = "+verbatim,-bundle")]
+#[link(name = "uipilot_test_resources", kind = "static", modifiers = "+whole-archive")]
 unsafe extern "C" {}
 
 mod host_capabilities;

@@ -2,7 +2,7 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_MACOS_G0_VALIDATOR").is_some() { g0_contracts(); }
     let helper_build = std::env::var_os("CARGO_FEATURE_INSTALLER_HELPER_BUILD").is_some();
     #[cfg(target_os = "windows")]
-    {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         if helper_build {
             let manifest = std::path::Path::new("windows/uipilot-everything-installer.manifest")
                 .canonicalize()
@@ -271,7 +271,10 @@ fn main() {
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
     {
         // Tauri supplies resource.lib to binaries. The library test harness links it separately.
-        println!("cargo:rustc-link-search=native={}", std::env::var("OUT_DIR").unwrap());
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        cc::Build::new().cargo_metadata(false).object(out.join("resource.lib"))
+            .compile("uipilot_test_resources");
+        println!("cargo:rustc-link-search=native={}", out.display());
     }
 }
 
