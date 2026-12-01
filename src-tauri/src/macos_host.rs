@@ -409,6 +409,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             return Err("Isolated launcher directory unavailable".into());
         }
     }
+    #[cfg(feature="macos-plugin-local-qa")]
+    crate::local_window_timing::enable_from_profile(&app.path().app_data_dir()?);
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let settings = SettingsStore::load(&app.path().app_data_dir()?)?;
     app.manage(settings);

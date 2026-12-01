@@ -60,17 +60,19 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
 }
 @end
 extern "C" bool uipilot_cef_smoke_painted(void*,bool);
+static int windowTraceFd = STDERR_FILENO;
+extern "C" void uipilot_cef_trace_output(int fd) { windowTraceFd = fd; }
 static void traceContentFrame(UiInstalledPanelView* view) {
   if (!view->timingRequest || view.shell.active!=view || !view.shell.visible ||
       !uipilot_cef_smoke_painted((__bridge void*)view,false)) return;
-  fprintf(stderr,"{\"windowTrace\":\"firstContentFrame\",\"request\":%llu,\"uptimeUs\":%llu}\n",
+  dprintf(windowTraceFd,"{\"windowTrace\":\"firstContentFrame\",\"request\":%llu,\"uptimeUs\":%llu}\n",
       (unsigned long long)view->timingRequest,(unsigned long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000));
   view->timingRequest=0;
 }
 extern "C" void uipilot_cef_trace_visible(void* handle,uint64_t request) {
   UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
   if (!request || !view || !NSThread.isMainThread || view.shell.active!=view || !view.shell.visible) return;
-  fprintf(stderr,"{\"windowTrace\":\"windowVisible\",\"request\":%llu,\"uptimeUs\":%llu}\n",
+  dprintf(windowTraceFd,"{\"windowTrace\":\"windowVisible\",\"request\":%llu,\"uptimeUs\":%llu}\n",
       (unsigned long long)request,(unsigned long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000));
   view->timingRequest=request;
   traceContentFrame(view);

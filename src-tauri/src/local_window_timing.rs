@@ -8,6 +8,70 @@ use std::{
     },
 };
 
+use rustix::fs::{openat, Mode, OFlags};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::Path,
+    sync::OnceLock,
+};
+
+static LOG: OnceLock<File> = OnceLock::new();
+
+fn private_file(dir: &std::os::fd::OwnedFd, name: &str, flags: OFlags) -> io::Result<File> {
+    let file = File::from(openat(
+        dir,
+        name,
+        flags | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    let stat = file.metadata()?;
+    if !stat.is_file()
+        || stat.uid() != unsafe { libc::geteuid() }
+        || stat.nlink() != 1
+        || stat.mode() & 0o7777 != 0o600
+    {
+        return Err(io::Error::other("invalid local timing file"));
+    }
+    Ok(file)
+}
+
+fn open_log(root: &Path, verify: impl FnOnce() -> bool) -> io::Result<File> {
+    let dir = crate::atomic_file::open_data_directory(root, false)?;
+    let marker = private_file(&dir, "window-timing.enabled", OFlags::RDONLY)?;
+    let mut contents = Vec::new();
+    marker.take(9).read_to_end(&mut contents)?;
+    if contents != b"enabled\n" || !verify() {
+        return Err(io::Error::other("local timing disabled"));
+    }
+    private_file(
+        &dir,
+        "window-timing.jsonl",
+        OFlags::CREATE | OFlags::WRONLY | OFlags::APPEND,
+    )
+}
+
+pub(crate) fn enable_from_profile(root: &Path) {
+    if std::env::args_os().len() != 1 {
+        return;
+    }
+    let Ok(file) = open_log(root, crate::plugin_runtime_local_qa_preflight) else {
+        return;
+    };
+    if LOG.set(file).is_err() {
+        return;
+    }
+    // Both native producers borrow this process-lifetime CLOEXEC descriptor.
+    let fd = LOG.get().unwrap().as_raw_fd();
+    unsafe {
+        uipilot_window_trace_output(fd);
+        uipilot_cef_trace_output(fd);
+    }
+    MANUAL.store(true, Ordering::Release);
+    event("sessionStart", serde_json::json!({}));
+}
+
 static MANUAL: AtomicBool = AtomicBool::new(false);
 static RUNNING: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 
@@ -35,7 +99,11 @@ pub(crate) fn now() -> u64 {
 pub(crate) fn at(time: u64, stage: &'static str, mut fields: serde_json::Value) {
     fields["windowTrace"] = stage.into();
     fields["uptimeUs"] = time.into();
-    eprintln!("{fields}");
+    if let Some(mut file) = LOG.get() {
+        let _ = file.write_all(format!("{fields}\n").as_bytes());
+    } else {
+        eprintln!("{fields}");
+    }
 }
 pub(crate) fn event(stage: &'static str, fields: serde_json::Value) {
     at(now(), stage, fields);
@@ -53,6 +121,8 @@ pub(crate) fn number(id: &str) -> Option<u64> {
 }
 
 unsafe extern "C" {
+    fn uipilot_window_trace_output(fd: i32);
+    fn uipilot_cef_trace_output(fd: i32);
     fn uipilot_window_trace_request(id: u64);
 }
 pub(crate) struct Running(u64);
@@ -82,6 +152,38 @@ pub(crate) fn scheduling(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn persistence_requires_private_marker_verified_identity_and_safe_log() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let marker = root.join("window-timing.enabled");
+        let log = root.join("window-timing.jsonl");
+        assert!(open_log(&root, || panic!("missing opt-in")).is_err());
+        std::fs::write(&marker, b"enabled\n").unwrap();
+        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(open_log(&root, || false).is_err());
+        assert!(!log.exists());
+        open_log(&root, || true)
+            .unwrap()
+            .write_all(b"one\n")
+            .unwrap();
+        open_log(&root, || true)
+            .unwrap()
+            .write_all(b"two\n")
+            .unwrap();
+        assert_eq!(std::fs::read(&log).unwrap(), b"one\ntwo\n");
+        std::fs::remove_file(&log).unwrap();
+        symlink(&marker, &log).unwrap();
+        assert!(open_log(&root, || true).is_err());
+        std::fs::remove_file(&log).unwrap();
+        std::fs::hard_link(&marker, &log).unwrap();
+        assert!(open_log(&root, || true).is_err());
+        std::fs::remove_file(&log).unwrap();
+        let alias = root.join("alias");
+        symlink(&root, &alias).unwrap();
+        assert!(open_log(&alias, || true).is_err());
+    }
     #[test]
     fn only_nonzero_host_request_numbers_can_be_logged() {
         assert_eq!(number("public-request-000000000000002a"), Some(42));
