@@ -3,6 +3,7 @@ import argparse
 import ctypes
 import datetime
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -55,7 +56,7 @@ def host_entitlements(app):
     return plistlib.loads(raw) if raw else {}
 
 
-def stage(source, profile, identity, output):
+def stage(source, profile, identity, output, plugin_host=False):
     source = source.resolve(strict=True)
     dest = output.parent.resolve(strict=True) / output.name
     require(dest.suffix == ".app" and not os.path.lexists(dest) and source not in dest.parents,
@@ -70,28 +71,46 @@ def stage(source, profile, identity, output):
         require(info.get("CFBundleIdentifier") == BUNDLE and info.get("CFBundleExecutable") == "UiPilot_tools",
                 "unexpected host bundle")
         embedded = contents / "embedded.provisionprofile"
-        require(not os.path.lexists(embedded) and not os.path.lexists(contents / "XPCServices"),
-                "expected ordinary host without profile or XPC services")
+        require(not os.path.lexists(embedded), "input host already has a provisioning profile")
+        if plugin_host:
+            for folder, name in [("XPCServices", "PluginRuntime.xpc"), ("Helpers", "UiPilot Plugin Renderer.app")]:
+                child = contents / folder / name
+                require(child.is_dir() and child.resolve(strict=True) == child, f"missing signed {name}")
+        else:
+            require(not os.path.lexists(contents / "XPCServices"), "expected ordinary host without XPC services")
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
         original = host_entitlements(app)
-        with embedded.open("xb") as handle:
-            handle.write(profile.read_bytes())
-        decoded = plistlib.loads(run("/usr/bin/security", "cms", "-D", "-i", embedded))
+        supplied = tmp / "input.provisionprofile"
+        supplied.write_bytes(profile.read_bytes())
+        decoded = plistlib.loads(run("/usr/bin/security", "cms", "-D", "-i", supplied))
         expected = entitlements(decoded, identity, original, datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None))
         valid = run("/usr/bin/security", "find-identity", "-v", "-p", "codesigning").decode()
         require(re.search(r"^\s*\d+\) " + identity + r' "', valid, re.MULTILINE), "no valid matching local identity")
+        requirement = f'identifier "{BUNDLE}" and anchor apple generic and certificate leaf[subject.OU] = "{expected[TEAM]}"'
+        if plugin_host:
+            # Verify the untouched source before running any host diagnostics or renewing its signature.
+            run("/usr/bin/codesign", "--verify", "--strict", f"-R={requirement}", app)
+        with embedded.open("xb") as handle:
+            handle.write(supplied.read_bytes())
         policy = tmp / "entitlements.plist"
         policy.write_bytes(plistlib.dumps(expected))
         run("/usr/bin/codesign", "--force", "--sign", identity, "--preserve-metadata=flags,runtime",
             "--entitlements", policy, app)
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
-        requirement = f'identifier "{BUNDLE}" and anchor apple generic and certificate leaf[subject.OU] = "{expected[TEAM]}"'
         run("/usr/bin/codesign", "--verify", "--strict", f"-R={requirement}", app)
         require(host_entitlements(app) == expected, "signed entitlements differ")
         prefix = tmp / "cert"
         run("/usr/bin/codesign", "-d", f"--extract-certificates={prefix}", app)
         require(hashlib.sha1((tmp / "cert0").read_bytes()).hexdigest().upper() == identity,
                 "unexpected signed leaf certificate")
+        if plugin_host:
+            executable = contents / "MacOS/UiPilot_tools"
+            checks = [
+                ("--plugin-runtime-preflight", {"status": "eligibleNotConnected", "connectionsCreated": 0}),
+                ("--plugin-renderer-preflight", {"status": "eligibleNotStarted", "rendererStarts": 0}),
+            ]
+            for flag, receipt in checks:
+                require(json.loads(run(executable, flag, timeout=120)) == receipt, f"{flag} rejected the signed candidate")
         # Darwin RENAME_EXCL publishes the verified app only if the destination is still absent.
         rename = ctypes.CDLL(None, use_errno=True).renamex_np
         if rename(os.fsencode(app), os.fsencode(dest), 4):
@@ -105,8 +124,9 @@ if __name__ == "__main__":
     parser.add_argument("profile", type=Path)
     parser.add_argument("identity_sha1")
     parser.add_argument("new_app", type=Path)
+    parser.add_argument("--plugin-host", action="store_true", help="add the private app identity to a staged same-team XPC and renderer host")
     args = parser.parse_args()
     try:
-        stage(args.ordinary_app, args.profile, args.identity_sha1.upper(), args.new_app)
+        stage(args.ordinary_app, args.profile, args.identity_sha1.upper(), args.new_app, args.plugin_host)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, str(error) + "\n")

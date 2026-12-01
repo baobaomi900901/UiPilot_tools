@@ -15,3 +15,13 @@ python3 scripts/test-stage-macos-keychain.py
 ```
 
 Apple 说明了 macOS 数据保护钥匙串的访问组来源，以及 profile、签名标识和实际签入权限之间的关系。[TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains) · [TN3125](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)
+
+### 在带插件 Runtime 和渲染器的同一个包验收
+
+先组装 `macos-plugin-signed-presentation` 宿主，用同一团队身份依次签入 PluginRuntime.xpc 和带 `--installed-documents` 的渲染器。最后在该包的副本上绑定精确匹配宿主的 profile。[Runtime 与 CEF 打包说明](../../src-tauri/macos-plugin-runtime/README.md)
+
+```sh
+python3 scripts/stage-macos-keychain.py SignedPluginHost.app UiPilot.provisionprofile CERTIFICATE_SHA1 UiPilot-Combined.app --plugin-host
+```
+
+该步骤检查原宿主签名并保留内层组件签名。最终宿主只申领自己的应用及团队标识，以及原先持有的书签授权（如有）。发布到新路径前，会在最终副本上分别核对 XPC 的零连接预检和 CEF 的零启动预检。这两份回执之后，仍需在签名设备上实际验收插件三形态及密钥的保存、重启保留、清除。

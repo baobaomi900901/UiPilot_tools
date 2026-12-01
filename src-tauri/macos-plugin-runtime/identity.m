@@ -182,16 +182,22 @@ static BOOL localServiceEntitlements(id value) {
         [codeRead isKindOfClass:NSArray.class] && [codeRead isEqualToArray:@[expected]];
 }
 #endif
-BOOL uipilot_runtime_entitlements_valid(id value, BOOL service, BOOL productHost) {
+BOOL uipilot_runtime_entitlements_valid(id value, BOOL service, BOOL productHost, NSString *signedTeam) {
     if (![value isKindOfClass:NSDictionary.class]) return NO;
     NSDictionary *d=value;
     if (!service && d.count==0) return YES;
     if (!service && !productHost) return NO;
-    // Known host profiles: ordinary launcher or launcher with Find bookmarks.
-    // The embedded service always requires precisely its sandbox entitlement.
-    id flag=d[service ? @"com.apple.security.app-sandbox" : @"com.apple.security.files.bookmarks.app-scope"];
-    return d.count==1 && flag && CFGetTypeID((__bridge CFTypeRef)flag)==CFBooleanGetTypeID() &&
-           (__bridge CFTypeRef)flag==kCFBooleanTrue;
+    NSString *flagKey = service ? @"com.apple.security.app-sandbox" : @"com.apple.security.files.bookmarks.app-scope";
+    id flag = d[flagKey];
+    if (flag && (__bridge CFTypeRef)flag != kCFBooleanTrue) return NO;
+    if (d.count == 1 && flag) return YES;
+    if (service || ![signedTeam isKindOfClass:NSString.class] || signedTeam.length != 10) return NO;
+    NSCharacterSet *alphabet = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"];
+    if ([signedTeam rangeOfCharacterFromSet:alphabet.invertedSet].location != NSNotFound) return NO;
+    NSString *appID = [signedTeam stringByAppendingString:@".com.uipilot.launcher"];
+    return d.count == (flag ? 3u : 2u) &&
+           [signedTeam isEqual:d[@"com.apple.developer.team-identifier"]] &&
+           [appID isEqual:d[@"com.apple.application-identifier"]];
 }
 static SecRequirementRef requirement(NSString *identifier) {
     SecRequirementRef result=NULL;
@@ -214,14 +220,14 @@ static NSDictionary *checkedInfo(SecStaticCodeRef code, BOOL service, BOOL produ
     NSData *hash=d[(__bridge NSString *)kSecCodeInfoUnique];
     id entitlements=d[(__bridge NSString *)kSecCodeInfoEntitlementsDict] ?: @{};
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
-    BOOL profile = service ? localServiceEntitlements(entitlements) : uipilot_runtime_entitlements_valid(entitlements,NO,productHost);
+    BOOL profile = service ? localServiceEntitlements(entitlements) : uipilot_runtime_entitlements_valid(entitlements,NO,productHost,nil);
     if (![flags isKindOfClass:NSNumber.class] || !(flags.unsignedIntValue&kSecCodeSignatureAdhoc) ||
         (team && (![team isKindOfClass:NSString.class] || team.length != 0)) ||
         ![hash isKindOfClass:NSData.class] || hash.length == 0 || !profile) return nil;
 #else
     if (![flags isKindOfClass:NSNumber.class] || (flags.unsignedIntValue&kSecCodeSignatureAdhoc) ||
         ![team isKindOfClass:NSString.class] || team.length==0 ||
-        ![hash isKindOfClass:NSData.class] || hash.length==0 || !uipilot_runtime_entitlements_valid(entitlements,service,productHost)) return nil;
+        ![hash isKindOfClass:NSData.class] || hash.length==0 || !uipilot_runtime_entitlements_valid(entitlements,service,productHost,team)) return nil;
 #endif
     return d;
 }

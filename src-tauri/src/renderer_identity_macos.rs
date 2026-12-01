@@ -54,6 +54,26 @@ fn codesign(path: &Path, args: &[&str]) -> Option<std::process::Output> {
     cmd.status.success().then_some(cmd)
 }
 
+fn host_rights(dict: &plist::Dictionary, signing_team: Option<&str>) -> bool {
+    let bookmark = dict.get("com.apple.security.files.bookmarks.app-scope");
+    if bookmark.is_some_and(|v| v.as_boolean() != Some(true)) {
+        return false;
+    }
+    let identities = dict.len() - usize::from(bookmark.is_some());
+    if identities == 0 {
+        return true;
+    }
+    let Some(team) = signing_team else {
+        return false;
+    };
+    let app = format!("{team}.com.uipilot.launcher");
+    identities == 2
+        && team.len() == 10
+        && team.bytes().all(|v| v.is_ascii_uppercase() || v.is_ascii_digit())
+        && dict.get("com.apple.developer.team-identifier").and_then(Value::as_string) == Some(team)
+        && dict.get("com.apple.application-identifier").and_then(Value::as_string) == Some(app.as_str())
+}
+
 fn component(path: &Path, id: &str, profile: &str, team: Option<&str>) -> bool {
     if !real(path) {
         return false;
@@ -102,8 +122,11 @@ fn component(path: &Path, id: &str, profile: &str, team: Option<&str>) -> bool {
     let flag = match profile {
         "jit" => "com.apple.security.cs.allow-jit",
         "sandbox" => "com.apple.security.app-sandbox",
-        "host" if !dict.is_empty() => "com.apple.security.files.bookmarks.app-scope",
-        "host" | "empty" => return dict.is_empty(),
+        "host" => {
+            let signed_team = details.lines().find_map(|line| line.strip_prefix("TeamIdentifier="));
+            return host_rights(&dict, signed_team);
+        }
+        "empty" => return dict.is_empty(),
         _ => return false,
     };
     dict.len() == 1 && dict.get(flag).and_then(Value::as_boolean) == Some(true)
@@ -281,4 +304,23 @@ pub(crate) fn verify(app: &Path) -> Result<SignedIdentity, &'static str> {
         team: team.unwrap(),
         hash,
     })
+}
+
+#[cfg(test)]
+mod entitlement_tests {
+    use super::*;
+    #[test]
+    fn keychain_identity_matches_exact_signed_host_and_preserves_bookmark() {
+        let team = "A123456789";
+        let mut d = plist::Dictionary::new();
+        d.insert("com.apple.developer.team-identifier".into(), team.into());
+        d.insert("com.apple.application-identifier".into(), format!("{team}.com.uipilot.launcher").into());
+        assert!(host_rights(&d, Some(team)));
+        assert!(!host_rights(&d, None));
+        assert!(!host_rights(&d, Some("Z123456789")));
+        d.insert("com.apple.security.files.bookmarks.app-scope".into(), true.into());
+        assert!(host_rights(&d, Some(team)));
+        d.insert("keychain-access-groups".into(), Value::Array(vec![]));
+        assert!(!host_rights(&d, Some(team)));
+    }
 }

@@ -56,22 +56,37 @@ class Policy(unittest.TestCase):
 
 
     def test_stages_verified_copy_and_rejects_altered_output(self):
-        for tamper in [False, True]:
-            with self.subTest(tamper=tamper), tempfile.TemporaryDirectory() as directory:
+        for plugin_host, tamper, reject_renderer in [(False, False, False), (False, True, False),
+                                                      (True, False, False), (True, False, True)]:
+            with self.subTest(plugin_host=plugin_host, tamper=tamper, reject_renderer=reject_renderer), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 source = root / "ordinary.app"
                 contents = source / "Contents"
                 contents.mkdir(parents=True)
                 (contents / "Info.plist").write_bytes(plistlib.dumps({
                     "CFBundleIdentifier": bundle, "CFBundleExecutable": "UiPilot_tools"}))
+                if plugin_host:
+                    (contents / "XPCServices/PluginRuntime.xpc").mkdir(parents=True)
+                    (contents / "Helpers/UiPilot Plugin Renderer.app").mkdir(parents=True)
                 supplied = root / "input.profile"
                 supplied.write_bytes(b"synthetic CMS bytes")
                 candidate = root / "candidate.app"
                 signed = None
                 requirement_checks = []
 
-                def mock_run(tool, *args):
+                probes = []
+                def mock_run(tool, *args, **kwargs):
                     nonlocal signed
+                    if isinstance(tool, Path):
+                        self.assertEqual(tool.name, "UiPilot_tools")
+                        self.assertEqual(kwargs["timeout"], 120)
+                        probes.append(args[0])
+                        if args[0] == "--plugin-runtime-preflight":
+                            return b'{"status":"eligibleNotConnected","connectionsCreated":0}'
+                        self.assertEqual(args[0], "--plugin-renderer-preflight")
+                        if reject_renderer:
+                            return b'{"status":"blockedSigningIdentity","rendererStarts":0}'
+                        return b'{"status":"eligibleNotStarted","rendererStarts":0}'
                     if tool.endswith("/ditto"):
                         shutil.copytree(*args)
                     elif tool.endswith("/security"):
@@ -85,7 +100,7 @@ class Policy(unittest.TestCase):
                                 f'-R=identifier "{bundle}" and anchor apple generic and certificate leaf[subject.OU] = "{team}"',
                                 args[-1]))
                             self.assertEqual(args[-1].name, "UiPilot.app")
-                            requirement_checks.append(True)
+                            requirement_checks.append(signed is not None)
                         if "--xml" in args:
                             return plistlib.dumps({} if signed is None else signed)
                         if "--force" in args:
@@ -100,15 +115,17 @@ class Policy(unittest.TestCase):
                     return b""
 
                 with patch.dict(stage["stage"].__globals__, run=mock_run):
-                    if tamper:
-                        with self.assertRaisesRegex(ValueError, "signed entitlements differ"):
-                            stage["stage"](source, supplied, identity, candidate)
+                    if tamper or reject_renderer:
+                        message = "signed entitlements differ" if tamper else "renderer-preflight rejected"
+                        with self.assertRaisesRegex(ValueError, message):
+                            stage["stage"](source, supplied, identity, candidate, plugin_host)
                         self.assertFalse(candidate.exists())
                     else:
-                        stage["stage"](source, supplied, identity, candidate)
+                        stage["stage"](source, supplied, identity, candidate, plugin_host)
                         self.assertEqual((candidate / "Contents/embedded.provisionprofile").read_bytes(),
                                          supplied.read_bytes())
-                self.assertEqual(requirement_checks, [True])
+                self.assertEqual(requirement_checks, [False, True] if plugin_host else [True])
+                self.assertEqual(probes, ["--plugin-runtime-preflight", "--plugin-renderer-preflight"] if plugin_host else [])
                 self.assertFalse((contents / "embedded.provisionprofile").exists())
 
 
