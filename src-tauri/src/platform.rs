@@ -204,3 +204,8 @@ impl FixedRendererTemplatesStore {
 mod local_launcher_smoke;
 #[cfg(all(target_os="macos",feature="macos-plugin-local-qa",not(feature="macos-g0-validator")))]
 pub use local_launcher_smoke::run as local_launcher_smoke;
+
+#[cfg(all(target_os="macos",feature="macos-plugin-local-qa"))]
+mod local_window_timing;
+#[cfg(all(target_os="macos",feature="macos-plugin-local-qa"))]
+pub use local_window_timing::enable as enable_local_window_timing;

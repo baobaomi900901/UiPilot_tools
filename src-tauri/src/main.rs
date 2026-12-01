@@ -12,6 +12,14 @@ mod renderer_smoke;
 
 fn main() {
     #[cfg(target_os = "macos")]
+    if std::env::args_os().skip(1).any(|arg| arg == "--plugin-local-qa-window-timing") {
+        if std::env::args_os().count() != 2 { std::process::exit(2); }
+        #[cfg(not(feature="macos-plugin-local-qa"))]
+        std::process::exit(2);
+        #[cfg(feature="macos-plugin-local-qa")]
+        if !uipilot_lib::enable_local_window_timing() { std::process::exit(3); }
+    }
+    #[cfg(target_os = "macos")]
     if std::env::args_os().skip(1).any(|arg|arg=="--plugin-local-qa-launcher-smoke") {
         if std::env::args_os().count()!=2 {std::process::exit(2);}
         #[cfg(feature="macos-plugin-local-qa")]

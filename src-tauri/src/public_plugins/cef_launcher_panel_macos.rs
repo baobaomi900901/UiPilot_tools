@@ -56,6 +56,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn uipilot_cef_smoke_painted(view:*mut c_void, panel_theme:bool) -> bool;
     fn uipilot_cef_window_present(handle: *mut c_void) -> bool;
+    fn uipilot_cef_trace_visible(handle:*mut c_void, request:u64);
     fn uipilot_renderer_panel_stop(pid: i32) -> i32;
     fn uipilot_panel_view_mapping_size() -> usize;
     fn uipilot_panel_view_open(
@@ -862,6 +863,11 @@ impl Owner {
         let executable = self.exe.clone();
         std::thread::spawn(move || {
             let window = state.endpoint.shell().is_some();
+            let timed_request = match &state.endpoint {
+                DocumentPort::Window(_, doc) if crate::local_window_timing::active() =>
+                    crate::local_window_timing::number(&doc.context.request_id),
+                _ => None,
+            };
             let mut loaded = false;
             let mut acknowledged = false;
             let mut confirmed = Some(confirmed);
@@ -887,6 +893,9 @@ impl Owner {
                 match packet["op"].as_str() {
                     Some("loaded") if !loaded => {
                         loaded = true;
+                        if let Some(request)=timed_request {
+                            crate::local_window_timing::event("documentLoaded",json!({"request":request}));
+                        }
                         smoke_stage("loaded");
                     }
                     Some("call") if packet["id"].as_u64() == sequence.checked_add(1) => {
@@ -917,6 +926,9 @@ impl Owner {
                         let panel_ack = !window && !acknowledged && body.starts_with('{')
                             && value.as_deref() == Some("true");
                         if window && body.starts_with("ack\n") && value.as_deref() == Some("true") {
+                            if let Some(request)=timed_request.filter(|_| !acknowledged) {
+                                crate::local_window_timing::event("updateAcknowledged",json!({"request":request}));
+                            }
                             acknowledged = true;
                         }
                         if !state.send(json!({"op":"reply","id":sequence,"ok":value.is_some(),"value":value.unwrap_or_default()})){break;}
@@ -942,7 +954,11 @@ impl Owner {
                                     current.current()
                                         && view != 0
                                         && unsafe {
-                                            uipilot_cef_window_present(view as *mut c_void)
+                                            let visible=uipilot_cef_window_present(view as *mut c_void);
+                                            if let Some(request)=timed_request.filter(|_| visible) {
+                                                uipilot_cef_trace_visible(view as *mut c_void,request);
+                                            }
+                                            visible
                                         },
                                 );
                             })

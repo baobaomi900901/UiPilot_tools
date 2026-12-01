@@ -26,7 +26,16 @@ bool uipilot_runtime_local_qa_host_preflight(void) {
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
 // Only this fixed launcher smoke prints operation-independent timing; no request
 // bytes, plugin identifiers, paths or host-call arguments are logged.
-#define WINDOW_XPC_STAGE(stage) do { if (traceWindow) fprintf(stderr,     "{\"windowXpc\":\"%s\",\"elapsedUs\":%llu}\n", stage,     (unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-now)/1000)); } while (0)
+static _Thread_local uint64_t windowRequest;
+void uipilot_window_trace_request(uint64_t id) { windowRequest = id; }
+static void windowTiming(bool smoke, uint64_t request, const char *stage, uint64_t start) {
+    if (!smoke && !request) return;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (smoke) fprintf(stderr,"{\"windowXpc\":\"%s\",\"elapsedUs\":%llu}\n",stage,(unsigned long long)((now-start)/1000));
+    if (request) fprintf(stderr,"{\"windowTrace\":\"%s\",\"request\":%llu,\"uptimeUs\":%llu}\n",
+        stage,(unsigned long long)request,(unsigned long long)(now/1000));
+}
+#define WINDOW_XPC_STAGE(stage) windowTiming(traceWindow, tracedRequest, stage, now)
 #else
 #define WINDOW_XPC_STAGE(stage) ((void)0)
 #endif
@@ -89,6 +98,7 @@ size_t uipilot_runtime_submit_until(const uint8_t *bytes, size_t count, uint32_t
             return 0;
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
         NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+        const uint64_t tracedRequest = windowRequest;
         const bool traceWindow = args.count == 2 && [args[1] isEqual:@"--plugin-local-qa-launcher-smoke"];
         UiRuntimeAdmission *admission=uipilot_runtime_local_admission();
         WINDOW_XPC_STAGE(admission ? "hostAdmitted" : "hostRejected");

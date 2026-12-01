@@ -51,9 +51,15 @@ impl WindowTransfers {
         if !self.ready() { return None; }
         #[cfg(feature = "macos-plugin-local-qa")]
         let start = Instant::now();
+        #[cfg(feature="macos-plugin-local-qa")]
+        let stage = |name| if let Some((invocation,sequence))=ticket.timing {
+            crate::local_window_timing::event(name,serde_json::json!({"invocation":invocation,"sequence":sequence}));
+        };
+        #[cfg(feature="macos-plugin-local-qa")]
+        stage("reserveStart");
         let view = self.renderer.reserve(&ticket.plugin)?;
         #[cfg(feature = "macos-plugin-local-qa")]
-        smoke_timing("reserved", start);
+        { stage("reserveReady"); smoke_timing("reserved", start); }
         let init = ticket.initialize(runtime, root, view.destination())?;
         #[cfg(feature = "macos-plugin-local-qa")]
         smoke_timing("runtimeReady", start);

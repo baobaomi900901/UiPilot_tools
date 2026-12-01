@@ -169,6 +169,8 @@ pub(crate) async fn search_apps(
     completion_origin: Option<CompletionOrigin>, stable_command_target: Option<crate::macos_host::command_hotkeys::Entry>,
     stable_builtin_target: Option<serde_json::Value>, image_id: Option<String>, image_command: Option<ImageCommandTarget>,
 ) -> Result<Option<SearchResponse>, Error> {
+    #[cfg(feature="macos-plugin-local-qa")]
+    let received = crate::local_window_timing::active().then(crate::local_window_timing::now);
     require_main(&window).map_err(|_| Error::caller())?;
     if stable_builtin_target.is_some() {
         return Err(Error { code: "searchUnavailable", message: "此平台未启用命令搜索" });
@@ -227,7 +229,11 @@ pub(crate) async fn search_apps(
             Route::Published(response) => return Ok(Some(response)),
             Route::Stale => return Ok(None),
             #[cfg(feature="macos-plugin-runtime-acceptance")]
-            Route::Window(ticket) => return launcher_panel::prepare_window(app, ticket, id).await.map(Some),
+            Route::Window(ticket) => {
+                #[cfg(feature="macos-plugin-local-qa")]
+                let ticket = ticket.with_timing(received,id,query_sequence);
+                return launcher_panel::prepare_window(app, ticket, id).await.map(Some);
+            }
             #[cfg(not(feature="macos-plugin-runtime-acceptance"))]
             Route::Window(_) => return Err(Error { code: "pluginQueryFailed", message: "此 Mac 版本暂不能打开插件窗口" }),
             Route::NotHandled => {},

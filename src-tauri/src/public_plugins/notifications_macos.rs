@@ -50,9 +50,18 @@ impl Notifications {
             let ms=input.get("delayMs").and_then(Value::as_u64).ok_or("invalidDelay")?;
             if *used {return Err("alreadyPublished");}
             if !self.messages.available(){return Err("messageStoreUnavailable");}
+            let start = Instant::now();
+            #[cfg(feature="macos-plugin-local-qa")]
+            let stamp = crate::local_window_timing::now();
             self.scheduler.schedule(DelayedMessageRegistration{plugin_id:context.plugin_id.clone(),plugin_generation:context.plugin_generation,
-                activation_id:context.plugin_generation,plugin_name_snapshot:name.clone(),request_id:context.request_id.clone(),content:content.into(),delay_ms:ms},Instant::now())
+                activation_id:context.plugin_generation,plugin_name_snapshot:name.clone(),request_id:context.request_id.clone(),content:content.into(),delay_ms:ms},start)
                 .map_err(|e|match e {DelayedMessageScheduleError::InvalidDelay=>"invalidDelay",DelayedMessageScheduleError::LimitExceeded=>"scheduleLimitExceeded",_=>"messageStoreUnavailable"})?;
+            #[cfg(feature="macos-plugin-local-qa")]
+            if crate::local_window_timing::scheduling(&context.request_id) {
+                crate::local_window_timing::at(stamp,"notificationScheduled",serde_json::json!({
+                    "request":crate::local_window_timing::number(&context.request_id),"delayMs":ms
+                }));
+            }
         } else {
             if *used {return Err("alreadyPublished");}
             let event=self.messages.publish(&context.plugin_id,name,content).map_err(|_|"messageStoreUnavailable")?;
@@ -68,7 +77,21 @@ impl Notifications {
         if !self.scheduler.is_current(&message) || !allowed.get(&message.plugin_id).is_some_and(|(g,_)| *g==message.plugin_generation){return;}
         let event=self.messages.publish(&message.plugin_id,&message.plugin_name_snapshot,&message.content);
         drop(allowed);
-        if let Ok(event)=event {(self.changed)(event,&message.plugin_name_snapshot,&message.content);}
+        if let Ok(event)=event {
+            #[cfg(feature="macos-plugin-local-qa")]
+            if let Some(start)=message.timing_start {
+                crate::local_window_timing::event("notificationDelivered",serde_json::json!({
+                    "request":crate::local_window_timing::number(&message.request_id),
+                    "delayMs":message.due_at.duration_since(start).as_millis() as u64,
+                    "actualMs":start.elapsed().as_millis() as u64
+                }));
+            }
+            (self.changed)(event,&message.plugin_name_snapshot,&message.content);
+            #[cfg(feature="macos-plugin-local-qa")]
+            if message.timing_start.is_some() {
+                crate::local_window_timing::event("notificationDispatched",serde_json::json!({"request":crate::local_window_timing::number(&message.request_id)}));
+            }
+        }
     }
     #[cfg(test)]
     pub(super) fn deliver_due(&self,now:Instant) {

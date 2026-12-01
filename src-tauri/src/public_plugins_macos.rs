@@ -80,6 +80,8 @@ mod main_result_macos;
 pub(crate) mod network;
 #[path = "public_plugins/request_contract.rs"]
 mod request_contract;
+#[cfg(feature="macos-plugin-local-qa")]
+pub(crate) use request_contract::uptime_ns;
 #[path = "public_plugins/file_open.rs"]
 mod file_open;
 #[path = "public_plugins/content_json.rs"]

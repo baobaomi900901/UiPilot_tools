@@ -30,6 +30,8 @@ pub(crate) struct ScheduledPluginMessage {
     pub(crate) request_id: String,
     pub(crate) content: String,
     pub(crate) due_at: Instant,
+    #[cfg(all(target_os="macos",feature="macos-plugin-local-qa"))]
+    pub(crate) timing_start: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,6 +118,8 @@ impl DelayedMessageScheduler {
             plugin_generation: registration.plugin_generation,
             activation_id: registration.activation_id,
             plugin_name_snapshot: registration.plugin_name_snapshot,
+            #[cfg(all(target_os="macos",feature="macos-plugin-local-qa"))]
+            timing_start: crate::local_window_timing::scheduling(&registration.request_id).then_some(now),
             request_id: registration.request_id,
             content: registration.content,
             due_at,

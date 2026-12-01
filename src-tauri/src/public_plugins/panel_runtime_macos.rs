@@ -123,6 +123,8 @@ pub(super) enum CommandDocument<'a> {
 }
 /// One explicit Window submission. The browser cannot construct or serialize this ticket.
 pub(crate) struct WindowLaunch {
+    #[cfg(feature="macos-plugin-local-qa")]
+    pub(super) timing: Option<(u64,u64)>,
     epoch: ManagementEpoch,
     admission: Arc<()>,
     plugin: String,
@@ -137,7 +139,16 @@ impl std::fmt::Debug for WindowLaunch {
 impl WindowLaunch {
     pub(super) fn new(epoch: ManagementEpoch, admission: Arc<()>, plugin: String, command: String,
         revision: u64, input: &str, theme: InvocationTheme) -> Self {
-        Self { epoch, admission, plugin, command, revision, input: input.into(), theme }
+        Self { epoch, admission, plugin, command, revision, input: input.into(), theme,
+            #[cfg(feature="macos-plugin-local-qa")] timing: None }
+    }
+    #[cfg(feature="macos-plugin-local-qa")]
+    pub(crate) fn with_timing(mut self, received:Option<u64>, invocation:u64, sequence:u64) -> Self {
+        if let Some(time)=received {
+            crate::local_window_timing::at(time,"searchReceived",serde_json::json!({ "invocation":invocation,"sequence":sequence }));
+            self.timing=Some((invocation,sequence));
+        }
+        self
     }
 
     #[cfg(feature="macos-plugin-runtime-acceptance")]
@@ -251,6 +262,14 @@ impl LauncherRuntime {
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .ok()?
                 + 1;
+            #[cfg(feature="macos-plugin-local-qa")]
+            let _traced = match target {
+                CommandDocument::LauncherWindow(ticket,_) => ticket.timing.map(|(invocation,sequence)| {
+                    crate::local_window_timing::event("requestBound",serde_json::json!({ "invocation":invocation,"sequence":sequence,"request":number }));
+                    crate::local_window_timing::Running::new(number)
+                }),
+                _ => None,
+            };
             let id = format!("public-request-{number:016x}");
             let owner = Arc::new(());
             let permit = Arc::new(Permit {

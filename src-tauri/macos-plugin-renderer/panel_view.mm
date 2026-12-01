@@ -22,6 +22,7 @@ typedef bool (*PanelInput)(const void*, const uint8_t*,size_t);
 @public
   ui_panel_pixels* slot;
   uint64_t lastFrame;
+  uint64_t timingRequest;
   PanelInput input;
   void (*releaseOwner)(const void*);
   const void* owner;
@@ -58,6 +59,22 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   if([shells() objectForKey:self.subject]==self) [shells() removeObjectForKey:self.subject];
 }
 @end
+extern "C" bool uipilot_cef_smoke_painted(void*,bool);
+static void traceContentFrame(UiInstalledPanelView* view) {
+  if (!view->timingRequest || view.shell.active!=view || !view.shell.visible ||
+      !uipilot_cef_smoke_painted((__bridge void*)view,false)) return;
+  fprintf(stderr,"{\"windowTrace\":\"firstContentFrame\",\"request\":%llu,\"uptimeUs\":%llu}\n",
+      (unsigned long long)view->timingRequest,(unsigned long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000));
+  view->timingRequest=0;
+}
+extern "C" void uipilot_cef_trace_visible(void* handle,uint64_t request) {
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  if (!request || !view || !NSThread.isMainThread || view.shell.active!=view || !view.shell.visible) return;
+  fprintf(stderr,"{\"windowTrace\":\"windowVisible\",\"request\":%llu,\"uptimeUs\":%llu}\n",
+      (unsigned long long)request,(unsigned long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000));
+  view->timingRequest=request;
+  traceContentFrame(view);
+}
 @implementation UiInstalledPanelView
 - (BOOL)isFlipped {return YES;}
 - (BOOL)acceptsFirstResponder {return YES;}
@@ -75,7 +92,7 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   CGImageRef image=CGImageCreate(w,h,8,32,w*4,space,kCGBitmapByteOrder32Little|kCGImageAlphaPremultipliedFirst,provider,NULL,false,kCGRenderingIntentDefault);
   CGColorSpaceRelease(space);CGDataProviderRelease(provider);
-  if(image) { self.layer.contents=(__bridge id)image; CGImageRelease(image);lastFrame=sequence; }
+  if(image) { self.layer.contents=(__bridge id)image; CGImageRelease(image);lastFrame=sequence; if(timingRequest) traceContentFrame(self); }
 }
 - (BOOL)sendPointer:(NSDictionary*)packet {
   if(!input || self.hidden || !self.window) return NO;

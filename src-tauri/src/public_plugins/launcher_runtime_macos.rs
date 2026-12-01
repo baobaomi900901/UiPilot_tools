@@ -229,7 +229,7 @@ impl LauncherRuntime {
     }
     pub(crate) fn for_host(management: Arc<ManagementState>, registry: ResultRegistry) -> Arc<Self> {
         #[cfg(feature = "macos-plugin-local-qa")]
-        if (std::env::args_os().count() == 1 || crate::local_launcher_smoke::active())
+        if (std::env::args_os().count() == 1 || crate::local_launcher_smoke::active() || crate::local_window_timing::manual())
             && crate::plugin_runtime_local_qa_preflight() {
             management.enable_signed_network_candidate();
             return Self::construct(management, registry, Some(Arc::new(xpc::SignedAcceptance)),
