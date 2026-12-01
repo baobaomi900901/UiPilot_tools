@@ -107,7 +107,9 @@ int main(int argc,char** argv) {
       if(recv(UIP_RENDER_FD,profile,sizeof(profile),MSG_WAITALL)!=sizeof(profile)) return 3;
       for(size_t i=1;i<sizeof(profile);++i) imageEpoch=(imageEpoch<<8)|profile[i];
 #ifdef UIPILOT_SIGNED_INSTALLED
-      if((independent ? (profile[0]!=0 && profile[0]!=3) : profile[0]>1) || imageEpoch) return 3;
+      if (independent) {
+        if (imageEpoch || (profile[0] != 0 && profile[0] != 3)) return 3;
+      } else if (!signedPanelProfile(profile[0], imageEpoch != 0)) return 3;
 #endif
       if(profile[0]>127 || bool(profile[0]&16)!=(imageEpoch!=0) || (independent && profile[0] > 3)) return 3;
     }

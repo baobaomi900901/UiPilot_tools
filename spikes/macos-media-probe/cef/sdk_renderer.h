@@ -19,20 +19,18 @@ class RendererPort final : public CefV8Handler {
     return true;
   }
 #endif
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
   bool configurePanel(int flags, const std::string& epoch) {
     if(!panel_ || flags<0 || flags>127 || epoch.empty() || epoch.size()>20 ||
        epoch.find_first_not_of("0123456789")!=std::string::npos ||
        (epoch.size()>1 && epoch[0]=='0') || (bool(flags&16)!=(epoch!="0"))) return false;
+#ifdef UIPILOT_SIGNED_INSTALLED
+    if (!signedPanelProfile(flags, epoch != "0")) return false;
+#endif
     auto flag=[flags](int bit) { return (flags&bit) ? "true" : "false"; };
     panelArgs_ = std::string("',")+flag(1)+","+flag(64)+","+flag(32)+","+
         ((flags&16) ? "'"+epoch+"'" : "null")+","+flag(2)+","+flag(32)+","+flag(4)+","+flag(8)+",true)";
     return true;
-  }
-#endif
-#ifdef UIPILOT_SIGNED_INSTALLED
-  void configureBasicInstalledPanel(bool hostKeys) {
-    panelArgs_ = std::string("',") + (hostKeys ? "true" : "false") + ",false,false,null,false,false,false,false)";
   }
 #endif
   bool install(CefRefPtr<CefV8Context> ctx) {
@@ -178,9 +176,8 @@ class SdkRenderer final : public AssetSchemes, public CefRenderProcessHandler {
 #endif
 #ifdef UIPILOT_SIGNED_INSTALLED
     if (info->HasKey("panelFlags")) {
-      if (!panel || info->GetType("panelFlags")!=VTYPE_INT || (info->GetInt("panelFlags")!=0 && info->GetInt("panelFlags")!=1) ||
-          info->GetType("imageEpoch")!=VTYPE_STRING || info->GetString("imageEpoch")!="0") return;
-      port->configureBasicInstalledPanel(info->GetInt("panelFlags")==1);
+      if (!panel || info->GetType("panelFlags") != VTYPE_INT || info->GetType("imageEpoch") != VTYPE_STRING ||
+          !port->configurePanel(info->GetInt("panelFlags"), info->GetString("imageEpoch").ToString())) return;
     }
     if (info->HasKey("windowFlags") && (!window || info->GetType("windowFlags")!=VTYPE_INT ||
         (info->GetInt("windowFlags")!=0 && info->GetInt("windowFlags")!=3) ||

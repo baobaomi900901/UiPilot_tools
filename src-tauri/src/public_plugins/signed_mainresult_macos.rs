@@ -73,13 +73,26 @@ impl RuntimeTransport for SignedPresentation {
             return SignedMainResult.run(input, cancel);
         }
         let command = input.invocation.command_id.as_deref().unwrap_or("default");
-        if input.invocation.image.is_some()
+        if (input.invocation.image.is_some() && !super::super::manifest::is_signed_ocr_panel(manifest))
             || command != "default"
             || super::super::package_macos::signed_package_surface(manifest, self.roles()).is_none()
         {
             return Err(Error::Unavailable);
         }
         SignedAcceptance.run(input, cancel)
+    }
+
+    fn panel(
+        &self, input: RuntimeInput<super::super::request_contract::PluginPanelActionInvocation>, cancel: Cancellation,
+    ) -> Result<TerminalResult, Error> {
+        let manifest = input.package.manifest();
+        let panel = super::super::package_macos::signed_package_surface(manifest, self.roles());
+        if panel != Some(super::super::manifest::PublicOutputMode::Panel)
+            || !super::super::manifest::is_signed_provider_panel(manifest)
+            || (input.invocation.image.is_some() && !super::super::manifest::is_signed_ocr_panel(manifest)) {
+            return Err(Error::Unavailable);
+        }
+        SignedAcceptance.panel(input, cancel)
     }
 
     fn window(&self, input: RuntimeInput<super::super::request_contract::PluginPanelActionInvocation>, cancel: Cancellation) -> Result<TerminalResult, Error> {

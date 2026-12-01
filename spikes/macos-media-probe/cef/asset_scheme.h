@@ -4,6 +4,16 @@
 #include <string_view>
 #include "include/cef_scheme.h"
 
+#ifdef UIPILOT_SIGNED_INSTALLED
+// The parent supplies this profile over its authenticated private socket.
+// OCR requires an image epoch, Translate is the text-only sharing profile.
+constexpr bool signedPanelProfile(int flags, bool hasImageEpoch) {
+  return hasImageEpoch ? flags == 55 : flags == 0 || flags == 1 || flags == 110;
+}
+static_assert(signedPanelProfile(55, true) && !signedPanelProfile(55, false));
+static_assert(signedPanelProfile(110, false) && !signedPanelProfile(111, false));
+#endif
+
 inline void registerAssetSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {
   constexpr int options=CEF_SCHEME_OPTION_STANDARD | CEF_SCHEME_OPTION_SECURE | CEF_SCHEME_OPTION_CORS_ENABLED;
 #if defined(UIPILOT_SIGNED_TEMPLATES) && !defined(UIPILOT_RUNTIME_LOCAL_QA) && !defined(UIPILOT_SIGNED_INSTALLED)
@@ -46,10 +56,7 @@ constexpr size_t requestLimit(bool panel, std::string_view wire, size_t prefix) 
   constexpr std::string_view storageChunk = "storage.chunk\n";
   if (wire.substr(prefix).starts_with(storageChunk)) return prefix + storageChunk.size() + 48 + 32768;
 #endif
-#ifdef UIPILOT_SIGNED_INSTALLED
-  if (!panel && wire.substr(prefix).starts_with("action\n")) return prefix+7+65792;
-#endif
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
   if (wire.substr(prefix).starts_with("action\n")) return prefix+7+65792;
   if(panel) {
     if(wire.compare(prefix,12,"share.begin\n")==0) return prefix+12+65536;
@@ -73,7 +80,7 @@ constexpr size_t replyLimit(bool panel, std::string_view operation) {
   if (!panel && operation.starts_with("action\n")) return 65536 + 4096;
 
 #endif
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
   if (panel && operation == "speech\n{\"operation\":\"voices\"}") return 2 * 1024 * 1024; // Same bound as the native voice catalog.
   if (panel && operation == "image.take") return 65536; // 40 KiB encoded preview plus bounded descriptor.
   // Share and action payloads are independently bounded and can exceed the base SDK limit.
@@ -93,7 +100,8 @@ static_assert(requestLimit(false, "storage.chunk\n", 0) >= 32768);
 static_assert(replyLimit(true, "storage.read\n") == 32768);
 #endif
 #ifdef UIPILOT_SIGNED_INSTALLED
-static_assert(requestLimit(true, "action\n", 0) == requestBytes);
+static_assert(requestLimit(true, "action\n", 0) == 7 + 65792);
+static_assert(requestLimit(true, "actionX\n", 0) == requestBytes);
 static_assert(replyLimit(true, "history.list\nneedle") == 2 * 1024 * 1024);
 static_assert(replyLimit(false, "history.list\n") == replyBytes);
 static_assert(replyLimit(true, "history.listAnything\n") == replyBytes);

@@ -4,10 +4,8 @@
 mod window_picker;
 #[path = "cef_storage_macos.rs"]
 mod storage_wire;
-#[cfg(feature="macos-plugin-local-qa")]
 #[path = "cef_share_macos.rs"]
 mod launcher_share;
-#[cfg(feature="macos-plugin-local-qa")]
 pub(crate) use launcher_share::{share_state, share_select, share_end};
 use super::window::WindowDestination;
 use super::*;
@@ -137,6 +135,8 @@ struct Active {
     writer: Mutex<UnixStream>,
     storage: Mutex<storage_wire::Transfers>,
     file_pending: AtomicBool,
+    #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+    profile: u8,
     shutdown: UnixStream,
     stopped: AtomicBool,
     sender: std::sync::mpsc::SyncSender<Value>,
@@ -157,6 +157,19 @@ fn signed_document_operation(window:bool, body:&str)->bool {
     history_operation(body).is_some() || body.starts_with('{') || matches!(op,"ready"|"keys.ready"|"keys.take"|"keys.done"|"status"|"host.focus"|
         "actions.ready"|"actions.submit"|"actions.restore"|"host.hide.admit"|"host.hide.observed"|"host.hide.commit")
 }
+// Flags were selected from the current installed manifest, delivered by the
+// authenticated Browser, and fixed for the lifetime of this document.
+#[cfg(any(test,feature="macos-plugin-signed-presentation"))]
+fn signed_provider_operation(flags: u8, body: &str) -> bool {
+    let op = body.split_once('\n').map_or(body, |(op, _)| op);
+    match op {
+        "action" | "clipboard.write" | "share.begin" => matches!(flags, 55 | 110),
+        "image.take" | "image.clear" => flags == 55,
+        "speech" | "share.claim" | "share.received" | "share.failed" => flags == 110,
+        _ => false,
+    }
+}
+
 fn history_operation(body: &str) -> Option<(u32, &str)> {
     if body == "history.clear" { return Some((38, "")); }
     let (name, input) = body.split_once('\n')?;
@@ -210,7 +223,6 @@ impl Active {
         }
         let _ = self.shutdown.shutdown(Shutdown::Both);
         self.endpoint.close();
-        #[cfg(feature="macos-plugin-local-qa")]
         if self.endpoint.shell().is_none() { launcher_share::retired(&self.app,self.epoch); }
         let view = self.view.swap(0, Ordering::SeqCst);
         if view != 0 {
@@ -310,7 +322,12 @@ impl Active {
             return None;
         }
         #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
-        if !signed_document_operation(matches!(&self.endpoint,DocumentPort::Window(..)),body) {return None;}
+        {
+            let window = matches!(&self.endpoint, DocumentPort::Window(..));
+            if !signed_document_operation(window, body) && (window || !signed_provider_operation(self.profile, body)) {
+                return None;
+            }
+        }
         if body.starts_with("storage\n") || body.starts_with("storage.") {
             let result = self.storage.lock().ok()?.handle(body, |bytes| match &self.endpoint {
                 DocumentPort::Panel(ep) => {
@@ -344,11 +361,9 @@ impl Active {
                 );
             }
         };
-        #[cfg(feature="macos-plugin-local-qa")]
         if let Some(input) = body.strip_prefix("share.begin\n") {
             return launcher_share::begin(self,ep,input).map(|ok| ok.to_string());
         }
-        #[cfg(feature="macos-plugin-local-qa")]
         if let Some(input) = body.strip_prefix("share.received\n") {
             return launcher_share::received(self,ep,input);
         }
@@ -462,7 +477,6 @@ struct Owner {
     next: AtomicU64,
     warm: Arc<RendererSpare<Browser>>,
     active: Mutex<Option<Arc<Active>>>,
-    #[cfg(feature="macos-plugin-local-qa")]
     share_view: Mutex<Option<launcher_share::TransferView>>,
 }
 impl Owner {
@@ -693,6 +707,8 @@ impl Owner {
             writer: Mutex::new(browser.pipe().try_clone().ok()?),
             storage: Default::default(),
             file_pending: AtomicBool::new(false),
+            #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+            profile: browser.flags,
             shutdown: browser.pipe().try_clone().ok()?,
             stopped: AtomicBool::new(false),
             sender: tx,
@@ -702,10 +718,8 @@ impl Owner {
             diagnostics: Default::default(),
             image_dirty: AtomicBool::new(false),
             menu_ticket: Default::default(),
-            #[cfg(feature="macos-plugin-local-qa")]
             share_hidden: AtomicBool::new(launcher_share::initial_hidden(self,epoch)),
-#[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
-            share_hidden: AtomicBool::new(false),
+
             hide: Mutex::new(None),
         });
         let admitted = (|| {
@@ -1021,6 +1035,7 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
             let roles = register_presenters(&app, runtime, host.clone(), renderer);
             if roles != 0 {
                 host.signed_renderer_roles.store(roles, Ordering::Release);
+                if let Some(refresh) = host.hotkeys_changed.get() { refresh(); }
                 let _ = tauri::Emitter::emit_to(&app, "main", "mac-plugin-presentation-ready", ());
             }
         });
@@ -1035,7 +1050,6 @@ fn register_presenters(
     let window = renderer.open(true).filter(Browser::checkout_valid);
     if panel.is_none() && window.is_none() { return 0; }
     let panel_ready = panel.is_some();
-                if let Some(refresh) = host.hotkeys_changed.get() { refresh(); }
     let owner = Arc::new(Owner {
         app: app.clone(),
         root,
@@ -1045,7 +1059,6 @@ fn register_presenters(
         next: AtomicU64::new(1),
         warm: RendererSpare::from_optional(panel),
         active: Mutex::new(None),
-        #[cfg(feature="macos-plugin-local-qa")]
         share_view: Default::default(),
     });
     use crate::public_plugins::package_macos::{SIGNED_PANEL_ROLE, SIGNED_WINDOW_ROLE};

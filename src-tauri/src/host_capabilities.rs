@@ -116,7 +116,7 @@ pub(crate) fn get_host_capabilities(window: WebviewWindow) -> Result<HostCapabil
         mac_plugin_command_shortcut_settings: cfg!(target_os = "macos"),
         mac_selection_shortcut_settings: cfg!(target_os = "macos"),
         mac_plugin_main_results,
-        mac_plugin_share: cfg!(all(target_os = "macos", feature = "macos-plugin-local-qa")) && surfaces.0,
+        mac_plugin_share: cfg!(all(target_os = "macos", any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-presentation"))) && surfaces.0,
         mac_plugin_panels: surfaces.0, mac_plugin_windows: surfaces.1,
         plugin_management: cfg!(target_os = "macos"),
         plugins: windows, files: windows || mac_find_enabled(), screenshot: windows || mac_screenshot_enabled(), messages: windows || cfg!(target_os = "macos"), credentials: windows || cfg!(target_os = "macos"),

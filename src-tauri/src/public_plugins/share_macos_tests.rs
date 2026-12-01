@@ -36,7 +36,7 @@ fn source() -> Document {
 fn target() -> Document {
     Document::attached("com.uipilot.translate".into(), "default".into(), 2)
 }
-#[cfg(feature="macos-plugin-local-qa")]
+#[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
 pub(in crate::public_plugins) fn valid_source_choice() -> (Document, Choice) {
     let source = source();
     let choice = Shares::default().begin(&source, 1, &[package(OCR), package(TRANSLATE)], text("test")).unwrap();

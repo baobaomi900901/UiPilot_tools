@@ -344,7 +344,7 @@ pub(crate) async fn import_macos_launcher_image(
     panel_epoch: Option<String>,
 ) -> Result<Preview, &'static str> {
     crate::host_capabilities::require_main(&window)?;
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     let panel = if let Some(epoch) = panel_epoch.as_ref() {
         let id = epoch.parse::<u64>().map_err(|_| "expiredImage")?;
         if id == 0 || &id.to_string() != epoch || displayed_image_id.is_some()
@@ -356,13 +356,13 @@ pub(crate) async fn import_macos_launcher_image(
         let revision = target.reserve_import(sequence)?;
         Some((presenter, id, target, revision))
     } else { None };
-    #[cfg(not(feature="macos-plugin-local-qa"))]
+    #[cfg(not(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation")))]
     if panel_epoch.is_some() { return Err("expiredImage"); }
     if panel_epoch.is_none() {
         window.state::<Images>().reserve(&invocation_id, sequence, displayed_image_id.as_deref())?;
     }
     let current = || {
-        #[cfg(feature="macos-plugin-local-qa")]
+        #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
         if let Some((presenter, id, target, _)) = &panel {
             return crate::macos_host::visible_invocation(window.app_handle()).is_some_and(|v| v.to_string() == invocation_id)
                 && presenter.image_target(*id).is_some_and(|t| Arc::ptr_eq(&t,target));
@@ -394,7 +394,7 @@ pub(crate) async fn import_macos_launcher_image(
     })?;
     crate::host_capabilities::require_main(&window)?;
     if !current() { return Err("expiredImage"); }
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     if let Some((presenter,id,target,revision)) = panel {
         let preview = target.replace_current(Some(ConfirmedImage(Arc::new(image))), Some((sequence,revision)))
             .flatten().ok_or("expiredImage")?;

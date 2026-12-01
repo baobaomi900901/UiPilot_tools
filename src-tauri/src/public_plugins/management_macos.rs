@@ -1606,7 +1606,10 @@ impl ManagementState {
         payload: super::share_macos::Payload,
     ) -> Result<super::share_macos::Choice> {
         self.with_epoch(root, epoch.clone(), |m| {
-            let (_, rows) = m.host.management_snapshot()?;
+            let (_, mut rows) = m.host.management_snapshot()?;
+            if let Some(roles) = m.signed_surfaces {
+                rows.retain(|row| signed_package_surface(&row.manifest, roles) == Some(PublicOutputMode::Panel));
+            }
             let revision = m.host.authority_revision();
             let panels = self.panels.lock().map_err(|_| Error::Storage)?;
             if panels.share_request(source) != Some(request) { return Err(Error::Stale); }
@@ -1748,8 +1751,13 @@ impl ManagementState {
             manager.available_for_change()?;
             let revision = manager.host.authority_revision();
             let deadline = self.shares.lock().map_err(|_|Error::Storage)?.opening_deadline(opening,revision,Instant::now()).ok_or(Error::Stale)?;
+            let signed_roles = manager.signed_surfaces;
             let installed = manager.host.open_request(&opening.plugin_id,&opening.command_id,request,deadline,|installed| {
-                if !installed.granted(PublicPermission::UiPanel) || installed.package().manifest().panel.is_none() {return Err(LifecycleError::Stale);}
+                let manifest = installed.package().manifest();
+                if !installed.granted(PublicPermission::UiPanel) || manifest.panel.is_none()
+                    || signed_roles.is_some_and(|roles| signed_package_surface(manifest, roles) != Some(PublicOutputMode::Panel)) {
+                    return Err(LifecycleError::Stale);
+                }
                 attach(installed)
             })?;
             manager.runtime_owner = Some(owner);

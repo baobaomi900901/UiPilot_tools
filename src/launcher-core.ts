@@ -4713,9 +4713,9 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         panelResetsRegistered = await client.listenPluginPanelReset(handlePanelReset)
       }
       if (watchPresentation) {
-        presentationRegistered = await client.watchMacPluginPresentation?.((panels, windows) => {
-          if (destroyed || (panels === pluginPanelsAvailable && windows === pluginWindowsAvailable)) return
-          capabilities = { ...capabilities, macPluginPanels: panels, macPluginWindows: windows }
+        presentationRegistered = await client.watchMacPluginPresentation?.((panels, windows, share = false) => {
+          if (destroyed || (panels === pluginPanelsAvailable && windows === pluginWindowsAvailable && share === !!capabilities.macPluginShare)) return
+          capabilities = { ...capabilities, macPluginPanels: panels, macPluginWindows: windows, macPluginShare: share }
           pluginPanelsAvailable = panels
           pluginWindowsAvailable = windows
           if (model.view === 'launcher' && model.launcherMode === 'applications' && model.invocationId) {

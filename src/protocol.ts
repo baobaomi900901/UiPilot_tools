@@ -496,7 +496,7 @@ export interface LauncherClient {
   listenHidden(handler: () => void): Promise<() => void>
   listenBuiltinFeaturesChanged?(handler: () => void): Promise<() => void>
   listenPublicPluginPermissionsChanged?(handler: () => void): Promise<() => void>
-  watchMacPluginPresentation?(handler: (panels: boolean, windows: boolean) => void): Promise<() => void>
+  watchMacPluginPresentation?(handler: (panels: boolean, windows: boolean, share?: boolean) => void): Promise<() => void>
   listenMessageStateChanged(handler: (payload: unknown) => void): Promise<() => void>
   listenPluginPanelError(handler: (payload: unknown) => void): Promise<() => void>
   listenPluginPanelStatus?(handler: (payload: unknown) => void): Promise<() => void>

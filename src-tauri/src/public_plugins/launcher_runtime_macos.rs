@@ -329,9 +329,15 @@ impl LauncherRuntime {
     pub(super) fn check_staged(&self, token: &str, graph: &super::runtime_modules::RuntimeModuleGraph, profile: (bool,bool,bool), active: &AtomicBool) -> bool {
         let Some(transport) = self.transport.as_ref().filter(|_| self.available() && active.load(Ordering::Acquire)) else { return false };
         let signed_profile = !transport.supports_presentation_services() || transport.signed_surfaces().is_some();
-        let signed_window_actions = transport.signed_surfaces().is_some_and(|roles| roles & 2 != 0)
-            && profile == (false, true, false);
-        if signed_profile && !signed_window_actions && profile != (false, false, false) {
+        let signed_actions = transport.signed_surfaces().is_some_and(|roles| {
+            use super::package_macos::{SIGNED_PANEL_ROLE, SIGNED_WINDOW_ROLE};
+            match profile {
+                (true, false, false) => roles & SIGNED_PANEL_ROLE != 0,
+                (false, true, false) => roles & SIGNED_WINDOW_ROLE != 0,
+                _ => false,
+            }
+        });
+        if signed_profile && !signed_actions && profile != (false, false, false) {
             return false;
         }
         let Ok(frame) = serde_json::to_vec(&serde_json::json!({"version":1,"readiness":token,"graph":graph,"panelActions":profile.0,"windowActions":profile.1,"resultActions":profile.2,"remainingMs":5000})) else { return false };

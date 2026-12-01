@@ -67,7 +67,7 @@ export const client: LauncherClient = {
       try {
         const caps = parseHostCapabilities(await invoke<unknown>('get_host_capabilities'))
         if (active && sequence === request && caps?.platform === 'macos') {
-          handler(caps.macPluginPanels === true, caps.macPluginWindows === true)
+          handler(caps.macPluginPanels === true, caps.macPluginWindows === true, caps.macPluginShare === true)
         }
       } catch {
         // Keep the last authenticated capability snapshot.

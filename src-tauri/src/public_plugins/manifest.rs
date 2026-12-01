@@ -667,7 +667,7 @@ impl PublicManifestV1 {
     // Product CEF currently provides storage, host keys and basic Window updates.
     #[cfg(target_os="macos")]
     pub(crate) fn signed_surface(&self) -> Option<PublicOutputMode> {
-        if is_signed_translation_panel(self) { return Some(PublicOutputMode::Panel); }
+        if is_signed_provider_panel(self) { return Some(PublicOutputMode::Panel); }
         let command=self.legacy_command()?;
         if !self.supported_platforms.contains(&PublicPlatform::Macos)
             || command.activation_mode!=PublicActivationMode::Submit || !command.input_capabilities.is_empty()
@@ -826,9 +826,41 @@ pub(super) fn is_signed_translation_panel(manifest: &PublicManifestV1) -> bool {
             && matches!(share.receivers.as_deref(), Some([r]) if r.id == "translate" && r.command_id == "default" && r.types == ["text/plain"] && r.max_bytes == 8192))
 }
 
+pub(super) fn is_signed_ocr_panel(manifest: &PublicManifestV1) -> bool {
+    use PanelHostKeyDeclaration::{Enter, ShiftTab, Tab};
+    use PublicPermission::{ClipboardWrite, CredentialsBaiduOcr, NetworkHttps, UiPanel};
+    let permissions = [UiPanel, ClipboardWrite, NetworkHttps, CredentialsBaiduOcr];
+    manifest.plugin_id == "com.uipilot.ocr"
+        && manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && parse_canonical_version(&manifest.minimum_host_version).is_some_and(|v| v >= SHARE_MIN_HOST)
+        && manifest.window.is_none() && !manifest.runtime.result_actions
+        && manifest.legacy_command().is_some_and(|command| {
+            command.activation_mode == PublicActivationMode::Submit
+                && command.output_mode == PublicOutputMode::Panel
+                && command.input_capabilities == [PublicInputCapability::ImageOcr]
+        })
+        && manifest.panel.as_ref().is_some_and(|panel| {
+            panel.entry == "dist/panel.html" && panel.runtime_actions
+                && panel.host_key_focus() == PanelHostKeyFocus::Content
+                && panel.host_keys.len() == 3 && [Enter, Tab, ShiftTab].iter().all(|key| panel.host_keys.contains(key))
+        })
+        && manifest.permissions.len() == permissions.len()
+        && permissions.iter().all(|permission| manifest.permissions.contains(permission))
+        && manifest.network.as_ref().is_some_and(|network| {
+            network.credentials.is_none() && network.https_hosts == ["aip.baidubce.com"]
+        })
+        && manifest.share.as_ref().is_some_and(|share| {
+            share.version == 1 && share.source == Some(true) && share.receivers.is_none()
+        })
+}
+
+pub(super) fn is_signed_provider_panel(manifest: &PublicManifestV1) -> bool {
+    is_signed_ocr_panel(manifest) || is_signed_translation_panel(manifest)
+}
+
 pub(super) fn mac_provider_panel(manifest: &PublicManifestV1) -> bool {
     use PublicPermission::*;
-    if cfg!(feature="macos-plugin-signed-presentation") && is_signed_translation_panel(manifest) {return true;}
+    if cfg!(feature="macos-plugin-signed-presentation") && is_signed_provider_panel(manifest) {return true;}
     if !cfg!(feature = "macos-plugin-local-qa")
         || !manifest.supported_platforms.contains(&PublicPlatform::Macos)
         || manifest.runtime.result_actions || manifest.window.is_some()
@@ -1106,7 +1138,7 @@ fn validate_manifest(
     let minimum_host = parse_canonical_version(&manifest.minimum_host_version)
         .ok_or(PublicPackageError::InvalidPackage)?;
     let presentation_candidate = cfg!(feature = "macos-plugin-local-qa")
-        || (cfg!(feature = "macos-plugin-signed-presentation") && is_signed_translation_panel(manifest));
+        || (cfg!(feature = "macos-plugin-signed-presentation") && is_signed_provider_panel(manifest));
     let local_panel = presentation_candidate && mac_https_candidate
         && host.platform == PublicPlatform::Macos
         && basic_mac_surface(manifest) == Some(PublicOutputMode::Panel);
