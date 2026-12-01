@@ -676,9 +676,9 @@ impl PublicManifestV1 {
                 && (self.permissions == [PublicPermission::UiPanel] ||
                     (is_mac_history_panel(self) && !self.permissions.contains(&PublicPermission::ClipboardHistoryPaste))) &&
                 self.panel.as_ref().is_some_and(|p| p.entry=="dist/panel.html" && !p.runtime_actions) => Some(PublicOutputMode::Panel),
+            PublicOutputMode::Window if is_mac_file_window(self) && self.window.as_ref().is_some_and(|w| w.entry == "dist/window.html") => Some(PublicOutputMode::Window),
             PublicOutputMode::Window if self.panel.is_none() && self.permissions.contains(&PublicPermission::UiWindow) &&
                 self.permissions.iter().all(|p| matches!(p, PublicPermission::UiWindow | PublicPermission::NotificationsPublish) ||
-            PublicOutputMode::Window if is_mac_file_window(self) && self.window.as_ref().is_some_and(|w| w.entry == "dist/window.html") => Some(PublicOutputMode::Window),
                     (*p == PublicPermission::TimerControl && self.permissions.contains(&PublicPermission::NotificationsPublish))) &&
                 self.window.as_ref().is_some_and(|w|w.entry=="dist/window.html" && !w.runtime_actions) => Some(PublicOutputMode::Window),
             _=>None,
