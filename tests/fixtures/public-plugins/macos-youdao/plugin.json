@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "pluginId": "com.uipilot.qa-macos-youdao",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "minimumHostVersion": "0.19.0",
+  "name": "宿主有道翻译验收",
+  "description": "使用已启用的宿主翻译凭据翻译提交的测试文本。",
+  "supportedPlatforms": [
+    "macos"
+  ],
+  "command": {
+    "defaultName": "qa-macos-youdao",
+    "summary": "翻译输入的英文",
+    "activationMode": "submit",
+    "outputMode": "mainResult",
+    "inputRequired": true,
+    "inputPlaceholder": "输入测试文本并提交"
+  },
+  "runtime": {
+    "entry": "runtime.js"
+  },
+  "permissions": [
+    "credentials.youdaoTranslation",
+    "network.https",
+    "clipboard.write"
+  ],
+  "settings": [],
+  "network": {
+    "httpsHosts": [
+      "openapi.youdao.com"
+    ]
+  }
+}

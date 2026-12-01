@@ -18,12 +18,14 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     rollupOptions:
-      mode === 'security-probe'
+      mode === 'g0-validator'
+        ? { input: { main: resolve(import.meta.dirname, 'index.html'), g0: resolve(import.meta.dirname, 'g0.html'), g0Overlay: resolve(import.meta.dirname, 'g0-overlay.html') } as Record<string, string> }
+        : mode === 'security-probe'
         ? {
             input: {
               main: resolve(import.meta.dirname, 'index.html'),
               securityProbe: resolve(import.meta.dirname, 'security-probe.html'),
-            },
+            } as Record<string, string>,
           }
         : undefined,
   },

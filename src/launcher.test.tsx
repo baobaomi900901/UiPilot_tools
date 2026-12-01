@@ -1,3 +1,4 @@
+import { previewCapabilities, resultAvailable } from './host-capabilities'
 // @vitest-environment jsdom
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -45,6 +46,7 @@ import {
   type ControlKey,
   type ExecuteOutcome,
   type ResultActionOutcome,
+  type ResultItem,
   type FileResultItem,
   type FileSearchResponse,
   type LauncherClient,
@@ -62,6 +64,7 @@ import protocolSource from './protocol.ts?raw'
 const stylesSource = readFileSync('src/styles.css', 'utf8')
 const uiThemeSource = readFileSync('src/ui-theme.css', 'utf8')
 const publicPluginPanelSource = readFileSync('src/public-plugin-panel.tsx', 'utf8')
+const pluginInventoryViewSource = readFileSync('src/plugin-inventory-view.tsx', 'utf8')
 
 it('provides a browser-only launcher preview outside the production entry', () => {
   expect(existsSync('dev/main-preview.html')).toBe(true)
@@ -304,10 +307,11 @@ describe('plugin protocol', () => {
 })
 
 const configCapture = vi.hoisted(() => ({ values: [] as unknown[] }))
-const tauriCapture = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }))
+const tauriCapture = vi.hoisted(() => ({ capabilities: vi.fn(), invoke: vi.fn(), listen: vi.fn() }))
 const windowCapture = vi.hoisted(() => ({ label: 'main' }))
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: tauriCapture.invoke }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (command: string, ...args: unknown[]) =>
+  command === 'get_host_capabilities' ? tauriCapture.capabilities(...args) : tauriCapture.invoke(command, ...args) }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: tauriCapture.listen }))
 
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: windowCapture.label }) }))
@@ -546,10 +550,10 @@ describe('main result actions', () => {
       ...(defaultAction ? { defaultActionId: `action-${requestId}-${index}` } : {}),
     })) }
   }
-  async function setup(defaultAction = true) {
+  async function setup(defaultAction = true, host = previewCapabilities) {
     const fake = fakeClient()
     vi.mocked(fake.client.searchApps).mockImplementation(async (input) => input.submit ? response('req-actions', defaultAction) : null)
-    const core = createLauncherCore(fake.client)
+    const core = createLauncherCore(fake.client,undefined,host)
     await core.start()
     fake.emit(shown('action-owner'))
     core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/actions hello', inputType: 'insertText' })
@@ -557,6 +561,24 @@ describe('main result actions', () => {
     await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(2))
     return { ...fake, core }
   }
+
+  it('executes an owned Mac result menu action through the main-result-only host', async()=>{
+    installMatchMedia(false)
+    Object.defineProperty(HTMLElement.prototype,'scrollIntoView',{configurable:true,value:vi.fn()})
+    const {core,client}=await setup(true,{...previewCapabilities,platform:'macos',plugins:false,pluginManagement:true,macPluginMainResults:true})
+    const mounted=await mountLauncherView(core)
+    try {
+      await act(async()=>mounted.host.querySelector<HTMLButtonElement>('.launcher-operations-trigger')!.click())
+      const save=[...document.querySelectorAll<HTMLButtonElement>('.uipilot-context-action')].find(item=>item.textContent?.includes('保存'))!
+      vi.mocked(client.executeResultAction).mockResolvedValueOnce({kind:'resultsUpdated',response:response('updated')})
+      await act(async()=>save.click())
+      expect(client.executeResultAction).toHaveBeenCalledWith({requestId:'req-actions',resultId:'item-req-actions-0',actionId:'save-req-actions-0'})
+      vi.mocked(client.executeResultAction).mockResolvedValueOnce({kind:'copied'})
+      await act(async()=>core.keyDown('Enter',false))
+      expect(client.executeResultAction).toHaveBeenLastCalledWith({requestId:'updated',resultId:'item-updated-0',actionId:'action-updated-0'})
+      expect(client.executeResult).not.toHaveBeenCalled()
+    } finally {await mounted.unmount();core.destroy()}
+  })
 
   it('keeps the operations entry stable and moves action shortcuts into the menu', async () => {
     installMatchMedia(false)
@@ -1088,7 +1110,7 @@ function installMatchMedia(initial: boolean) {
   }
 }
 
-async function mountLauncherView(core: ReturnType<typeof createLauncherCore>, setSettingsPinned?: (active: boolean, pinned: boolean) => Promise<void>) {
+async function mountLauncherView(core: ReturnType<typeof createLauncherCore>, setSettingsPinned?: (active: boolean, pinned: boolean, invocationId?: string) => Promise<void>) {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
@@ -1124,10 +1146,10 @@ async function activateSettingsTab(host: HTMLElement, label: '通用' | '消息'
   return tab
 }
 
-async function startedCore(settings: SettingsView = emptySettings) {
+async function startedCore(settings: SettingsView = emptySettings, capabilities = previewCapabilities) {
   const fake = fakeClient()
   vi.mocked(fake.client.loadSettings).mockResolvedValueOnce(settings)
-  const core = createLauncherCore(fake.client)
+  const core = createLauncherCore(fake.client, undefined, capabilities)
   await core.start()
   return { core, ...fake }
 }
@@ -1443,6 +1465,23 @@ describe('shown and search ownership', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('executes the explicit Mac slash submit ID even when another group sorts first', async () => {
+    const { core, client, emit } = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos' })
+    vi.mocked(client.searchApps).mockResolvedValue({
+      requestId: 'submitted', autoExecuteResultId: 'chosen',
+      items: [
+        { resultId: 'chosen', title: 'Chosen', iconKind: 'webSearch', activation: executeActivation },
+        { resultId: 'other', title: 'App', activation: executeActivation },
+      ],
+    })
+    emit(shown('submit-grouped'))
+    core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/lookup term', inputType: 'insertText' })
+    core.keyDown('Enter', false)
+    await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'submitted', resultId: 'chosen' }))
+    expect(client.executeResult).toHaveBeenCalledTimes(1)
+    expect(core.getSnapshot().results.map(row => row.title)).toEqual(['App', 'Chosen'])
   })
 
   it('auto-executes the submitted result selected by the backend response', async () => {
@@ -2837,8 +2876,8 @@ describe('shown and search ownership', () => {
     }
   })
 
-  it('opens a panel activation in one Enter, owns the epoch before first submit, and preserves the initial argument', async () => {
-    const { core, client, emit } = await startedCore()
+  it.each(['windows','macos'] as const)('opens a panel activation in one Enter, owns the epoch before first submit, and preserves the initial argument (%s)', async platform => {
+    const { core, client, emit } = await startedCore(emptySettings,{ ...previewCapabilities, platform })
     vi.mocked(client.searchApps).mockImplementation(async (request) => ({
       requestId: `panel-catalog-${request.querySequence}`,
       items: request.query === 'hello' ? [panelItem('hello')] : [],
@@ -2872,12 +2911,15 @@ describe('shown and search ownership', () => {
       inputType: 'insertText',
     })
     await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    const selectedQuery = vi.mocked(client.searchApps).mock.calls.slice(-1)[0]![0]
     core.keyDown('Enter', false)
 
     await vi.waitFor(() => expect(core.getSnapshot().panel?.sessionEpoch).toBe('7'))
     expect(client.openPluginPanel).toHaveBeenCalledWith({
       commandId: 'default', pluginId: 'com.uipilot.demo-panel',
       argument: 'hello',
+      ...(platform === 'macos' ? {invocationId: selectedQuery.invocationId, querySequence:selectedQuery.querySequence,
+        requestId: `panel-catalog-${selectedQuery.querySequence}`, resultId: panelItem('hello').resultId} : {}),
     })
     expect(client.submitPluginPanel).toHaveBeenCalledWith({
       sessionEpoch: '7',
@@ -3142,7 +3184,7 @@ describe('shown and search ownership', () => {
   })
 
   it('accepts only the current single-use operations ticket with an unchanged panel input', async () => {
-    const { core, client, emit } = await startedCore()
+    const { core, client, emit, emitPanelFocus } = await startedCore()
     installMatchMedia(false)
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
     let receive: (payload: unknown) => void = () => {}
@@ -3167,9 +3209,37 @@ describe('shown and search ownership', () => {
       await act(async () => receive(first))
       expect(client.submitPluginPanel).not.toHaveBeenCalled()
       await act(async () => trigger.click())
+      const input = mounted.host.querySelector<HTMLInputElement>('.panel-suffix-input')!
+      input.focus()
+      input.setSelectionRange(1, 4, 'backward')
+      window.dispatchEvent(new Event('blur'))
+      window.dispatchEvent(new Event('focus'))
+      expect(document.activeElement).toBe(input)
+      await act(async () => trigger.click())
+      expect(vi.mocked(client.openPluginPanelActions).mock.lastCall![0].source).toBe('content')
+      await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'k', ctrlKey: true, bubbles: true, cancelable: true,
+      })))
+      const cancelled = vi.mocked(client.openPluginPanelActions).mock.lastCall![0]
+      expect(cancelled.source).toBe('hostInput')
+      input.setSelectionRange(input.value.length, input.value.length)
+      await act(async () => receive({ ...cancelled, restore: true }))
+      expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([1, 4, 'backward'])
+      await act(async () => receive(cancelled))
+      expect(client.submitPluginPanel).not.toHaveBeenCalled()
+      await act(async () => trigger.click())
       const second = vi.mocked(client.openPluginPanelActions).mock.lastCall![0]
       await act(async () => { receive(second); receive(second) })
       expect(client.submitPluginPanel).toHaveBeenCalledOnce()
+
+      window.dispatchEvent(new Event('blur'))
+      expect(document.activeElement).toBe(input)
+      await act(async () => emitPanelFocus({ sessionEpoch: first.sessionEpoch, focusRequestId: '7' }))
+      expect(client.acknowledgePluginPanelFocusHostInput).toHaveBeenCalledWith({
+        sessionEpoch: first.sessionEpoch, focusRequestId: '7', focused: true,
+      })
+      await act(async () => trigger.click())
+      expect(vi.mocked(client.openPluginPanelActions).mock.lastCall![0].source).toBe('hostInput')
     } finally { await mounted.unmount(); core.destroy() }
   })
 
@@ -3727,7 +3797,7 @@ describe('shown and search ownership', () => {
     }
   })
 
-  it.each([1, 1.5, 1.8])('syncs physical panel bounds at pixel ratio %s and cleans up observers', async (pixelRatio) => {
+  it.each([1, 1.5, 1.8, 2])('syncs initial physical panel bounds before any animation frame at pixel ratio %s and cleans up observers', async (pixelRatio) => {
     const originalRatio = window.devicePixelRatio
     Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: pixelRatio })
     const physical = (value: { x: number; y: number; width: number; height: number }) => Object.fromEntries(Object.entries(value).map(([key, number]) => [key, number * pixelRatio]))
@@ -3807,7 +3877,7 @@ describe('shown and search ownership', () => {
       const region = mounted.host.querySelector<HTMLElement>('.panel-host-region')!
       const observer = resizeObservers.find((candidate) => candidate.observed.includes(region))
       expect(observer).toBeDefined()
-      await flushFrames()
+      // No requestAnimationFrame callback has run; native first layout is ready.
       expect(client.setPluginPanelBounds).toHaveBeenCalledWith({
         sessionEpoch: '1',
         bounds: physical({ x: 12, y: 64, width: 696, height: 320 }),
@@ -4994,6 +5064,54 @@ describe('execute and hide ownership', () => {
     expect(JSON.stringify(core.getSnapshot())).not.toContain('private clipboard detail')
   })
 
+  it.each([
+    ['clipboardWriteUnconfirmed', '复制结果未能确认，请先检查剪贴板，再重新搜索。'],
+    ['webSearchOpenUnconfirmed', '未能确认浏览器已打开，请检查浏览器后重新搜索。'],
+  ])('retires a consumed result on %s without hiding or retrying', async (code, status) => {
+    const { core, client, emit } = await startedCore()
+    vi.mocked(client.searchApps).mockResolvedValueOnce({
+      requestId: 'uncertain-copy',
+      items: [{ resultId: 'quick-value', title: '4', iconKind: 'calculator', hasDefaultAction: true, activation: executeActivation }],
+      replaceLocalResults: true,
+    })
+    vi.mocked(client.executeResult).mockRejectedValueOnce({ code, message: 'private native detail' })
+    emit(shown('uncertain-copy-window'))
+    core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '2+2', inputType: 'insertText' })
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    core.keyDown('Enter', false)
+    await vi.waitFor(() => expect(core.getSnapshot().executePending).toBe(false))
+    expect(core.getSnapshot()).toMatchObject({
+      view: 'launcher', query: '2+2', results: [],
+      status,
+    })
+    expect(JSON.stringify(core.getSnapshot())).not.toContain('private native detail')
+    core.keyDown('Enter', false)
+    expect(client.executeResult).toHaveBeenCalledTimes(1)
+    expect(client.hideLauncher).not.toHaveBeenCalled()
+  })
+
+  it.each(['clipboardWriteUnconfirmed', 'webSearchOpenUnconfirmed'])('does not apply old %s to a newer query in the same window', async (code) => {
+    const { core, client, emit } = await startedCore()
+    const copy = deferred<{ status: 'textCopied' }>()
+    const reply = (requestId: string, title: string) => ({ requestId, items: [
+      { resultId: requestId, title, iconKind: 'calculator' as const, hasDefaultAction: true, activation: executeActivation },
+    ], replaceLocalResults: true })
+    vi.mocked(client.searchApps).mockResolvedValueOnce(reply('old-copy', '4'))
+    vi.mocked(client.executeResult).mockReturnValueOnce(copy.promise)
+    emit(shown('same-copy-window'))
+    core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '2+2', inputType: 'insertText' })
+    await vi.waitFor(() => expect(core.getSnapshot().results[0]?.title).toBe('4'))
+    core.keyDown('Enter', false)
+    vi.mocked(client.searchApps).mockResolvedValueOnce(reply('new-copy', '9'))
+    core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '3*3', inputType: 'insertText' })
+    await vi.waitFor(() => expect(core.getSnapshot().results[0]?.title).toBe('9'))
+    const status = core.getSnapshot().status
+    copy.reject({ code, message: 'private native detail' })
+    await vi.waitFor(() => expect(core.getSnapshot().executePending).toBe(false))
+    expect(core.getSnapshot()).toMatchObject({ query: '3*3', results: [{ title: '9' }], status })
+    expect(client.hideLauncher).not.toHaveBeenCalled()
+  })
+
   it('shares one hide owner, ignores composing Escape, and keeps current state on rejection', async () => {
     const { core, client, emit } = await startedCore()
     const hide = deferred<void>()
@@ -5066,6 +5184,97 @@ describe('execute and hide ownership', () => {
 })
 
 describe('IME ownership', () => {
+  it.each([
+    { original: '', ending: 'boundary' },
+    { original: '原有', ending: 'boundary' },
+    { original: 'ordinary', ending: 'ordinary' },
+  ])('refreshes Mac search ownership on IME rollback: $original/$ending', async ({ original, ending }) => {
+    const { core, client, emit } = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos' })
+    const retired = deferred<SearchResponse | null>()
+    vi.mocked(client.searchApps).mockReturnValueOnce(retired.promise).mockResolvedValueOnce({
+      requestId: 'current', items: [{ resultId: 'fresh', title: 'Fresh', activation: executeActivation }],
+    })
+    emit(shown('ime-cancel'))
+    const control = core.getSnapshot().queryControl
+    if (original) core.text({ kind: 'ordinaryInput', control, value: original, inputType: 'insertText' })
+    await vi.waitFor(() => expect(client.searchApps).toHaveBeenCalledTimes(1))
+    const sequence = core.getSnapshot().querySequence
+    core.text({ kind: 'compositionStart', control })
+    core.text({ kind: 'compositionInput', control, value: original + 'H', inputType: 'insertCompositionText' })
+    if (ending === 'boundary') {
+      // WK's last trusted input precedes compositionend; there is no ordinary input.
+      core.text({ kind: 'compositionInput', control, value: original, inputType: 'deleteCompositionText' })
+    } else {
+      core.text({ kind: 'ordinaryInput', control, value: original, inputType: 'deleteContentBackward' })
+    }
+    core.text({ kind: 'compositionBoundary', control })
+    retired.resolve({ requestId: 'old', items: [] })
+    await vi.waitFor(() => expect(core.getSnapshot().results.map(row => row.title)).toEqual(['Fresh']))
+    expect(client.searchApps).toHaveBeenCalledTimes(2)
+    expect(core.getSnapshot()).toMatchObject({ query: original, queryControlValue: original, selectedIndex: 0, querySequence: sequence + 1 })
+    core.keyDown('Enter', false)
+    expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'current', resultId: 'fresh' })
+  })
+
+  it('shows the last committed Mac rows as an inert preview until cancellation refreshes their IDs', async () => {
+    const { core, client, emit } = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos' })
+    const fresh = deferred<SearchResponse | null>()
+    const row = { resultId: 'one', title: 'Original', activation: executeActivation }
+    vi.mocked(client.searchApps).mockResolvedValueOnce({ requestId: 'original', items: [row] }).mockReturnValueOnce(fresh.promise)
+    emit(shown('ime-preview'))
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    const control = core.getSnapshot().queryControl
+    core.text({ kind: 'compositionStart', control })
+    core.text({ kind: 'compositionInput', control, value: 'H', inputType: 'insertCompositionText' })
+    expect(core.getSnapshot().compositionPreview?.map(item => item.title)).toEqual(['Original'])
+    expect(core.getSnapshot().results).toEqual([])
+    core.activateResult(0)
+    core.openResultActionMenu(0)
+    core.keyDown('Enter', false)
+    expect(client.executeResult).not.toHaveBeenCalled()
+    expect(core.getSnapshot().resultActionMenu).toBeUndefined()
+    core.text({ kind: 'compositionInput', control, value: '', inputType: 'deleteCompositionText' })
+    core.text({ kind: 'compositionBoundary', control })
+    expect(core.getSnapshot().compositionPreview?.map(item => item.title)).toEqual(['Original'])
+    fresh.resolve({ requestId: 'updated', items: [row] })
+    await vi.waitFor(() => expect(core.getSnapshot().compositionPreview).toBeUndefined())
+    core.keyDown('Enter', false)
+    expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'updated', resultId: 'one' })
+  })
+
+  it('keeps Mac preview rows in their committed group while a new candidate is composed', async () => {
+    installMatchMedia(false)
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    const { core, client, emit } = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos' })
+    const row = { resultId: 'row', title: 'Before', activation: executeActivation }
+    vi.mocked(client.searchApps).mockResolvedValueOnce({ requestId: 'before', items: [row] })
+      .mockResolvedValueOnce({ requestId: 'after', items: [{ ...row, title: 'After' }] })
+    emit(shown('ime-group'))
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    const view = await mountLauncherView(core)
+    try {
+      const control = core.getSnapshot().queryControl
+      await act(async () => {
+        core.text({ kind: 'compositionStart', control })
+        core.text({ kind: 'compositionInput', control, value: 'H', inputType: 'insertCompositionText' })
+      })
+      const preview = view.host.querySelector<HTMLElement>('[role="option"]')!
+      expect(preview.textContent).toContain('Before')
+      expect(preview.hasAttribute('inert')).toBe(true)
+      expect(preview.closest('[role="group"]')?.getAttribute('aria-labelledby')).toBe('launcher-all-title')
+      preview.click()
+      expect(client.executeResult).not.toHaveBeenCalled()
+      await act(async () => {
+        core.text({ kind: 'compositionInput', control, value: '好', inputType: 'insertCompositionText' })
+        core.text({ kind: 'compositionBoundary', control })
+      })
+      expect(core.getSnapshot().query).toBe('好')
+      expect(view.host.querySelector('[role="option"]')?.textContent).toContain('After')
+      expect(view.host.querySelector('[role="option"]')?.hasAttribute('inert')).toBe(false)
+      expect(client.searchApps).toHaveBeenCalledTimes(2)
+    } finally { await view.unmount() }
+  })
+
   it('permanently retires the pre-composition search even when draft text returns', async () => {
     const { core, client, emit } = await startedCore()
     const old = deferred<SearchResponse | null>()
@@ -5541,8 +5750,8 @@ describe('settings ownership', () => {
     installMatchMedia(false)
     const { core, client } = await settingsCore()
     const mounted = await mountLauncherView(core)
-    expect(mounted.host.textContent).toContain('截图默认位置')
-    expect(mounted.host.querySelector<HTMLInputElement>('input[aria-label="截图默认位置"]')?.value).toBe('C:\\Users\\demo\\OneDrive\\Desktop')
+    expect(mounted.host.textContent).toContain('截图保存位置')
+    expect(mounted.host.querySelector<HTMLInputElement>('input[aria-label="截图保存位置"]')?.value).toBe('C:\\Users\\demo\\OneDrive\\Desktop')
     vi.mocked(client.selectScreenshotSaveDirectory).mockResolvedValueOnce({ directory: 'D:\\Shots', path: 'D:\\Shots' })
     await act(async () => { await core.selectScreenshotSaveDirectory() })
     expect(core.getSnapshot().settings?.screenshotSaveDirectory).toBe('D:\\Shots')
@@ -5552,6 +5761,30 @@ describe('settings ownership', () => {
     expect(client.setScreenshotSaveDirectory).toHaveBeenCalledWith({ input: { directory: null } })
     expect(core.getSnapshot().settings?.screenshotSaveDirectory).toBeNull()
     await mounted.unmount()
+  })
+  it('shows the desktop screenshot directory on Mac with unavailable directory actions', async () => {
+    installMatchMedia(false)
+    const { core, emit } = await startedCore(settingsFixture, {
+      ...previewCapabilities,
+      platform: 'macos',
+      screenshot: false,
+    })
+    emit(shown('mac-settings', 'settings'))
+    await vi.waitFor(() => expect(core.getSnapshot().settings?.loadStatus).toBe('ready'))
+    const mounted = await mountLauncherView(core)
+    try {
+      const input = mounted.host.querySelector<HTMLInputElement>('input[aria-label="截图保存位置"]')!
+      expect(input.value).toBe('~/Desktop')
+      expect(input.readOnly).toBe(true)
+      const buttons = Array.from(mounted.host.querySelectorAll<HTMLButtonElement>('.settings-screenshot-directory-actions button'))
+      expect(buttons.map(button => [button.textContent, button.disabled])).toEqual([
+        ['选择文件夹', true],
+        ['恢复到默认（桌面）', true],
+      ])
+      expect(mounted.host.querySelector('input[aria-label="截图快捷键"]')).toBeNull()
+    } finally {
+      await mounted.unmount()
+    }
   })
   it('keeps the old screenshot directory on cancellation and persistence failure', async () => {
     const { core, client } = await settingsCore()
@@ -6446,6 +6679,51 @@ describe('execute and hide continuation', () => {
 })
 
 describe('React view and accessibility', () => {
+  it.each(['', 'note', '/', '/no'])('cycles Mac arrows in displayed group order and preserves row identity (%j)', async query => {
+    installMatchMedia(false)
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    const fake = fakeClient()
+    const notes = panelItem('', 'com.uipilot.notes')
+    notes.title = 'Notes'
+    notes.activation.favorite = notes.favorite.favorite = true
+    const app = { resultId: 'app-id', title: 'App', activation: executeActivation }
+    vi.mocked(fake.client.searchApps).mockResolvedValue({
+      requestId: 'group-request', items: [findLauncherItem(query), app, notes],
+    })
+    const core = createLauncherCore(fake.client, undefined, { ...previewCapabilities, platform: 'macos', macPluginPanels: true })
+    await core.start()
+    const view = await mountLauncherView(core)
+    try {
+      await act(async () => {
+        fake.emit(shown('notes-groups'))
+        if (query) core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: query, inputType: 'insertText' })
+      })
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(3))
+      const input = view.host.querySelector<HTMLInputElement>('[role="combobox"]')!
+      const rows = [...view.host.querySelectorAll<HTMLElement>('[role="option"]')]
+      const titles = rows.map(row => row.querySelector('.result-title')!.textContent)
+      expect(titles).toEqual(query ? ['App', 'Notes', '/find'] : ['Notes', '/find', 'App'])
+      const key = async (key: string) => {
+        await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+      }
+      expect(input.getAttribute('aria-activedescendant')).toBe(rows[0]!.id)
+      for (const [direction, index] of [['ArrowUp', 2], ['ArrowDown', 0], ['ArrowDown', 1], ['ArrowDown', 2], ['ArrowDown', 0]] as const) {
+        await key(direction)
+        expect(input.getAttribute('aria-activedescendant')).toBe(rows[index]!.id)
+        expect(rows[index]!.getAttribute('aria-selected')).toBe('true')
+      }
+      if (query) {
+        await key('Enter')
+        expect(fake.client.executeResult).toHaveBeenCalledWith({ requestId: 'group-request', resultId: 'app-id' })
+      } else {
+        await act(async () => { rows[0]!.click() })
+        expect(fake.client.openPluginPanel).toHaveBeenCalledWith(expect.objectContaining({
+          pluginId: 'com.uipilot.notes', requestId: 'group-request', resultId: notes.resultId,
+        }))
+      }
+    } finally { await view.unmount(); core.destroy() }
+  })
+
   it('groups nonempty searches into applications, favorites, and all features', async () => {
     installMatchMedia(false)
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
@@ -7225,14 +7503,18 @@ describe('React view and accessibility', () => {
     await mounted.unmount()
   })
   it('uses native app regions without invoking Tauri mouse capture', () => {
-    expect(launcherViewSource).not.toContain('data-tauri-drag-region')
+    expect(launcherViewSource).toContain("snapshot.view === 'launcher' && <div className=\"launcher-drag-region\"")
     expect(stylesSource).toMatch(
-      /\.launcher-surface,[\s\S]*\.status-region\s*\{[^}]*app-region:\s*drag;/,
+      /\.launcher-query-region,[\s\S]*\.status-region\s*\{[^}]*app-region:\s*drag;/,
     )
     expect(stylesSource).toMatch(
       /button,[\s\S]*\.settings-tabs,[\s\S]*\.settings-tab-panel\s*\{[^}]*app-region:\s*no-drag;/,
     )
-    const dragRule = stylesSource.match(/\.launcher-surface,[\s\S]*?app-region:\s*drag;/)?.[0]
+    const dragRule = stylesSource.match(/\.launcher-query-region,[\s\S]*?app-region:\s*drag;/)?.[0]
+    expect(dragRule).not.toContain('.launcher-surface')
+    expect(dragRule).not.toContain('.launcher-view')
+    expect(dragRule).not.toContain('.launcher-results-region')
+    expect(stylesSource).toMatch(/\.launcher-results-region,[^}]*app-region:\s*no-drag;/)
     expect(dragRule).not.toContain('.settings-loading')
     expect(stylesSource).toMatch(/\.result-list:empty\s*\{[^}]*app-region:\s*drag;/)
   })
@@ -7244,6 +7526,7 @@ describe('React view and accessibility', () => {
     const surface = mounted.host.querySelector<HTMLElement>('.launcher-surface')!
     const regions = Array.from(surface.children) as HTMLElement[]
 
+    expect(surface.querySelector('[data-tauri-drag-region]')).toBeNull()
     expect(regions.map((region) => region.tagName)).toEqual(['DIV', 'DIV'])
     expect(regions.map((region) => region.className)).toEqual([
       'launcher-region launcher-section-region',
@@ -7937,6 +8220,27 @@ describe('React view and accessibility', () => {
     await mounted.unmount()
   })
 
+  it('gives Mac settings the full native title drag region without covering controls or tabs', async () => {
+    installMatchMedia(false)
+    const fake = fakeClient()
+    vi.mocked(fake.client.loadSettings).mockResolvedValueOnce(settingsFixture)
+    const core = createLauncherCore(fake.client, undefined, { ...previewCapabilities, platform: 'macos' })
+    await core.start()
+    const mounted = await mountLauncherView(core)
+    try {
+      await act(async () => fake.emit(shown('mac-settings-title-drag', 'settings')))
+      const titlebar = mounted.host.querySelector('.settings-header-region')!
+      expect(titlebar.getAttribute('data-tauri-drag-region')).toBe('deep')
+      expect(titlebar.querySelectorAll('button')).toHaveLength(2)
+      expect(titlebar.querySelector('button[data-tauri-drag-region]')).toBeNull()
+      expect(mounted.host.querySelector('.settings-tabs')?.closest('[data-tauri-drag-region]')).toBeNull()
+      expect(mounted.host.querySelector('.launcher-drag-region')).toBeNull()
+    } finally {
+      await mounted.unmount()
+      core.destroy()
+    }
+  })
+
   it('renders ordered snapshot-owned settings tabs, keeps the title unfocusable, and returns on Escape', async () => {
     installMatchMedia(true)
     const fake = fakeClient()
@@ -7948,6 +8252,7 @@ describe('React view and accessibility', () => {
     const header = mounted.host.querySelector<HTMLElement>('header.settings-header')!
     expect(header.parentElement?.tagName).toBe('DIV')
     expect(header.parentElement?.className).toBe('settings-header-region')
+    expect(header.parentElement?.hasAttribute('data-tauri-drag-region')).toBe(false)
     expect(header.parentElement?.parentElement?.matches('section.settings-view')).toBe(true)
     const footer = mounted.host.querySelector('.settings-status-region')!
     expect(footer.querySelector('[role="status"]')?.textContent).toBe('')
@@ -7973,7 +8278,7 @@ describe('React view and accessibility', () => {
     expect(mounted.host.querySelector('input[name^="settings-hotkey-"]')).toBeTruthy()
     expect(mounted.host.querySelector('.plugin-inventory')).toBeNull()
     expect(mounted.host.textContent).toContain('恢复初始化')
-    expect(mounted.host.textContent).not.toContain('保存')
+    expect([...mounted.host.querySelectorAll('button')].map(button => button.textContent?.replace(/\s+/g, ''))).not.toContain('保存')
     expect(mounted.host.textContent).not.toContain('重新加载设置')
     expect(mounted.host.querySelector('button[aria-label="关闭"]')).toBeNull()
     await activateSettingsTab(mounted.host, '权限')
@@ -7997,10 +8302,11 @@ describe('React view and accessibility', () => {
     await mounted.unmount()
   })
 
-  it('pins settings, retries failed native updates, and releases the pin on exit', async () => {
+  it.each(['windows', 'macos'] as const)('pins settings, retries failed updates, and releases the pin on exit: %s', async (platform) => {
     installMatchMedia(false)
-    const { core, emit } = await startedCore(settingsFixture)
-    const setPinned = vi.fn<(active: boolean, pinned: boolean) => Promise<void>>().mockResolvedValue(undefined)
+    const { core, emit } = await startedCore(settingsFixture, { ...previewCapabilities, platform })
+    const setPinned = vi.fn<(active: boolean, pinned: boolean, invocationId?: string) => Promise<void>>().mockResolvedValue(undefined)
+    const expectPin = (active: boolean, pinned: boolean) => expect(setPinned).toHaveBeenLastCalledWith(active, pinned, ...(platform === 'macos' ? ['settings-pin'] : []))
     const mounted = await mountLauncherView(core, setPinned)
     await act(async () => emit(shown('settings-pin', 'settings')))
     const button = () => mounted.host.querySelector<HTMLButtonElement>('.settings-header button[aria-pressed]')!
@@ -8009,20 +8315,20 @@ describe('React view and accessibility', () => {
     await act(async () => button().click())
     expect(button().getAttribute('aria-pressed')).toBe('false')
     expect(button().getAttribute('aria-label')).toBe('重试置顶设置')
-    expect(button().getAttribute('aria-keyshortcuts')).toBe('Control+t')
-    const shortcut = (repeat = false) => button().dispatchEvent(new KeyboardEvent('keydown', { key: 't', ctrlKey: true, repeat, bubbles: true, cancelable: true }))
+    expect(button().getAttribute('aria-keyshortcuts')).toBe(platform === 'macos' ? 'Meta+t' : 'Control+t')
+    const shortcut = (repeat = false) => button().dispatchEvent(new KeyboardEvent('keydown', { key: 't', ctrlKey: platform === 'windows', metaKey: platform === 'macos', repeat, bubbles: true, cancelable: true }))
     await act(async () => { shortcut() })
-    expect(setPinned).toHaveBeenLastCalledWith(true, true)
+    expectPin(true, true)
     expect(button().getAttribute('aria-pressed')).toBe('true')
     const calls = setPinned.mock.calls.length
     await act(async () => { shortcut(true) })
     expect(setPinned).toHaveBeenCalledTimes(calls)
     await act(async () => { shortcut() })
-    expect(setPinned).toHaveBeenLastCalledWith(true, false)
+    expectPin(true, false)
     expect(button().getAttribute('aria-pressed')).toBe('false')
     await act(async () => button().click())
     await act(async () => core.navigate('launcher'))
-    expect(setPinned).toHaveBeenLastCalledWith(false, false)
+    expectPin(false, false)
     await mounted.unmount()
     core.destroy()
   })
@@ -8668,8 +8974,10 @@ describe('React view and accessibility', () => {
     expect(launcherViewSource).toContain('uiThemeConfig(colorScheme)')
     expect(launcherViewSource).toContain("from 'lucide-react'")
     expect(launcherViewSource).not.toContain('@ant-design/icons')
-    expect(publicPluginPanelSource).toContain("from 'lucide-react'")
+    expect(publicPluginPanelSource).toContain("from './plugin-inventory-view'")
     expect(publicPluginPanelSource).not.toContain('@ant-design/icons')
+    expect(pluginInventoryViewSource).toContain("from 'lucide-react'")
+    expect(pluginInventoryViewSource).not.toContain('@ant-design/icons')
   })
 
   it('renders public plugins as compact rows and opens advanced details on demand', async () => {
@@ -9137,17 +9445,422 @@ describe('React view and accessibility', () => {
 })
 
 describe('real adapter and startup', () => {
+  it('uses the narrow Mac web capability for fallback and engine settings with builtins disabled', async () => {
+    const { client, emit } = fakeClient()
+    const core = createLauncherCore(client, undefined, { ...hostSnapshot('macos'), webSearch: true })
+    vi.mocked(client.searchApps).mockResolvedValue({ requestId: 'web-request', items: [
+      { resultId: 'web-result', title: 'Bing 搜索', subtitle: '搜索：中文 & query', iconKind: 'webSearch', hasDefaultAction: true, activation: executeActivation },
+      { resultId: 'web-entry', title: '/web-search', iconKind: 'webSearch', activation: { kind: 'builtinActivation', feature: 'webSearch', initialArgument: '' } },
+      { resultId: 'web-favorite', title: 'Favorite Web', iconKind: 'webSearch', favorite: { target: { kind: 'builtin', feature: 'webSearch' }, favorite: true }, activation: executeActivation },
+    ] })
+    await core.start()
+    try {
+      emit(shown('mac-web'))
+      core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '中文 & query', inputType: 'insertText' })
+      await vi.waitFor(() => expect(core.getSnapshot().searchPending).toBe(false))
+      expect(core.getSnapshot().results.map(row => row.title)).toEqual(['Bing 搜索'])
+      expect(client.executeResult).not.toHaveBeenCalled()
+      core.keyDown('Enter', false)
+      expect(client.executeResult).toHaveBeenCalledExactlyOnceWith({ requestId: 'web-request', resultId: 'web-result' })
+      emit(shown('mac-web-settings', 'settings'))
+      await vi.waitFor(() => expect(core.getSnapshot().settings?.loadStatus).toBe('ready'))
+      vi.mocked(client.setWebSearchEngine).mockRejectedValueOnce({ code: 'settingsFailed' })
+      core.setWebSearchEngine('google')
+      expect(client.setWebSearchEngine).toHaveBeenCalledExactlyOnceWith({ preference: { engine: 'google' } })
+      await vi.waitFor(() => expect(core.getSnapshot().settings?.operation).toBeUndefined())
+      expect(core.getSnapshot().settings?.webSearchEngine).toBe('bing')
+      expect(client.saveSettings).not.toHaveBeenCalled()
+    } finally { core.destroy() }
+  })
+
+  function hostSnapshot(platform: 'windows' | 'macos'): import('./host-capabilities').HostCapabilities {
+    const enabled = platform === 'windows'
+    return { version: 1, platform, plugins: enabled, files: enabled, screenshot: enabled,
+      messages: enabled, credentials: enabled, builtinFeatures: enabled, commandHotkeys: enabled,
+      autostart: enabled, doubleTap: enabled, webSearch: true, loginItems: false }
+  }
   function resetAdapterDocument() {
     vi.resetModules()
     document.body.innerHTML = '<main id="app"></main>'
     installMatchMedia(false)
+    windowCapture.label = 'main'
+    tauriCapture.capabilities.mockReset().mockResolvedValue(hostSnapshot('windows'))
     tauriCapture.invoke.mockReset()
     tauriCapture.listen.mockReset()
   }
 
+  it('keeps Mac quick values and currency visible without enabling other builtins or plugins', async () => {
+    const { client, emit } = fakeClient()
+    const quickKinds = ['calculator', 'unit', 'date', 'timeZone'] as const
+    vi.mocked(client.searchApps).mockResolvedValue({ requestId: 'mac-quick', replaceLocalResults: true, items: [
+      ...quickKinds.map(iconKind => ({ resultId: iconKind, title: iconKind, iconKind, hasDefaultAction: true, activation: executeActivation })),
+      { resultId: 'currency', title: '汇率暂不可用', iconKind: 'currency', hasDefaultAction: false, activation: { kind: 'informational' } },
+      { resultId: 'quicklinks', title: '/quicklinks', iconKind: 'quicklinks', activation: { kind: 'openQuicklinks' } },
+      { resultId: 'web', title: 'Web', iconKind: 'webSearch', activation: executeActivation },
+      { resultId: 'currency-action', title: 'Currency action', iconKind: 'currency', activation: executeActivation },
+      { resultId: 'favorite', title: 'Favorite', iconKind: 'calculator', favorite: { target: { kind: 'builtin', feature: 'webSearch' }, favorite: true }, activation: executeActivation },
+      { resultId: 'plugin', title: 'Plugin', iconKind: 'calculator', pluginIconUrl: 'uipilot-public-plugin://localhost/icon.png', activation: executeActivation },
+      { resultId: 'builtin', title: 'Builtin', iconKind: 'calculator', activation: { kind: 'builtinActivation', feature: 'webSearch', initialArgument: '2+2' } },
+    ] } as SearchResponse)
+    vi.mocked(client.executeResult).mockResolvedValue({ status: 'textCopied' })
+    const core = createLauncherCore(client, undefined, { ...hostSnapshot('macos'), webSearch: false })
+    await core.start()
+    try {
+      emit(shown('mac-quick'))
+      core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '2+2', inputType: 'insertText' })
+      await vi.waitFor(() => expect(core.getSnapshot().searchPending).toBe(false))
+      expect(core.getSnapshot().results.map(row => row.title)).toEqual([...quickKinds, '汇率暂不可用', 'Currency action'])
+      core.activateResult(4)
+      expect(client.executeResult).not.toHaveBeenCalled()
+      core.selectResult(5)
+      core.keyDown('Enter', false)
+      await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledExactlyOnceWith({ requestId: 'mac-quick', resultId: 'currency-action' }))
+      expect(client.hideLauncher).not.toHaveBeenCalled()
+    } finally { core.destroy() }
+  })
+
   async function pagehide() {
     await act(async () => window.dispatchEvent(new Event('pagehide')))
   }
+
+  it.each([false, true])('routes Mac plugin feedback to the shared footer without executable services, dark=%s', async (dark) => {
+    installMatchMedia(dark)
+    const { client: original, emit } = fakeClient()
+    const installed = { revision: '0', plugins: [{ pluginId: 'com.test.settings', name: 'Settings', description: '', version: '1.0.0', enabled: true,
+      commands: [{ id: 'default', name: 'settings-demo', defaultName: 'settings-demo', nameOverride: null, favorite: true }], permissions: [],
+      settings: [{ type: 'text' as const, key: 'greeting', label: '问候', default: 'Hello' }], values: { greeting: 'Hello' } }] }
+    const list = vi.fn(async () => installed)
+    const command = vi.fn(async () => { throw 'pluginManagementConflict' })
+    const settings = vi.fn(async () => ({ ...installed, revision: '1' }))
+    const client = { ...original, macPluginManagement: { list, command, settings } as unknown as import('./macos-plugin-management-client').MacPluginManagementClient }
+    const core = createLauncherCore(client, undefined, { ...hostSnapshot('macos'), pluginManagement: true })
+    const view = await mountLauncherView(core)
+    try {
+      await act(async () => { await core.start(); emit(shown('mac-management', 'settings')) })
+      await activateSettingsTab(view.host, '插件')
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce())
+      expect(view.host.textContent).toContain('当前 Mac 插件暂不能运行')
+      expect([...view.host.querySelectorAll('[role="tab"]')].map(t => t.textContent)).not.toContain('权限')
+      expect(client.listPlugins).not.toHaveBeenCalled()
+      expect(client.listPublicPlugins).not.toHaveBeenCalled()
+      expect(client.listBuiltinFeatures).not.toHaveBeenCalled()
+      const footer = () => view.host.querySelector<HTMLElement>('.launcher-status-region #launcher-status-message')!
+      expect(footer().textContent).toContain('当前 Mac 插件暂不能运行')
+      await act(async () => view.host.querySelector<HTMLButtonElement>('.public-install-actions [aria-label="刷新"]')!.click())
+      expect(footer().textContent).toBe('已刷新')
+      await act(async () => view.host.querySelector<HTMLButtonElement>('.mac-plugin-row')!.click())
+      await act(async () => {
+        const input = view.host.querySelector<HTMLInputElement>('[aria-label="启动名称"]')!
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'find')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => view.host.querySelector('form[aria-label="启动命令配置"]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+      expect(footer().textContent).toBe('启动名称与内置命令或已安装插件冲突，已恢复原名称。')
+      expect(footer().classList.contains('is-action-error')).toBe(true)
+      expect(view.host.querySelector('.mac-plugin-management')!.textContent).not.toContain('已恢复原名称')
+      expect(view.host.querySelector<HTMLInputElement>('[aria-label="启动名称"]')!.value).toBe('settings-demo')
+      await act(async () => {
+        const input = view.host.querySelector<HTMLTextAreaElement>('[aria-label="问候"]')!
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'Changed')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => view.host.querySelector('form[aria-label="普通设置"]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+      expect(footer().textContent).toBe('设置已保存。')
+      expect(footer().classList.contains('is-action-success')).toBe(true)
+      expect(view.host.querySelector('.mac-plugin-management')!.textContent).not.toContain('设置已保存。')
+      await activateSettingsTab(view.host, '通用')
+      expect(footer().textContent).not.toContain('设置已保存。')
+
+    } finally { await view.unmount(); core.destroy() }
+  })
+
+  it('boots the Mac launcher without optional listeners and exposes only supported settings', async () => {
+    resetAdapterDocument()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    tauriCapture.capabilities.mockResolvedValue(hostSnapshot('macos'))
+    const subscriptions = new Map<string, { handler: (event: {payload: unknown}) => void; stop: ReturnType<typeof vi.fn> }>()
+    tauriCapture.listen.mockImplementation(async (name: string, handler) => {
+      expect(tauriCapture.capabilities).toHaveBeenCalledOnce()
+      if (!['launcher://shown', 'launcher://hidden', 'hotkey-recording://current'].includes(name)) throw new Error(name)
+      const stop = vi.fn()
+      subscriptions.set(name, { handler, stop })
+      return stop
+    })
+    tauriCapture.invoke.mockImplementation(async (name) => {
+      if (name === 'set_settings_pinned') return undefined
+      if (name === 'load_settings') return emptySettings
+      if (name === 'execute_result') return { status: 'launchRequested' }
+      if (name === 'search_apps') return { requestId: 'current', items: [
+        { resultId: 'app', title: 'Calculator', activation: { kind: 'executeResult' } },
+        { resultId: 'find', title: '/find', activation: { kind: 'openFind', query: '' } },
+      ] }
+      throw new Error(name)
+    })
+    try {
+      await act(async () => { await import('./main') })
+      await vi.waitFor(() => expect(tauriCapture.invoke).toHaveBeenCalledWith('load_settings'))
+      await act(async () => subscriptions.get('launcher://shown')!.handler({payload: shown('mac-apps')}))
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Calculator'))
+      expect(document.body.textContent).not.toContain('/find')
+      await act(async () => {
+        document.querySelector('[role="combobox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      await vi.waitFor(() => expect(tauriCapture.invoke).toHaveBeenCalledWith('execute_result', {requestId: 'current', resultId: 'app'}))
+      await act(async () => subscriptions.get('launcher://shown')!.handler({payload: shown('mac-settings', 'settings')}))
+      await vi.waitFor(() => expect(document.querySelectorAll('[role="tab"]')).toHaveLength(1))
+      expect(document.querySelector('[role="tab"]')?.textContent).toContain('通用')
+      expect(document.body.textContent).not.toMatch(/截图快捷键|开机启动|恢复初始化/)
+      expect(document.body.textContent).toContain('搜索引擎')
+      expect(tauriCapture.invoke.mock.calls.map(([name]) => name).every(name => ['load_settings', 'search_apps', 'execute_result', 'get_launcher_hotkey_status', 'set_settings_pinned'].includes(name))).toBe(true)
+      expect(tauriCapture.invoke).toHaveBeenCalledWith('set_settings_pinned', { active: true, pinned: false, invocationId: 'mac-settings' })
+      const pin = document.querySelector<HTMLButtonElement>('.settings-header button[aria-pressed]')!
+      await vi.waitFor(() => expect(pin.disabled).toBe(false))
+      await act(async () => pin.click())
+      expect(tauriCapture.invoke).toHaveBeenLastCalledWith('set_settings_pinned', { active: true, pinned: true, invocationId: 'mac-settings' })
+      await vi.waitFor(() => expect(document.querySelector('.settings-header button[aria-pressed]')?.getAttribute('aria-pressed')).toBe('true'))
+      expect(tauriCapture.listen.mock.calls).toHaveLength(3)
+    } finally { await pagehide() }
+    for (const { stop } of subscriptions.values()) expect(stop).toHaveBeenCalledOnce()
+  })
+
+  it('records DoubleMeta on the second release, cancels on blur and recovers the previous setting on permission denial', async () => {
+    installMatchMedia(false)
+    const { client, emit } = fakeClient()
+    vi.mocked(client.loadSettings).mockResolvedValue(settingsFixture)
+    vi.mocked(client.saveHotkey).mockRejectedValueOnce({ code: 'hotkeyPermissionRequired' })
+    const core = createLauncherCore(client, undefined, { ...hostSnapshot('macos'), doubleTap: true })
+    await core.start()
+    emit(shown('mac-recording', 'settings'))
+    await vi.waitFor(() => expect(core.getSnapshot().settings?.loadStatus).toBe('ready'))
+    const mounted = await mountLauncherView(core)
+    try {
+      const input = mounted.host.querySelector<HTMLInputElement>('input[name^="settings-hotkey-"]')!
+      const button = mounted.host.querySelector<HTMLButtonElement>('button[aria-label="录制快捷键"]')!
+      const press = (type: 'keydown' | 'keyup') => input.dispatchEvent(new KeyboardEvent(type, {
+        key: 'Meta', code: 'MetaLeft', metaKey: type === 'keydown', bubbles: true, cancelable: true,
+      }))
+      await act(async () => button.click())
+      expect(input.value).toContain('双击')
+      expect(mounted.host.textContent).toContain('仅启用此手势时需要「输入监控」权限')
+      await act(async () => { press('keydown'); press('keyup'); window.dispatchEvent(new Event('blur')) })
+      expect(client.saveHotkey).not.toHaveBeenCalled()
+      expect(input.disabled).toBe(true)
+      await act(async () => button.click())
+      const pointer = (type: string) => input.dispatchEvent(new PointerEvent(type, { pointerId: 1, bubbles: true }))
+      await act(async () => {
+        press('keydown'); press('keyup'); pointer('pointerdown')
+        press('keydown'); press('keyup'); pointer('pointerup')
+      })
+      expect(client.saveHotkey).not.toHaveBeenCalled()
+      expect(input.disabled).toBe(false)
+      await act(async () => { press('keydown'); press('keyup'); press('keydown') })
+      expect(client.saveHotkey).not.toHaveBeenCalled()
+      await act(async () => { press('keyup') })
+      expect(client.saveHotkey).toHaveBeenCalledExactlyOnceWith({ hotkey: { hotkey: 'DoubleMeta' } })
+      await vi.waitFor(() => expect(core.getSnapshot().settings).toMatchObject({ readOnly: false, needsReload: false, loadStatus: 'ready' }))
+      expect(input.value).toBe('Option + Space')
+      expect(core.getSnapshot().status).toContain('输入监控')
+      expect(core.getSnapshot().status).toContain('已保留原快捷键')
+    } finally {
+      await mounted.unmount()
+      core.destroy()
+    }
+  })
+
+  it('reads the preview Mac login item only inside settings and keeps it separate from the legacy autostart save', async () => {
+    resetAdapterDocument()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    tauriCapture.capabilities.mockResolvedValue({ ...hostSnapshot('macos'), loginItems: true })
+    const subscriptions = new Map<string, (event: { payload: unknown }) => void>()
+    tauriCapture.listen.mockImplementation(async (name, handler) => { subscriptions.set(name, handler); return vi.fn() })
+    tauriCapture.invoke.mockImplementation(async name => {
+      if (name === 'load_settings') return { ...emptySettings, autostart: true }
+      if (name === 'search_apps') return { requestId: 'empty', items: [] }
+      if (name === 'get_macos_login_item') return { status: 'requiresApproval' }
+      if (name === 'set_macos_login_item') return { status: 'notRegistered', outcome: 'applied' }
+      throw new Error(name)
+    })
+    try {
+      await act(async () => { await import('./main') })
+      await vi.waitFor(() => expect(tauriCapture.invoke).toHaveBeenCalledWith('load_settings'))
+      expect(tauriCapture.invoke.mock.calls.some(([name]) => name.includes('login_item'))).toBe(false)
+      await act(async () => subscriptions.get('launcher://shown')!({ payload: shown('login-settings', 'settings') }))
+      await vi.waitFor(() => expect(document.body.textContent).toContain('等待系统允许'))
+      const checkbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+      expect(checkbox.checked).toBe(false)
+      const stop = [...document.querySelectorAll('button')].find(row => row.textContent?.includes('停止注册'))!
+      await act(async () => stop.click())
+      await vi.waitFor(() => expect(document.body.textContent).toContain('未启用'))
+      expect(tauriCapture.invoke).toHaveBeenCalledWith('set_macos_login_item', { input: { enabled: false } })
+      expect(tauriCapture.invoke.mock.calls.some(([name]) => name === 'save_settings')).toBe(false)
+    } finally { await pagehide() }
+  })
+
+  it('does not start Find when its Mac scope marker is unknown', async () => {
+    resetAdapterDocument()
+    windowCapture.label = 'find'
+    Object.defineProperty(window, '__UIPILOT_MACOS_FIND__', { configurable: true, value: 'unknown' })
+    try {
+      await act(async () => { await import('./main') })
+      expect(document.body.textContent).toContain('文件搜索范围不可用')
+      expect(tauriCapture.invoke).not.toHaveBeenCalled()
+      expect(tauriCapture.listen).not.toHaveBeenCalled()
+    } finally {
+      Reflect.deleteProperty(window, '__UIPILOT_MACOS_FIND__')
+      windowCapture.label = 'main'
+    }
+  })
+
+  it.each([
+    ['public-preview', '本机公共字体与共享目录'],
+    ['indexed-local-qa', '本地 Spotlight 索引（隔离验收）'],
+  ])('boots the %s Mac Find adapter, forwards the query and reveals only the selected handle', async (scope, description) => {
+    resetAdapterDocument()
+    windowCapture.label = 'find'
+    Object.defineProperty(window, '__UIPILOT_MACOS_FIND__', { configurable: true, value: scope })
+    let forward: ((event: { payload: unknown }) => void) | undefined
+    tauriCapture.listen.mockImplementation(async (event, handler) => {
+      if (event === 'find://forwarded') forward = handler
+      return vi.fn()
+    })
+    tauriCapture.invoke.mockImplementation(async command => {
+      if (command === 'prepare_find_initialization') return {
+        status: 'prepared', initialization: {
+          initializationToken: 'init', themeRevision: '1', theme: 'system',
+          filePreviewRevision: '1', filePreviewEnabled: true, pinned: false,
+        },
+      }
+      if (command === 'commit_find_ready') return {status: 'ready', initializationToken: 'init'}
+      if (command === 'search_files') return fileResponse('1', [{
+        ...fileItem(), fullPath: '/Users/Shared/example.png', name: 'example.png', canOpenDocument: true,
+      }])
+      if (command === 'execute_result') return {status: 'fileRevealRequested'}
+      if (command === 'load_find_thumbnail') return 'data:image/png;base64,UE5H'
+      if (command === 'get_find_documents_access') return {status: 'notGranted', persistence: 'none', revision: '0'}
+      if (command === 'grant_find_documents_access') return {status: 'granted', persistence: 'remembered', revision: '1'}
+      if (command === 'revoke_find_documents_access') return {status: 'notGranted', persistence: 'none', revision: '2'}
+      throw new Error(command)
+    })
+    try {
+      await act(async () => { await import('./main') })
+      await vi.waitFor(() => expect(tauriCapture.invoke).toHaveBeenCalledWith('commit_find_ready', {input: {initializationToken: 'init'}}))
+      await act(async () => forward!({payload: {invocationId: 'find-1', forwardSequence: '1', query: 'example'}}))
+      expect(tauriCapture.invoke).toHaveBeenCalledWith('search_files', {
+        query: 'example', category: 'all', sort: 'modifiedDesc', invocationId: 'find-1', querySequence: 1,
+      })
+      const row = document.querySelector<HTMLElement>('[role=option]')!
+      expect(row.textContent).toContain('example.png')
+      expect(document.body.textContent).toContain(description)
+      const documents = document.querySelector<HTMLButtonElement>('.find-documents-button')
+      if (scope === 'public-preview') {
+        expect(tauriCapture.invoke).toHaveBeenCalledWith('get_find_documents_access', { invocationId: 'find-1' })
+        await act(async () => documents!.click())
+        expect(tauriCapture.invoke).toHaveBeenCalledWith('grant_find_documents_access', { invocationId: 'find-1', remember: true })
+        await act(async () => documents!.click())
+        expect(tauriCapture.invoke).toHaveBeenCalledWith('revoke_find_documents_access', { invocationId: 'find-1' })
+      } else {
+        expect(documents).toBeNull()
+        expect(tauriCapture.invoke.mock.calls.some(([command]) => command.includes('documents_access'))).toBe(false)
+      }
+      const activeRow = document.querySelector<HTMLElement>('[role=option]')!
+      await act(async () => { activeRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+      expect(tauriCapture.invoke).toHaveBeenCalledWith('execute_result', {requestId: 'file-request-1', resultId: 'file-result-1'})
+      expect(tauriCapture.invoke).toHaveBeenCalledWith('load_find_thumbnail', {requestId: 'file-request-1', resultId: 'file-result-1'})
+      expect(tauriCapture.capabilities).not.toHaveBeenCalled()
+    } finally {
+      await pagehide()
+      Reflect.deleteProperty(window, '__UIPILOT_MACOS_FIND__')
+      windowCapture.label = 'main'
+    }
+  })
+
+  it('enables only Find when a Mac preview reports files without other builtins', async () => {
+    const { client, emit } = fakeClient()
+    let favorite = false
+    vi.mocked(client.setBuiltinFeatureFavorite).mockImplementation(async () => { favorite = true })
+    vi.mocked(client.searchApps).mockImplementation(async ({ query }) => ({
+      requestId: 'preview-find',
+      items: [{
+        ...findLauncherItem(query), favorite: { target: { kind: 'builtin', feature: 'find' }, favorite },
+      }, { resultId: 'screenshot', title: 'Screenshot', iconKind: 'screenshot', activation: { kind: 'openScreenshot' } }],
+    }))
+    const core = createLauncherCore(client, undefined, { ...hostSnapshot('macos'), files: true })
+    await core.start()
+    try {
+      emit(shown('mac-find'))
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+      core.openPluginContextMenu(0)
+      core.setPluginFavorite(0, true)
+      core.closePluginContextMenu()
+      await vi.waitFor(() => expect(core.getSnapshot().results[0].favorite?.favorite).toBe(true))
+      expect(client.setBuiltinFeatureFavorite).toHaveBeenCalledExactlyOnceWith({ feature: 'find', favorite: true })
+      core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/find 字体', inputType: 'insertText' })
+      core.keyDown('Enter', false)
+      await vi.waitFor(() => expect(client.openFind).toHaveBeenCalledWith({ query: '字体', invocationId: 'mac-find', querySequence: 3 }))
+      expect(client.startScreenshot).not.toHaveBeenCalled()
+    } finally { core.destroy() }
+  })
+
+  it('routes Mac text and slash queries through application search only', async () => {
+    const { client, emit } = fakeClient()
+    client.cancelTranslationSelection = vi.fn(async () => {})
+    const core = createLauncherCore(client, undefined, hostSnapshot('macos'))
+    await core.start()
+    try {
+      emit(shown('mac-typing'))
+      for (const value of ['Calc', '/find something']) {
+        core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value, inputType: 'insertText' })
+        await vi.waitFor(() => expect(client.searchApps).toHaveBeenCalledWith(expect.objectContaining({query: value})))
+      }
+      core.keyDown('Enter', false)
+      expect(client.openFind).not.toHaveBeenCalled()
+      expect(client.cancelTranslationSelection).not.toHaveBeenCalled()
+      await core.requestHide()
+      expect(client.hideLauncher).toHaveBeenCalledWith('mac-typing')
+    } finally { core.destroy() }
+  })
+
+  it('releases only the Mac recording owner after a new invocation', async () => {
+    const { client, emit } = fakeClient()
+    const core = createLauncherCore(client, undefined, hostSnapshot('macos'))
+    await core.start()
+    try {
+      emit(shown('A', 'settings'))
+      await core.setHotkeyRecordingPhase('recording')
+      emit(shown('B', 'launcher'))
+      expect(core.getSnapshot().view).toBe('launcher')
+      await core.setHotkeyRecordingPhase('idle')
+      expect(client.setHotkeyRecording).toHaveBeenNthCalledWith(1, { recording: true, invocationId: 'A' })
+      expect(client.setHotkeyRecording).toHaveBeenNthCalledWith(2, { recording: false, invocationId: 'A' })
+    } finally { core.destroy() }
+  })
+
+  it('drops a pending capability snapshot when its window unloads', async () => {
+    resetAdapterDocument()
+    const result = deferred<ReturnType<typeof hostSnapshot>>()
+    tauriCapture.capabilities.mockReturnValue(result.promise)
+    await act(async () => { await import('./main') })
+    await pagehide()
+    await act(async () => { result.resolve(hostSnapshot('macos')) })
+    expect(document.querySelector('#app')?.childElementCount).toBe(0)
+    expect(tauriCapture.listen).not.toHaveBeenCalled()
+  })
+
+  it('retries a failed capability read without mounting optional services', async () => {
+    resetAdapterDocument()
+    tauriCapture.capabilities.mockResolvedValueOnce({version: 99}).mockResolvedValue(hostSnapshot('macos'))
+    tauriCapture.listen.mockResolvedValue(vi.fn())
+    tauriCapture.invoke.mockResolvedValue(emptySettings)
+    try {
+      await act(async () => { await import('./main') })
+      expect(tauriCapture.listen).not.toHaveBeenCalled()
+      const retry = document.querySelector<HTMLButtonElement>('#app button')
+      expect(retry?.textContent).toBe('重试')
+      await act(async () => retry!.click())
+      await vi.waitFor(() => expect(tauriCapture.invoke).toHaveBeenCalledWith('load_settings'))
+      expect(tauriCapture.capabilities).toHaveBeenCalledTimes(2)
+    } finally { await pagehide() }
+  })
 
   it('renders but does not report startup readiness until the focus listener is installed', async () => {
     resetAdapterDocument()
@@ -9771,6 +10484,8 @@ describe('file protocol', () => {
       { ...valid, total: '-1' },
       { ...valid, status: 'unknown' },
       { ...valid, items: [{ ...valid.items[0], sizeBytes: '01' }] },
+      { ...valid, items: [{ ...valid.items[0], canOpenDocument: 'yes' }] },
+      { ...valid, items: [{ ...valid.items[0], canOpenDocument: true, kind: 'folder', sizeBytes: null }] },
       { ...valid, items: [{ ...valid.items[0], kind: 'directory' }] },
       { ...valid, items: [{ ...valid.items[0], modifiedUtc: '2026-07-22' }] },
       Object.assign(Object.create({ inherited: true }), valid),
@@ -10976,6 +11691,19 @@ describe('command hotkey entry', () => {
     } finally { core.destroy(); vi.useRealTimers() }
   })
 
+  it('routes a signed Mac main-result shortcut with its binding and rejects Window resolutions', async () => {
+    const fake = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos', plugins: false,
+      commandHotkeys: false, pluginManagement: true, macPluginMainResults: true, macPluginCommandShortcutSettings: true })
+    fake.emit({...shown('mac-command-binding'), commandEntry: entry})
+    await Promise.resolve(); await Promise.resolve()
+    expect(fake.client.searchApps).toHaveBeenCalledWith(expect.objectContaining({ submit: true, stableCommandTarget: entry }))
+    vi.mocked(fake.client.resolvePublicPluginCommandEntry).mockResolvedValueOnce({pluginId:entry.pluginId, commandId:entry.commandId,
+      commandLabel:'demo', inputPlaceholder:null, inputRequired:false, outputMode:'window', activationMode:'submit'})
+    fake.core.commandHotkeyEntry(entry)
+    await Promise.resolve(); await Promise.resolve()
+    expect(fake.client.commitPluginWindowTransfer).not.toHaveBeenCalled()
+    fake.core.destroy()
+  })
   it('commits a no-input command once with stable identity and no result action', async () => {
     const fake = await startedCore(); const { core } = fake
     fake.emit(shown('hotkey-invocation'))
@@ -11774,6 +12502,15 @@ describe('single Panel production share flow', () => {
       const frame = document.createElement('iframe'); document.body.append(frame)
       const doc = frame.contentDocument!, win = frame.contentWindow! as any
       doc.open(); doc.write(readFileSync(`examples/public-plugins/com.uipilot.${kind}/package/dist/panel.html`, 'utf8')); doc.close()
+      // JSDOM cannot generate a trusted user click. Capture the actual installed
+      // button handler to exercise both rejected synthetic and admitted native clicks.
+      const clicks = new WeakMap<HTMLButtonElement, EventListener>()
+      const buttonProto = win.HTMLButtonElement.prototype
+      const addListener = buttonProto.addEventListener
+      buttonProto.addEventListener = function(type: string, listener: EventListener, ...rest: unknown[]) {
+        if (type === 'click') clicks.set(this, listener)
+        return addListener.call(this, type, listener, ...rest)
+      }
       const runtime = kind === 'ocr' ? ocrShareRuntime : translateShareRuntime
       const context = vm.createContext({ window: win, document: doc, Object, Function, Array, JSON, Reflect, WeakSet, Set, Number, TextEncoder, queueMicrotask, setTimeout, clearTimeout, setInterval, clearInterval })
       let active = true
@@ -11814,7 +12551,7 @@ describe('single Panel production share flow', () => {
         .replace('__RUNTIME_ACTIONS__', 'true').replaceAll('__SESSION_EPOCH__', epoch).replace('__HOST_KEYS__', JSON.stringify(JSON.parse(readFileSync(`examples/public-plugins/com.uipilot.${kind}/package/plugin.json`, 'utf8')).panel.hostKeys ?? []))
       vm.runInContext(script, context)
       const mounted = (kind === 'ocr' ? mountOcrSharePanel : mountTranslateSharePanel)(doc, win.uipilotPluginPanel)
-      const result = { win, doc, invoke, epoch,
+      const result = { win, doc, invoke, epoch, clicks,
         async initialize() {
           const command = await runtime.onCommand({ requestId: `${epoch}-init`, commandId: 'default', input: '' }, api)
           await win.__UIPILOT_PLUGIN_PANEL_UPDATE__({ requestId: `${epoch}-init`, sessionEpoch: epoch, input: '', data: command.data, theme: 'dark' })
@@ -11850,7 +12587,10 @@ describe('single Panel production share flow', () => {
     try {
       await act(async () => source.doc.dispatchEvent(new source.win.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })))
       const share = [...source.doc.querySelectorAll('.uipilot-context-action')].find((node: any) => node.textContent.includes('分享')) as HTMLButtonElement
-      expect(share).toBeDefined(); await act(async () => share.click())
+      expect(share).toBeDefined()
+      await act(async () => share.click())
+      expect(source.invoke).not.toHaveBeenCalledWith('plugin_share_begin', expect.anything())
+      await act(async () => source.clicks.get(share).call(share, { isTrusted: true }))
       await vi.waitFor(() => expect(mounted.host.querySelector('[aria-label="分享文字"]')).not.toBeNull())
       expect(selectCount).toBe(0); expect(serviceCalls).toHaveLength(0)
       expect(mounted.host.textContent).toContain('保留草稿'); expect(mounted.host.textContent).toContain('翻译文字')
@@ -11931,4 +12671,561 @@ describe('single Panel share ownership', () => {
     expect(a.client.submitPluginPanel).toHaveBeenCalledTimes(1)
     a.core.destroy()
   })
+})
+it.each([13, 229])('does not execute a WK IME confirmation after compositionend (code %s), but accepts the next Enter', async (keyCode) => {
+  Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) })
+  const fake = fakeClient(); const core = createLauncherCore(fake.client, undefined, { ...previewCapabilities, platform: 'macos' })
+  await core.start(); fake.emit(shown('ime-wk-owner'))
+  const mounted = await mountLauncherView(core)
+  const keyDown = vi.spyOn(core, 'keyDown')
+  try {
+    const input = mounted.host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode, bubbles: true }))
+    })
+    expect(keyDown).not.toHaveBeenCalledWith('Enter', false, false)
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true })); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true })) })
+    expect(keyDown).toHaveBeenCalledWith('Enter', false, false)
+    expect(mounted.host.querySelector('.launcher-drag-region[data-tauri-drag-region]')).not.toBeNull()
+    expect(input.hasAttribute('data-tauri-drag-region')).toBe(false)
+  } finally { await mounted.unmount(); core.destroy() }
+})
+
+it('shows Mac installed command favorites with execution closed and refreshes their persisted favorite state', async () => {
+  const { client, emit } = fakeClient()
+  let favorite = true
+  vi.mocked(client.searchApps).mockImplementation(async () => ({ requestId: 'mac-catalog', replaceLocalResults: true, items: [{
+    resultId: 'catalog-upper', title: '/demo-upper', subtitle: 'Demo Multi · 当前 Mac 版本暂不可运行', hasDefaultAction: false,
+    activation: { kind: 'unavailablePlugin', pluginId: 'com.uipilot.demo-multi', commandId: 'upper', favorite },
+    favorite: { target: { kind: 'publicPlugin', pluginId: 'com.uipilot.demo-multi', commandId: 'upper' }, favorite },
+  }] }))
+  vi.mocked(client.setPublicPluginFavorite).mockImplementation(async input => { favorite = input.favorite })
+  const core = createLauncherCore(client, undefined, { ...previewCapabilities, platform: 'macos', plugins: false, pluginManagement: true, builtinFeatures: false })
+  await core.start()
+  try {
+    emit(shown('mac-catalog'))
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    expect(core.getSnapshot().results[0].favorite?.favorite).toBe(true)
+    core.activateResult(0)
+    expect(core.getSnapshot().status).toContain('尚未开放插件运行')
+    expect(client.executeResult).not.toHaveBeenCalled()
+    core.keyDown('Enter', false)
+    expect(client.executeResult).not.toHaveBeenCalled()
+    core.openPluginContextMenu(0); core.setPluginFavorite(0, false); core.closePluginContextMenu()
+    await vi.waitFor(() => expect(core.getSnapshot().results[0].favorite?.favorite).toBe(false))
+    expect(client.setPublicPluginFavorite).toHaveBeenCalledExactlyOnceWith({ pluginId: 'com.uipilot.demo-multi', commandId: 'upper', favorite: false })
+    core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/demo-upper hello', inputType: 'insertText' })
+    await vi.waitFor(() => expect(core.getSnapshot().results[0]?.title).toBe('/demo-upper'))
+    expect(client.listPlugins).not.toHaveBeenCalled()
+    expect(client.listPublicPlugins).not.toHaveBeenCalled()
+  } finally { core.destroy() }
+})
+it('validates closed Mac catalog identity and never accepts executable rows through the management capability', async () => {
+  const activation = { kind: 'unavailablePlugin' as const, pluginId: 'com.uipilot.demo-multi', commandId: 'upper', favorite: true }
+  expect(safeLauncherActivation(activation)).toEqual(activation)
+  for (const value of [{ ...activation, commandId: '../upper' }, { ...activation, pluginId: 'Invalid/id' }, { ...activation, favorite: 'yes' }, { ...activation, initialArgument: 'x' }]) expect(safeLauncherActivation(value)).toBeUndefined()
+  const { client, emit } = fakeClient()
+  const item = { resultId: 'upper', title: '/demo-upper', activation, hasDefaultAction: false, favorite: { target: { kind: 'publicPlugin' as const, pluginId: activation.pluginId, commandId: activation.commandId }, favorite: true } }
+  vi.mocked(client.searchApps).mockResolvedValue({ requestId: 'catalog-strict', replaceLocalResults: true, items: [
+    item, { ...item, hasDefaultAction: true }, { ...item, activation: { kind: 'executeResult' } },
+    { ...item, favorite: { ...item.favorite, target: { ...item.favorite.target, commandId: 'lower' } } },
+    { ...item, pluginIconUrl: 'uipilot-public-plugin://localhost/icon.png' },
+  ] })
+  const core = createLauncherCore(client, undefined, { ...previewCapabilities, platform: 'macos', plugins: false, pluginManagement: true, builtinFeatures: false })
+  await core.start()
+  try { emit(shown('mac-catalog-strict')); await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1)); expect(core.getSnapshot().results[0].title).toBe('/demo-upper') }
+  finally { core.destroy() }
+})
+
+
+it.each(['context', 'keyboard'] as const)('opens the exact Mac command settings from %s without running plugins', async (entry) => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const { client: baseClient, emit } = fakeClient()
+  const pluginId = 'com.test.multi'
+  const installed = { revision: '4', plugins: [{ pluginId, name: 'Multi', description: '', version: '1.0.0', enabled: true,
+    commands: [
+      { id: 'lower', name: 'demo-lower', defaultName: 'demo-lower', nameOverride: null, favorite: false },
+      { id: 'upper', name: 'mac-upper', defaultName: 'demo-upper', nameOverride: 'mac-upper', favorite: true },
+    ], permissions: [], settings: [], values: {} }] }
+  const client = { ...baseClient, macPluginManagement: { list: vi.fn(async () => installed) } as unknown as import('./macos-plugin-management-client').MacPluginManagementClient }
+  vi.mocked(client.searchApps).mockResolvedValue({ requestId: 'mac-route', replaceLocalResults: true, items: [{
+    resultId: 'upper', title: '/mac-upper', hasDefaultAction: false,
+    activation: { kind: 'unavailablePlugin', pluginId, commandId: 'upper', favorite: true },
+    favorite: { target: { kind: 'publicPlugin', pluginId, commandId: 'upper' }, favorite: true },
+  }] })
+  const core = createLauncherCore(client, undefined, { ...previewCapabilities, platform: 'macos', plugins: false, pluginManagement: true, builtinFeatures: false })
+  await core.start()
+  const view = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('mac-route')))
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    await act(async () => view.host.querySelector('[role="combobox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })))
+    expect(document.querySelector('.uipilot-context-actions')).toBeNull()
+    if (entry === 'context') await act(async () => view.host.querySelector('[role="option"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+    else await act(async () => view.host.querySelector('[role="combobox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })))
+    const action = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"], .uipilot-context-action')].find(e => e.textContent === '插件设置')
+    await vi.waitFor(() => expect(action()).toBeDefined())
+    expect(view.host.querySelector('.launcher-operations-trigger')?.textContent).toContain('⌘+K')
+    if (entry === 'keyboard') {
+      expect(document.activeElement).toBe(action())
+      await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })))
+      expect(document.activeElement?.textContent).toBe('打开设置')
+      await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })))
+      await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+    } else await act(async () => action()!.click())
+    await vi.waitFor(() => expect(view.host.querySelector<HTMLInputElement>('[aria-label="启动名称"]')?.value).toBe('mac-upper'))
+    expect(core.getSnapshot().settingsTab).toBe('plugins')
+    expect(view.host.querySelector('[aria-label="取消常用"]')).not.toBeNull()
+    expect(document.activeElement).toBe(view.host.querySelector('.mac-plugin-detail h2'))
+    expect(client.executeResult).not.toHaveBeenCalled()
+    expect(client.openPluginPanel).not.toHaveBeenCalled()
+    expect(client.listPublicPlugins).not.toHaveBeenCalled()
+    // Command+F from a Mac detail returns to the list, keeping keyboard navigation usable.
+    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true, cancelable: true })))
+    expect(document.activeElement).toBe(view.host.querySelector('[aria-label="搜索插件名称或启动命令"]'))
+    expect(view.host.querySelector('.mac-plugin-detail')).toBeNull()
+    // The one-shot command destination must not reopen after changing tabs.
+    await activateSettingsTab(view.host, '通用')
+    await activateSettingsTab(view.host, '插件')
+    expect(view.host.querySelector('.mac-plugin-detail')).toBeNull()
+  } finally { await view.unmount(); core.destroy() }
+})
+
+it('offers the Mac web command favorite context menu and completes it before executing a parameter search', async () => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const { client, emit } = fakeClient()
+  let favorite = false
+  vi.mocked(client.setBuiltinFeatureFavorite).mockImplementation(async input => { favorite = input.favorite })
+  vi.mocked(client.searchApps).mockImplementation(async request => ({ requestId: 'mac-web-command', replaceLocalResults: true, items: request.query.trim() === '/web-search 中文 & test' ? [{
+    resultId: 'web-query', title: 'Bing 搜索', subtitle: '搜索：中文 & test', iconKind: 'webSearch', activation: executeActivation, hasDefaultAction: true,
+  }] : [{ resultId: 'web-entry', title: '/web-search', subtitle: '输入关键词搜索网页', iconKind: 'webSearch',
+    favorite: { target: { kind: 'builtin', feature: 'webSearch' }, favorite },
+    activation: { kind: 'completion', completionText: '/web-search ' }, hasDefaultAction: false,
+  }] }))
+  const core = createLauncherCore(client, undefined, { ...previewCapabilities, platform: 'macos', plugins: false, builtinFeatures: false, webSearch: true })
+  await core.start()
+  const mounted = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('mac-web-command')))
+    await vi.waitFor(() => expect(mounted.host.querySelectorAll('[role="option"]')).toHaveLength(1))
+    await act(async () => mounted.host.querySelector<HTMLElement>('[role="option"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })))
+    let action: HTMLElement | undefined
+    await vi.waitFor(() => { action = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.trim() === '设为常用'); expect(action).toBeDefined() })
+    await act(async () => action!.click())
+    expect(client.setBuiltinFeatureFavorite).toHaveBeenCalledExactlyOnceWith({ feature: 'webSearch', favorite: true })
+    await vi.waitFor(() => expect(core.getSnapshot().results[0]?.favorite?.favorite).toBe(true))
+    await act(async () => core.keyDown('Enter', false))
+    expect(core.getSnapshot().query).toBe('/web-search ')
+    expect(client.executeResult).not.toHaveBeenCalled()
+    expect(client.listBuiltinFeatures).not.toHaveBeenCalled()
+    await act(async () => core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/web-search 中文 & test', inputType: 'insertText' }))
+    await vi.waitFor(() => expect(core.getSnapshot().results[0]?.title).toBe('Bing 搜索'))
+    expect(core.getSnapshot().results[0].favorite).toBeUndefined()
+    await act(async () => core.keyDown('Enter', false))
+    expect(client.executeResult).toHaveBeenCalledExactlyOnceWith({ requestId: 'mac-web-command', resultId: 'web-query' })
+  } finally { await mounted.unmount(); core.destroy() }
+})
+
+it('keeps the Mac web command capability limited to its fixed completion and own favorite identity', () => {
+  const entry: ResultItem = { resultId: 'web-entry', title: '/web-search', iconKind: 'webSearch', hasDefaultAction: false,
+    activation: { kind: 'completion', completionText: '/web-search ' },
+    favorite: { target: { kind: 'builtin', feature: 'webSearch' }, favorite: false } }
+  const invalid: ResultItem[] = [
+    { ...entry, activation: { kind: 'completion', completionText: '/quicklinks ' } },
+    { ...entry, activation: { kind: 'completion', completionText: '/web-search injected' } },
+    { ...entry, title: '/quicklinks' },
+    { ...entry, hasDefaultAction: true },
+    { ...entry, favorite: { target: { kind: 'builtin', feature: 'quicklinks' }, favorite: false } },
+    { ...entry, favorite: undefined },
+    { ...entry, pluginIconUrl: 'uipilot-public-plugin://localhost/icon.png' },
+  ]
+  for (const webSearch of [true, false]) {
+    const host = { ...previewCapabilities, platform: 'macos' as const, plugins: false, builtinFeatures: false, webSearch }
+    expect(resultAvailable(host, entry.activation, entry)).toBe(webSearch)
+    for (const row of invalid) expect(resultAvailable(host, row.activation, row)).toBe(false)
+  }
+})
+
+it('opens and edits Mac quicklinks with Command shortcuts without enabling unrelated builtins', async () => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const { client, emit } = fakeClient()
+  const host = { ...previewCapabilities, platform: 'macos' as const, plugins: false, builtinFeatures: false, quicklinks: true }
+  const entry: ResultItem = { resultId: 'links', title: '/quicklinks', iconKind: 'quicklinks', activation: { kind: 'openQuicklinks' }, hasDefaultAction: false,
+    favorite: { target: { kind: 'builtin', feature: 'quicklinks' }, favorite: false } }
+  vi.mocked(client.searchApps).mockResolvedValue({ requestId: 'mac-links', replaceLocalResults: true, items: [entry] })
+  const core = createLauncherCore(client, undefined, host)
+  await core.start()
+  const mounted = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('mac-links')))
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    await act(async () => mounted.host.querySelector<HTMLElement>('[role="option"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })))
+    let favorite: HTMLElement | undefined
+    await vi.waitFor(() => { favorite = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent?.trim() === '设为常用'); expect(favorite).toBeDefined() })
+    await act(async () => favorite!.click())
+    expect(client.setBuiltinFeatureFavorite).toHaveBeenCalledWith({ feature: 'quicklinks', favorite: true })
+    await act(async () => core.keyDown('Enter', false))
+    await vi.waitFor(() => expect(core.getSnapshot().quicklinks?.status).toBe('ready'))
+    expect(client.listBuiltinFeatures).not.toHaveBeenCalled()
+    const input = mounted.host.querySelector<HTMLInputElement>('[aria-label="搜索快速链接目录"]')!
+    await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true, cancelable: true })))
+    expect(core.getSnapshot().quicklinks?.createDraft).toBeDefined()
+    await act(async () => {
+      core.setNewQuicklinkDraft('name', 'Mac 链接')
+      core.setNewQuicklinkDraft('command', 'mac-link')
+      core.setNewQuicklinkDraft('template', 'https://example.test/?q={Query}')
+    })
+    const createLink = document.querySelector<HTMLInputElement>('[role="dialog"] [aria-label="链接"]')!
+    createLink.focus(); createLink.setSelectionRange(3, 3)
+    const createArrow = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })
+    await act(async () => createLink.dispatchEvent(createArrow))
+    expect(createArrow.defaultPrevented).toBe(true)
+    expect(createLink.selectionStart).toBe(2)
+    expect(core.getSnapshot().quicklinks?.createDraft?.template).toBe('https://example.test/?q={Query}')
+    await act(async () => core.saveNewQuicklink())
+    expect(core.getSnapshot().quicklinks?.items[0].command).toBe('mac-link')
+    const link = mounted.host.querySelector<HTMLInputElement>('.quicklinks-editor [aria-label="链接"]')!
+    link.focus(); link.setSelectionRange(5, 5)
+    const arrow = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    await act(async () => link.dispatchEvent(arrow))
+    expect(arrow.defaultPrevented).toBe(true)
+    expect(link.selectionStart).toBe(6)
+    expect(link.value).toBe('https://example.test/?q={Query}')
+    expect(core.getSnapshot().quicklinks?.draft.template).toBe(link.value)
+    await act(async () => { core.setQuicklinkDraft('name', '已修改') })
+    const name = mounted.host.querySelector<HTMLInputElement>('.quicklinks-editor [aria-label="目录名称"]')!
+    await act(async () => name.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true, cancelable: true })))
+    await vi.waitFor(() => expect(core.getSnapshot().quicklinks?.items[0].name).toBe('已修改'))
+    expect(mounted.host.querySelector('#launcher-status-message')?.textContent).toContain('已保存')
+    expect(mounted.host.querySelector('.quicklinks-editor-status')).toBeNull()
+    expect(client.executeResult).not.toHaveBeenCalled()
+    expect(client.hideLauncher).not.toHaveBeenCalled()
+    await act(async () => core.deleteQuicklink())
+    expect(core.getSnapshot().quicklinks?.items).toHaveLength(0)
+  } finally { await mounted.unmount(); core.destroy() }
+})
+
+it('admits only Mac quicklink entry and well-formed custom completions through the narrow capability', () => {
+  const host = { ...previewCapabilities, platform: 'macos' as const, plugins: false, builtinFeatures: false, quicklinks: true }
+  const row: ResultItem = { resultId: 'link', title: '/custom-link', activation: { kind: 'completion', completionText: '/custom-link ' }, hasDefaultAction: false }
+  expect(resultAvailable(host, row.activation, row)).toBe(true)
+  expect(resultAvailable({ ...host, quicklinks: false }, row.activation, row)).toBe(false)
+  for (const bad of [
+    { ...row, title: '/bad name' }, { ...row, hasDefaultAction: true },
+    { ...row, activation: { kind: 'completion' as const, completionText: '/another ' } },
+    { ...row, pluginIconUrl: 'uipilot-public-plugin://localhost/icon.png' },
+  ]) expect(resultAvailable(host, bad.activation, bad)).toBe(false)
+  const screenshot: ResultItem = { resultId: 'shot', title: '/screenshot', iconKind: 'screenshot', activation: { kind: 'openScreenshot' } }
+  expect(resultAvailable({ ...host, screenshot: false }, screenshot.activation, screenshot)).toBe(false)
+})
+
+it.each(['button', 'backspace', 'button-with-text', 'backspace-after-text'] as const)('keeps Mac paste-event image bytes and removes the input prefix with %s', async method => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) })
+  const fake = fakeClient()
+  vi.mocked(fake.client.searchApps).mockResolvedValue({ requestId: 'normal', replaceLocalResults: true, items: [{ resultId: 'ordinary', title: 'Ordinary application', subtitle: 'App', activation: { kind: 'openQuicklinks' } }] })
+  const macLauncherImage = {
+    clipboardSequence: vi.fn(async () => 77),
+    import: vi.fn(async () => ({ id: 'image', width: 1, height: 1, mimeType: 'image/png' as const, byteLength: 1, previewDataUrl: 'data:image/png;base64,AA==' })),
+    clear: vi.fn(async () => {}),
+  }
+  const core = createLauncherCore({ ...fake.client, macLauncherImage }, undefined, { ...previewCapabilities, platform: 'macos' })
+  await core.start()
+  fake.emit(shown('paste-owner'))
+  const bind = vi.spyOn(nativeInput, 'bindNativeTextInput')
+  const mounted = await mountLauncherView(core)
+  const keyDown = vi.spyOn(core, 'keyDown')
+  try {
+    const input = mounted.host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    await vi.waitFor(() => expect(input.getAttribute('aria-expanded')).toBe('true'))
+    const originalActive = input.getAttribute('aria-activedescendant')
+    expect(originalActive).toBeTruthy()
+    expect(mounted.host.textContent).toContain('1 个结果')
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    const file = { type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([43]).buffer }
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ type: file.type, getAsFile: () => file }], files: [file] } })
+    await act(async () => { input.dispatchEvent(paste) })
+    expect(paste.defaultPrevented).toBe(true)
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(input.hasAttribute('aria-activedescendant')).toBe(false)
+    expect(mounted.host.textContent).not.toContain('1 个结果')
+    expect(macLauncherImage.clipboardSequence).not.toHaveBeenCalled()
+    expect(macLauncherImage.import).toHaveBeenCalledWith('paste-owner', expect.any(Number), { kind: 'bytes', mimeType: 'image/png', bytes: [43] }, undefined)
+    const prefix = input.closest('.ant-input-affix-wrapper')!.querySelector('.ant-input-prefix')
+    expect(prefix?.querySelector('img[alt="已粘贴的图片"]')).toBeTruthy()
+    expect(mounted.host.querySelector('.launcher-results-region img[alt="已粘贴的图片"]')).toBeNull()
+    expect(mounted.host.querySelector('input[role="combobox"]')).toBe(input)
+    input.focus()
+    const backspace = (init: KeyboardEventInit = {}) => {
+      const key = new KeyboardEvent('keydown', {key:'Backspace',bubbles:true,cancelable:true,...init})
+      input.dispatchEvent(key)
+      return key.defaultPrevented
+    }
+    expect(backspace({isComposing:true})).toBe(false)
+    expect(backspace({keyCode:229})).toBe(false)
+    expect(macLauncherImage.clear).not.toHaveBeenCalled()
+    expect(mounted.host.querySelector('#launcher-results [role="option"]')).toBeNull()
+    const enter = () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await act(async () => { enter() })
+    expect(keyDown).not.toHaveBeenCalledWith('Enter', false, false)
+    if (method === 'button-with-text' || method === 'backspace-after-text') {
+      const registration = bind.mock.calls.find(([node]) => node === input)!
+      const edit = (value: string, inputType: string) =>
+        act(async () => registration[2]({kind:'ordinaryInput',control:registration[1],value,inputType}))
+      await edit('abc', 'insertText')
+      input.setSelectionRange(0,0)
+      expect(backspace()).toBe(false)
+      input.setSelectionRange(1,2)
+      expect(backspace()).toBe(false)
+      await edit('ac', 'deleteContentBackward')
+      expect(input.value).toBe('ac')
+      if (method === 'backspace-after-text') {
+        input.select()
+        expect(backspace()).toBe(false)
+        await edit('', 'deleteContentBackward')
+        expect(prefix?.querySelector('img')).toBeTruthy()
+      }
+      expect(macLauncherImage.clear).not.toHaveBeenCalled()
+    }
+    if (method === 'backspace' || method === 'backspace-after-text') {
+      await act(async () => { expect(backspace()).toBe(true) })
+    } else {
+      const remove = prefix!.querySelector<HTMLButtonElement>('[aria-label="移除图片"]')!
+      const down = new MouseEvent('mousedown', {bubbles:true,cancelable:true})
+      remove.dispatchEvent(down)
+      expect(down.defaultPrevented).toBe(true)
+      remove.focus()
+      await act(async () => { remove.click() })
+    }
+    expect(document.activeElement).toBe(input)
+    expect(macLauncherImage.clear).toHaveBeenCalledTimes(1)
+    if (method === 'button-with-text') {
+      expect(input.value).toBe('ac')
+      expect(core.getSnapshot().query).toBe('ac')
+      await vi.waitFor(() => expect(fake.client.searchApps).toHaveBeenCalledWith(expect.objectContaining({query:'ac'})))
+    } else {
+      expect(input.getAttribute('aria-activedescendant')).toBe(originalActive)
+    }
+    expect(input.getAttribute('aria-expanded')).toBe('true')
+    expect(mounted.host.textContent).toContain('1 个结果')
+    await act(async () => { enter() })
+    expect(keyDown).toHaveBeenCalledWith('Enter', false, false)
+  } finally { await mounted.unmount(); core.destroy() }
+})
+
+it('runs Mac main-result suggestions, submit, and registered copy with full plugin surfaces closed', async () => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const { client, emit } = fakeClient()
+  const pluginId = 'com.uipilot.demo-return'
+  const command = { pluginId, commandId: 'default', commandLabel: 'demo-return', argument: 'hello' }
+  vi.mocked(client.searchApps).mockImplementation(async request => {
+    if (request.query === '/dem') return { requestId: 'catalog', replaceLocalResults: true, items: [{
+      title: '/demo-return', resultId: 'command', hasDefaultAction: false,
+      activation: { kind: 'mainResultActivation', pluginId, commandId: 'default', commandLabel: 'demo-return', initialArgument: 'hello', favorite: false },
+      favorite: { target: { kind: 'publicPlugin', pluginId, commandId: 'default' }, favorite: false },
+    }] }
+    if (!request.submit) return { requestId: 'hint', items: [], commandHint: 'Enter' }
+    return { requestId: 'owned', mainResultCommand: command, items: [
+      { resultId: 'registered-copy', title: 'Copy hello', activation: executeActivation, hasDefaultAction: true },
+      { resultId: 'info', title: 'Detail only', activation: { kind: 'informational' }, hasDefaultAction: false },
+    ] }
+  })
+  const caps = { ...previewCapabilities, platform: 'macos' as const, plugins: false, macPluginMainResults: true, pluginManagement: true, builtinFeatures: false }
+  const core = createLauncherCore(client, undefined, caps)
+  await core.start()
+  const mounted = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('narrow-main')))
+    await act(async () => core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/dem', inputType: 'insertText' }))
+    await vi.waitFor(() => expect(mounted.host.querySelector('[role="option"]')?.textContent).toContain('/demo-return'))
+    const enter = async () => { await act(async () => { mounted.host.querySelector('[role="combobox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) }) }
+    await enter()
+    await vi.waitFor(() => expect(mounted.host.querySelector('.main-result-command-tag')?.textContent).toContain('/demo-return'))
+    await enter()
+    await vi.waitFor(() => expect(mounted.host.textContent).toContain('Detail only'))
+    expect(mounted.host.textContent).toContain('Copy hello')
+    await enter()
+    await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'owned', resultId: 'registered-copy' }))
+    expect(client.listenPluginPanelStatus).not.toHaveBeenCalled()
+    expect(client.listPublicPlugins).not.toHaveBeenCalled()
+  } finally { await mounted.unmount(); core.destroy() }
+})
+
+it('submits the selected Mac image receiver and exposes only its registered result', async () => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const { client, emit } = fakeClient()
+  const target = { pluginId: 'com.uipilot.qa-ocr', commandId: 'default' }
+  vi.mocked(client.searchApps).mockImplementation(async request => request.imageId ? {
+    requestId: 'image-request', items: [{ resultId: 'ocr-copy', title: '识别出的文字', activation: executeActivation, hasDefaultAction: true }],
+  } : { requestId: 'ordinary', items: [{ resultId: 'app', title: '普通应用', activation: { kind: 'openQuicklinks' } }] })
+  const macLauncherImage = {
+    import: vi.fn(async () => ({ id: 'shown-id', width: 2, height: 2, mimeType: 'image/png' as const, byteLength: 1, previewDataUrl: 'data:image/png;base64,AA==' })),
+    commands: vi.fn(async () => [{ ...target, name: 'qa-ocr', displayName: 'Image Reader', runnable: true }, { pluginId: 'com.uipilot.more', commandId: 'default', name: 'second', displayName: 'Second', disabledReason: '请在设置中授予 OCR 所需权限', runnable: false }]), clear: vi.fn(async () => {}),
+  }
+  const core = createLauncherCore({ ...client, macLauncherImage }, undefined, { ...previewCapabilities, platform: 'macos', plugins: false, macPluginMainResults: true })
+  await core.start()
+  const bind = vi.spyOn(nativeInput, 'bindNativeTextInput')
+  const view = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('image-owner')))
+    const input = view.host.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    const file = { type: 'image/png', size: 1, arrayBuffer: async () => Uint8Array.of(1).buffer }
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ type: file.type, getAsFile: () => file }], files: [file] } })
+    await act(async () => { input.dispatchEvent(paste) })
+    expect(view.host.textContent).not.toContain('普通应用')
+    const blocked = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-commands button')].find(button => button.textContent?.includes('请在设置中授予 OCR 所需权限'))
+    expect(blocked?.disabled).toBe(true)
+    const ordinaryCalls = vi.mocked(client.searchApps).mock.calls.length
+    await act(async () => {
+      const registration = bind.mock.calls.find(([node]) => node === input)!
+      registration[2]({kind:'compositionStart',control:registration[1]})
+      registration[2]({kind:'compositionInput',control:registration[1],value:'READER',inputType:'insertCompositionText'})
+    })
+    expect(input.value).toBe('READER')
+    expect(view.host.querySelector('.launcher-image-commands button')).toBeNull()
+    await act(async () => {
+      const registration = bind.mock.calls.find(([node]) => node === input)!
+      registration[2]({kind:'compositionBoundary',control:registration[1]})
+    })
+    expect(view.host.textContent).not.toContain('/second')
+    expect(client.searchApps).toHaveBeenCalledTimes(ordinaryCalls)
+    const receiver = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-commands button')].find(button => button.textContent === '/qa-ocr')
+    expect(receiver).toBeDefined()
+    await act(async () => receiver!.click())
+    expect(client.searchApps).toHaveBeenCalledWith(expect.objectContaining({ imageId: 'shown-id', imageCommand: target, submit: true }))
+    await vi.waitFor(() => expect(view.host.querySelector('[role="option"]')?.textContent).toContain('识别出的文字'))
+    expect(client.executeResult).not.toHaveBeenCalled()
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'image-request', resultId: 'ocr-copy' }))
+  } finally { await view.unmount(); bind.mockRestore(); core.destroy() }
+})
+
+// Mac presentations are advertised independently of the full Windows plugin host.
+describe('Mac launcher plugin presentation capabilities', () => {
+  const host = { ...previewCapabilities, platform: 'macos' as const, plugins: false, pluginManagement: true, builtinFeatures: false }
+  const panel: ResultItem = {
+    resultId: 'mac-panel-row', title: '/demo-panel', hasDefaultAction: false,
+    activation: { kind: 'panelActivation', pluginId: 'com.uipilot.demo-panel', commandId: 'default', initialArgument: '中文 🧪', favorite: false },
+  }
+  const window: ResultItem = {
+    resultId: 'mac-window-row', title: '/demo-win', hasDefaultAction: false,
+    activation: { kind: 'windowActivation', pluginId: 'com.uipilot.demo-win', commandId: 'default', commandLabel: 'demo-win', initialArgument: '中文 🧪', favorite: false },
+  }
+
+  it('admits each presentation only with its own capability and matching installed icon', () => {
+    for (const [row, capability] of [[panel, 'macPluginPanels'], [window, 'macPluginWindows']] as const) {
+      expect(resultAvailable(host, row.activation, row)).toBe(false)
+      const enabled = { ...host, [capability]: true }
+      expect(resultAvailable(enabled, row.activation, row)).toBe(true)
+      expect(resultAvailable(enabled, row.activation, { ...row, pluginIconUrl: 'uipilot-public-plugin://localhost/__uipilot_icon/installed/com.other.plugin/1/icon.png' })).toBe(false)
+      expect(resultAvailable(enabled, row.activation, { ...row, hasDefaultAction: true })).toBe(false)
+      expect(resultAvailable(enabled, row.activation, { ...row, iconKind: 'screenshot' })).toBe(false)
+      expect(resultAvailable(enabled, row.activation, { ...row, actions: [{ actionId: 'copy', title: 'Copy' }] })).toBe(false)
+    }
+    expect(resultAvailable({ ...host, macPluginWindows: true }, panel.activation, panel)).toBe(false)
+    expect(resultAvailable({ ...host, macPluginPanels: true }, window.activation, window)).toBe(false)
+  })
+
+  it('opens and submits a Mac Panel through the current launcher result identity', async () => {
+    const fake = fakeClient()
+    vi.mocked(fake.client.searchApps).mockResolvedValue({ requestId: 'mac-panel-catalog', items: [panel], replaceLocalResults: true })
+    const core = createLauncherCore(fake.client, undefined, { ...host, macPluginPanels: true })
+    try {
+      await core.start()
+      fake.emit(shown('91'))
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+      const sequence = core.getSnapshot().querySequence
+      core.activateResult(0)
+      await vi.waitFor(() => expect(core.getSnapshot().panel?.pluginId).toBe('com.uipilot.demo-panel'))
+      expect(fake.client.openPluginPanel).toHaveBeenCalledExactlyOnceWith({
+        pluginId: 'com.uipilot.demo-panel', commandId: 'default', argument: '中文 🧪',
+        invocationId: '91', querySequence: sequence, requestId: 'mac-panel-catalog', resultId: panel.resultId,
+      })
+      expect(fake.client.submitPluginPanel).toHaveBeenCalledExactlyOnceWith({ sessionEpoch: '1', argument: '中文 🧪', uiIntentEpoch: expect.any(Number) })
+      expect(fake.client.listenPluginPanelFocusHostInput).toHaveBeenCalledOnce()
+      expect(fake.client.listenPluginPanelError).toHaveBeenCalledOnce()
+      expect(fake.client.listenPluginPanelStatus).toHaveBeenCalledOnce()
+      expect(fake.client.listenPluginPanelReset).toHaveBeenCalledOnce()
+      expect(fake.client.executeResult).not.toHaveBeenCalled()
+    } finally { core.destroy() }
+  })
+
+  it('retires a late Mac Panel open after a newer launcher invocation', async () => {
+    const fake = fakeClient()
+    const pending = deferred<PluginPanelCommandResult>()
+    vi.mocked(fake.client.searchApps).mockResolvedValue({ requestId: 'mac-panel-catalog', items: [panel], replaceLocalResults: true })
+    vi.mocked(fake.client.openPluginPanel).mockReturnValueOnce(pending.promise)
+    const core = createLauncherCore(fake.client, undefined, { ...host, macPluginPanels: true })
+    try {
+      await core.start()
+      fake.emit(shown('91'))
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+      core.activateResult(0)
+      fake.emit(shown('92'))
+      pending.resolve({ sessionEpoch: parseU64Decimal('41')!, pluginId: 'com.uipilot.demo-panel', commandLabel: 'demo-panel', hostKeys: [] })
+      await vi.waitFor(() => expect(fake.client.closePluginPanel).toHaveBeenCalledWith({ sessionEpoch: '41' }))
+      expect(fake.client.submitPluginPanel).not.toHaveBeenCalled()
+      expect(core.getSnapshot().panel).toBeUndefined()
+    } finally { core.destroy() }
+  })
+
+  it('commits a Mac Window transfer once through the normal submit search', async () => {
+    const fake = fakeClient()
+    vi.mocked(fake.client.searchApps)
+      .mockResolvedValueOnce({ requestId: 'mac-window-catalog', items: [window], replaceLocalResults: true })
+      .mockResolvedValueOnce({ requestId: 'mac-window-dispatch', items: [], windowTransferToken: 'mac-window-transfer' })
+    const core = createLauncherCore(fake.client, undefined, { ...host, macPluginWindows: true })
+    try {
+      await core.start()
+      fake.emit(shown('93'))
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+      core.activateResult(0)
+      await vi.waitFor(() => expect(fake.client.commitPluginWindowTransfer).toHaveBeenCalledExactlyOnceWith({ transferToken: 'mac-window-transfer' }))
+      expect(fake.client.searchApps).toHaveBeenLastCalledWith({
+        query: '/demo-win 中文 🧪', invocationId: '93', querySequence: expect.any(Number), submit: true,
+        completionOrigin: { phase: 'commit', pluginId: 'com.uipilot.demo-win', commandId: 'default' },
+      })
+      expect(fake.client.executeResult).not.toHaveBeenCalled()
+      expect(fake.client.openPluginPanel).not.toHaveBeenCalled()
+    } finally { core.destroy() }
+  })
+})
+
+it('moves Mac main query results with private-use arrows without editing the query', async () => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const {core, client, emit} = await startedCore(emptySettings, {...previewCapabilities, platform:'macos'})
+  vi.mocked(client.searchApps).mockResolvedValue({requestId:'query-arrow', items:
+    ['one','two'].map(resultId => ({resultId, title:resultId, activation:executeActivation, hasDefaultAction:true}))})
+  const mounted = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('mac-query-arrows')))
+    await act(async () => core.text({kind:'ordinaryInput', control:core.getSnapshot().queryControl,
+      value:'A🐱中', inputType:'insertText'}))
+    const input = mounted.host.querySelector<HTMLInputElement>('input[role=combobox]')!
+    await vi.waitFor(() => expect(mounted.host.querySelectorAll('#launcher-results [role=option]')).toHaveLength(2))
+    input.setSelectionRange(4,4)
+    const first=input.getAttribute('aria-activedescendant')
+    const press = async (key:string) => {
+      const event=new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true})
+      await act(async () => {input.dispatchEvent(event)})
+      expect(event.defaultPrevented).toBe(true)
+    }
+    await press('\uf701')
+    expect(input.getAttribute('aria-activedescendant')).not.toBe(first)
+    await press('\uf700')
+    expect(input.getAttribute('aria-activedescendant')).toBe(first)
+    await press('\uf702')
+    await press('\uf702')
+    expect(input.selectionStart).toBe(1)
+    expect(input.value).toBe('A🐱中')
+  } finally {await mounted.unmount();core.destroy()}
 })

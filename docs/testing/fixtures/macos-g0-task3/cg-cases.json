@@ -1,0 +1,478 @@
+{
+  "description": "Synthetic CG only; B and A straddle capture, P precedes publication. Front-to-back arrays omit the separately verified post-capture mask. Window bounds use [x,y,width,height].",
+  "displays": [
+    [
+      0,
+      0,
+      100,
+      100
+    ],
+    [
+      120,
+      0,
+      100,
+      100
+    ]
+  ],
+  "windows": {
+    "T": {
+      "pid": 1,
+      "layer": 0,
+      "alpha": 1,
+      "onscreen": true,
+      "rect": [
+        0,
+        0,
+        100,
+        100
+      ]
+    },
+    "Coff": {
+      "pid": 1,
+      "layer": 0,
+      "alpha": 1,
+      "onscreen": false,
+      "rect": [
+        0,
+        0,
+        100,
+        100
+      ]
+    },
+    "Cclear": {
+      "pid": 1,
+      "layer": 0,
+      "alpha": 0,
+      "onscreen": true,
+      "rect": [
+        0,
+        0,
+        100,
+        100
+      ]
+    },
+    "Opoint": {
+      "pid": 2,
+      "layer": 1,
+      "alpha": 1,
+      "onscreen": true,
+      "rect": [
+        0,
+        0,
+        40,
+        40
+      ]
+    },
+    "Opart": {
+      "pid": 2,
+      "layer": 1,
+      "alpha": 1,
+      "onscreen": true,
+      "rect": [
+        30,
+        10,
+        10,
+        20
+      ]
+    },
+    "Oelse": {
+      "pid": 2,
+      "layer": 1,
+      "alpha": 1,
+      "onscreen": true,
+      "rect": [
+        70,
+        70,
+        20,
+        20
+      ]
+    },
+    "F": {
+      "pid": 3,
+      "layer": 0,
+      "alpha": 1,
+      "onscreen": true,
+      "rect": [
+        0,
+        0,
+        40,
+        40
+      ]
+    },
+    "Wide": {
+      "pid": 1,
+      "layer": 0,
+      "alpha": 1,
+      "onscreen": true,
+      "rect": [
+        0,
+        0,
+        220,
+        100
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "01",
+      "B": [
+        "T"
+      ],
+      "A": [
+        "T"
+      ],
+      "P": [
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "expected": "green"
+    },
+    {
+      "id": "02",
+      "B": [
+        "Opoint",
+        "T"
+      ],
+      "A": [
+        "Opoint",
+        "T"
+      ],
+      "P": [
+        "Opoint",
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "expected": "free"
+    },
+    {
+      "id": "03",
+      "B": [
+        "T",
+        "Coff"
+      ],
+      "A": [
+        "T",
+        "Coff"
+      ],
+      "P": [
+        "T",
+        "Coff"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "expected": "white"
+    },
+    {
+      "id": "04",
+      "B": [
+        "T",
+        "Cclear"
+      ],
+      "A": [
+        "T",
+        "Cclear"
+      ],
+      "P": [
+        "T",
+        "Cclear"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "expected": "white"
+    },
+    {
+      "id": "05",
+      "B": [
+        "Opart",
+        "T"
+      ],
+      "A": [
+        "Opart",
+        "T"
+      ],
+      "P": [
+        "Opart",
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "expected": "free"
+    },
+    {
+      "id": "06",
+      "B": [
+        "F",
+        "T"
+      ],
+      "A": [
+        "F",
+        "T"
+      ],
+      "P": [
+        "F",
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "expected": "free"
+    },
+    {
+      "id": "07",
+      "B": [
+        "Wide"
+      ],
+      "A": [
+        "Wide"
+      ],
+      "P": [
+        "Wide"
+      ],
+      "target": "Wide",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        130,
+        20
+      ],
+      "expected": "free"
+    },
+    {
+      "id": "08",
+      "B": [
+        "T"
+      ],
+      "A": [
+        "T"
+      ],
+      "P": [
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "stale_sequence": true,
+      "expected": "free"
+    },
+    {
+      "id": "09",
+      "B": [
+        "T"
+      ],
+      "A": [
+        "T"
+      ],
+      "P": [
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "complete": false,
+      "expected": "manual_only"
+    },
+    {
+      "id": "10",
+      "B": [
+        "T"
+      ],
+      "A": [
+        "T"
+      ],
+      "P": [
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "excluded_count": 1,
+      "expected": "white"
+    },
+    {
+      "id": "J11a",
+      "B": [
+        "Opoint",
+        "T"
+      ],
+      "A": [
+        "T"
+      ],
+      "P": [
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "expected": "manual_only"
+    },
+    {
+      "id": "J11b",
+      "B": [
+        "T"
+      ],
+      "A": [
+        "Opoint",
+        "T"
+      ],
+      "P": [
+        "Opoint",
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "expected": "manual_only"
+    },
+    {
+      "id": "J12",
+      "B": [
+        "Oelse",
+        "T"
+      ],
+      "A": [
+        "Oelse",
+        "T"
+      ],
+      "P": [
+        "Oelse",
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "expected": "green"
+    },
+    {
+      "id": "J13",
+      "B": [
+        "F",
+        "T"
+      ],
+      "A": [
+        "T"
+      ],
+      "P": [
+        "T"
+      ],
+      "target": "T",
+      "point": [
+        20,
+        20
+      ],
+      "candidate": [
+        10,
+        10,
+        30,
+        20
+      ],
+      "expected": "manual_only"
+    }
+  ]
+}

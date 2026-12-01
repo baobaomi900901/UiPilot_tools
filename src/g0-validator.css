@@ -1,0 +1,89 @@
+:root{font-family:Inter,'Microsoft YaHei UI',system-ui,sans-serif;font-size:14px;color-scheme:light dark;font-feature-settings:'calt','kern','liga','ss03';letter-spacing:0}
+body{margin:0;background:var(--uipilot-ui-background);color:var(--uipilot-ui-foreground)}
+#g0{padding:18px 24px}h1{font-size:16px;font-weight:500;margin:0 0 16px}p{font-size:13px;line-height:1.6;color:var(--uipilot-ui-muted-foreground)}
+.g0-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}button{height:32px;font:inherit;font-size:13px;font-weight:500;border:1px solid var(--uipilot-ui-border);border-radius:8px;background:var(--uipilot-ui-surface-elevated);color:var(--uipilot-ui-foreground);padding:0 12px;cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-visible{outline:2px solid var(--uipilot-ui-hairline-strong);outline-offset:2px}
+pre{font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid var(--uipilot-ui-border);padding-top:16px;margin-bottom:52px}footer{position:fixed;bottom:0;left:0;right:0;height:36px;padding:0 10px;display:flex;align-items:center;background:var(--uipilot-ui-surface);border-top:1px solid var(--uipilot-ui-border)}footer p{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g0-overlay,.g0-overlay body,.g0-overlay #g0{width:100%;height:100%;overflow:hidden;margin:0;padding:0;background:#000;cursor:crosshair;user-select:none}
+.g0-overlay img{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;pointer-events:none}.g0-hud{position:absolute;left:12px;top:12px;max-width:calc(100% - 48px);padding:8px 12px;border:1px solid var(--uipilot-ui-border);border-radius:8px;background:var(--uipilot-ui-surface);color:var(--uipilot-ui-foreground);font-size:13px;pointer-events:none}
+.g0-selection{position:absolute;box-sizing:border-box;border:2px solid #fff;outline:1px solid #111;pointer-events:none}.g0-selection[data-kind=ax_candidate]{border-color:var(--uipilot-ui-icon-green)}.g0-selection[data-kind=free_selection]{border-style:dashed}.g0-selection[data-kind=ax_locked]{border-color:var(--uipilot-ui-icon-green);border-style:dashed}
+
+.g0-dashboard, .g0-dashboard body {
+  height: 100%;
+  overflow: hidden;
+}
+.g0-dashboard #g0 {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) 36px;
+  height: 100%;
+  padding-bottom: 0;
+}
+.g0-dashboard header h1 { margin-bottom: 4px; }
+.g0-dashboard header p { margin: 0; }
+.g0-dashboard .g0-toolbar { margin: 12px 0; }
+.g0-dashboard button[data-primary="true"] {
+  color: var(--uipilot-ui-primary-foreground);
+  background: var(--uipilot-ui-primary);
+}
+.g0-dashboard button:not(:disabled):not([data-primary="true"]):hover {
+  background: var(--uipilot-ui-selection);
+  border-color: var(--uipilot-ui-selection-border);
+}
+.g0-log-panel {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--uipilot-ui-border);
+}
+.g0-log-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.g0-log-toolbar input, .g0-log-toolbar select, #g0-log-text {
+  box-sizing: border-box;
+  border: 1px solid var(--uipilot-ui-border);
+  border-radius: 8px;
+  background: var(--uipilot-ui-surface-elevated);
+  color: var(--uipilot-ui-foreground);
+  padding: 0 10px;
+  font: inherit;
+}
+.g0-log-toolbar input, .g0-log-toolbar select { height: 36px; }
+.g0-log-toolbar input { flex: 1; min-width: 120px; }
+.g0-log-toolbar output {
+  min-width: 88px;
+  text-align: center;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--uipilot-ui-muted-foreground);
+}
+#g0-log-text {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  resize: none;
+  padding: 10px;
+  font: 12px/18px ui-monospace, monospace;
+  white-space: pre;
+  overscroll-behavior: contain;
+}
+.g0-log-toolbar input:focus, .g0-log-toolbar select:focus, #g0-log-text:focus {
+  outline: none;
+  border-color: var(--uipilot-ui-hairline-strong);
+}
+.g0-log-toolbar input::placeholder, #g0-log-text::placeholder {
+  color: var(--uipilot-ui-muted-foreground);
+  opacity: 1;
+}
+#g0-log-text::selection {
+  background: var(--uipilot-ui-primary);
+  color: var(--uipilot-ui-primary-foreground);
+}
+.g0-dashboard footer { position: static; margin-inline: -24px; }

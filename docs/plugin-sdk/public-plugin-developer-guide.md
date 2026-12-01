@@ -30,6 +30,24 @@
 
 用户可在「设置 → 权限」按能力分类调整插件授权（包括网络），因此插件安装成功不代表权限始终有效。调用能力时应处理权限不足；关闭权限会使相关旧请求或会话失效，重新开启后需要发起新的操作。普通重载、更新和重启会保留仍然申报的权限的关闭状态；新增权限仍需安装确认。撤销权限不会删除插件数据或已有剪贴板历史。
 
+## Windows 与 macOS 兼容性
+
+插件面向公开 SDK 编写，系统操作由宿主执行。例如结果使用 `defaultAction: { type: "copyText", text }`，宿主在用户执行结果并通过 `clipboard.write` 授权检查后复制文本。共同能力在两端应使用相同的命令、参数、结果格式、授权语义和失败行为。剪贴板实现、原生授权对话框和快捷键显示可以随系统变化。
+
+| 插件能力 | Windows 宿主 | Mac 本机 QA 启动器 | 验收入口 |
+| --- | --- | --- | --- |
+| 主结果与复制 | 支持 `clipboard.write` | 已实测带参数返回、回车复制、撤权拒绝、重新授权后恢复 | `demo-return` |
+| 内嵌面板 | 支持 Panel 和宿主键路由 | 已实测打开、提交参数、焦点、操作菜单与宿主键；Notes 已验证编辑和保存 | `demo-panel`、`notes` |
+| 独立窗口 | 支持 Window 和复用 | 已实测首次显示、已有窗口更新、固定、失焦隐藏、关闭重开和延迟消息 | `demo-win` |
+| 安装与管理 | 支持清单、设置与权限 | 普通 Mac 宿主已实测安装替换、保留设置、启停、收藏、改名和权限联动 | 设置中的插件详情 |
+| 业务 API | 依包声明和宿主版本开放 | 历史、计时、分享、OCR、选区翻译与凭据按各自入口和授权验证 | 见[平台覆盖记录](../testing/macos-public-plugin-coverage.md) |
+
+Mac 运行验收使用带 `macos-plugin-local-qa` 的专用宿主。正式团队签名下的 XPC、数据保护钥匙串和公开分发需单独验收。构建方式及签名条件见[本机 QA 说明](../testing/macos-local-plugin-qa.md)。
+
+1. 按插件的全部必需能力选择 `supportedPlatforms` 和 `minimumHostVersion`。v1 按整个包校验；使用限 Windows 的能力时，即使代码能在 Mac 上避开该调用，也应声明仅 Windows。v1 没有供插件枚举全部宿主能力的通用接口。
+2. 对目标为双平台的同一个归档，分别运行 `uipilot-plugin validate <包路径> --platform windows` 和 `uipilot-plugin validate <包路径> --platform macos`。这一步验证归档声明与资源。运行验收还需记录具体宿主构建及实际执行结果。
+3. 开放相应能力后，在两个生产宿主内安装同一哈希的包，记录主要操作、结果与授权拒绝或撤销时的行为。API 合同以 [v1 规范](./public-plugin-v1.md)为准；实机覆盖按[移植验收计划](../superpowers/plans/2026-11-06-macos-port-steps.md#step-9)登记。
+
 ## 1. 选择插件类型
 
 | 需求 | `activationMode` | `outputMode` | 权限 | 参考 Demo |

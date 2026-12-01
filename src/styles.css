@@ -36,8 +36,9 @@ select {
 
 body { font-size: var(--uipilot-ui-font-body); line-height: 1.5; }
 
-.launcher-surface,
-.launcher-view,
+/* Keep native drag rectangles outside the scrolling result surface. WebView2
+   must deliver wheel, scrollbar and context-menu input to the client area. */
+.launcher-query-region,
 .file-workspace,
 .panel-launcher,
 .quicklinks-workspace,
@@ -51,6 +52,7 @@ body { font-size: var(--uipilot-ui-font-body); line-height: 1.5; }
 button,
 input,
 label,
+.launcher-results-region,
 .result-list,
 .panel-input-row,
 .quicklinks-body,
@@ -1415,7 +1417,6 @@ label,
 
 .settings-actions {
   flex-wrap: wrap;
-  padding-top: 10px;
 }
 
 .settings-basic-form {
@@ -2124,11 +2125,29 @@ label,
 }
 
 .settings-basic-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
   max-width: 560px;
 }
 
-.settings-basic-form .ant-form-item {
-  margin-bottom: 18px;
+.settings-basic-form > .ant-form-item {
+  margin-bottom: 0;
+}
+
+.settings-basic-form > .ant-checkbox-wrapper {
+  justify-self: start;
+}
+
+.settings-hotkey-status {
+  display: block;
+  color: var(--uipilot-ui-muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.settings-hotkey-status:not(:empty) {
+  margin-block-start: 4px;
 }
 
 .settings-basic-form .ant-form-item-label > label {
@@ -2182,10 +2201,6 @@ label,
 
 .settings-hotkey-recorder .ant-btn {
   min-width: 88px;
-}
-
-.settings-actions {
-  padding-top: 4px;
 }
 
 .message-center-header,
@@ -2521,6 +2536,14 @@ label,
   gap: 8px;
   min-width: 0;
   min-height: 0;
+}
+
+.find-header.has-documents {
+  grid-template-columns: minmax(0, 1fr) auto 32px 32px;
+}
+
+.find-documents-button.ant-btn {
+  align-self: center;
 }
 
 .find-drag-handle {
@@ -3034,6 +3057,10 @@ label,
   margin-top: 8px;
 }
 
+.settings-screenshot-directory-actions .ant-btn:disabled {
+  opacity: 0.6;
+}
+
 .builtin-feature-icon {
   color: var(--uipilot-ui-icon-blue);
   background: var(--uipilot-ui-surface-card);
@@ -3070,6 +3097,11 @@ label,
 @media (max-width: 540px) {
   .public-plugin-detail-list { grid-template-columns: 80px minmax(0, 1fr); gap: 0 12px; }
 }
+
+/* The launcher has a narrow drag strip. Settings uses its full native title bar. */
+.launcher-surface { position: relative; }
+.launcher-drag-region { position: absolute; inset: 0 0 auto; z-index: 1; height: 8px; cursor: grab; }
+.settings-header-region[data-tauri-drag-region='deep'] { cursor: grab; }
 
 .launcher-image-input {
   display: inline-flex;
@@ -3122,3 +3154,4 @@ label,
 .plugin-share-receivers button:disabled { opacity:.6; }
 .plugin-share-message { margin:auto; padding:16px; text-align:center; }
 .plugin-share-message [role=alert] { color:var(--uipilot-ui-destructive); }
+.launcher-image-commands { display: flex; align-items: center; gap: 8px; }

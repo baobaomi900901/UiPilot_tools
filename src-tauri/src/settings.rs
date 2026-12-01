@@ -7,12 +7,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    apps::{AppCache, Application},
-    atomic_file::{
-        commit_with_backup, quarantine_invalid, read_optional, AtomicFileError, AtomicPaths,
-    },
-};
+#[cfg(windows)]
+use crate::atomic_file::{quarantine_invalid, read_optional};
+use crate::apps::{AppCache, Application};
+use crate::atomic_file::{commit_with_backup, AtomicFileError, AtomicPaths};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +85,9 @@ impl ManagedBuiltinFeature {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Settings {
+    #[cfg(target_os = "macos")]
+    #[serde(flatten)]
+    additional: BTreeMap<String, serde_json::Value>,
     pub(crate) hotkey: String,
     #[serde(default)]
     pub(crate) screenshot_hotkey: Option<String>,
@@ -161,7 +162,9 @@ pub(crate) enum SettingsError {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            hotkey: "Shift+Space".into(),
+            #[cfg(target_os = "macos")]
+            additional: BTreeMap::new(),
+            hotkey: if cfg!(target_os = "macos") { "Alt+Space" } else { "Shift+Space" }.into(),
             screenshot_hotkey: None,
             translation_selection_hotkey: default_translation_selection_hotkey(),
             builtin_hotkeys: BTreeMap::new(),
@@ -236,10 +239,15 @@ impl From<AtomicFileError> for SettingsError {
 
 impl SettingsStore {
     pub(crate) fn load(app_data_dir: &Path) -> Result<Self, SettingsError> {
-        fs::create_dir_all(app_data_dir).map_err(|_| SettingsError::Storage)?;
-        let paths = Arc::new(AtomicPaths::new(app_data_dir, "settings.json"));
+        #[cfg(windows)]
+        let paths = {
+            fs::create_dir_all(app_data_dir).map_err(|_| SettingsError::Storage)?;
+            Arc::new(AtomicPaths::new(app_data_dir, "settings.json"))
+        };
+        #[cfg(target_os = "macos")]
+        let paths = Arc::new(AtomicPaths::open(app_data_dir, "settings.json")?);
 
-        if let Some(value) = load_candidate(paths.current())? {
+        if let Some(value) = load_candidate(&paths, paths.current())? {
             return Ok(Self {
                 paths,
                 state: Arc::new(Mutex::new(SettingsState {
@@ -250,7 +258,7 @@ impl SettingsStore {
                 })),
             });
         }
-        if let Some(value) = load_candidate(paths.backup())? {
+        if let Some(value) = load_candidate(&paths, paths.backup())? {
             return Ok(Self {
                 paths,
                 state: Arc::new(Mutex::new(SettingsState {
@@ -686,13 +694,29 @@ impl SettingsStore {
     }
 }
 
-fn load_candidate(path: &Path) -> Result<Option<Settings>, SettingsError> {
-    let Some(bytes) = read_optional(path)? else {
+fn load_candidate(_paths: &AtomicPaths, path: &Path) -> Result<Option<Settings>, SettingsError> {
+    #[cfg(target_os = "macos")]
+    let source = _paths.read_optional(path)?;
+    #[cfg(windows)]
+    let source = read_optional(path)?;
+    let Some(bytes) = source else {
         return Ok(None);
     };
     match serde_json::from_slice::<Settings>(&bytes) {
-        Ok(settings) if valid_settings(&settings) => Ok(Some(settings)),
+        Ok(settings) if valid_settings(&settings) => {
+            #[cfg(target_os = "macos")]
+            let settings = {
+                let mut settings = settings;
+                settings.additional.remove("researchId");
+                settings.additional.remove("aliases");
+                settings
+            };
+            Ok(Some(settings))
+        },
         _ => {
+            #[cfg(target_os = "macos")]
+            _paths.quarantine_invalid(path)?;
+            #[cfg(windows)]
             quarantine_invalid(path)?;
             Ok(None)
         }
@@ -763,6 +787,7 @@ mod tests {
         );
     }
     #[test]
+    #[cfg(windows)]
     fn screenshot_admission_and_disable_have_one_order_and_keep_existing_session() {
         use crate::screenshot::{
             model::ScreenshotMode,
@@ -963,14 +988,11 @@ mod tests {
         collections::{BTreeMap, BTreeSet},
         fs,
         path::{Path, PathBuf},
-        sync::{
-            atomic::{AtomicU64, Ordering},
-            Arc, Barrier,
-        },
-        thread,
+        sync::atomic::{AtomicU64, Ordering},
     };
 
     use super::*;
+    use std::{sync::{Arc, Barrier}, thread};
     use crate::apps::{AppCache, Application, ApplicationLaunchTarget};
 
     const APP_A: &str = "app-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -988,7 +1010,7 @@ mod tests {
                 std::process::id()
             ));
             fs::create_dir_all(&path).unwrap();
-            Self(path)
+            Self(path.canonicalize().unwrap())
         }
 
         fn path(&self) -> &Path {
@@ -1015,6 +1037,8 @@ mod tests {
     fn application(app_id: &str, display_name: &str) -> Application {
         Application {
             app_id: app_id.into(),
+            #[cfg(target_os = "macos")]
+            search_aliases: Vec::new(),
             display_name: display_name.into(),
             target: ApplicationLaunchTarget::Shortcut {
                 shortcut: PathBuf::from(r"C:\Menu\App.lnk"),
@@ -1129,6 +1153,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn default_hotkey_is_shift_space() {
         assert_eq!(Settings::default().hotkey, "Shift+Space");
     }
@@ -1761,6 +1786,8 @@ mod tests {
     fn file_preview_preference_updates_only_that_field() {
         let dir = TestDir::new("file-preview-only-field");
         let persisted = Settings {
+            #[cfg(target_os = "macos")]
+            additional: BTreeMap::new(),
             screenshot_hotkey: None,
             translation_selection_hotkey: default_translation_selection_hotkey(),
             builtin_hotkeys: BTreeMap::new(),

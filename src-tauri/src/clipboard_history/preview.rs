@@ -4,6 +4,7 @@ use super::model::{ClipboardHistoryError, MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX
 
 const DATA_URL_PREFIX: &str = "data:image/png;base64,";
 
+#[derive(Eq, PartialEq)]
 pub(super) struct PreparedImage {
     pub(super) png: Vec<u8>,
     pub(super) thumbnail_data_url: String,
@@ -53,7 +54,15 @@ pub(super) fn image_fingerprint(width: u32, height: u32, rgba: &[u8]) -> String 
     hex_digest(hasher.finalize().as_slice())
 }
 
+#[cfg(windows)]
 pub(super) fn files_fingerprint(paths: &[std::path::PathBuf]) -> String {
+    windows_files_fingerprint(paths)
+}
+
+// Keep the persisted Windows algorithm byte-for-byte compatible. This helper
+// also compiles in tests so other hosts can check its fixed compatibility vectors.
+#[cfg(any(windows, test))]
+pub(super) fn windows_files_fingerprint(paths: &[std::path::PathBuf]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"files\0");
     for path in paths {
@@ -63,6 +72,24 @@ pub(super) fn files_fingerprint(paths: &[std::path::PathBuf]) -> String {
     hex_digest(hasher.finalize().as_slice())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn files_fingerprint(paths: &[std::path::PathBuf]) -> String {
+    use std::os::unix::ffi::OsStrExt;
+
+    // This is spelling-based deduplication, not filesystem identity or authority.
+    // Length boundaries preserve arbitrary OS bytes without lossy conversion.
+    let mut hasher = Sha256::new();
+    hasher.update(b"files\0macos\0raw-paths-v1\0");
+    hasher.update((paths.len() as u64).to_le_bytes());
+    for path in paths {
+        let bytes = path.as_os_str().as_bytes();
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    hex_digest(hasher.finalize().as_slice())
+}
+
+#[cfg(any(windows, test))]
 pub(super) fn prepare_image(
     width: u32,
     height: u32,
@@ -70,6 +97,15 @@ pub(super) fn prepare_image(
 ) -> Result<PreparedImage, ClipboardHistoryError> {
     validate_rgba(width, height, rgba)?;
     let png = encode_rgba_png(width, height, rgba)?;
+    prepare_thumbnail(width, height, rgba, png)
+}
+
+pub(super) fn prepare_thumbnail(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    png: Vec<u8>,
+) -> Result<PreparedImage, ClipboardHistoryError> {
     let (thumbnail_width, thumbnail_height, thumbnail_rgba) = thumbnail_pixels(width, height, rgba);
     let mut candidate_width = thumbnail_width;
     let mut candidate_height = thumbnail_height;
@@ -128,18 +164,28 @@ fn validate_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<(), ClipboardHi
 
 fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, ClipboardHistoryError> {
     let mut bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|_| ClipboardHistoryError::InvalidCapture)?;
-        writer
-            .write_image_data(rgba)
-            .map_err(|_| ClipboardHistoryError::InvalidCapture)?;
-    }
+    encode_rgba_png_to(&mut bytes, width, height, rgba)?;
     Ok(bytes)
+}
+
+pub(super) fn encode_rgba_png_to(
+    output: impl std::io::Write,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), ClipboardHistoryError> {
+    let mut encoder = png::Encoder::new(output, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|_| ClipboardHistoryError::InvalidCapture)?;
+    writer
+        .write_image_data(rgba)
+        .map_err(|_| ClipboardHistoryError::InvalidCapture)?;
+    writer
+        .finish()
+        .map_err(|_| ClipboardHistoryError::InvalidCapture)
 }
 
 fn thumbnail_pixels(width: u32, height: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
@@ -179,6 +225,7 @@ fn resize_rgba_nearest(
     output
 }
 
+#[cfg(any(windows, test))]
 fn normalize_windows_path(path: &std::path::Path) -> String {
     let mut value = path.as_os_str().to_string_lossy().replace('/', "\\");
     if let Some(stripped) = value.strip_prefix(r"\\?\") {

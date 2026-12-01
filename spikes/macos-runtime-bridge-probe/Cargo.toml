@@ -1,0 +1,29 @@
+[package]
+name = "uipilot-runtime-bridge-probe"
+# Shared manifest tests derive current Host version from Cargo's package version.
+# Keep the probe aligned with the product; this is not a published package.
+version = "0.19.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+uipilot-plugin-runtime-engine = { path = "../../src-tauri/plugin-runtime-engine" }
+rquickjs = { version = "=0.14.0", default-features = false, features = ["std", "loader"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.150"
+schemars = "=1.2.1"
+unicode-normalization = "=0.1.23"
+rustix = { version = "=1.1.4", features = ["fs"] }
+libc = "=0.2.186"
+base64 = "=0.22.1"
+sha2 = "=0.10.9"
+png = "=0.18.1"
+icu_casemap = { version = "=1.5.1", default-features = false, features = ["compiled_data"] }
+zip = { version = "=2.4.2", default-features = false, features = ["flate2", "deflate-flate2"] }
+
+[[bin]]
+name = "uipilot-runtime-bridge-probe"
+path = "src/main.rs"
+test = false

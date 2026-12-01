@@ -1,0 +1,17 @@
+[package]
+name = "uipilot-macos-plugin-service"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+uipilot-plugin-runtime-engine = { path = "../../plugin-runtime-engine" }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.150"
+unicode-normalization = "=0.1.23"
+icu_casemap = { version = "=1.5.1", features = ["compiled_data"] }

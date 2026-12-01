@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-g0-copy-logs"
+description = "Enables the g0_copy_logs command without any pre-configured scope."
+commands.allow = ["g0_copy_logs"]
+
+[[permission]]
+identifier = "deny-g0-copy-logs"
+description = "Denies the g0_copy_logs command without any pre-configured scope."
+commands.deny = ["g0_copy_logs"]

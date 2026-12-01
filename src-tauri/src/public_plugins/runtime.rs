@@ -1,4 +1,4 @@
-use std::{fmt, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -512,42 +512,7 @@ struct PluginNotificationScheduleInput {
     delay_ms: Option<Value>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum PluginRuntimeError {
-    InvalidContext,
-    ExpiredRequest,
-    InvalidCaller,
-    InvalidOperation,
-    PermissionDenied,
-    InvalidNotification,
-    InvalidDelay,
-    ScheduleLimitExceeded,
-    AlreadyPublished,
-    MessageStoreUnavailable,
-    Storage,
-    Unavailable,
-}
-
-impl fmt::Display for PluginRuntimeError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::InvalidContext => "InvalidContext",
-            Self::ExpiredRequest => "ExpiredRequestError",
-            Self::InvalidCaller => "InvalidCaller",
-            Self::InvalidOperation => "InvalidOperation",
-            Self::PermissionDenied => "PermissionDenied",
-            Self::InvalidNotification => "InvalidNotification",
-            Self::InvalidDelay => "InvalidDelay",
-            Self::ScheduleLimitExceeded => "ScheduleLimitExceeded",
-            Self::AlreadyPublished => "AlreadyPublished",
-            Self::MessageStoreUnavailable => "MessageStoreUnavailable",
-            Self::Storage => "StorageError",
-            Self::Unavailable => "RuntimeUnavailable",
-        })
-    }
-}
-
-impl std::error::Error for PluginRuntimeError {}
+pub(crate) use super::runtime_error::PluginRuntimeError;
 
 pub(crate) struct PluginRuntimeApi {
     scheduler: Arc<PluginRequestScheduler>,
@@ -981,40 +946,9 @@ fn lower_hex(bytes: &[u8]) -> String {
     output
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct PluginInvocation {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) image: Option<crate::launcher_image::ImageDescriptor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) command_id: Option<String>,
-    pub(crate) api_version: u32,
-    pub(crate) request_id: String,
-    pub(crate) input: String,
-    pub(crate) context: PluginInvocationEnvironment,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct PluginInvocationEnvironment {
-    pub(crate) platform: PluginInvocationPlatform,
-    pub(crate) theme: PluginInvocationTheme,
-    pub(crate) invoked_at: String,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum PluginInvocationPlatform {
-    Windows,
-    Macos,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum PluginInvocationTheme {
-    Dark,
-    Light,
-}
+pub(crate) use super::request_contract::{
+    PluginInvocation, PluginInvocationEnvironment, PluginInvocationPlatform, PluginInvocationTheme,
+};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

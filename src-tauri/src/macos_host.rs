@@ -1,0 +1,827 @@
+#[path = "macos_placement.rs"]
+mod placement;
+
+#[path = "macos_command_hotkeys.rs"]
+pub(crate) mod command_hotkeys;
+
+#[path = "macos_hotkey.rs"]
+pub(crate) mod hotkey;
+
+#[path = "macos_window_spaces.rs"]
+mod window_spaces;
+
+use std::{sync::Mutex, time::Duration};
+use tauri_plugin_global_shortcut::Builder as ShortcutBuilder;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+    AppHandle, Emitter, Manager, WebviewWindow,
+};
+
+use crate::{
+    host_capabilities::require_main,
+    settings::{SettingsStore, ThemePreference},
+};
+
+#[derive(Default)]
+struct Presentation {
+    ready: bool,
+    pending: bool,
+    quitting: bool,
+    invocation: u64,
+    visible: Option<u64>,
+    focused: Option<u64>,
+    recording: Option<u64>,
+    recording_epoch: u64,
+    settings_pin: Option<u64>,
+}
+
+impl Presentation {
+    fn request_show(&mut self) -> Option<u64> {
+        if self.quitting { return None; }
+        if !self.ready {
+            self.pending = true;
+            return None;
+        }
+        self.pending = false;
+        self.invocation = self.invocation.checked_add(1)?;
+        Some(self.invocation)
+    }
+
+    fn mark_ready(&mut self) -> Option<u64> {
+        self.ready = true;
+        if self.pending { self.request_show() } else { None }
+    }
+    fn begin_present(&mut self, id: u64) -> bool {
+        if self.quitting || self.invocation != id { return false; }
+        self.settings_pin = None;
+        self.visible = Some(id);
+        self.focused = None;
+        self.recording = None;
+        true
+    }
+
+    fn owns(&self, id: u64) -> bool {
+        !self.quitting && self.visible == Some(id) && self.invocation == id
+    }
+
+    fn set_recording(&mut self, id: u64, armed: bool) -> bool {
+        if !self.owns(id) { return false; }
+        self.recording_epoch = self.recording_epoch.wrapping_add(1);
+        self.recording = armed.then_some(id);
+        true
+    }
+
+    fn recording_owner(&self) -> Option<u64> {
+        self.recording.filter(|id| self.owns(*id))
+    }
+
+    fn set_settings_pin(&mut self, id: u64, active: bool, pinned: bool) -> bool {
+        if !self.owns(id) { return false; }
+        self.settings_pin = (active && pinned).then_some(id);
+        true
+    }
+
+    fn should_hide_on_blur(&self, id: u64) -> bool {
+        self.owns(id) && self.settings_pin != Some(id)
+    }
+
+    fn observe_focus(&mut self) {
+        if let Some(id) = self.visible.filter(|id| self.owns(*id)) {
+            self.focused = Some(id);
+        }
+    }
+
+    fn retire(&mut self, id: u64) {
+        if self.visible == Some(id) {
+            self.settings_pin = None;
+            self.visible = None;
+            self.focused = None;
+            self.recording = None;
+        }
+    }
+
+}
+
+pub(crate) fn show(app: &AppHandle) {
+    let state = app.state::<Mutex<Presentation>>();
+    let id = state.lock().expect("presentation state").request_show();
+    if let Some(id) = id { schedule_show(app, id); }
+}
+
+fn schedule_show(app: &AppHandle, id: u64) {
+    let handle = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || present(&handle, id)) {
+        eprintln!("UiPilot: could not schedule the launcher: {error}");
+    }
+}
+
+// Position and focus operations are serialized on the application main thread.
+fn position_on_active_display(window: &WebviewWindow) -> tauri::Result<()> {
+    use placement::{changes, cursor_point, logical_rect, place, Change, Rect};
+    let position = window.outer_position()?;
+    let size = window.outer_size()?;
+    // Tao scales the global window origin by this window's backingScaleFactor.
+    let Some(current) = logical_rect(position.x as f64, position.y as f64,
+        size.width as f64, size.height as f64, window.scale_factor()?) else { return Ok(()); };
+    let logical_area = |monitor: &tauri::Monitor| -> Option<Rect> {
+        let area = monitor.work_area();
+        logical_rect(area.position.x as f64, area.position.y as f64,
+            area.size.width as f64, area.size.height as f64, monitor.scale_factor())
+    };
+    let areas: Vec<_> = window.available_monitors()?.iter().filter_map(logical_area).collect();
+    let primary = window.primary_monitor()?;
+    // Tao 0.35.3 cursor_position uses PRIMARY scale, while monitor_from_point
+    // passes its input directly to CGDisplayBounds (desktop logical points).
+    let pointer = primary.as_ref().filter(|monitor| monitor.scale_factor().is_finite() && monitor.scale_factor() > 0.0)
+        .and_then(|monitor| window.cursor_position().ok().and_then(|point| {
+            cursor_point(point.x, point.y, monitor.scale_factor()).and_then(|(x, y)| window.monitor_from_point(x, y).ok().flatten())
+        }));
+    let preferred = pointer.as_ref().and_then(logical_area)
+        .or_else(|| primary.as_ref().and_then(logical_area));
+    let fallback = preferred.and_then(|area| areas.iter().position(|candidate| *candidate == area)).unwrap_or(0);
+    let desired = window.app_handle().config().app.windows.iter().find(|w| w.label == "main")
+        .map(|config| (config.width, config.height)).unwrap_or((current.width, current.height));
+    let Some(target) = place(current, desired, &areas, fallback) else { return Ok(()); };
+    // Resize can move AppKit's top-left. The shared plan always restores it
+    // AFTER resize, even if the pre-resize position was already correct.
+    for change in changes(current, target) {
+        match change {
+            Change::Resize(width, height) => window.set_size(tauri::LogicalSize::new(width, height))?,
+            Change::Move(x, y) => window.set_position(tauri::LogicalPosition::new(x, y))?,
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn visible_invocation(app: &AppHandle) -> Option<u64> {
+    let state = app.try_state::<Mutex<Presentation>>()?;
+    let presentation = state.lock().ok()?;
+    presentation.visible.filter(|id|presentation.owns(*id))
+}
+
+pub(crate) fn main_invocation_current(app: &AppHandle, id: u64) -> bool {
+    app.state::<Mutex<Presentation>>().lock().expect("presentation state").owns(id)
+}
+
+// A queued blur or application completion can only hide its own presentation.
+pub(crate) fn hide_if_current(app: &AppHandle, id: u64) -> Result<(), ()> {
+    let state = app.state::<Mutex<Presentation>>();
+    if !state.lock().expect("presentation state").owns(id) { return Ok(()); }
+    let window = app.get_webview_window("main").ok_or(())?;
+    crate::macos_plugin_management::hide_page(app);
+    window.hide().map_err(|_| ())?;
+    state.lock().expect("presentation state").retire(id);
+    crate::macos_apps::end_invocation(app);
+    window.emit("launcher://hidden", ()).map_err(|_| ())
+}
+
+pub(crate) fn after_management_dialog(app: &AppHandle) {
+    let owner = app.state::<Mutex<Presentation>>().lock().expect("presentation state").focused;
+    if let Some(id) = owner { recheck_focus(app, id, Duration::from_millis(70)); }
+}
+
+fn recheck_focus(app: &AppHandle, id: u64, delay: Duration) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = handle.state::<Mutex<Presentation>>();
+            if !state.lock().expect("presentation state").owns(id) { return; }
+            let Some(window) = handle.get_webview_window("main") else { return; };
+            if window.is_focused().unwrap_or(false) {
+                state.lock().expect("presentation state").observe_focus();
+            } else {
+                #[cfg(feature="macos-plugin-local-qa")]
+                if crate::local_launcher_smoke::locked_ipc() { return; }
+                if !state.lock().expect("presentation state").should_hide_on_blur(id) { return; }
+                if crate::macos_plugin_management::dialog_active() { return; }
+                #[cfg(feature = "macos-find-preview")]
+                if crate::macos_find_host::owns_main_blur(&handle) { return; }
+                if hide_if_current(&handle, id).is_err() {
+                    eprintln!("UiPilot: could not hide unfocused invocation {id}");
+                }
+            }
+        });
+    });
+}
+
+fn configure_launcher_spaces(window: &WebviewWindow) -> tauri::Result<()> {
+    let _main_thread = objc2::MainThreadMarker::new()
+        .ok_or_else(|| std::io::Error::other("launcher space configuration requires the main thread"))?;
+    let native = window.ns_window()?.cast::<objc2_app_kit::NSWindow>();
+    // SAFETY: Tauri owns this NSWindow; present runs on the main thread and the
+    // borrow ends before any asynchronous work or window destruction can run.
+    let native = unsafe { native.as_ref() }
+        .ok_or_else(|| std::io::Error::other("missing launcher NSWindow"))?;
+    native.setCollectionBehavior(window_spaces::launcher_behavior(native.collectionBehavior()));
+    Ok(())
+}
+
+fn present(app: &AppHandle, id: u64) {
+    let Some(window) = app.get_webview_window("main") else { return; };
+    let state = app.state::<Mutex<Presentation>>();
+    if !state.lock().expect("presentation state").begin_present(id) { return; }
+    crate::macos_apps::prepare_paste_target(app, id);
+    if let Err(error) = position_on_active_display(&window) {
+        eprintln!("UiPilot: could not position launcher: {error}");
+    }
+    // Window level alone cannot cross into another application's full-screen
+    // Space. Configure participation before show/focus so activation stays there.
+    let result = configure_launcher_spaces(&window).and_then(|_| window.set_always_on_top(true)).and_then(|_| window.unminimize()).and_then(|_| window.show()).and_then(|_| window.set_focus()).and_then(|_| {
+        crate::macos_apps::begin_invocation(app, id);
+        let mut event = serde_json::json!({
+            "invocationId": id.to_string(), "target": "launcher", "notice": null
+        });
+        if let Some(entry) = command_hotkeys::entry_for(app, id) { event["commandEntry"] = serde_json::json!(entry); }
+        window.emit("launcher://shown", event)
+    });
+    if let Err(error) = result {
+        eprintln!("UiPilot: could not show launcher: {error}");
+        let _ = hide_if_current(app, id);
+        return;
+    }
+    if window.is_focused().unwrap_or(false) {
+        state.lock().expect("presentation state").observe_focus();
+    }
+    // set_focus can accept a request before AppKit reports the key window.
+    recheck_focus(app, id, Duration::from_millis(600));
+}
+
+#[tauri::command]
+fn load_settings(window: WebviewWindow) -> Result<serde_json::Value, &'static str> {
+    require_main(&window)?;
+    let app = window.app_handle();
+    let snapshot = app.state::<SettingsStore>().snapshot();
+    let pending = {
+        let state = app.state::<Mutex<Presentation>>();
+        let mut state = state.lock().expect("presentation state");
+        if !state.ready {
+            eprintln!("[UiPilot] main frontend ready");
+        }
+        state.mark_ready()
+    };
+    if let Some(id) = pending { schedule_show(app, id); }
+    Ok(serde_json::json!({
+        "hotkey": snapshot.hotkey, "autostart": snapshot.autostart, "theme": snapshot.theme,
+        "webSearchEngine": snapshot.web_search_engine, "filePreviewEnabled": snapshot.file_preview_enabled,
+        "screenshotHotkey": null, "screenshotHotkeyStatus": "unset",
+        "screenshotSaveDirectory": null, "screenshotSaveDirectoryPath": null
+    }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeUpdate { theme: ThemePreference }
+
+#[tauri::command]
+fn set_theme_preference(window: WebviewWindow, preference: ThemeUpdate) -> Result<(), &'static str> {
+    require_main(&window)?;
+    let revision = window.app_handle().state::<SettingsStore>().set_theme_preference_with_revision(preference.theme)
+        .map_err(|_| "settingsFailed")?;
+    if let Some(find) = window.app_handle().get_webview_window("find") {
+        find.emit_to("find", "find://theme-changed", serde_json::json!({
+            "themeRevision": revision.to_string(), "theme": preference.theme
+        })).map_err(|_| "windowFailed")?;
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebSearchUpdate { engine: crate::settings::WebSearchEngine }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginItemUpdate { enabled: bool }
+
+fn require_login_main(window: &WebviewWindow) -> Result<(), &'static str> {
+    require_main(window)?;
+    login_item_available(cfg!(feature = "macos-login-item-preview"))
+}
+
+fn login_item_available(enabled: bool) -> Result<(), &'static str> {
+    enabled.then_some(()).ok_or("loginItemUnavailable")
+}
+
+async fn login_main<T: Send + 'static>(window: &WebviewWindow,
+    operation: impl FnOnce(objc2::MainThreadMarker) -> T + Send + 'static,
+) -> Result<T, &'static str> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window.run_on_main_thread(move || {
+        let result = objc2::MainThreadMarker::new().map(operation).ok_or("loginItemUnavailable");
+        let _ = send.send(result);
+    }).map_err(|_| "loginItemUnavailable")?;
+    receive.await.map_err(|_| "loginItemUnavailable")?
+}
+
+#[tauri::command]
+async fn get_macos_login_item(window: WebviewWindow) -> Result<crate::macos_login_item::Snapshot, &'static str> {
+    require_login_main(&window)?;
+    login_main(&window, crate::macos_login_item::read_native).await
+}
+
+#[tauri::command]
+async fn set_macos_login_item(window: WebviewWindow, input: LoginItemUpdate) -> Result<crate::macos_login_item::Mutation, &'static str> {
+    require_login_main(&window)?;
+    login_main(&window, move |mtm| crate::macos_login_item::set_native(mtm, input.enabled)).await
+}
+
+#[tauri::command]
+async fn open_macos_login_item_settings(window: WebviewWindow) -> Result<(), &'static str> {
+    require_login_main(&window)?;
+    login_main(&window, crate::macos_login_item::open_settings_native).await?
+        .map_err(|_| "loginItemUnavailable")
+}
+
+#[tauri::command]
+fn set_web_search_engine(window: WebviewWindow, preference: WebSearchUpdate) -> Result<(), &'static str> {
+    require_main(&window)?;
+    window.state::<SettingsStore>().set_web_search_engine(preference.engine)
+        .map_err(|_| "settingsFailed")
+}
+
+// Settings pins belong to the current presentation; late IPC cannot pin a later show.
+#[tauri::command]
+async fn set_settings_pinned(window: WebviewWindow, active: bool, pinned: bool, invocation_id: String) -> Result<(), &'static str> {
+    require_main(&window)?;
+    let id = invocation_id.parse::<u64>().map_err(|_| "staleRequest")?;
+    if id.to_string() != invocation_id { return Err("staleRequest"); }
+    let app = window.app_handle().clone();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window.run_on_main_thread(move || {
+        let result = (|| {
+            let state = app.state::<Mutex<Presentation>>();
+            if !state.lock().expect("presentation state").owns(id) { return Err("staleRequest"); }
+            let window = app.get_webview_window("main").ok_or("windowFailed")?;
+            window.set_always_on_top(!active || pinned).map_err(|_| "windowFailed")?;
+            if !state.lock().expect("presentation state").set_settings_pin(id, active, pinned) { return Err("staleRequest"); }
+            if !active || !pinned { recheck_focus(&app, id, Duration::from_millis(70)); }
+            Ok(())
+        })();
+        let _ = send.send(result);
+    }).map_err(|_| "windowFailed")?;
+    receive.await.map_err(|_| "windowFailed")?
+}
+
+#[tauri::command]
+async fn hide_launcher(window: WebviewWindow, invocation_id: String) -> Result<(), &'static str> {
+    require_main(&window)?;
+    let id = invocation_id.parse::<u64>().map_err(|_| "windowFailed")?;
+    let app = window.app_handle().clone();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window.run_on_main_thread(move || {
+        let _ = send.send(hide_if_current(&app, id));
+    }).map_err(|_| "windowFailed")?;
+    receive.await.map_err(|_| "windowFailed")?.map_err(|_| "windowFailed")
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FavoriteInput { feature: crate::settings::BuiltinFeature, favorite: bool }
+
+#[tauri::command]
+fn set_builtin_feature_favorite(window: WebviewWindow, input: FavoriteInput) -> Result<(), &'static str> {
+    require_main(&window)?;
+    if !favorite_feature_available(input.feature) { return Err("invalidCaller"); }
+    window.state::<SettingsStore>().set_builtin_feature_favorite(input.feature, input.favorite)
+        .map_err(|_| "settingsFailed")
+}
+
+fn favorite_feature_available(feature: crate::settings::BuiltinFeature) -> bool {
+    use crate::settings::BuiltinFeature;
+    matches!(feature, BuiltinFeature::WebSearch | BuiltinFeature::Quicklinks) || (feature == BuiltinFeature::Find && crate::host_capabilities::mac_find_enabled())
+}
+
+fn stop_services(app: &AppHandle) {
+    if let Some(management) = app.try_state::<std::sync::Arc<crate::macos_plugin_management::ManagementState>>() {
+        if let Some(owner) = management.history_owner.get() { owner.stop(); }
+    }
+    hotkey::stop(app);
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature="macos-plugin-local-qa")]
+    if let Some(ident)=crate::local_launcher_smoke::identifier() {
+        let dir=app.path().app_data_dir()?;
+        if dir.file_name().and_then(|s|s.to_str())!=Some(ident) || !dir.is_dir() {
+            return Err("Isolated launcher directory unavailable".into());
+        }
+    }
+    #[cfg(feature="macos-plugin-local-qa")]
+    crate::local_window_timing::enable_from_profile(&app.path().app_data_dir()?);
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    let settings = SettingsStore::load(&app.path().app_data_dir()?)?;
+    app.manage(settings);
+    let messages=std::sync::Arc::new(crate::macos_messages::Messages::load(&app.path().app_data_dir()?));
+    app.manage(messages.clone());
+    let credentials = std::sync::Arc::new(crate::credentials::macos::Store::new(app.path().app_data_dir()?, crate::macos_keychain::NativeKeychain::default() as crate::macos_keychain::NativeKeychain));
+    app.manage(credentials.clone());
+    let ocr_credentials = credentials.clone();
+    if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()
+        .register_baidu(std::sync::Arc::new(move |retire| ocr_credentials.prepare_baidu_ocr(retire))) {
+        return Err("OCR credential service already registered".into());
+    }
+    if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()
+        .register_youdao(std::sync::Arc::new(move |input, retire| credentials.prepare_youdao(input, retire))) {
+        return Err("credential service already registered".into());
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    {
+        let app_handle = app.handle().clone();
+        extern "C" { fn uipilot_panel_bind_main_webview(view:*mut std::ffi::c_void); }
+        if let Some(main) = app.get_webview_window("main") {
+            main.with_webview(|webview| unsafe { uipilot_panel_bind_main_webview(webview.inner()); })?;
+        }
+        let publish = std::sync::Arc::new(move |event| tauri::Emitter::emit_to(&app_handle,"main","uipilot-plugin-panel-status",event).is_ok());
+        if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().register_panel_status(publish) {
+            return Err("Panel status receiver already registered".into());
+        }
+    }
+    crate::macos_apps::setup(app);
+    let app_handle=app.handle().clone();
+    let notifications=crate::public_plugins::notifications_macos::Notifications::new(messages,move |event,name,text| {
+        #[cfg(feature="macos-plugin-local-qa")]
+        let diagnostic=crate::local_launcher_smoke::active();
+        #[cfg(not(feature="macos-plugin-local-qa"))]
+        let diagnostic=false;
+        if !diagnostic {crate::macos_messages::present(name,text);}
+        let _=tauri::Emitter::emit_to(&app_handle,"main","message-center://state-changed",event);
+    });
+    let plugins=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>();
+    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.available()) && notifications.start() {
+        if let Some(timers)=crate::public_plugins::timer_macos::Timers::native(notifications.clone()){
+            let _=plugins.inner().register_timers(timers);
+        }
+        let _=plugins.notifications.set(notifications);
+    }
+    #[cfg(feature = "macos-plugin-runtime-acceptance")]
+    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r| r.available()) {
+        // Capture eligibility must be known before the first launcher steals focus.
+        // A locked or invalid inventory leaves that invocation without a paste target.
+        if let Ok(root) = app.path().app_data_dir() {
+            let _ = plugins.warm_paste_inventory(&root);
+        }
+    }
+    #[cfg(feature = "macos-find-preview")]
+    if crate::host_capabilities::mac_find_enabled() { crate::macos_find_host::setup(app)?; }
+    #[cfg(feature="macos-plugin-local-qa")]
+    if crate::local_launcher_smoke::active() {
+        crate::local_launcher_smoke::start(app.handle().clone());
+        return Ok(());
+    }
+    let open = MenuItem::with_id(app, "show", "显示 UiPilot", true, None::<&str>)?;
+    app.manage(hotkey::ShowMenu(open.clone()));
+    if let Err(error) = app.handle().plugin(ShortcutBuilder::new().with_handler(|app, shortcut, event| {
+        if !command_hotkeys::handle(app, shortcut, event.state) { hotkey::on_pressed(app, shortcut, event.state); }
+    }).build()) {
+        eprintln!("UiPilot: global shortcut service unavailable: {error}");
+    }
+    hotkey::initialize(app.handle());
+    command_hotkeys::setup(app.handle());
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let icon = app.default_window_icon().ok_or_else(|| std::io::Error::other("missing launcher icon"))?;
+    TrayIconBuilder::with_id("launcher")
+        .icon(icon.clone()).tooltip("UiPilot").menu(&menu)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show(app),
+            "quit" => {
+                app.state::<Mutex<Presentation>>().lock().expect("presentation state").quitting = true;
+                crate::macos_apps::end_invocation(app);
+                crate::macos_plugin_management::reset(app);
+                stop_services(app);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .build(app)?;
+    show(app.handle());
+    Ok(())
+}
+
+#[cfg(not(feature = "macos-g0-validator"))]
+pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(feature = "macos-plugin-local-qa")]
+    let context = {
+        let mut context = context;
+        context.config_mut().identifier = crate::local_launcher_smoke::identifier().unwrap_or("com.uipilot.launcher.local-qa").into();
+        if crate::local_launcher_smoke::active() {
+            for window in &mut context.config_mut().app.windows {window.incognito=true;}
+        }
+        context
+    };
+    tauri::Builder::default()
+        .register_uri_scheme_protocol("uipilot-public-plugin", |ctx, request| {
+            let app = ctx.app_handle();
+            let bytes = (ctx.webview_label() == "main" && request.method() == tauri::http::Method::GET
+                && request.uri().authority().is_some_and(|a| a.as_str() == "localhost")
+                && request.uri().query().is_none()).then(|| {
+                    app.try_state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()?
+                        .package_icon(&app.path().app_data_dir().ok()?, request.uri().path())
+                }).flatten();
+            tauri::http::Response::builder().status(if bytes.is_some() { 200 } else { 404 })
+                .header("Content-Type", "image/png").header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff").body(bytes.unwrap_or_default()).unwrap()
+        })
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(crate::webview_reload_guard::init())
+        .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("local-navigation")
+            .on_navigation(|webview, url| crate::host_capabilities::trusted_page(
+                webview.label(), url, webview.app_handle().config()))
+            .build())
+        .manage(command_hotkeys::Registry::default())
+        .manage(hotkey::LauncherHotkey::default())
+        .manage(Mutex::new(Presentation::default()))
+        .manage(crate::macos_launcher_image_session::Images::default())
+        .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::native()))
+        .invoke_handler(tauri::generate_handler![
+            crate::macos_builtin_management::list_macos_builtin_features,
+            crate::macos_builtin_management::set_macos_builtin_enabled,
+            #[cfg(feature="macos-plugin-runtime-acceptance")]
+            crate::macos_plugin_management::folder::manage_macos_history_folder,
+            crate::macos_plugin_management::list_macos_plugins,
+            crate::macos_plugin_management::prepare_macos_plugin_install,
+            crate::macos_plugin_management::commit_macos_plugin_install,
+            crate::macos_plugin_management::cancel_macos_plugin_install,
+            crate::macos_plugin_management::set_macos_plugin_enabled,
+            crate::macos_plugin_management::set_macos_plugin_permission,
+            crate::macos_plugin_management::save_macos_plugin_settings,
+            crate::macos_plugin_management::purge_macos_plugin,
+            crate::macos_plugin_management::change_macos_plugin_secret,
+            crate::macos_messages::get_message_summary,
+            crate::macos_messages::open_message_center,
+            crate::macos_messages::read_message_center,
+            crate::macos_messages::clear_messages,
+            crate::macos_plugin_management::get_macos_plugin_diagnostics,
+            crate::macos_plugin_management::copy_macos_plugin_diagnostics,
+            crate::macos_plugin_management::get_macos_plugin_secret_status,
+            crate::macos_launcher_image_session::list_macos_launcher_image_commands,
+            crate::credentials::macos::list_credentials,
+            crate::credentials::macos::add_credential,
+            crate::credentials::macos::delete_credential,
+            crate::credentials::macos::set_credential_enabled,
+            crate::credentials::macos::save_credential,
+            crate::macos_launcher_image_session::import_macos_launcher_image,
+            crate::macos_launcher_image_session::clear_macos_launcher_image,
+            crate::macos_plugin_management::save_macos_plugin_command,
+            crate::macos_plugin_management::set_plugin_favorite,
+            crate::macos_plugin_management::remove_macos_plugin,
+            crate::host_capabilities::get_host_capabilities, load_settings, set_theme_preference,
+            command_hotkeys::resolve_public_plugin_command_entry,
+            hide_launcher, set_settings_pinned, set_web_search_engine, hotkey::save_hotkey, hotkey::set_hotkey_recording, hotkey::get_launcher_hotkey_status, hotkey::get_translation_selection_settings, hotkey::set_translation_selection_hotkey,
+            get_macos_login_item, set_macos_login_item, open_macos_login_item_settings,
+            #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::commit_plugin_window_transfer,
+            #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::open_plugin_panel,
+            #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::plugin_panel_focus_host_input_ack,
+            #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::plugin_panel_host_key_enqueue,
+            #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::set_plugin_panel_bounds,
+            #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::submit_plugin_panel,
+            #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::open_plugin_panel_actions,
+            #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::close_plugin_panel,
+            crate::macos_apps::search_apps, crate::macos_apps::execute_result,
+            crate::macos_apps::execute_result_action,crate::macos_apps::retire_result_actions,
+            set_builtin_feature_favorite,
+            crate::macos_quicklinks::list_quicklinks, crate::macos_quicklinks::save_quicklink,
+            crate::macos_quicklinks::delete_quicklink, crate::macos_quicklinks::choose_quicklink_icon,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::open_find_window,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::prepare_find_initialization,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::commit_find_ready,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::get_find_ready_status,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::set_find_pinned,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::set_find_preview_preference,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::hide_find_window,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::search_files,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::load_find_thumbnail,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::cancel_find_query,
+            #[cfg(feature = "macos-find-preview")] crate::macos_find_host::open_find_document,
+            #[cfg(all(feature = "macos-find-preview", not(feature = "macos-find-system-qa")))]
+            crate::macos_find_host::get_find_documents_access,
+            #[cfg(all(feature = "macos-find-preview", not(feature = "macos-find-system-qa")))]
+            crate::macos_find_host::grant_find_documents_access,
+            #[cfg(all(feature = "macos-find-preview", not(feature = "macos-find-system-qa")))]
+            crate::macos_find_host::revoke_find_documents_access,
+        ])
+        .on_window_event(|window, event| {
+            #[cfg(feature = "macos-find-preview")]
+            if crate::macos_find_host::on_window_event(window, event) { return; }
+            if window.label() != "main" { return; }
+            let state = window.state::<Mutex<Presentation>>();
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let guard = state.lock().expect("presentation state");
+                    if guard.quitting { drop(guard); crate::macos_plugin_management::reset(window.app_handle()); return; }
+                    let visible = guard.visible;
+                    drop(guard);
+                    api.prevent_close();
+                    if let Some(id) = visible { let _ = hide_if_current(window.app_handle(), id); }
+                }
+                tauri::WindowEvent::Focused(true) => {
+                    if let Some(t)=window.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().timers.get(){t.focus(true);}
+                    state.lock().expect("presentation state").observe_focus();
+                }
+                tauri::WindowEvent::Focused(false) => {
+                    if let Some(t)=window.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().timers.get(){t.focus(false);}
+                    let id = state.lock().expect("presentation state").focused;
+                    if let Some(id) = id {
+                        recheck_focus(window.app_handle(), id, Duration::from_millis(70));
+                    }
+                }
+                _ => {}
+            }
+        })
+        .setup(setup)
+        .build(context)
+        .expect("failed to start UiPilot")
+        .run(|app, event| {
+            match event {
+                #[cfg(feature="macos-plugin-local-qa")]
+                tauri::RunEvent::Exit if crate::local_launcher_smoke::active() => crate::local_launcher_smoke::finish(),
+                tauri::RunEvent::Reopen { .. } => show(app),
+                tauri::RunEvent::ExitRequested { code, api, .. } => {
+                    crate::macos_apps::end_invocation(app);
+                    if let Some(t)=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().timers.get(){t.shutdown();}
+                    if let Some(n)=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().notifications.get(){n.shutdown();}
+                    #[cfg(not(feature = "macos-find-preview"))]
+                    let _ = (code, &api);
+                    app.state::<Mutex<Presentation>>().lock().expect("presentation state").quitting = true;
+                    #[cfg(feature = "macos-find-preview")]
+                    crate::macos_find_host::shutdown(app, code, &api);
+                    crate::macos_plugin_management::reset(app);
+                    stop_services(app);
+                    app.remove_tray_by_id("launcher");
+                }
+                _ => {}
+            }
+        });
+}
+
+#[cfg(test)]
+mod platform_bootstrap {
+    use super::*;
+    #[test]
+    fn favorite_writes_only_allow_shipped_mac_features() {
+        use crate::settings::BuiltinFeature;
+        assert!(favorite_feature_available(BuiltinFeature::WebSearch));
+        assert_eq!(favorite_feature_available(BuiltinFeature::Find), crate::host_capabilities::mac_find_enabled());
+        assert!(favorite_feature_available(BuiltinFeature::Quicklinks));
+        assert!(!favorite_feature_available(BuiltinFeature::Screenshot));
+        for invalid in [r#"{"feature":"webSearch","favorite":"true"}"#, r#"{"feature":"webSearch","favorite":true,"url":"https://example.test"}"#] {
+            assert!(serde_json::from_str::<FavoriteInput>(invalid).is_err());
+        }
+    }
+    #[test]
+    fn login_item_gate_and_update_are_explicit() {
+        assert_eq!(login_item_available(false), Err("loginItemUnavailable"));
+        assert_eq!(login_item_available(true), Ok(()));
+        for invalid in [r#"{}"#, r#"{"enabled":"true"}"#, r#"{"enabled":true,"bundle":"other"}"#] {
+            assert!(serde_json::from_str::<LoginItemUpdate>(invalid).is_err());
+        }
+        assert!(serde_json::from_str::<LoginItemUpdate>(r#"{"enabled":true}"#).unwrap().enabled);
+    }
+    #[test]
+    fn web_engine_update_is_strict_and_preserves_other_settings() {
+        for invalid in [r#"{"engine":"https://other.test"}"#, r#"{"engine":"bing","url":"https://other.test"}"#] {
+            assert!(serde_json::from_str::<WebSearchUpdate>(invalid).is_err());
+        }
+        let dir = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("uipilot-mac-web-settings-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, br#"{"hotkey":"Alt+Space","autostart":true,"futureSetting":[1,2]}"#).unwrap();
+        let store = SettingsStore::load(&dir).unwrap();
+        let update = serde_json::from_str::<WebSearchUpdate>(r#"{"engine":"google"}"#).unwrap();
+        store.set_web_search_engine(update.engine).unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(data["autostart"], true);
+        assert_eq!(data["futureSetting"], serde_json::json!([1,2]));
+        assert_eq!(SettingsStore::load(&dir).unwrap().snapshot().web_search_engine, crate::settings::WebSearchEngine::Google);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn startup_coalesces_early_show_and_quit_refuses_new_invocations() {
+        let mut state = Presentation::default();
+        assert_eq!(state.request_show(), None);
+        assert_eq!(state.request_show(), None);
+        assert!(state.pending);
+        assert_eq!(state.mark_ready(), Some(1));
+        assert_eq!(state.mark_ready(), None);
+        assert!(!state.pending);
+        state.quitting = true;
+        assert_eq!(state.request_show(), None);
+        assert_eq!(state.invocation, 1);
+    }
+    #[test]
+    fn saved_autostart_and_unknown_fields_survive_a_theme_only_write() {
+        use std::fs;
+        let dir = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("uipilot-mac-settings-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, br#"{"hotkey":"Alt+Space","autostart":true,"futureSetting":[1,2]}"#).unwrap();
+        let store = SettingsStore::load(&dir).unwrap();
+        store.set_theme_preference_with_revision(ThemePreference::Dark).unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(data["autostart"], true);
+        assert_eq!(data["futureSetting"], serde_json::json!([1,2]));
+        assert_eq!(SettingsStore::load(&dir).unwrap().snapshot().theme, ThemePreference::Dark);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    #[test]
+    fn settings_pin_blocks_blur_until_unpinned_or_leaving_settings() {
+        let mut state = Presentation { ready: true, ..Presentation::default() };
+        let id = state.request_show().unwrap();
+        assert!(state.begin_present(id));
+        state.observe_focus();
+        assert!(state.should_hide_on_blur(id));
+        assert!(state.set_settings_pin(id, true, true));
+        assert!(!state.should_hide_on_blur(id));
+        assert!(state.owns(id));
+        assert!(state.set_settings_pin(id, true, false));
+        assert!(state.should_hide_on_blur(id));
+        assert!(state.set_settings_pin(id, true, true));
+        assert!(state.set_settings_pin(id, false, true));
+        assert!(state.should_hide_on_blur(id));
+    }
+
+    #[test]
+    fn settings_pin_is_retired_and_old_updates_cannot_change_a_new_presentation() {
+        let mut state = Presentation { ready: true, ..Presentation::default() };
+        let old = state.request_show().unwrap();
+        assert!(state.begin_present(old));
+        assert!(state.set_settings_pin(old, true, true));
+        state.retire(old);
+        assert_eq!(state.settings_pin, None);
+        let new = state.request_show().unwrap();
+        assert!(state.begin_present(new));
+        assert!(!state.set_settings_pin(old, true, true));
+        assert!(state.should_hide_on_blur(new));
+        assert!(state.set_settings_pin(new, true, true));
+        assert!(!state.set_settings_pin(old, false, false));
+        assert!(!state.should_hide_on_blur(new));
+        let next = state.request_show().unwrap();
+        assert!(state.begin_present(next));
+        assert_eq!(state.settings_pin, None);
+        assert!(state.should_hide_on_blur(next));
+        state.quitting = true;
+        assert!(!state.set_settings_pin(next, true, true));
+        assert!(!state.should_hide_on_blur(next));
+    }
+
+    #[test]
+    fn older_blur_and_completion_cannot_hide_new_or_pending_invocation() {
+        let mut state = Presentation { ready: true, ..Presentation::default() };
+        let first = state.request_show().unwrap();
+        assert!(state.begin_present(first));
+        state.observe_focus();
+        let blur = state.focused.unwrap();
+        let second = state.request_show().unwrap();
+        assert!(!state.owns(blur));
+        assert!(!state.begin_present(first));
+        assert!(state.begin_present(second));
+        state.retire(first);
+        assert!(state.owns(second));
+        state.retire(second);
+        let retry = state.request_show().unwrap();
+        assert!(state.begin_present(retry));
+        state.quitting = true;
+        assert!(!state.owns(retry));
+        assert_eq!(state.request_show(), None);
+    }
+    #[test]
+    fn old_recording_arm_and_release_cannot_modify_a_later_session() {
+        let mut state = Presentation { ready: true, ..Presentation::default() };
+        let a = state.request_show().unwrap();
+        assert!(state.begin_present(a));
+        assert!(state.set_recording(a, true));
+        state.retire(a);
+        assert!(!state.set_recording(a, true));
+        let b = state.request_show().unwrap();
+        assert!(state.begin_present(b));
+        assert!(!state.set_recording(a, true));
+        assert_eq!(state.recording_owner(), None);
+        assert!(state.set_recording(b, true));
+        assert!(!state.set_recording(a, false));
+        assert_eq!(state.recording_owner(), Some(b));
+        state.quitting = true;
+        assert_eq!(state.recording_owner(), None);
+    }
+    #[test]
+    fn active_monitor_placement_handles_removed_displays_and_negative_origins() {
+        use placement::{place, Rect};
+        let area = Rect { x: -1400., y: 0., width: 1400., height: 900. };
+        let current = Rect { x: 2300., y: 100., width: 720., height: 480. };
+        assert_eq!(place(current, (720.,480.), &[area], 0).unwrap().x, -1060.);
+        let current = Rect { x: -1300., ..current };
+        assert_eq!(place(current, (720.,480.), &[area], 0).unwrap().x, -1300.);
+        let tiny = Rect { x: 0., width: 640., ..area };
+        assert_eq!(place(current, (720.,480.), &[tiny], 0).unwrap().x, 0.);
+    }
+}

@@ -4,8 +4,19 @@ mod alarm_asset;
 pub(crate) mod baidu_ocr;
 pub(crate) mod content_action;
 mod data_call_gate;
+mod data_scope;
+mod settings_values;
+mod storage_document;
+#[allow(dead_code)]
+mod call_session;
+mod request_contract;
+mod content_json;
+pub(crate) use request_contract::{PluginImageInput, PluginPanelUpdate};
+mod main_result_contract;
+mod runtime_error;
 mod delayed_messages;
 pub(crate) mod diagnostics;
+mod diagnostic_types;
 pub(crate) mod file_open;
 pub(crate) mod host_services;
 mod icon;
@@ -16,12 +27,15 @@ pub(crate) mod window_action;
 mod network;
 mod owner_cleanup;
 mod package;
+mod package_rules;
+pub(crate) mod panel_keys;
 pub(crate) mod panel_action;
 mod panel_image_authority;
 pub(crate) mod result_action;
 mod runtime;
 mod scheduler;
 mod secrets;
+mod sensitive_bytes;
 mod state;
 mod storage;
 mod timers;
@@ -64,7 +78,7 @@ pub(crate) use alarm_asset::AlarmAssetIdentity;
 pub(crate) use alarm_asset::{PreparedAlarmAsset, ValidatedAlarmAsset};
 pub(crate) use manifest::{
     public_manifest_v1_schema, valid_plugin_id, PanelHostKeyDeclaration, PanelHostKeyFocus,
-    PublicActivationMode, PublicManifestV1, PublicOutputMode, PublicPermission, PublicPlatform,
+    PublicActivationMode, PublicManifestV1, PublicOutputMode, PublicPermission, PublicPlatform, PublicPluginHost, PublicPackageError,
 };
 pub(crate) use network::{PluginNetworkErrorCode, PluginNetworkResponse};
 #[cfg(test)]
@@ -1644,19 +1658,17 @@ impl PublicPluginService {
                             })
                             .and_then(|results| {
                                 if matches!(&results,PublicPluginResponse::MainResults(rows) if rows.iter().any(|result|result.copy_text.is_some()))
-                                    && !self
+                                {
+                                    self
                                         .manager()
                                         .map_err(|_| PluginRuntimeError::Unavailable)?
-                                        .can_copy_text(
+                                        .check_copy_text_response(
                                             &pending.route.plugin_id,
                                             &pending.route.command_id,
                                             pending.route.generation,
-                                        )
-                                {
-                                    Err(PluginRuntimeError::InvalidOperation)
-                                } else {
-                                    Ok(results)
+                                        )?;
                                 }
+                                Ok(results)
                             }),
                         PublicOutputMode::Window => value
                             .and_then(|value| parse_window_response(&completion.context, value))
@@ -1667,7 +1679,9 @@ impl PublicPluginService {
                     };
                     Some(result)
                 };
-                runtime_success = result.as_ref().map(|result| {
+                runtime_success = result.as_ref()
+                    .filter(|result| !matches!(result, Err(PluginRuntimeError::PermissionDenied)))
+                    .map(|result| {
                     (
                         result.is_ok(),
                         pending.route.generation,
@@ -2265,85 +2279,14 @@ fn public_runtime_navigation_allowed(url: &tauri::Url) -> bool {
         && url.port().is_none()
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PluginDataScope {
-    plugin_id: String,
-}
-
-impl PluginDataScope {
-    pub(crate) fn new(plugin_id: &str) -> Result<Self, PublicPackageError> {
-        manifest::valid_plugin_id(plugin_id)
-            .then(|| Self {
-                plugin_id: plugin_id.into(),
-            })
-            .ok_or(PublicPackageError::InvalidPackage)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct InvalidPluginScope;
-
-fn authorize_plugin_scope(
-    scope: &PluginDataScope,
-    plugin_id: &str,
-) -> Result<(), InvalidPluginScope> {
-    (scope.plugin_id == plugin_id)
-        .then_some(())
-        .ok_or(InvalidPluginScope)
-}
-
-fn valid_json_value(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::String(_) => true,
-        serde_json::Value::Number(number) => number.as_f64().is_some_and(f64::is_finite),
-        serde_json::Value::Array(values) => values.iter().all(valid_json_value),
-        serde_json::Value::Object(values) => values.iter().all(|(key, value)| {
-            !matches!(key.as_str(), "__proto__" | "prototype" | "constructor")
-                && valid_json_value(value)
-        }),
-    }
-}
+#[allow(unused_imports)]
+pub(crate) use data_scope::{PluginDataScope, InvalidPluginScope};
+use data_scope::{authorize_plugin_scope, valid_json_value};
 
 #[derive(Clone, Debug)]
 pub(crate) enum PublicPackageSource {
     Archive(PathBuf),
     DevelopmentDirectory(PathBuf),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct PublicPluginHost {
-    pub(crate) platform: PublicPlatform,
-    pub(crate) version: [u32; 3],
-    pub(crate) api_version: u32,
-}
-
-impl PublicPluginHost {
-    pub(crate) fn current(platform: PublicPlatform) -> Self {
-        // Installation compatibility must use the same release as the running
-        // application, rather than a second manually maintained version.
-        let version = [
-            env!("CARGO_PKG_VERSION_MAJOR"),
-            env!("CARGO_PKG_VERSION_MINOR"),
-            env!("CARGO_PKG_VERSION_PATCH"),
-        ]
-        .map(|part| {
-            part.parse::<u32>()
-                .expect("Cargo release version must fit u32")
-        });
-        Self {
-            platform,
-            version,
-            api_version: 1,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PublicPackageError {
-    InvalidPackage,
-    IncompatiblePlatform,
-    IncompatibleApi,
-    UnsupportedPermission,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

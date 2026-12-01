@@ -1,5 +1,5 @@
 use crate::public_plugins::PluginRequestContext;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -11,15 +11,7 @@ use std::{
 pub(crate) const MAX_ENCODED: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_PNG: usize = 3 * 1024 * 1024;
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ImageDescriptor {
-    pub(crate) id: String,
-    pub(crate) mime_type: String,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) byte_length: usize,
-}
+pub(crate) use crate::public_plugins::PluginImageInput as ImageDescriptor;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LauncherImage {

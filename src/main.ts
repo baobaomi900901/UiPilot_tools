@@ -1,3 +1,5 @@
+import { createMacPluginManagementClient } from './macos-plugin-management-client'
+import { createMacLoginItemClient } from './macos-login-item'
 import { parsePublicPluginDiagnostics } from './protocol'
 import { createCredentialClient } from './credential-client'
 import { invoke } from '@tauri-apps/api/core'
@@ -9,6 +11,7 @@ import { createRoot } from 'react-dom/client'
 
 import { createFindCore } from './find-core'
 import { FindView } from './find-view'
+import { parseHostCapabilities, type HostCapabilities } from './host-capabilities'
 import { createLauncherCore } from './launcher-core'
 import { HOTKEY_RECORDING_CURRENT_DOM_EVENT, LauncherView } from './launcher-view'
 import { createPluginWindowCore } from './plugin-window-core'
@@ -45,6 +48,14 @@ import {
 } from './protocol'
 
 export const client: LauncherClient = {
+  macLauncherImage: {
+    commands: (invocationId, sequence) => invoke('list_macos_launcher_image_commands', { invocationId, sequence }),
+    import: (invocationId, sequence, source, displayedImageId) => invoke('import_macos_launcher_image', { invocationId, sequence, source, displayedImageId }),
+    clear: (invocationId, sequence) => invoke('clear_macos_launcher_image', { invocationId, sequence }),
+  },
+  macPluginManagement: createMacPluginManagementClient(invoke),
+  macosLoginItem: createMacLoginItemClient(invoke),
+  macosHotkeyStatus: () => invoke('get_launcher_hotkey_status'),
   listenShown: (handler) => listen('launcher://shown', (event) => handler(event.payload)),
   listenHidden: (handler) => listen('launcher://hidden', () => handler()),
   listenBuiltinFeaturesChanged: (handler) => listen('builtin-features://changed', () => handler()),
@@ -230,7 +241,7 @@ export const client: LauncherClient = {
       'set_web_search_engine',
       Object.freeze({ preference: Object.freeze({ engine: input.preference.engine }) }),
     ),
-  hideLauncher: () => invoke<void>('hide_launcher'),
+  hideLauncher: (invocationId) => invoke<void>('hide_launcher', ...(invocationId === undefined ? [] : [{ invocationId }])),
   validateYoudaoTranslation: (input) => invoke('validate_youdao_translation', { input }),
   credentials: createCredentialClient(invoke),
 }
@@ -245,9 +256,11 @@ export const pluginWindowClient: PluginWindowClient = {
   setPinned: (input) => invoke('set_plugin_window_pinned', input),
   close: () => invoke<void>('close_plugin_window'),
 }
+const findForwardEvent = 'find://forwarded'
+const findThemeEvent = 'find://theme-changed'
 export const findClient: FindClient = {
-  listenForward: (handler) => listen('find://forwarded', (event) => handler(event.payload)),
-  listenThemeChanged: (handler) => listen('find://theme-changed', (event) => handler(event.payload)),
+  listenForward: (handler) => listen(findForwardEvent, (event) => handler(event.payload)),
+  listenThemeChanged: (handler) => listen(findThemeEvent, (event) => handler(event.payload)),
   prepareInitialization: () => invoke<FindReadyOutcome>('prepare_find_initialization'),
   commitReady: (input) => invoke<FindReadyOutcome>('commit_find_ready', { input }),
   getReadyStatus: (input) => invoke<FindReadyOutcome>('get_find_ready_status', { input }),
@@ -281,94 +294,174 @@ export function currentWindowLabel(): string {
 const host = document.querySelector<HTMLElement>('#app')
 if (!host) throw new Error('Missing application root')
 
-const label = currentWindowLabel()
-if (label === 'main') {
-const core = createLauncherCore(client)
-const panelFocusListenerReady = core.preparePanelHostInputFocusListener()
-let settleReady!: (result: 'ready' | 'failed') => void
-const viewReady = new Promise<'ready' | 'failed'>((resolve) => {
-  settleReady = resolve
-})
-let readySettled = false
-const onReady = (result: 'ready' | 'failed') => {
-  if (readySettled) return
-  readySettled = true
-  settleReady(result)
-}
-let mountFailed = false
-let unlistenHotkeyRecordingCurrent: (() => void) | undefined
-const failMount = () => {
-  if (mountFailed) return
-  mountFailed = true
-  unlistenHotkeyRecordingCurrent?.()
-  unlistenHotkeyRecordingCurrent = undefined
-  onReady('failed')
-  core.failInitialization()
-  core.destroy()
-  const status = document.createElement('div')
-  status.className = 'status-region'
-  status.setAttribute('role', 'status')
-  status.setAttribute('aria-live', 'polite')
-  status.setAttribute('aria-atomic', 'true')
-  status.textContent = core.getSnapshot().status
-  host.replaceChildren(status)
-}
-const root = createRoot(host, { onUncaughtError: failMount })
-
-let tornDown = false
-const teardown = () => {
-  if (tornDown) return
-  tornDown = true
-  window.removeEventListener('pagehide', teardown)
-  unlistenHotkeyRecordingCurrent?.()
-  unlistenHotkeyRecordingCurrent = undefined
-  core.destroy()
-  root.unmount()
-}
-window.addEventListener('pagehide', teardown)
-
-try {
-  root.render(createElement(LauncherView, {
-    core, onReady,
-    setSettingsPinned: (active: boolean, pinned: boolean) => invoke<void>('set_settings_pinned', { active, pinned }),
-  }))
-} catch {
-  failMount()
-}
-
-void (async () => {
-  const result = await viewReady
-  if (tornDown) return
-  if (result === 'failed') {
+function mountMain(host: HTMLElement, capabilities: HostCapabilities) {
+  const core = createLauncherCore(client, undefined, capabilities)
+  const panelFocusListenerReady = core.preparePanelHostInputFocusListener()
+  let settleReady!: (result: 'ready' | 'failed') => void
+  const viewReady = new Promise<'ready' | 'failed'>((resolve) => {
+    settleReady = resolve
+  })
+  let readySettled = false
+  const onReady = (result: 'ready' | 'failed') => {
+    if (readySettled) return
+    readySettled = true
+    settleReady(result)
+  }
+  let mountFailed = false
+  let unlistenHotkeyRecordingCurrent: (() => void) | undefined
+  const failMount = () => {
+    if (mountFailed) return
+    mountFailed = true
+    unlistenHotkeyRecordingCurrent?.()
+    unlistenHotkeyRecordingCurrent = undefined
+    onReady('failed')
     core.failInitialization()
     core.destroy()
-    return
+    const status = document.createElement('div')
+    status.className = 'status-region'
+    status.setAttribute('role', 'status')
+    status.setAttribute('aria-live', 'polite')
+    status.setAttribute('aria-atomic', 'true')
+    status.textContent = core.getSnapshot().status
+    host.replaceChildren(status)
   }
-  if (!await panelFocusListenerReady) {
-    core.failInitialization()
+  const root = createRoot(host, { onUncaughtError: failMount })
+
+  let tornDown = false
+  const teardown = () => {
+    if (tornDown) return
+    tornDown = true
+    window.removeEventListener('pagehide', teardown)
+    unlistenHotkeyRecordingCurrent?.()
+    unlistenHotkeyRecordingCurrent = undefined
     core.destroy()
-    return
+    root.unmount()
   }
+  window.addEventListener('pagehide', teardown)
+
   try {
-    const recordingUnlisten = await listen('hotkey-recording://current', (event) => {
-      window.dispatchEvent(new CustomEvent(HOTKEY_RECORDING_CURRENT_DOM_EVENT, { detail: event.payload }))
-    })
-    let entryUnlisten: (() => void) | undefined
-    try { entryUnlisten = await listen('command-hotkey://entry', (event) => core.commandHotkeyEntry(event.payload)) }
-    catch (error) { recordingUnlisten(); throw error }
-    const unlisten = () => { recordingUnlisten(); entryUnlisten?.() }
-    if (tornDown) {
-      unlisten()
+    root.render(createElement(LauncherView, {
+      core, onReady,
+      setSettingsPinned: capabilities.platform === 'windows'
+        ? (active: boolean, pinned: boolean) => invoke<void>('set_settings_pinned', { active, pinned })
+        : capabilities.platform === 'macos'
+          ? (active: boolean, pinned: boolean, invocationId?: string) => invoke<void>('set_settings_pinned', { active, pinned, invocationId })
+          : undefined,
+    }))
+  } catch {
+    failMount()
+  }
+
+  void (async () => {
+    const result = await viewReady
+    if (tornDown) return
+    if (result === 'failed') {
+      core.failInitialization()
+      core.destroy()
       return
     }
-    unlistenHotkeyRecordingCurrent = unlisten
-  } catch {
-    core.failInitialization()
-    core.destroy()
+    if (!await panelFocusListenerReady) {
+      core.failInitialization()
+      core.destroy()
+      return
+    }
+    if (tornDown) return
+    try {
+      const recordingUnlisten = await listen('hotkey-recording://current', (event) => {
+        let detail = event.payload
+        if (capabilities.platform === 'macos') {
+          const value = detail as { invocationId?: unknown; hotkey?: unknown } | null
+          if (!value || typeof value.hotkey !== 'string' || value.invocationId !== core.getSnapshot().invocationId) return
+          detail = value.hotkey
+        }
+        window.dispatchEvent(new CustomEvent(HOTKEY_RECORDING_CURRENT_DOM_EVENT, { detail }))
+      })
+      let entryUnlisten: (() => void) | undefined
+      try { if (capabilities.commandHotkeys) entryUnlisten = await listen('command-hotkey://entry', (event) => core.commandHotkeyEntry(event.payload)) }
+      catch (error) { recordingUnlisten(); throw error }
+      const unlisten = () => { recordingUnlisten(); entryUnlisten?.() }
+      if (tornDown) {
+        unlisten()
+        return
+      }
+      unlistenHotkeyRecordingCurrent = unlisten
+    } catch {
+      core.failInitialization()
+      core.destroy()
+      return
+    }
+    await core.start()
+  })()
+}
+
+function bootstrapMain(host: HTMLElement): void {
+  const lifetime = new AbortController()
+  window.addEventListener('pagehide', () => lifetime.abort(), { once: true, signal: lifetime.signal })
+  const load = async () => {
+    try {
+      const capabilities = parseHostCapabilities(await invoke<unknown>('get_host_capabilities'))
+      if (!capabilities) throw new Error('Unsupported capability snapshot')
+      if (lifetime.signal.aborted) return
+      host.replaceChildren()
+      mountMain(host, capabilities)
+      lifetime.abort()
+    } catch {
+      if (lifetime.signal.aborted) return
+      const status = document.createElement('div')
+      status.setAttribute('role', 'status')
+      status.textContent = '无法读取启动器功能。'
+      const retry = document.createElement('button')
+      retry.type = 'button'
+      retry.textContent = '重试'
+      retry.addEventListener('click', () => { retry.disabled = true; void load() }, { once: true, signal: lifetime.signal })
+      host.replaceChildren(status, retry)
+    }
+  }
+  void load()
+}
+
+function mountFind(host: HTMLElement): void {
+  const scope = (window as Window & { __UIPILOT_MACOS_FIND__?: unknown }).__UIPILOT_MACOS_FIND__
+  if (scope !== undefined && scope !== 'public-preview' && scope !== 'indexed-local-qa') {
+    host.textContent = '文件搜索范围不可用。'
     return
   }
-  await core.start()
-})()
+  const core = createFindCore(scope ? {
+    ...findClient,
+    listenForward: (handler) => listen(findForwardEvent, event => handler(event.payload), { target: 'find' }),
+    listenThemeChanged: (handler) => listen(findThemeEvent, event => handler(event.payload), { target: 'find' }),
+    macos: {
+      scope,
+      ...(scope === 'public-preview' ? { documents: {
+        get: (input) => invoke<unknown>('get_find_documents_access', input),
+        grant: (input) => invoke<unknown>('grant_find_documents_access', input),
+        revoke: (input) => invoke<unknown>('revoke_find_documents_access', input),
+      } } : {}),
+      cancelQuery: (input) => invoke<void>('cancel_find_query', input),
+      openDocument: (input) => invoke<ExecuteOutcome>('open_find_document', input),
+    },
+  } : findClient)
+  const root = createRoot(host, {
+    onUncaughtError: () => {
+      core.destroy()
+      host.textContent = '文件搜索暂不可用。'
+    },
+  })
+  let tornDown = false
+  const teardown = () => {
+    if (tornDown) return
+    tornDown = true
+    window.removeEventListener('pagehide', teardown)
+    core.destroy()
+    root.unmount()
+  }
+  window.addEventListener('pagehide', teardown)
+  root.render(createElement(FindView, { core }))
+}
+
+const label = currentWindowLabel()
+if (label === 'main') {
+  bootstrapMain(host)
 } else if (label === 'screenshot') {
   void (async () => {
     const [{createScreenshotClient}, {createScreenshotCore}, {ScreenshotView}] = await Promise.all([
@@ -398,23 +491,7 @@ void (async () => {
   root.render(createElement(PluginWindowView, { core }))
   void core.start()
 } else if (label === 'find') {
-  const core = createFindCore(findClient)
-  const root = createRoot(host, {
-    onUncaughtError: () => {
-      core.destroy()
-      host.textContent = '文件搜索暂不可用。'
-    },
-  })
-  let tornDown = false
-  const teardown = () => {
-    if (tornDown) return
-    tornDown = true
-    window.removeEventListener('pagehide', teardown)
-    core.destroy()
-    root.unmount()
-  }
-  window.addEventListener('pagehide', teardown)
-  root.render(createElement(FindView, { core }))
+  mountFind(host)
 } else {
   throw new Error(`Unknown Tauri window label: ${label}`)
 }

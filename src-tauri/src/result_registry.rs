@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    apps::ApplicationLaunchTarget, file_search::FileExecutionAction, settings::WebSearchEngine,
+    apps::ApplicationLaunchTarget, settings::WebSearchEngine,
 };
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ResultAction {
@@ -16,7 +16,10 @@ pub(crate) enum ResultAction {
         app_id: String,
         target: ApplicationLaunchTarget,
     },
-    OpenFile(FileExecutionAction),
+    #[cfg(all(target_os = "macos", feature = "macos-find-preview"))]
+    MacFindRow(usize),
+    #[cfg(windows)]
+    OpenFile(crate::file_search::FileExecutionAction),
     CopyBuiltInText {
         text: String,
     },
@@ -24,6 +27,11 @@ pub(crate) enum ResultAction {
         engine: WebSearchEngine,
         query: String,
     },
+    #[cfg(target_os = "macos")]
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    MacPanelEntry { plugin:String, command:String, argument:String, revision:u64 },
+    #[cfg(target_os = "macos")]
+    MacOpenQuicklink { id: String, command: String, template: String, query: String },
     OpenQuicklink {
         id: String,
         url: String,
@@ -98,8 +106,20 @@ pub(crate) enum PluginDomainReservationError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PluginDomainReservationMismatch;
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug)]
+struct RegistryIdentity(Arc<()>);
+#[cfg(target_os = "macos")]
+impl PartialEq for RegistryIdentity {
+    fn eq(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
+}
+#[cfg(target_os = "macos")]
+impl Eq for RegistryIdentity {}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ExecutionTicket {
+    #[cfg(target_os = "macos")]
+    registry_identity: RegistryIdentity,
     scope: WindowScope,
     scope_generation: u64,
     invocation_id: String,
@@ -109,6 +129,9 @@ pub(crate) struct ExecutionTicket {
 }
 
 impl ExecutionTicket {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn invocation_id(&self) -> &str { &self.invocation_id }
+
     #[cfg(test)]
     pub(crate) fn request_id(&self) -> &str {
         &self.request_id
@@ -116,6 +139,42 @@ impl ExecutionTicket {
     pub(crate) const fn scope(&self) -> WindowScope {
         self.scope
     }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MainActionKind { CopyText, PluginCopyText, WebSearch, Quicklink }
+#[cfg(target_os = "macos")]
+impl MainActionKind {
+    fn domain(self) -> QueryDomain {
+        match self {
+            Self::PluginCopyText => QueryDomain::Plugin,
+            Self::CopyText | Self::WebSearch | Self::Quicklink => QueryDomain::Application,
+        }
+    }
+    fn matches(self, action: &ResultAction) -> bool {
+        matches!((self, action),
+            (Self::CopyText, ResultAction::CopyBuiltInText { .. }) |
+            (Self::PluginCopyText, ResultAction::CopyText { .. }) |
+            (Self::WebSearch, ResultAction::OpenWebSearch { .. }) |
+            (Self::Quicklink, ResultAction::MacOpenQuicklink { .. }))
+    }
+}
+
+/// A consumed Mac host action can only close the query that admitted it.
+#[cfg(target_os = "macos")]
+pub(crate) struct MainActionCompletionOwner {
+    registry: std::sync::Weak<RegistryInner>,
+    scope_generation: u64,
+    invocation_id: String,
+    query_sequence: u64,
+    domain: QueryDomain,
+    domain_epoch: u64,
+    result_set_generation: u64,
+}
+#[cfg(target_os = "macos")]
+impl MainActionCompletionOwner {
+    pub(crate) fn invocation_id(&self) -> &str { &self.invocation_id }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -166,6 +225,8 @@ impl OpaqueIdAllocator {
 }
 
 struct RegistryInner {
+    #[cfg(target_os = "macos")]
+    identity: RegistryIdentity,
     allocator: Arc<OpaqueIdAllocator>,
     next_reservation_nonce: AtomicU64,
     state: Mutex<RegistryState>,
@@ -223,6 +284,8 @@ impl ResultRegistry {
     fn new(scope: WindowScope, allocator: Arc<OpaqueIdAllocator>, restrict_domains: bool) -> Self {
         Self {
             inner: Arc::new(RegistryInner {
+                #[cfg(target_os = "macos")]
+                identity: RegistryIdentity(Arc::new(())),
                 allocator,
                 next_reservation_nonce: AtomicU64::new(0),
                 state: Mutex::new(RegistryState::default()),
@@ -253,6 +316,24 @@ impl ResultRegistry {
         state.latest_query_domain = None;
         Self::retire_current(&mut state);
         Ok(())
+    }
+
+    /// Read-only admission preflight for the Mac runtime coordinator. This is
+    /// not a reservation: begin_query/publish_if_latest remain authoritative.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn can_begin_query(
+        &self,
+        domain: QueryDomain,
+        invocation_id: &str,
+        query_sequence: u64,
+    ) -> bool {
+        if !self.allows_domain(domain) { return false; }
+        let Ok(state) = self.inner.state.lock() else { return false; };
+        state.active
+            && state.active_invocation_id.as_deref() == Some(invocation_id)
+            && query_sequence > state.latest_query_sequence
+            && !state.domain_exhausted[domain.index()]
+            && !(domain == QueryDomain::Plugin && state.plugin_reservation.is_some())
     }
 
     pub(crate) fn begin_query(
@@ -393,7 +474,8 @@ impl ResultRegistry {
             .lock()
             .expect("result registry lock poisoned");
         let current = state.current.as_ref().ok_or(RegistryError::StaleRequest)?;
-        if current.request_id != request_id || current.result_actions.is_some() {
+        if current.result_actions.is_some() { return Err(RegistryError::StaleRequest); }
+        if current.request_id != request_id {
             return Err(RegistryError::StaleRequest);
         }
 
@@ -408,6 +490,8 @@ impl ResultRegistry {
             .ok_or(RegistryError::StaleRequest)?
             .clone();
         let ticket = ExecutionTicket {
+            #[cfg(target_os = "macos")]
+            registry_identity: self.inner.identity.clone(),
             scope: self.inner.scope,
             scope_generation: state.generation,
             invocation_id,
@@ -427,6 +511,14 @@ impl ResultRegistry {
         self.ticket_matches(&state, ticket)
     }
 
+    #[cfg(all(target_os="macos",feature="macos-plugin-runtime-acceptance"))]
+    pub(crate) fn with_current_panel_entry(&self,ticket:&ExecutionTicket,commit:impl FnOnce())->bool {
+        let Ok(state)=self.inner.state.lock() else{return false};
+        if !self.ticket_matches(&state,ticket){return false;}
+        commit();
+        true
+    }
+
     pub(crate) fn retire_result_set_if_current(&self, ticket: &ExecutionTicket) -> bool {
         let mut state = self
             .inner
@@ -438,6 +530,58 @@ impl ResultRegistry {
         }
         Self::retire_current(&mut state);
         true
+    }
+
+    /// Linearization point immediately before a prepared explicit host action. No
+    /// native calls run under this lock. The admitted action may finish after a
+    /// newer query; its completion owner then cannot close the newer query.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn consume_main_action(&self, ticket: &ExecutionTicket, expected: MainActionKind) -> Result<MainActionCompletionOwner, RegistryError> {
+        let mut state = self.inner.state.lock().expect("result registry lock poisoned");
+        let domain = expected.domain();
+        let index = domain.index();
+        if self.inner.scope != WindowScope::Main || !self.ticket_matches(&state, ticket)
+            || state.latest_query_domain != Some(domain)
+            || !state.current.as_ref().is_some_and(|set| set.domain == domain
+                && set.actions.get(&ticket.result_id).is_some_and(|action| expected.matches(action))) {
+            return Err(RegistryError::StaleRequest);
+        }
+        let next = state.domain_epochs[index].checked_add(1).ok_or(RegistryError::StaleRequest)?;
+        state.domain_epochs[index] = next;
+        Self::retire_current(&mut state);
+        Ok(MainActionCompletionOwner {
+            registry: Arc::downgrade(&self.inner), scope_generation: state.generation,
+            invocation_id: ticket.invocation_id.clone(), query_sequence: state.latest_query_sequence,
+            domain, domain_epoch: next, result_set_generation: state.result_set_generation,
+        })
+    }
+
+    /// On the UI thread, atomically retire only the consumed query before hiding
+    /// its presentation. An accepted newer query or invocation is never retired.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn finish_main_action(&self, owner: &MainActionCompletionOwner) -> bool {
+        if !std::sync::Weak::ptr_eq(&owner.registry, &Arc::downgrade(&self.inner)) { return false; }
+        let mut state = self.inner.state.lock().expect("result registry lock poisoned");
+        if !state.active || state.generation != owner.scope_generation
+            || state.active_invocation_id.as_deref() != Some(&owner.invocation_id)
+            || state.latest_query_sequence != owner.query_sequence
+            || state.latest_query_domain != Some(owner.domain)
+            || state.domain_epochs[owner.domain.index()] != owner.domain_epoch
+            || state.result_set_generation != owner.result_set_generation || state.current.is_some() {
+            return false;
+        }
+        let next = state.generation.checked_add(1);
+        Self::clear_state(&mut state);
+        if let Some(next) = next { state.generation = next; true } else { false }
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn consume_main_copy(&self, ticket: &ExecutionTicket) -> Result<MainActionCompletionOwner, RegistryError> {
+        self.consume_main_action(ticket, MainActionKind::CopyText)
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn finish_main_copy(&self, owner: &MainActionCompletionOwner) -> bool {
+        self.finish_main_action(owner)
     }
 
     pub(crate) fn hide_and_clear(&self) {
@@ -493,6 +637,13 @@ impl ResultRegistry {
         }))
     }
 
+    #[cfg(all(target_os = "macos", feature = "macos-find-preview"))]
+    pub(crate) fn current_source_invocation(&self, lease: &PreparedApplicationQueryRetirement) -> Option<u64> {
+        let current = self.prepare_application_query_retirement(&lease.invocation_id, lease.query_sequence)
+            .ok().flatten()?;
+        (current == *lease).then(|| lease.invocation_id.parse().ok()).flatten()
+    }
+
     pub(crate) fn retire_application_query_if_current(
         &self,
         prepared: PreparedApplicationQueryRetirement,
@@ -526,6 +677,7 @@ impl ResultRegistry {
         true
     }
 
+    #[cfg(windows)]
     pub(crate) fn reserve_plugin_epoch(
         &self,
     ) -> Result<PluginDomainEpochReservation, PluginDomainReservationError> {
@@ -669,6 +821,31 @@ impl ResultRegistry {
         Ok(())
     }
 
+    /// Internal Mac plugin completion cleanup. A late failure may retire only
+    /// its still-current query, never a newer result set or another domain.
+    /// Tokens remain private to the publisher that captured this registry.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn retire_plugin_query_if_latest(&self, token: QueryToken) -> bool {
+        let mut state = self.inner.state.lock().expect("result registry lock poisoned");
+        if token.domain != QueryDomain::Plugin
+            || !state.active
+            || token.generation != state.generation
+            || token.query_sequence != state.latest_query_sequence
+            || Some(token.domain) != state.latest_query_domain
+            || state.domain_exhausted[token.domain.index()]
+            || state.plugin_reservation.is_some()
+            || token.domain_epoch != state.domain_epochs[token.domain.index()]
+        {
+            return false;
+        }
+        Self::retire_current(&mut state);
+        match state.domain_epochs[token.domain.index()].checked_add(1) {
+            Some(next) => state.domain_epochs[token.domain.index()] = next,
+            None => state.domain_exhausted[token.domain.index()] = true,
+        }
+        true
+    }
+
     fn retire_current(state: &mut RegistryState) {
         if let Some(mut current) = state.current.take() {
             if let Some(snapshot) = current.result_actions.as_mut() {
@@ -679,6 +856,9 @@ impl ResultRegistry {
             }
         }
     }
+}
+
+impl ResultRegistry {
     pub(crate) fn take_retired_result_action(
         &self,
     ) -> Option<crate::public_plugins::PluginRequestContext> {
@@ -736,6 +916,8 @@ impl ResultRegistry {
             .clone();
         Ok(ResultActionOrigin {
             ticket: ExecutionTicket {
+                #[cfg(target_os="macos")]
+                registry_identity:self.inner.identity.clone(),
                 scope: self.inner.scope,
                 scope_generation: state.generation,
                 invocation_id: state
@@ -988,6 +1170,9 @@ impl ResultRegistry {
         })
     }
 
+}
+
+impl ResultRegistry {
     fn allows_domain(&self, domain: QueryDomain) -> bool {
         if !self.inner.restrict_domains {
             return true;
@@ -1002,6 +1187,8 @@ impl ResultRegistry {
     }
 
     fn ticket_matches(&self, state: &RegistryState, ticket: &ExecutionTicket) -> bool {
+        #[cfg(target_os = "macos")]
+        if ticket.registry_identity != self.inner.identity { return false; }
         state.active
             && ticket.scope == self.inner.scope
             && ticket.scope_generation == state.generation
@@ -1009,11 +1196,7 @@ impl ResultRegistry {
             && state.current.as_ref().is_some_and(|current| {
                 current.generation == ticket.result_set_generation
                     && current.request_id == ticket.request_id
-                    && (current.actions.contains_key(&ticket.result_id)
-                        || current
-                            .result_actions
-                            .as_ref()
-                            .is_some_and(|s| s.rows.contains_key(&ticket.result_id)))
+                    && current.contains_result(&ticket.result_id)
             })
     }
 
@@ -1030,6 +1213,13 @@ impl ResultRegistry {
     }
 }
 
+impl ResultSet {
+    fn contains_result(&self, id: &str) -> bool {
+        if self.result_actions.as_ref().is_some_and(|s| s.rows.contains_key(id)) { return true; }
+        self.actions.contains_key(id)
+    }
+}
+
 impl QueryDomain {
     const fn index(self) -> usize {
         match self {
@@ -1040,7 +1230,7 @@ impl QueryDomain {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use std::{cell::Cell, path::PathBuf, sync::atomic::Ordering};
 
@@ -2177,7 +2367,7 @@ pub(crate) struct PreparedResultActionSet {
     snapshot: crate::public_plugins::result_action::ResultActionSnapshot,
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod result_action_fail_closed_tests {
     use super::*;
     #[test]
@@ -2208,4 +2398,71 @@ mod result_action_fail_closed_tests {
         ));
         assert!(!registry.retire_result_actions("r"));
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_copy_completion_tests {
+    use super::*;
+    fn published(registry: &ResultRegistry) -> (QueryToken, ExecutionTicket) {
+        registry.on_show("1".into());
+        let token = registry.begin_query(QueryDomain::Application, "1", 1).unwrap();
+        let (request, result) = registry.publish_if_latest(token,
+            vec![((), Some(ResultAction::CopyBuiltInText { text: "4".into() }))], || true,
+            |request, rows| (request, rows[0].0.clone())).unwrap();
+        (token, registry.resolve_with_ticket(&request, &result).unwrap().1)
+    }
+    #[test]
+    fn admitted_copy_is_single_use_and_old_publish_cannot_revive_it() {
+        let registry = ResultRegistries::default().main().clone();
+        let (token, ticket) = published(&registry);
+        let completion = registry.consume_main_copy(&ticket).unwrap();
+        assert!(registry.consume_main_copy(&ticket).is_err());
+        assert!(registry.publish_if_latest(token, vec![((), None)], || true, |_, _| ()).is_none());
+        assert!(registry.finish_main_copy(&completion));
+        assert!(!registry.finish_main_copy(&completion));
+        assert!(registry.begin_query(QueryDomain::Application, "1", 2).is_none());
+    }
+    #[test]
+    fn completion_cannot_hide_new_query_or_new_invocation() {
+        for new_invocation in [false, true] {
+            let registry = ResultRegistries::default().main().clone();
+            let (_, ticket) = published(&registry);
+            let completion = registry.consume_main_copy(&ticket).unwrap();
+            if new_invocation { registry.on_show("2".into()); }
+            let id = if new_invocation { "2" } else { "1" };
+            let token = registry.begin_query(QueryDomain::Application, id, 2).unwrap();
+            assert!(!registry.finish_main_copy(&completion));
+            assert!(registry.publish_if_latest(token, vec![((), None)], || true, |_, _| ()).is_some());
+        }
+    }
+    #[test]
+    fn equal_counter_tickets_from_another_registry_are_not_authority() {
+        let first = ResultRegistries::default().main().clone();
+        let second = ResultRegistries::default().main().clone();
+        let (_, foreign_ticket) = published(&first);
+        let (_, own_ticket) = published(&second);
+        assert!(second.consume_main_copy(&foreign_ticket).is_err());
+        let completion = second.consume_main_copy(&own_ticket).unwrap();
+        assert!(!first.finish_main_copy(&completion));
+        assert!(second.finish_main_copy(&completion));
+    }
+
+    #[test]
+    fn web_and_copy_admission_require_the_callers_exact_action_type() {
+        for (action, expected, wrong) in [
+            (ResultAction::CopyBuiltInText { text: "4".into() }, MainActionKind::CopyText, MainActionKind::WebSearch),
+            (ResultAction::OpenWebSearch { engine: crate::settings::WebSearchEngine::Bing, query: "fixture".into() }, MainActionKind::WebSearch, MainActionKind::CopyText),
+        ] {
+            let registry = ResultRegistries::default().main().clone(); registry.on_show("1".into());
+            let token = registry.begin_query(QueryDomain::Application, "1", 1).unwrap();
+            let (request, id) = registry.publish_if_latest(token, vec![((), Some(action))], || true, |request, rows| (request, rows[0].0.clone())).unwrap();
+            let (_, ticket) = registry.resolve_with_ticket(&request, &id).unwrap();
+            assert!(registry.consume_main_action(&ticket, wrong).is_err());
+            let owner = registry.consume_main_action(&ticket, expected).unwrap();
+            assert!(registry.consume_main_action(&ticket, expected).is_err());
+            assert!(registry.publish_if_latest(token, vec![((), None)], || true, |_, _| ()).is_none());
+            assert!(registry.finish_main_action(&owner));
+        }
+    }
+
 }

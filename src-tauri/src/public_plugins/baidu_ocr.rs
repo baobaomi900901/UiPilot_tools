@@ -21,10 +21,18 @@ pub(crate) struct BaiduCommandInput {
 pub(crate) struct BaiduInput {
     pub(crate) image_id: String,
 }
-#[derive(Debug, Serialize, PartialEq)]
+impl std::fmt::Debug for BaiduInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("BaiduInput(<redacted>)") }
+}
+#[derive(Serialize, PartialEq)]
 pub(crate) struct BaiduResponse {
     pub(crate) text: String,
     pub(crate) lines: Vec<String>,
+}
+impl std::fmt::Debug for BaiduResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BaiduResponse(<redacted>)")
+    }
 }
 pub(crate) fn form_request(url: &str, value: BTreeMap<String, String>) -> PluginNetworkRequest {
     PluginNetworkRequest {

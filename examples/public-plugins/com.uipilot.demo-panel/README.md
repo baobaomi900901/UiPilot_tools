@@ -2,6 +2,12 @@
 
 Minimal `submit + panel` reference for UiPilot 0.3.0 and later.
 
+Version 1.0.6 uses a package-owned overlay scrollbar: a fixed edge track with a
+minimum 24px thumb, track clicks, dragging, and native wheel/keyboard scrolling.
+The content keeps its width when the scrollbar appears. The thumb follows Host
+theme updates and hides when the content fits; no Host injection or UI library
+is required.
+
 - Command: `/demo-panel`
 - Output: host-managed embedded child WebView
 - Permission: `ui.panel`

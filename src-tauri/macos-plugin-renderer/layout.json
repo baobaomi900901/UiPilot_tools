@@ -1,0 +1,9 @@
+{
+  "name": "UiPilot Plugin Renderer",
+  "id": "com.uipilot.launcher.plugin-renderer",
+  "frameworkId": "org.cef.framework",
+  "version": "158.0.3.0",
+  "sha256": "eb4877f894615c0f1b806b699c74d19c476696f7716daee22811b883a9e8441f",
+  "helpers": [["","","empty"],[" (Alerts)",".alerts","empty"],[" (GPU)",".gpu","jit"],[" (Plugin)",".plugin","empty"],[" (Renderer)",".renderer","jit"]],
+  "libraries": ["libcef_sandbox.dylib","libvk_swiftshader.dylib","libvulkan.dylib"]
+}

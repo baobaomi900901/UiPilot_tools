@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-copy-macos-plugin-diagnostics"
+description = "Enables the copy_macos_plugin_diagnostics command without any pre-configured scope."
+commands.allow = ["copy_macos_plugin_diagnostics"]
+
+[[permission]]
+identifier = "deny-copy-macos-plugin-diagnostics"
+description = "Denies the copy_macos_plugin_diagnostics command without any pre-configured scope."
+commands.deny = ["copy_macos_plugin_diagnostics"]

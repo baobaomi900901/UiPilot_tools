@@ -1,0 +1,47 @@
+[
+  {
+    "path": "dist/panel.css",
+    "bytes": 4835,
+    "sha256": "f7f4c8cc6ced17cfbdcfc1a50ad89851497a731e6b9f170d11aceb5475003bb8"
+  },
+  {
+    "path": "dist/panel.html",
+    "bytes": 4620,
+    "sha256": "7a6a1fd7e659a18bbe60dcb3a3f637cb052d4c967b660611f2835ad4af7d2c7f"
+  },
+  {
+    "path": "dist/panel.js",
+    "bytes": 17309,
+    "sha256": "328674ee2d4636d1825b50c076eafdc650324922831e03c3025daea8551e5635"
+  },
+  {
+    "path": "dist/runtime.js",
+    "bytes": 7874,
+    "sha256": "93bc233c75db3e65cdf6781710e13a041c6abc95f933b1e152a9384f86e76194"
+  },
+  {
+    "path": "dist/ui/action-panel.js",
+    "bytes": 3942,
+    "sha256": "21c3fa8214690efa00f140b27d9066485d029976c94b2e486a8123464d5a67a0"
+  },
+  {
+    "path": "dist/ui/form.js",
+    "bytes": 3320,
+    "sha256": "fa081c8e5101d7c563edbaae9fa2b28840ceb7488ee8ceb162ab5442a9ec89fe"
+  },
+  {
+    "path": "dist/ui/ui.css",
+    "bytes": 4339,
+    "sha256": "e30af29508eabb6efb9b2e3f6acf1fd53cad334a78522116cdb51f065f2a296a"
+  },
+  {
+    "path": "dist/ui/ui.js",
+    "bytes": 5357,
+    "sha256": "45b3d3fb743ef128b16b6fe0612a64114506b99fdc09ad08baac2fde458097b2"
+  },
+  {
+    "path": "plugin.json",
+    "bytes": 778,
+    "sha256": "6478825226dc26e30da0ecf94a250c0bb91833f94c14b355f39d69881dc6e850"
+  }
+]

@@ -492,6 +492,13 @@ impl CommandError {
         }
     }
 
+    fn plugin_submission_failed(error: PluginRuntimeError) -> Self {
+        match error {
+            PluginRuntimeError::PermissionDenied => Self::plugin_permission_denied(),
+            other => other.into(),
+        }
+    }
+
     fn file_not_found() -> Self {
         Self {
             code: "fileNotFound",
@@ -5448,7 +5455,7 @@ pub(crate) async fn search_apps(
         let Some(response) = received else {
             return Ok(None);
         };
-        return match response.map_err(CommandError::from)? {
+        return match response.map_err(CommandError::plugin_submission_failed)? {
             PublicPluginResponse::MainActionResults { route, results } => {
                 let requirements =
                     crate::public_plugins::result_action::ResultActionRequirements::rows(&results);
@@ -5851,27 +5858,7 @@ fn publish_public_main_results(
     )
 }
 
-fn search_response(
-    request_id: String,
-    items: Vec<(String, crate::model::ResultItem)>,
-) -> SearchResponse {
-    SearchResponse {
-        request_id,
-        items: items
-            .into_iter()
-            .map(|(result_id, mut item)| {
-                item.result_id = result_id;
-                item
-            })
-            .collect(),
-        command_hint: None,
-        main_result_command: None,
-        window_transfer_token: None,
-        auto_execute_result_id: None,
-        replace_local_results: false,
-        refresh_at_utc: None,
-    }
-}
+use crate::model::search_response;
 #[tauri::command]
 pub(crate) fn publish_plugin_results(
     window: WebviewWindow,
@@ -6047,22 +6034,7 @@ fn find_result(
     subtitle: String,
     favorite: bool,
 ) -> (crate::model::ResultItem, Option<ResultAction>) {
-    (
-        crate::model::ResultItem {
-            result_actions: None,
-            result_id: String::new(),
-            activation: LauncherResultActivation::OpenFind { query },
-            title: "/find".into(),
-            subtitle: Some(subtitle),
-            icon: None,
-            plugin_icon_url: None,
-            icon_kind: Some(ResultIconKind::Find),
-            detail: None,
-            favorite: Some(ResultFavorite::builtin(BuiltinFeature::Find, favorite)),
-            has_default_action: false,
-        },
-        None,
-    )
+    (crate::model::find_item(query, subtitle, favorite), None)
 }
 
 fn web_search_result(
@@ -6973,6 +6945,8 @@ pub(crate) fn load_settings(
         .screenshot_save_directory
         .clone()
         .or_else(|| app.path().desktop_dir().ok());
+    static READY_MARKER: std::sync::Once = std::sync::Once::new();
+    READY_MARKER.call_once(|| eprintln!("[UiPilot] main frontend ready"));
     #[cfg(debug_assertions)]
     {
         static READY_LOG: std::sync::Once = std::sync::Once::new();
@@ -8177,6 +8151,14 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plugin_submission_permission_denial_uses_launcher_permission_error() {
+        assert_eq!(super::CommandError::plugin_submission_failed(
+            super::PluginRuntimeError::PermissionDenied).code, "pluginPermissionDenied");
+        // Runtime bridge callers retain their existing wire error code.
+        assert_eq!(super::CommandError::from(
+            super::PluginRuntimeError::PermissionDenied).code, "permissionDenied");
+    }
     #[test]
     fn selection_stable_route_preserves_exact_argument_whitespace() {
         assert_eq!(

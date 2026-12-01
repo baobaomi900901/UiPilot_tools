@@ -1,0 +1,35 @@
+.mac-plugin-management { color: var(--uipilot-ui-foreground); font-size: 14px; }
+.mac-plugin-toolbar, .mac-plugin-form-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mac-plugin-detail h2 { font-size: 16px; font-weight: 500; }
+.mac-plugin-detail h3 { font-size: 14px; font-weight: 500; margin: 16px 0 12px; }
+.mac-plugin-runtime-note { color: var(--uipilot-ui-muted-foreground); line-height: 1.6; }
+.mac-plugin-row:focus-visible { outline: 2px solid var(--uipilot-ui-hairline-strong); outline-offset: -2px; }
+.mac-plugin-detail { max-width: 640px; overflow-wrap: anywhere; }
+.mac-plugin-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 16px 0; }
+.mac-plugin-management .ant-switch-checked { background: var(--uipilot-ui-icon-green); }
+.mac-plugin-management .ant-switch[aria-busy="true"] { opacity: .6; cursor: wait; }
+.mac-plugin-settings { max-width: 560px; padding-bottom: 20px; }
+.mac-plugin-field { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 16px; }
+.mac-plugin-field .ant-select { width: 100%; }
+.mac-plugin-form-actions { margin-top: 16px; }
+@media (forced-colors: active) { .mac-plugin-row:focus-visible { outline-color: Highlight; } }
+/* Programmatic detail focus announces the heading; it is not an input control. */
+.mac-plugin-detail h2:focus { outline: none; }
+
+.mac-plugin-command-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mac-plugin-management .ant-btn:disabled { color: var(--uipilot-ui-muted-foreground); opacity: .55; cursor: not-allowed; }
+
+.mac-plugin-detail h2 > .plugin-icon { vertical-align: middle; margin-right: 8px; }
+
+.mac-install-confirmation .ant-modal-container {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 32px);
+}
+.mac-install-confirmation .ant-modal-body {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  min-height: 0;
+}
+.mac-install-confirmation .ant-modal-header,
+.mac-install-confirmation .ant-modal-footer { flex: none; }

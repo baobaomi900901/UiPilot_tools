@@ -48,6 +48,8 @@ pub(crate) struct FindForwardPayload {
     pub(crate) invocation_id: String,
     pub(crate) forward_sequence: String,
     pub(crate) query: String,
+    #[cfg(target_os = "macos")]
+    pub(crate) preserve_session: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -333,6 +335,8 @@ impl FindWindowController {
                 invocation_id,
                 forward_sequence: forward_sequence.to_string(),
                 query,
+                #[cfg(target_os = "macos")]
+                preserve_session: false,
             },
             transfer_id,
             retirement,
@@ -451,6 +455,16 @@ impl FindWindowController {
         }
     }
 
+    #[cfg(all(target_os = "macos", feature = "macos-find-preview"))]
+    pub(crate) fn transfer_source_invocation(&self, id: u64, registries: &ResultRegistries) -> Option<u64> {
+        let core = self.lock();
+        match &core.state {
+            AdmissionState::Transferring(transfer) if transfer.transaction.transfer_id == id =>
+                registries.main().current_source_invocation(&transfer.transaction.retirement),
+            _ => None,
+        }
+    }
+
     pub(crate) fn confirm_transfer_focus(
         &self,
         transfer_id: u64,
@@ -494,6 +508,17 @@ impl FindWindowController {
             || transfer.phase != TransferPhase::CommitScope
         {
             return Err(ControllerError::Unavailable);
+        }
+        // A bare activation of a visible Mac Find window is a focus transfer,
+        // not a new search. Keep result tickets and the existing invocation.
+        #[cfg(target_os = "macos")]
+        if transfer.transaction.payload.query.trim().is_empty() {
+            if let TransferOrigin::Visible { invocation_id } = &transfer.origin {
+                transfer.transaction.payload.invocation_id = invocation_id.clone();
+                transfer.transaction.payload.preserve_session = true;
+                transfer.phase = TransferPhase::Emitting;
+                return Ok(transfer.transaction.payload.clone());
+            }
         }
         if registries
             .find()
@@ -559,6 +584,22 @@ impl FindWindowController {
             )
     }
 
+    // Read-only status retries may wait for this existing Mac session to finish
+    // a focus-only handoff. This does not admit searches, mutations or actions.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn retains_document_status_owner(&self, invocation_id: &str) -> bool {
+        let core = self.lock();
+        if core.shutdown || core.queued.as_ref().is_some_and(|next| !next.payload.query.trim().is_empty()) {
+            return false;
+        }
+        match &core.state {
+            AdmissionState::VisibleReady { invocation_id: active } => active == invocation_id,
+            AdmissionState::Transferring(transfer) => transfer.transaction.payload.query.trim().is_empty()
+                && matches!(&transfer.origin, TransferOrigin::Visible { invocation_id: active } if active == invocation_id),
+            _ => false,
+        }
+    }
+
     pub(crate) fn with_visible_admission<T, F>(
         &self,
         invocation_id: &str,
@@ -619,6 +660,21 @@ impl FindWindowController {
             core.state = AdmissionState::Hidden;
         }
         true
+    }
+
+    #[cfg(all(target_os = "macos", feature = "macos-find-preview"))]
+    pub(crate) fn finish_native_close(&self, registries: &ResultRegistries) {
+        let mut core = self.lock();
+        if let Some(queued) = core.queued.take() {
+            Self::complete(queued, OpenFindCompletion::Superseded);
+        }
+        if core.committed_token.is_some() {
+            if let AdmissionState::Transferring(transfer) = mem::replace(&mut core.state, AdmissionState::Hidden) {
+                Self::complete(transfer.transaction, OpenFindCompletion::Superseded);
+            }
+        }
+        core.pinned = false;
+        registries.find().hide_and_clear();
     }
 
     pub(crate) fn pinned(&self) -> bool {
@@ -811,8 +867,6 @@ mod tests {
 
     use super::*;
     use crate::{
-        file_index::{IndexedKind, OpenIndexedPath, VolumeIdentity},
-        file_search::FileExecutionAction,
         result_registry::{ExecutionTicket, QueryDomain, ResultAction, ResultRegistries},
     };
 
@@ -865,14 +919,8 @@ mod tests {
         let token = find
             .begin_query(QueryDomain::File, invocation_id, 1)
             .unwrap();
-        let action =
-            ResultAction::OpenFile(FileExecutionAction::Indexed(OpenIndexedPath::for_test(
-                0,
-                1,
-                VolumeIdentity::for_test(r"\\?\Volume{FIND}\", 1, "ntfs"),
-                "file.txt",
-                IndexedKind::File,
-            )));
+        // This fixture exercises ticket ownership, independent of the native file operation.
+        let action = ResultAction::CopyBuiltInText { text: "test".into() };
         let (request_id, result_id) = find
             .publish_if_latest(
                 token,
@@ -932,6 +980,35 @@ mod tests {
             OpenFindCompletion::Forwarded
         );
         invocation_id
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn bare_visible_activation_preserves_result_tickets_but_parameters_replace_them() {
+        for (query, preserve, emitted) in [("", true, true), ("  ", true, true), ("new query", false, true), ("", true, false)] {
+            let now = Instant::now();
+            let controller = FindWindowController::default();
+            let registries = ResultRegistries::default();
+            let original = make_ready(&controller, &registries, now);
+            controller.set_pin(&original, true);
+            let ticket = current_find_ticket(&registries, &original);
+            let submission = prepared_open(&controller, &registries, 2, query, now);
+            assert_eq!(controller.retains_document_status_owner(&original), preserve);
+            assert!(!controller.retains_document_status_owner("old-invocation"));
+            let plan = controller.admit_queued_transfer(snapshot(true, false, ForegroundWindow::Main), now).unwrap();
+            assert_eq!(controller.retains_document_status_owner(&original), preserve);
+            assert!(!controller.admit_search(&original));
+            assert_eq!(controller.confirm_transfer_focus(plan.transfer_id, snapshot(false, true, ForegroundWindow::Find)), TransferFocusResult::CommitFindScope);
+            let payload = controller.commit_find_scope(plan.transfer_id, &registries).unwrap();
+            assert_eq!(payload.preserve_session, preserve);
+            assert_eq!(controller.retains_document_status_owner(&original), preserve);
+            assert_eq!(payload.invocation_id == original, preserve);
+            assert_eq!(registries.find().is_execution_ticket_current(&ticket), preserve);
+            controller.finish_forward_emit(plan.transfer_id, emitted, &registries);
+            assert_eq!(registries.find().is_execution_ticket_current(&ticket), preserve && emitted);
+            assert_eq!(controller.retains_document_status_owner(&original), preserve && emitted);
+            assert_eq!(submission.completion.recv().unwrap(), if emitted { OpenFindCompletion::Forwarded } else { OpenFindCompletion::Unavailable });
+        }
     }
 
     #[test]

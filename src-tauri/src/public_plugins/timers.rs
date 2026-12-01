@@ -29,23 +29,41 @@ impl Clock for SystemClock {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows,target_os="macos")))]
 pub(crate) struct SystemClock(std::time::Instant);
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows,target_os="macos")))]
 impl Default for SystemClock {
     fn default() -> Self {
         Self(std::time::Instant::now())
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows,target_os="macos")))]
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
         self.0.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
     }
 }
 
+#[cfg(target_os="macos")]
+pub(crate) struct SystemClock {numer:u32,denom:u32}
+#[cfg(target_os="macos")]
+impl SystemClock {
+    pub(crate) fn open()->Option<Self>{
+        let mut scale=libc::mach_timebase_info {numer:0,denom:0};
+        (unsafe{libc::mach_timebase_info(&mut scale)}==0 && scale.numer!=0 && scale.denom!=0)
+            .then_some(Self{numer:scale.numer,denom:scale.denom})
+    }
+}
+#[cfg(target_os="macos")]
+impl Clock for SystemClock {
+    fn now_ms(&self)->u64{
+        extern "C" {fn mach_continuous_time()->u64;}
+        let ticks=unsafe{mach_continuous_time()};
+        ((u128::from(ticks)*u128::from(self.numer))/(u128::from(self.denom)*1_000_000)).min(u128::from(u64::MAX)) as u64
+    }
+}
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct TimerKey {
     pub(crate) plugin_id: String,

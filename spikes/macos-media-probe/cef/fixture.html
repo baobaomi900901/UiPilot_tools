@@ -1,0 +1,29 @@
+<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob:">
+<script>
+window.runFixedMedia = async () => {
+  // All samples and output gain are zero, including on failure paths.
+  const bytes = new Uint8Array(16044), view = new DataView(bytes.buffer)
+  function tag(at, text) { for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i) }
+  tag(0, 'RIFF'); view.setUint32(4, 16036, true); tag(8, 'WAVE'); tag(12, 'fmt ')
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
+  view.setUint32(24, 8000, true); view.setUint32(28, 16000, true)
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true)
+  tag(36, 'data'); view.setUint32(40, 16000, true)
+  const media = new Audio(), context = new AudioContext(), gain = context.createGain()
+  const source = context.createOscillator(), url = URL.createObjectURL(new Blob([bytes], {type:'audio/wav'}))
+  try {
+    media.src = url; media.loop = true
+    gain.gain.value = 0; source.connect(gain).connect(context.destination); source.start()
+    await Promise.all([media.play(), context.resume()])
+    const a = media.currentTime, b = context.currentTime
+    document.title = "cef-fixed-media-active"
+    await new Promise(resolve => setTimeout(resolve, 1200))
+    if (media.paused || media.currentTime === a || context.state !== 'running' || context.currentTime <= b ||
+        'speechSynthesis' in window || 'SpeechSynthesisUtterance' in window) throw Error()
+    document.title = 'cef-fixed-media-ok'
+  } finally {
+    media.pause(); source.stop(); URL.revokeObjectURL(url); await context.close()
+  }
+}
+</script>

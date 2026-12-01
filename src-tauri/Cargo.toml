@@ -12,27 +12,59 @@ rust-version = "1.96.0"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
+path = "src/platform.rs"
 name = "uipilot_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
+default = ["schema-generator"]
+schema-generator = []
+custom-protocol = ["tauri/custom-protocol"]
 test-instrumentation = []
+macos-find-preview = [
+    "tauri/dynamic-acl", "objc2-app-kit/NSOpenPanel", "objc2-app-kit/NSSavePanel",
+    "objc2-app-kit/NSPanel", "objc2-app-kit/NSWindow", "objc2-app-kit/NSApplication",
+]
+# For an isolated macOS permission-validation account; never implied by a normal build.
+macos-login-item-preview = []
+# Requires an explicit process flag and a validated product/service signature pair.
+macos-plugin-renderer-acceptance = ["dep:tempfile"]
+macos-plugin-runtime-acceptance = ["dep:tiff", "dep:tempfile", "objc2-app-kit/NSColorSpace"]
+# Fixed-path, ad-hoc-signed developer bundle with exact-code peer authentication.
+macos-plugin-local-qa = ["macos-plugin-runtime-acceptance"]
+macos-g0-validator = ["dep:objc2-screen-capture-kit", "dep:objc2-core-graphics"]
+macos-find-system-qa = ["macos-find-preview"]
+macos-find-qa-probe = ["macos-find-system-qa"]
 fault-injection = []
 installer-helper-build = []
+
+[[bin]]
+name = "uipilot-find-system-qa"
+path = "src/bin/uipilot_find_system_qa.rs"
+required-features = ["macos-find-qa-probe"]
+
+[[bin]]
+name = "generate_public_plugin_schema"
+path = "src/bin/generate_public_plugin_schema.rs"
+required-features = ["schema-generator"]
 
 [[bin]]
 name = "uipilot-everything-installer"
 path = "src/bin/uipilot-everything-installer/main.rs"
 required-features = ["installer-helper-build"]
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "=1.2.67"
+
 [build-dependencies]
 tauri-build = { version = "2.6.3", features = [] }
+sha2 = "=0.10.9"
+serde_json = "1.0"
 
 [dependencies]
 bytes = "=1.12.1"
 chrono = "0.4.45"
 chrono-tz = { version = "0.10.4", features = ["case-insensitive"] }
-everything-ipc = { package = "everything-ipc-spike", path = "../spikes/everything-ipc" }
 http-body-util = "=0.1.4"
 hyper = { version = "=1.10.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "=0.1.20", features = ["tokio"] }
@@ -51,6 +83,39 @@ time = { version = "0.3", features = ["formatting", "local-offset"] }
 unicode-normalization = { version = "=0.1.23", default-features = false, features = ["std"] }
 url = "=2.5.8"
 zip = { version = "=2.4.2", default-features = false, features = ["flate2", "deflate-flate2"] }
+tauri-plugin-dialog = "2"
+tokio = { version = "=1.53.0", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-native-tls = "=0.3.1"
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+tokio-util = { version = "=0.7.18", features = ["rt"] }
+webpki-roots = "=1.0.9"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-autostart = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tempfile = { version = "=3.27.0", optional = true }
+tiff = { version = "=0.11.3", optional = true, default-features = false, features = ["lzw", "deflate"] }
+objc2-core-graphics = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "CGImage"] }
+objc2-screen-capture-kit = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCScreenshotManager", "block2", "objc2-core-graphics", "objc2-core-foundation"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
+base64 = "=0.22.1"
+core-foundation = "=0.10.1"
+security-framework-sys = { version = "=2.17.0", features = ["OSX_10_15"] }
+libc = "=0.2.186"
+block2 = "=0.6.2"
+objc2 = { version = "=0.6.4", features = ["exception"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSPropertyList", "NSString", "NSURL", "NSDate", "NSMetadata", "NSMetadataAttributes", "NSNotification", "NSOperation", "NSPredicate", "NSRunLoop", "NSSortDescriptor", "NSThread", "NSValue", "NSFileManager", "NSObjCRuntime", "NSPathUtilities", "block2"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "objc2-core-graphics", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSPasteboardItem", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSApplication", "block2"] }
+plist = { version = "=1.10.0", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+rustix = { version = "=1.1.4", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+everything-ipc = { package = "everything-ipc-spike", path = "../spikes/everything-ipc" }
+webview2-com = "=0.38.2"
 windows = { version = "0.61.3", features = [
   "ApplicationModel_DataTransfer",
   "Data_Xml_Dom",
@@ -96,19 +161,9 @@ windows = { version = "0.61.3", features = [
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
-tauri-plugin-dialog = "2"
-tokio = { version = "=1.53.0", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
-tokio-native-tls = "=0.3.1"
-tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
-tokio-util = { version = "=0.7.18", features = ["rt"] }
-webpki-roots = "=1.0.9"
 
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri-plugin-autostart = "2"
-tauri-plugin-clipboard-manager = "2"
-tauri-plugin-global-shortcut = "2"
-tauri-plugin-single-instance = "2"
-webview2-com = "=0.38.2"
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+uipilot-macos-plugin-service = { path = "macos-plugin-runtime/engine" }
 
 [dev-dependencies]
 tauri = { version = "2.11.3", features = ["test"] }

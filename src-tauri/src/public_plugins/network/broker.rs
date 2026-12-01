@@ -6,7 +6,7 @@ use std::{
 
 use super::super::{
     manifest::{valid_setting_key, PluginNetworkCredential},
-    secrets::SensitiveBytes,
+    sensitive_bytes::SensitiveBytes,
 };
 use hyper::{
     header::{HeaderName, HeaderValue, AUTHORIZATION},
@@ -27,6 +27,11 @@ use super::{
         NativeHttpsResponse, NativeHttpsTransport, NativeTransportError,
     },
 };
+
+#[cfg(windows)]
+use crate::launcher_image::MAX_PNG as MAX_OCR_PNG;
+#[cfg(target_os = "macos")]
+use crate::macos_launcher_image::ORIGINAL as MAX_OCR_PNG;
 
 const MAX_URL_BYTES: usize = 2048;
 const MAX_REQUEST_HEADER_FIELDS: usize = 32;
@@ -62,7 +67,7 @@ impl PluginNetworkRequestMethod {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum PluginNetworkRequestBody {
     Json { value: Value },
@@ -108,7 +113,7 @@ fn deserialize_credential<'de, D: serde::Deserializer<'de>>(
     Ok(Some(id))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginNetworkResponse {
     pub(crate) status: u16,
@@ -169,7 +174,7 @@ impl PreparedPluginNetworkCall {
         if self.request.url.as_str() != super::super::baidu_ocr::OCR_URL
             || self.request.method != PluginNetworkRequestMethod::Post
             || png.is_empty()
-            || png.len() > crate::launcher_image::MAX_PNG
+            || png.len() > MAX_OCR_PNG
             || token.is_empty()
             || token.len() > 8192
         {
@@ -179,8 +184,12 @@ impl PreparedPluginNetworkCall {
             .url
             .query_pairs_mut()
             .append_pair("access_token", token);
+        #[cfg(windows)]
+        let encoded = crate::launcher_image::base64(png);
+        #[cfg(target_os = "macos")]
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png);
         self.request.body = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("image", &crate::launcher_image::base64(png))
+            .append_pair("image", &encoded)
             .finish()
             .into_bytes();
         // The provider bounds the complete Base64/percent-encoded form to 8MiB.
@@ -191,6 +200,7 @@ impl PreparedPluginNetworkCall {
         self.deny_redirects();
         Ok(())
     }
+
     pub(super) fn identity(&self) -> &PluginNetworkCallIdentity {
         self.call.identity()
     }
@@ -930,7 +940,7 @@ mod tests {
         assert_eq!(
             prepared.baidu_ocr_upload(
                 "synthetic-token",
-                &vec![255; crate::launcher_image::MAX_PNG]
+                &vec![255; super::MAX_OCR_PNG]
             ),
             Err(PluginNetworkErrorCode::InvalidNetworkRequest)
         );
@@ -1050,7 +1060,7 @@ mod tests {
         assert_eq!(
             prepared.baidu_ocr_upload(
                 "synthetic-token",
-                &vec![0; crate::launcher_image::MAX_PNG + 1]
+                &vec![0; super::MAX_OCR_PNG + 1]
             ),
             Err(PluginNetworkErrorCode::InvalidNetworkRequest)
         );
@@ -1695,7 +1705,7 @@ mod tests {
             ..request(PluginNetworkRequestMethod::Get)
         };
         let token =
-            || crate::public_plugins::secrets::SensitiveBytes::new(b"synthetic-token".to_vec());
+            || crate::public_plugins::sensitive_bytes::SensitiveBytes::new(b"synthetic-token".to_vec());
         for (count, expected) in [
             (31, None),
             (32, Some(PluginNetworkErrorCode::InvalidNetworkRequest)),
@@ -1753,7 +1763,7 @@ mod tests {
                 input,
                 |_| {
                     assert_eq!(broker.global_active_for_test(), 0);
-                    Ok(crate::public_plugins::secrets::SensitiveBytes::new(
+                    Ok(crate::public_plugins::sensitive_bytes::SensitiveBytes::new(
                         b"synthetic-token".to_vec(),
                     ))
                 },
@@ -1805,5 +1815,17 @@ mod tests {
             Some(PluginNetworkErrorCode::NetworkTargetDenied)
         );
         assert_eq!(transport.take_requests().len(), 1);
+    }
+}
+
+impl std::fmt::Debug for PluginNetworkRequestBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PluginNetworkRequestBody(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for PluginNetworkResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PluginNetworkResponse(<redacted>)")
     }
 }

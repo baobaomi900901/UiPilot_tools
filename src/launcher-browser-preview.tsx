@@ -1,6 +1,8 @@
+import { createPreviewMacPluginManagementClient } from './macos-plugin-management-preview'
 import { createRoot } from 'react-dom/client'
 import { createPreviewCredentialClient } from './credential-preview'
 
+import { previewCapabilities, type HostCapabilities } from './host-capabilities'
 import { createLauncherCore } from './launcher-core'
 import { LauncherView } from './launcher-view'
 import {
@@ -17,6 +19,10 @@ import {
 } from './protocol'
 
 const previewParameters = new URLSearchParams(window.location.search)
+const capabilities: HostCapabilities = previewParameters.get('platform') === 'macos' ? {
+  version: 1, platform: 'macos', plugins: false, pluginManagement: true, files: false, screenshot: false, messages: false,
+  credentials: false, builtinFeatures: false, commandHotkeys: false, autostart: false, doubleTap: false, webSearch: true, loginItems: false,
+} : previewCapabilities
 const previewTheme = previewParameters.get('theme') === 'light' ? 'light' : 'dark'
 const settings: SettingsView = {
   screenshotHotkey: null,
@@ -262,6 +268,12 @@ function loadAppIcon(): Promise<string | null> {
 }
 
 async function searchResponse(query: string, querySequence: number): Promise<SearchResponse> {
+  if (capabilities.platform === 'macos') {
+    const apps = ['Calculator', 'Safari', '备忘录'].filter(title => title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+    return { requestId: `browser-preview-${querySequence}`, items: apps.map(title => ({
+      title, resultId: `preview-${title}`, activation: {kind: 'executeResult'}, hasDefaultAction: true,
+    })) }
+  }
   if (mainResultPreview && query.startsWith('/translate')) {
     const argument = query.slice('/translate'.length).trimStart()
     const scenario = previewParameters.get('scenario')
@@ -373,6 +385,7 @@ let previewBuiltinFeatures: readonly BuiltinFeatureView[] = [
 ]
 
 const client: LauncherClient = {
+  macPluginManagement: createPreviewMacPluginManagementClient(),
   credentials: createPreviewCredentialClient(),
   listBuiltinFeatures: async () => previewBuiltinFeatures,
   setBuiltinFeatureEnabled: async ({ feature, enabled }) => {
@@ -617,7 +630,7 @@ function mountPanelContentPreview(hostElement: HTMLElement): () => void {
   }
 }
 
-const core = createLauncherCore(client)
+const core = createLauncherCore(client, undefined, capabilities)
 const root = createRoot(host)
 let started = false
 let panelActivationQueued = false
@@ -649,6 +662,13 @@ const stopPanelContentPreview = mountPanelContentPreview(host)
 
 async function startPreview(): Promise<void> {
   await core.start()
+  if (settingsPreview && capabilities.pluginManagement && previewParameters.get('tab') === 'plugins') {
+    core.selectSettingsTab('plugins')
+    if (previewParameters.get('detail') === '1') {
+      const observer = new MutationObserver(() => { const row = document.querySelector<HTMLButtonElement>('.mac-plugin-row'); if (row) { observer.disconnect(); row.click() } })
+      observer.observe(host!, { childList: true, subtree: true })
+    }
+  }
   if (mainResultPreview) {
     await core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/translate Stay focused', inputType: 'insertText' })
     return

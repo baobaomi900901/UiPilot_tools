@@ -1,4 +1,5 @@
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_MACOS_G0_VALIDATOR").is_some() { g0_contracts(); }
     let helper_build = std::env::var_os("CARGO_FEATURE_INSTALLER_HELPER_BUILD").is_some();
     #[cfg(target_os = "windows")]
     {
@@ -32,9 +33,87 @@ fn main() {
     if helper_build {
         return;
     }
+    #[cfg(target_os = "macos")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        for file in ["paste.m","selection.m","speech.m", "timer_audio.m", "notification.m", "host.m", "identity.m", "identity.h", "product.h", "exit_watch.c", "exit_watch.h"] {
+            println!("cargo:rerun-if-changed=macos-plugin-runtime/{file}");
+        }
+        let local_qa = std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_LOCAL_QA").is_some();
+        if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_RENDERER_ACCEPTANCE").is_some() || local_qa {
+            for path in ["smoke.c","smoke.h","peer.m"] {
+                println!("cargo:rerun-if-changed=macos-plugin-renderer/{path}");
+            }
+            let mut smoke = cc::Build::new();
+            if local_qa { smoke.define("UIPILOT_RUNTIME_LOCAL_QA", None); }
+            smoke.file("macos-plugin-renderer/smoke.c").compile("uipilot_renderer_smoke");
+            cc::Build::new().file("macos-plugin-renderer/peer.m").flag("-fobjc-arc").compile("uipilot_renderer_peer");
+        }
+        if local_qa {
+            for file in ["panel_view.mm", "panel_pixels.h", "panel_channel.h"] {
+                println!("cargo:rerun-if-changed=macos-plugin-renderer/{file}");
+            }
+            cc::Build::new().cpp(true).file("macos-plugin-renderer/panel_view.mm")
+                .flag("-std=c++20").flag("-fobjc-arc").flag("-mmacosx-version-min=15.7.4")
+                .compile("uipilot_renderer_panel_view");
+            println!("cargo:rustc-link-lib=framework=QuartzCore");
+            println!("cargo:rustc-link-lib=framework=CoreGraphics");
+            println!("cargo:rustc-link-lib=framework=AppKit");
+        }
+        let mut build = cc::Build::new();
+        if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_LOCAL_QA").is_some() {
+            build.define("UIPILOT_RUNTIME_LOCAL_QA", None);
+        }
+        if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_RUNTIME_ACCEPTANCE").is_some() {
+            cc::Build::new().file("macos-plugin-runtime/exit_watch.c").compile("uipilot_runtime_exit_watch");
+            build.define("UIPILOT_RUNTIME_ACCEPTANCE", None);
+            for file in ["port.m", "port.h", "bootstrap.js"] {
+                println!("cargo:rerun-if-changed=macos-plugin-panel/{file}");
+            }
+            cc::Build::new().file("macos-plugin-panel/port.m")
+                .flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=15.7.4").compile("uipilot_panel_port");
+            println!("cargo:rustc-link-lib=framework=WebKit");
+            println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
+        }
+        println!("cargo:rustc-link-lib=framework=ApplicationServices");
+        println!("cargo:rustc-link-lib=framework=AVFAudio");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
+        build.files(["macos-plugin-runtime/paste.m","macos-plugin-runtime/selection.m","macos-plugin-runtime/speech.m","macos-plugin-runtime/timer_audio.m","macos-plugin-runtime/notification.m", "macos-plugin-runtime/identity.m", "macos-plugin-runtime/host.m"])
+            .flag("-fobjc-arc").flag("-fblocks").flag("-mmacosx-version-min=15.7.4").compile("uipilot_runtime_identity");
+        println!("cargo:rustc-link-lib=framework=Carbon");
+        println!("cargo:rustc-link-lib=framework=Security");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "g0_status", "g0_directory", "g0_copy_logs", "g0_clear_logs", "g0_passive", "g0_begin", "g0_overlay_info", "g0_overlay_ready", "g0_end",
+            "get_host_capabilities",
+            "list_macos_builtin_features",
+            "set_macos_builtin_enabled",
+            "manage_macos_history_folder",
+            "list_macos_plugins",
+            "prepare_macos_plugin_install",
+            "commit_macos_plugin_install",
+            "cancel_macos_plugin_install",
+            "set_macos_plugin_enabled",
+            "set_macos_plugin_permission",
+            "save_macos_plugin_settings",
+            "purge_macos_plugin",
+            "change_macos_plugin_secret",
+            "get_macos_plugin_diagnostics",
+            "copy_macos_plugin_diagnostics",
+            "get_macos_plugin_secret_status",
+            "list_macos_launcher_image_commands",
+            "import_macos_launcher_image",
+            "clear_macos_launcher_image",
+            "save_macos_plugin_command",
+            "remove_macos_plugin",
+
             "open_find_window",
+            "cancel_find_query",
+            "open_find_document",
+            "get_find_documents_access",
+            "grant_find_documents_access",
+            "revoke_find_documents_access",
             "prepare_find_initialization",
             "commit_find_ready",
             "get_find_ready_status",
@@ -171,9 +250,137 @@ fn main() {
             "retake_screenshot",
             "close_screenshot",
             "set_web_search_engine",
+            "get_launcher_hotkey_status",
+            "get_macos_login_item",
+            "set_macos_login_item",
+            "open_macos_login_item_settings",
             "set_builtin_feature_favorite",
             "hide_launcher",
         ]),
     ))
     .expect("failed to build Tauri application");
+}
+
+#[path = "src/macos_g0/diagnostic_vocabulary.rs"]
+mod g0_diagnostic_vocabulary;
+
+fn g0_contracts() {
+    use sha2::{Digest, Sha256};
+    use std::{env, fs};
+    println!("cargo:rustc-check-cfg=cfg(uipilot_g0_offline_fixture)");
+    println!("cargo:rerun-if-env-changed=UIPILOT_G0_CANDIDATE2_DIR");
+    println!("cargo:rerun-if-env-changed=UIPILOT_G0_PROVIDER_PACKAGE");
+    if let Some(dir) = env::var_os("UIPILOT_G0_CANDIDATE2_DIR") {
+        assert!(env::var_os("UIPILOT_G0_PROVIDER_PACKAGE").is_none(), "fixture and Provider package cannot be combined");
+        assert_ne!(env::var("PROFILE").as_deref(), Ok("release"), "candidate-2 fixture is forbidden in release builds");
+        let root = std::path::PathBuf::from(dir);
+        let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
+        for (name, expected) in [
+            ("screenshot.schema.json", "7fae8c4204b1478c9ce5a3c28de56e5d324832775cc2f6512626eda5bbe89505"),
+            ("examples.json", "d6c423b35d3c1ba6d1235ca5f28fe89c3c3dc123efd751aef7ca926a795115a7"),
+            ("negative-examples.json", "90c7c366a544fbaa16dc3080c15601959fb1f87ca73ec630a386c91a4c00f6cc"),
+            ("d05-fixtures.json", "9ccc34039fb8433847587595a3f2b2f3147e6f15a414ed3ac3ca717c2c7cf432"),
+        ] {
+            let path = root.join(name);
+            let bytes = fs::read(&path).expect("reviewed candidate-2 input missing");
+            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected, "unreviewed candidate-2 input: {name}");
+            println!("cargo:rerun-if-changed={}", path.display());
+            fs::write(out.join(name), bytes).unwrap();
+        }
+        println!("cargo:rustc-cfg=uipilot_g0_offline_fixture");
+        return;
+    }
+    use std::path::{Component, PathBuf};
+    let root = PathBuf::from(env::var_os("UIPILOT_G0_PROVIDER_PACKAGE").expect("reviewed candidate-2 Provider package required"))
+        .canonicalize().expect("Provider package missing");
+    let manifest_path = root.join("manifest.json");
+    assert!(!fs::symlink_metadata(&manifest_path).unwrap().file_type().is_symlink(), "manifest symlink forbidden");
+    let bytes = fs::read(&manifest_path).expect("Provider manifest missing");
+    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), "67cacf01ae14bd2efbdfc6d36c117c1f9b5fa6edf0e3399999843c6374ef07b2", "unreviewed Provider manifest");
+    println!("cargo:rerun-if-changed={}", manifest_path.display());
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).expect("invalid manifest");
+    assert_eq!(manifest["package_version"], "0.1.0-g0.4.0-internal.1");
+    assert_eq!(manifest["candidate_contract"], "g0-candidate-2");
+    assert_eq!(manifest["redistribution"], "uipilot_internal_only");
+    assert_eq!(manifest["features"]["screenshot_probe_v1"]["domain_id"], "axwindow_rooted_v1");
+    assert_eq!(manifest["features"]["screenshot_probe_v1"]["association_policy"], "reject_if_exclusions_v1");
+    assert_eq!(manifest["features"]["screenshot_probe_v1"]["validation_stage"], "g0_pending");
+    assert_eq!(manifest["binary"]["sha256"], "83c9e8c44ed4550bfe292724a81e28973f894df9abcca738a4dc044dd00e982c");
+    let files = manifest["files"].as_object().expect("manifest files missing");
+    let sizes = manifest["file_sizes"].as_object().expect("manifest sizes missing");
+    assert_eq!(files.len(), sizes.len());
+    for (name, hash) in files {
+        let mut path = root.clone();
+        for component in std::path::Path::new(name).components() {
+            let Component::Normal(part) = component else { panic!("unsafe Provider path"); };
+            path.push(part);
+            assert!(!fs::symlink_metadata(&path).unwrap().file_type().is_symlink(), "Provider symlink forbidden");
+        }
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
+        let content = fs::read(&path).expect("Provider file missing");
+        assert_eq!(format!("{:x}", Sha256::digest(&content)), hash.as_str().unwrap(), "Provider hash mismatch: {name}");
+        assert_eq!(content.len() as u64, sizes[name].as_u64().unwrap(), "Provider size mismatch: {name}");
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    assert_eq!(files["bin/mac-acc-provider"], manifest["binary"]["sha256"]);
+    check_g0_diagnostic_schema(&root, 3);
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    for name in ["screenshot.schema.json", "examples.json", "negative-examples.json", "d05-fixtures.json"] {
+        fs::copy(root.join("contracts/g0-candidate-2").join(name), out.join(name)).expect("candidate-2 contract missing");
+    }
+}
+
+fn check_g0_diagnostic_schema(root: &std::path::Path, revision: u8) {
+    use g0_diagnostic_vocabulary::{
+        ANCESTRY_CLASSES, ANCESTRY_STAGE, KINDS, ROLE_CLASSES, ROLE_CLASSIFICATION_STAGE, STAGES,
+        UNEXPECTED_ROLE_KIND,
+    };
+    use serde_json::json;
+
+    let schema: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("directory-diagnostics.schema.json")).expect("directory diagnostics schema missing"),
+    ).expect("invalid directory diagnostics schema");
+    let classifications = [
+        (2, ROLE_CLASSIFICATION_STAGE, "role_class", ROLE_CLASSES),
+        (3, ANCESTRY_STAGE, "ancestry_class", ANCESTRY_CLASSES),
+    ];
+    let stages: Vec<_> = STAGES
+        .iter()
+        .copied()
+        .filter(|stage| {
+            !classifications.iter().any(|(since, classification, ..)| {
+                revision < *since && stage == classification
+            })
+        })
+        .collect();
+    let mut expected = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Directory diagnostic stderr record (not JSON-RPC)",
+        "type": "object",
+        "required": ["stage", "kind"],
+        "additionalProperties": false,
+        "properties": {
+            "stage": {"enum": stages},
+            "kind": {"enum": KINDS},
+        },
+    });
+    let mut conditions = Vec::new();
+    for (since, stage, field, values) in classifications {
+        if revision < since {
+            continue;
+        }
+        expected["properties"][field] = json!({"enum": values});
+        conditions.push(json!({
+            "if": {"properties": {"stage": {"const": stage}}},
+            "then": {
+                "required": [field],
+                "properties": {"kind": {"const": UNEXPECTED_ROLE_KIND}},
+            },
+            "else": {"not": {"required": [field]}},
+        }));
+    }
+    if !conditions.is_empty() {
+        expected["allOf"] = json!(conditions);
+    }
+    assert_eq!(schema, expected, "directory diagnostics allowlist/schema mismatch");
 }

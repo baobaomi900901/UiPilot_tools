@@ -1,12 +1,12 @@
+import { primaryModifierPressed } from './platform-shortcuts'
 import { App, Button, ConfigProvider, Input, Spin, Tooltip } from 'antd'
 import { File, FileSearch, Folder, ImageOff, Pin, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
 import { FIND_CATEGORY_ORDER, type FindCore } from './find-core'
-import type { FileCategory, FileResultKind } from './protocol'
+import type { FileCategory, FileResultKind, FindDocumentsAccess, FindDocumentsOperation } from './protocol'
 import { resolveUiColorScheme, uiThemeConfig } from './ui-theme'
 import { createContextActionsMenu, type ContextActionsMenu } from './context-actions-ui'
-import { isWindowPinShortcut } from './window-pin-shortcut'
 
 const CATEGORY_LABELS: Record<FileCategory, string> = {
   all: '全部', folder: '文件夹', excel: 'Excel', word: 'Word', ppt: 'PPT',
@@ -47,12 +47,29 @@ function modified(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
+function documentsButton(access?: FindDocumentsAccess): { action: FindDocumentsOperation; title: string } {
+  if (!access) return { action: 'get', title: '读取文稿授权' }
+  if (access.status === 'granted') return { action: 'revoke', title: access.persistence === 'remembered' ? '停止并忘记文稿' : '停止搜索文稿' }
+  return { action: 'grant', title: '授权并记住文稿' }
+}
+
 export interface FindViewProps {
   core: FindCore
 }
 
 export function FindView({ core }: FindViewProps): React.JSX.Element {
+  const macos = core.macosScope !== undefined
+  const primary = macos ? '⌘' : 'Ctrl'
   const snapshot = useSyncExternalStore(core.subscribe, core.getSnapshot, core.getSnapshot)
+  const documents = snapshot.documents
+  const documentsAction = documentsButton(documents?.access)
+  let scopeText = '预览范围：本机公共字体与共享目录（仅限 Spotlight 已索引项目）'
+  if (core.macosScope === 'indexed-local-qa') scopeText = '本地 Spotlight 索引（隔离验收）'
+  else if (documents?.access?.status === 'granted') scopeText = documents.access.persistence === 'remembered'
+    ? '预览范围：本机公共字体、共享目录与已记住授权的文稿（仅限 Spotlight 已索引项目）'
+    : '预览范围：本机公共字体、共享目录与本次允许的文稿（仅限 Spotlight 已索引项目）'
+  else if (documents?.access?.status === 'needsReauthorization') scopeText = `文稿需重新授权 · ${scopeText}`
+  else if (documents && !documents.access) scopeText = `文稿授权待确认 · ${scopeText}`
   const [media] = useState(() => window.matchMedia('(prefers-color-scheme: dark)'))
   const [systemDark, setSystemDark] = useState(media.matches)
   const [failedThumbnail, setFailedThumbnail] = useState<string>()
@@ -111,38 +128,57 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
         disabledReason: busy ?? (owner.searchPending ? '正在搜索' : !owner.query ? '请输入搜索内容' : undefined),
         run() { if (current()) { inputRef.current?.focus(); core.submitSearch() } },
       }] : [{
-        id: 'find-reveal', title: '打开所在的文件夹', shortcut: 'Enter', icon: 'arrow',
+        id: 'find-reveal', title: macos
+          ? item?.kind === 'folder' ? '在 Finder 中打开文件夹' : '在 Finder 中显示'
+          : '打开所在的文件夹', shortcut: 'Enter', icon: 'arrow',
         disabledReason: busy ?? (owner.searchPending ? '正在搜索' : !item ? '没有选中的文件' : undefined),
         run() { if (current() && item) core.keyDown('Enter', false) },
-      }],
+      }, ...(macos && item?.canOpenDocument ? [{
+        id: 'find-open-document', title: '打开文件', icon: 'arrow' as const, disabledReason: busy,
+        run() { if (current()) core.openDocument() },
+      }] : [])],
       global: [
+        ...(owner.documents ? [{
+          id: 'find-documents-access', title: documentsButton(owner.documents.access).title, icon: 'settings' as const,
+          disabledReason: busy ?? (owner.documents.pending ? '正在确认文稿授权' : undefined),
+          run() { if (current()) void core.updateDocuments(documentsButton(owner.documents?.access).action) },
+        }, ...(owner.documents.access && owner.documents.access.status !== 'granted' ? [{
+          id: 'find-session-documents', title: '仅本次搜索文稿', icon: 'search' as const,
+          disabledReason: busy ?? (owner.documents.pending ? '正在确认文稿授权' : undefined),
+          run() { if (current()) void core.updateDocuments('grant', false) },
+        }] : []), ...(owner.documents.access?.status === 'needsReauthorization' || owner.documents.storageError ? [{
+          id: 'find-stop-documents', title: '忘记文稿授权', icon: 'close' as const,
+          disabledReason: busy ?? (owner.documents.pending ? '正在确认文稿授权' : undefined),
+          run() { if (current()) void core.updateDocuments('revoke') },
+        }] : [])] : []),
         { id: 'find-category', title: '下一分类', shortcut: 'Tab', icon: 'arrow-right-to-line',
           disabledReason: busy,
           run() { if (current()) cycleCategory('next') } },
         { id: 'find-previous-category', title: '上一分类', shortcut: 'Shift+Tab', icon: 'arrow-left-to-line',
           disabledReason: busy,
           run() { if (current()) cycleCategory('previous') } },
-        { id: 'find-pin', title: owner.pinned ? '取消固定窗口' : '固定窗口', shortcut: 'Ctrl+T', icon: 'pin',
+        { id: 'find-pin', title: owner.pinned ? '取消固定窗口' : '固定窗口', shortcut: `${primary}+T`, icon: 'pin',
           disabledReason: busy ?? (owner.pinPending ? '正在更新固定状态' : undefined),
           run() { if (current()) core.setPinned(!owner.pinned) } },
         { id: 'find-preview', title: owner.previewEnabled ? '关闭预览' : '打开预览', icon: 'eye',
           disabledReason: busy ?? (owner.previewPending ? '正在更新预览状态' : undefined),
           run() { if (current()) core.setPreviewEnabled(!owner.previewEnabled) } },
-        { id: 'find-input', title: '返回搜索框', shortcut: 'Ctrl+F', icon: 'search',
+        { id: 'find-input', title: '返回搜索框', shortcut: `${primary}+F`, icon: 'search',
           run() { if (current()) inputRef.current?.focus() } },
       ],
-    }, { origin, bottom: 42, onClose: () => setActionsOpen(false) })
+    }, { origin, primaryModifier: macos ? 'meta' : 'control', bottom: 42, onClose: () => setActionsOpen(false) })
     setActionsOpen(menu.isOpen)
-  }, [core, cycleCategory])
+  }, [core, cycleCategory, macos, primary])
 
   useEffect(() => {
     const menu = createContextActionsMenu(document)
     menuRef.current = menu
     const stamp = () => {
       const state = core.getSnapshot()
-      return JSON.stringify([state.ready, state.invocationId, state.query, state.category,
+      return JSON.stringify([state.ready, state.invocationId, state.forwardSequence, state.query, state.category,
         state.results[state.selectedIndex]?.key, state.searchPending, state.executePending,
-        state.hidePending, state.pinned, state.pinPending, state.previewEnabled, state.previewPending])
+        state.hidePending, state.pinned, state.pinPending, state.previewEnabled, state.previewPending,
+        state.documents?.access?.revision, state.documents?.access?.status, state.documents?.pending, state.documents?.storageError])
     }
     let previous = stamp()
     const unsubscribe = core.subscribe(() => {
@@ -179,12 +215,22 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
   }, [core, media])
 
   useEffect(() => {
+    if (core.macosScope !== 'public-preview') return
+    const refresh = () => { void core.updateDocuments('get') }
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [core])
+
+  useEffect(() => {
     if (snapshot.ready) inputRef.current?.focus()
-  }, [snapshot.ready, snapshot.invocationId])
+  }, [snapshot.ready, snapshot.invocationId, snapshot.forwardSequence])
 
   useEffect(() => {
     const onWindowKeyDown = (event: KeyboardEvent) => {
-      const menuShortcut = event.key.toLowerCase() === 'k' && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+      if (macos && event.keyCode === 229) return
+      const primaryPressed = primaryModifierPressed(event, macos ? 'macos' : 'windows')
+      const shortcut = primaryPressed && !event.altKey && !event.shiftKey
+      const menuShortcut = event.key.toLowerCase() === 'k' && shortcut
       if (menuShortcut && (event.repeat || event.isComposing)) {
         event.preventDefault()
         event.stopPropagation()
@@ -206,13 +252,13 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
         if (!event.repeat) openActions()
         return
       }
-      if (isWindowPinShortcut(event)) {
+      if (shortcut && event.key.toLowerCase() === 't' && !event.isComposing) {
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) core.setPinned(!core.getSnapshot().pinned)
         return
       }
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
+      if (shortcut && event.key.toLowerCase() === 'f' && (!macos || !event.isComposing)) {
         event.preventDefault()
         event.stopPropagation()
         inputRef.current?.focus()
@@ -227,7 +273,7 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
     }
     window.addEventListener('keydown', onWindowKeyDown, true)
     return () => window.removeEventListener('keydown', onWindowKeyDown, true)
-  }, [core, openActions, cycleCategory])
+  }, [core, openActions, cycleCategory, macos])
 
   useLayoutEffect(() => {
     const option = snapshot.selectedIndex >= 0 ? optionRefs.current.get(snapshot.selectedIndex) : undefined
@@ -235,7 +281,7 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
   }, [snapshot.selectedIndex])
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (!['Enter', 'Escape'].includes(event.key) || event.nativeEvent.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+    if (!['Enter', 'Escape'].includes(event.key) || event.nativeEvent.isComposing || (macos && event.nativeEvent.keyCode === 229) || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
     event.preventDefault()
     if (event.repeat) return
     if (event.key === 'Enter') core.submitSearch()
@@ -250,7 +296,7 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
           data-color-scheme={scheme}
         >
           <div className="find-region find-header-region">
-            <header className="find-header">
+            <header className={documents ? "find-header has-documents" : "find-header"}>
             <span className="find-drag-handle" aria-hidden="true" />
             <Input
               ref={(node) => { inputRef.current = node?.input ?? null }}
@@ -269,7 +315,16 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
               onChange={(event) => core.setQuery(event.currentTarget.value)}
               onKeyDown={onKeyDown}
             />
-            <Tooltip title={`${snapshot.pinned ? '取消固定' : '固定窗口'} (Ctrl+T)`}>
+            {documents && <Tooltip title={documentsAction.action === 'revoke'
+              ? '将文稿移出搜索范围，并移除已保存的授权。'
+              : '选择本地文稿后，UiPilot 会尝试记住授权，供下次启动时搜索。'}>
+              <Button className="find-documents-button" size="small" aria-busy={Boolean(documents.pending)}
+                disabled={disabled || !snapshot.invocationId || snapshot.hidePending || Boolean(documents.pending)}
+                onClick={() => void core.updateDocuments(documentsAction.action)}>
+                {documentsAction.title}
+              </Button>
+            </Tooltip>}
+            <Tooltip title={`${snapshot.pinned ? '取消固定' : '固定窗口'} (${primary}+T)`}>
               <Button
                 className={snapshot.pinned ? 'find-icon-button is-selected' : 'find-icon-button'}
                 type="text"
@@ -283,7 +338,7 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
                 )}
                 aria-label={snapshot.pinned ? '取消固定' : '固定窗口'}
                 aria-pressed={snapshot.pinned}
-                aria-keyshortcuts="Control+t"
+                aria-keyshortcuts={macos ? 'Meta+t' : 'Control+t'}
                 tabIndex={-1}
                 disabled={disabled || snapshot.pinPending || !snapshot.invocationId}
                 onClick={() => core.setPinned(!snapshot.pinned)}
@@ -317,7 +372,7 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
                   disabled={disabled || !snapshot.invocationId}
                   onClick={() => core.setCategory(category)}
                   onKeyDown={(event) => {
-                    if (event.nativeEvent.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+                    if (event.nativeEvent.isComposing || (macos && event.nativeEvent.keyCode === 229) || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
                     if (event.key === 'Enter' || event.key === 'Escape') {
                       event.preventDefault()
                       event.stopPropagation()
@@ -342,7 +397,7 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
                     role="option"
                     tabIndex={-1}
                     onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+                      if (event.nativeEvent.isComposing || (macos && event.nativeEvent.keyCode === 229) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
                       if (event.key !== 'Enter' && event.key !== 'Escape') return
                       event.preventDefault()
                       event.stopPropagation()
@@ -423,13 +478,13 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
 
           <div className="find-region find-footer-region">
             <footer className="find-footer file-toolbar">
-              <span>{snapshot.indexStatus === 'building' ? `正在索引，已有 ${snapshot.total} 条结果` : `共 ${snapshot.total} 条结果`}</span>
-              <div className="status-region" role="status" aria-live="polite" aria-atomic="true">{snapshot.status}</div>
-              <button type="button" className="launcher-operations-trigger" tabIndex={-1} aria-label="操作 Ctrl+K"
-                aria-haspopup="dialog" aria-expanded={actionsOpen} aria-keyshortcuts="Control+k"
+              <span title={macos ? scopeText : undefined}>{macos ? `${snapshot.total} 条结果 · ${scopeText}` : snapshot.indexStatus === 'building' ? `正在索引，已有 ${snapshot.total} 条结果` : `共 ${snapshot.total} 条结果`}</span>
+              <div className="status-region" role="status" aria-live="polite" aria-atomic="true">{documents?.notice || snapshot.status}</div>
+              <button type="button" className="launcher-operations-trigger" tabIndex={-1} aria-label={`操作 ${primary}+K`}
+                aria-haspopup="dialog" aria-expanded={actionsOpen} aria-keyshortcuts={macos ? 'Meta+k' : 'Control+k'}
                 disabled={!snapshot.ready || !snapshot.invocationId || snapshot.hidePending}
                 onMouseDown={(event) => event.preventDefault()} onClick={openActions}>
-                操作 <kbd>Ctrl+K</kbd>
+                操作 <kbd>{primary}+K</kbd>
               </button>
             </footer>
           </div>

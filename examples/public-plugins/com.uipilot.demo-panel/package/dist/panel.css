@@ -23,8 +23,34 @@ body {
   margin: 0;
 }
 
-body {
-  overflow: auto;
+body { overflow: hidden; }
+
+#panel-viewport {
+  height: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+#panel-viewport::-webkit-scrollbar { display: none; }
+#panel-viewport:focus-visible { outline: 1px solid var(--uipilot-color-border); outline-offset: -1px; }
+
+#scroll-track {
+  position: fixed;
+  inset: 4px 0 4px auto;
+  width: 14px;
+  touch-action: none;
+  user-select: none;
+}
+#scroll-thumb {
+  position: absolute;
+  inset: 0 4px auto;
+  min-height: 24px;
+  border-radius: 8px;
+  background: var(--uipilot-color-text-muted, GrayText);
+  opacity: 0.65;
+}
+#scroll-track:hover #scroll-thumb, #scroll-track:active #scroll-thumb { opacity: 1; }
+@media (forced-colors: active) {
+  #scroll-track #scroll-thumb { forced-color-adjust: none; background: ButtonText; opacity: 1; }
 }
 
 main {

@@ -1,15 +1,76 @@
 #![allow(dead_code, unused_imports)]
-// Task 3 lands the host-owned clipboard history core before Task 4 wires it into
-// the public plugin lifecycle service. Keep the core warning-clean while it is
-// intentionally unused by non-test code.
+// macOS compiles shared core logic and an internal authorized text collector.
+// Native history remains unavailable until production host wiring is verified.
 
+mod format;
 mod model;
+mod document;
+#[cfg(target_os = "macos")]
+mod macos_observer;
+#[cfg(all(target_os = "macos", any(test, feature = "macos-plugin-runtime-acceptance")))]
+mod macos_history_image;
+#[cfg(all(target_os = "macos", feature = "macos-plugin-runtime-acceptance"))]
+mod macos_history_tiff;
+#[cfg(all(target_os = "macos", feature = "macos-plugin-runtime-acceptance", test))]
+pub(crate) use macos_history_tiff::appkit_icc_fixture;
+#[cfg(all(target_os = "macos", test))]
+mod macos_png_candidate;
+#[cfg(all(target_os = "macos", any(test, feature = "macos-plugin-runtime-acceptance")))]
+mod macos_png_copy;
+#[cfg(all(target_os="macos",feature="macos-plugin-runtime-acceptance"))]
+mod macos_history_paste;
+#[cfg(all(target_os="macos",feature="macos-plugin-runtime-acceptance"))]
+pub(crate) use macos_history_paste::{PreparedPaste,PublishedPaste};
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use macos_png_candidate::PrivatePngBoard;
+#[cfg(all(target_os = "macos", test))]
+mod macos_png_store;
+#[cfg(all(target_os = "macos", any(test, feature = "macos-plugin-runtime-acceptance")))]
+mod macos_mixed_store;
+#[cfg(all(target_os = "macos", any(test,feature="macos-plugin-runtime-acceptance")))]
+mod macos_file_list;
+#[cfg(all(target_os = "macos", any(test,feature="macos-plugin-runtime-acceptance")))]
+pub(crate) use macos_file_list::FileScope;
+#[cfg(all(target_os="macos",feature="macos-plugin-runtime-acceptance"))]
+pub(crate) use macos_file_list::PickerIdentity;
+
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use macos_mixed_store::MixedHistory;
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use macos_png_store::seed_panel_png_qa;
+#[cfg(target_os = "macos")]
+mod macos_store;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_store::purge_plugin_history;
+#[cfg(target_os = "macos")]
+mod macos_panel;
+#[cfg(target_os = "macos")]
+pub(crate) use {macos_panel::PanelHistory, macos_history::MacHistory};
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use macos_panel::{with_sample_panel_history, grant_qa_history_copy, revoke_qa_history_read};
+#[cfg(target_os = "macos")]
+mod macos_history;
+#[cfg(target_os = "macos")]
+mod macos_collector;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_owner;
+#[cfg(target_os = "macos")]
+mod macos_copy;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_copy::{copy_host_text, CopyError as HostCopyError, CopyOutcome as HostCopyOutcome};
+#[cfg(windows)]
 mod observer;
+#[cfg(windows)]
 mod paste;
 mod preview;
+#[cfg(windows)]
 mod service;
+#[cfg(windows)]
 mod store;
 
+pub(crate) use format::{
+    normalize_clipboard_formats, ClipboardFormatSnapshot, ClipboardImageSnapshot,
+};
 pub(crate) use model::{
     CaptureOutcome, ClipboardCapture, ClipboardHistoryBridgeError, ClipboardHistoryCopyOutcome,
     ClipboardHistoryCopyStatus, ClipboardHistoryEntrySummary, ClipboardHistoryError,
@@ -17,19 +78,25 @@ pub(crate) use model::{
     ClipboardHistoryRecord, ClipboardHistoryRecordPayload, ClipboardHistorySnapshot,
     IgnoredCaptureReason,
 };
+#[cfg(windows)]
 pub(crate) use observer::{
     launcher_clipboard_sequence, read_launcher_clipboard_image,
-    normalize_clipboard_formats, ClipboardFormatSnapshot, ClipboardImageSnapshot,
     ClipboardObserver, ClipboardObserverHandle, ClipboardReadError, ClipboardReader,
 };
+#[cfg(windows)]
 pub(crate) use paste::{
     paste_clipboard_history_record, send_ctrl_v_to_foreground_target, ClipboardHistoryPasteDriver,
     ClipboardHistoryPasteWrite,
 };
+#[cfg(windows)]
 pub(crate) use service::{ClipboardHistoryService, TemporaryClipboardCopy};
+#[cfg(windows)]
 pub(crate) use store::ClipboardHistoryStore;
 
 #[cfg(test)]
+mod shared_tests;
+
+#[cfg(all(test, windows))]
 mod tests {
     use std::{
         collections::VecDeque,

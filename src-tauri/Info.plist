@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>UiPilot 用此权限搜索「文稿」中已被 Spotlight 索引的本地文件。选择记住授权后，下次打开文件搜索时会恢复访问。</string>
+</dict>
+</plist>

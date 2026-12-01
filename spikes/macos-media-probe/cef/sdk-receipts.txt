@@ -1,0 +1,31 @@
+sdk:
+CEF_OP panel 1 keys.ready
+CEF_OP panel 1 ready
+CEF_TAKE {"data":{"filter":"验收1","ok":true,"templates":[{"id":"template-1","revision":1,"title":"验收1 预设"}]},"input":"验收1","invokedAt":"2026-11-25T00:10:00+08:00","platform":"macos","requestId":"public-request-0000000000000011","sessionEpoch":"1","theme":"light"}
+CEF_OP panel 1 take
+CEF_OP panel 1 ack
+panel-original-dom-updated
+retired-sdk-call-denied
+CEF_TAKE {"data":{"returnText":"Mac原页 1 井🧪 2026-11-25"},"input":"Mac原页 1 井🧪","instanceNumber":1,"invokedAt":"2026-11-25T00:10:00+08:00","platform":"macos","requestId":"public-request-0000000000000021","theme":"light"}
+CEF_OP window 1 take
+late-reply-replayed-before-current
+late-reply-rejected
+CEF_OP window 1 ack
+window-original-dom-updated
+retired-sdk-call-denied
+CEF_OP panel 2 keys.ready
+CEF_OP panel 2 ready
+late-reply-replayed-before-current
+late-reply-rejected
+CEF_TAKE {"data":{"filter":"验收2","ok":true,"templates":[{"id":"template-2","revision":2,"title":"验收2 预设"}]},"input":"验收2","invokedAt":"2026-11-26T00:10:00+08:00","platform":"macos","requestId":"public-request-0000000000000012","sessionEpoch":"2","theme":"dark"}
+CEF_OP panel 2 take
+CEF_OP panel 2 ack
+panel-original-dom-updated
+retired-sdk-call-denied
+CEF_TAKE {"data":{"returnText":"Mac原页 2 井🧪 2026-11-26"},"input":"Mac原页 2 井🧪","instanceNumber":1,"invokedAt":"2026-11-26T00:10:00+08:00","platform":"macos","requestId":"public-request-0000000000000022","theme":"dark"}
+CEF_OP window 2 take
+late-reply-replayed-before-current
+late-reply-rejected
+CEF_OP window 2 ack
+window-original-dom-updated
+retired-sdk-call-denied

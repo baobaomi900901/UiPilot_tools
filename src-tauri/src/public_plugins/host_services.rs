@@ -21,7 +21,7 @@ pub(crate) struct YoudaoInput {
     from: String,
     to: String,
 }
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct YoudaoResponse {
     pub(crate) translations: Vec<String>,
@@ -100,10 +100,11 @@ impl YoudaoInput {
                 chars[chars.len() - 10..].iter().collect::<String>()
             )
         };
-        let sign = format!(
-            "{:x}",
-            Sha256::digest(format!("{app_id}{input}{salt}{timestamp}{app_key}"))
-        );
+        let mut digest = Sha256::new();
+        for field in [app_id.as_str(), input.as_str(), salt, timestamp, app_key.as_str()] {
+            digest.update(field.as_bytes());
+        }
+        let sign = format!("{:x}", digest.finalize());
         let body = BTreeMap::from([
             ("q".into(), self.text.clone()),
             ("from".into(), self.from.clone()),
@@ -356,5 +357,17 @@ mod tests {
             )
         );
         assert!(!value.values().any(|v| v.contains("synthetic-secret")));
+    }
+}
+
+impl std::fmt::Debug for YoudaoInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YoudaoInput(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for YoudaoResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YoudaoResponse(<redacted>)")
     }
 }

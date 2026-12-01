@@ -26,11 +26,11 @@ const panelJson = (() => {
   const stringIncludes = call(String.prototype.includes);
   const encode = Function.prototype.call.bind(TextEncoder.prototype.encode, new TextEncoder());
   const bad = () => { throw new ErrorValue('invalid panel JSON'); };
-  const snapshot = (input, fields, serialize = true, optionalFields = []) => {
+  const snapshot = (input, fields, serialize = true, optionalFields = [], limits = null) => {
     let count = 0;
     const ancestors = new WeakSetValue();
     const copy = (value, depth) => {
-      if (++count > 4096 || depth > 32) bad();
+      if (++count > (limits?.nodes ?? 4096) || depth > (limits?.depth ?? 32)) bad();
       if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
       if (typeof value === 'number') { if (!finite(value)) bad(); return value; }
       if (typeof value !== 'object' || setHasValue(ancestors, value)) bad();
@@ -44,7 +44,7 @@ const panelJson = (() => {
         const keys = keysOf(descriptors);
         if (array) {
           const length = descriptors.length.value;
-          if (keys.length !== length + 1 || length > 4096) bad();
+          if (keys.length !== length + 1 || length > (limits?.nodes ?? 4096)) bad();
           for (let i = 0; i < length; i++) {
             const d = descriptors[StringValue(i)];
             if (!d || !d.enumerable || !has(d, 'value')) bad();
@@ -64,7 +64,7 @@ const panelJson = (() => {
     if (!result || isArray(result) || typeof result !== 'object'
       || !fieldsEvery(fields, k => has(result, k))
       || !fieldsEvery(keysOf(result), key => fieldsSome(fields, field => field === key) || fieldsSome(optionalFields, field => field === key))) bad();
-    if (serialize && encode(stringify(result)).byteLength > 65536) bad();
+    if (serialize && encode(stringify(result)).byteLength > (limits?.bytes ?? 65536)) bad();
     return result;
   };
   const validAction = value => typeof value === 'string' && test(actionPattern, value)

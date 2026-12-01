@@ -1,6 +1,32 @@
 # UiPilot
 
-Windows x64 启动器与本地公开插件宿主（当前版本 0.14.0）。宿主为 Tauri 2、React 和 Rust；公开插件使用受控的 v1 Runtime / Panel / Window API。
+UiPilot 是 Windows x64 和 Apple Silicon 上的桌面启动器。当前源码版本为 0.22.0。宿主使用 Tauri 2、React 和 Rust，公开插件使用 v1 Runtime / Panel / Window API。
+
+## Apple Silicon 开发
+
+Apple Silicon 内测包已在 M1 Pro / macOS 15.7.4 上验证从 DMG 安装、快捷键唤起与输入；核心启动器已验证应用搜索、启动和激活。按本轮安排跳过更高系统和更新芯片的实机测试。Windows 提供公开插件宿主。Mac 的普通构建支持插件管理，本机专用验收构建可从启动器运行 Return、Panel 和 Window。构建与签名条件见[本机插件验收说明](docs/testing/macos-local-plugin-qa.md)。详见[设备验收记录](docs/releases/2026-11-06-desktop-port-device-checks.md)和[插件兼容性说明](docs/plugin-sdk/public-plugin-developer-guide.md#windows-与-macos-兼容性)。
+
+在 arm64 的 Node 22 环境运行 `npm ci`，再运行 `npm run dev` 预览前端，或用 `npm run build` 检查 TypeScript 并构建页面。Mac 原生入口为 `npm run tauri -- dev`，要求 aarch64-apple-darwin Rust 1.96.1 和 macOS SDK。Mac 核心宿主与前端已可一起打包。内部测试包使用本机临时签名：
+
+```sh
+npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos-internal.conf.json -- --locked
+node scripts/verify-macos-bundle.mjs
+```
+
+校验脚本只读挂载本次 DMG，检查签名、arm64 架构、最低系统版本及资源，并输出 SHA-256。内部包用于本机测试；公开发布另需 Developer ID 签名与公证。前端预览不覆盖原生快捷键、窗口焦点或 IPC。
+
+### 文件搜索预览
+
+内部 Apple Silicon 文件搜索预览包可在主窗口输入 `/find 文件名` 并回车。默认搜索公共字体目录和本机共享目录 `/Users/Shared` 中已被 Spotlight 索引且允许读取的项目。要搜索本地「文稿」，点击「授权并记住文稿」，在系统窗口选中当前账户的「文稿」文件夹并确认。Find 会用原关键词重新搜索，包括子目录。显示「停止并忘记文稿」即表示授权已保存；退出并重新打开同一个安装包，首次搜索会自动恢复。点击该按钮可移除保存的授权。若只需本次使用，在 ⌘K 操作菜单中选择「仅本次搜索文稿」。
+
+选中文件行后按回车可在 Finder 中定位文件，选中文件夹则会打开它。支持的普通文档另有「打开文件」操作。正式目标是免配置搜索系统已索引、UiPilot 可访问的本地文件。全系统范围仍待签名身份与系统隐私授权验收，常规构建继续关闭 Find。
+
+使用以下命令构建并验证支持记住文稿的内部包。只有主程序携带应用专属书签权限。更换签名或安装新版本后可能需要重新授权。发布状态与测试边界见[文件搜索设计](docs/superpowers/specs/2026-11-06-macos-file-search-design.md)。
+
+```sh
+npm run tauri -- build --features macos-find-preview --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos-internal.conf.json --config src-tauri/tauri.macos-find-documents.conf.json -- --locked --no-default-features
+node scripts/verify-macos-bundle.mjs --documents
+```
 
 ## 工具链与开发
 
@@ -18,6 +44,10 @@ npm run tauri -- build # 原生应用构建
 ## 终端交互打包
 
 Windows 下安装 Python 3.10+ 后，在终端运行 **.\Pack.cmd**（也可双击），或直接执行 `python -X utf8 scripts/package.py`：输入 `1` 打包主程序 Setup，输入 `2` 后从列表选择一个插件打包。打包器仅使用 Python 标准库。产物固定在 `artifacts/packages/setup` 和 `artifacts/packages/plugins`，同名文件在新包成功后自动覆盖。准备条件和使用方法见[打包工具说明](docs/packaging-tool.md)。
+
+## 原生 CI 验证
+
+[Desktop port verification](.github/workflows/desktop-port.yml) 由维护者手动触发。Mac runner 需要 `self-hosted, macOS, ARM64, uipilot-build` 标签、原生 Node 22、仓库指定的 Rust 和 macOS SDK。Windows runner 需要 `self-hosted, Windows, X64, uipilot-provider` 标签、Node 22、MSVC/Rust、NSIS 与现有 Windows 构建依赖，另需备妥独立 Provider 源码（通过 `UIPILOT_RUST_UIA_ROOT` 指定，或使用既有位置）。两个 runner 均需能取得锁定依赖。工作流构建本地测试包并检查，不发布。本轮实机结果按 M1 最低系统与 Windows x64 分列记录。
 
 ## 验证
 

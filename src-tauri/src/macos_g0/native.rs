@@ -1,0 +1,575 @@
+//! Real capture/CG operations are reachable only from explicit G0 UI commands.
+use super::{
+    dto::{Point, Rect},
+    model::{self, CgWindow, Display, Snapshot},
+};
+use block2::RcBlock;
+use core_foundation::{
+    array::{CFArray, CFArrayRef},
+    base::{CFType, CFTypeRef, TCFType},
+    boolean::CFBoolean,
+    dictionary::{CFDictionary, CFDictionaryRef},
+    number::CFNumber,
+    string::{CFString, CFStringRef},
+};
+use objc2::AnyThread;
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSEvent, NSWindow,
+    NSWindowCollectionBehavior as Behavior,
+};
+use objc2_core_graphics::CGImage;
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSPoint, NSRect, NSSize};
+use objc2_screen_capture_kit::{
+    SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
+};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    mem,
+    sync::{Arc, Mutex},
+};
+use tauri::WebviewWindow;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> CFArrayRef;
+    fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut NSRect) -> bool;
+    fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayBounds(display: u32) -> NSRect;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayRotation(display: u32) -> f64;
+    fn CGDisplayCopyDisplayMode(display: u32) -> CFTypeRef;
+    fn CGDisplayModeGetPixelWidth(mode: CFTypeRef) -> usize;
+    fn CGDisplayModeGetPixelHeight(mode: CFTypeRef) -> usize;
+    static kCGWindowNumber: CFStringRef;
+    static kCGWindowOwnerPID: CFStringRef;
+    static kCGWindowBounds: CFStringRef;
+    static kCGWindowLayer: CFStringRef;
+    static kCGWindowAlpha: CFStringRef;
+    static kCGWindowIsOnscreen: CFStringRef;
+}
+fn launch_details(pid: u32) -> Option<(String, u128)> {
+    if pid == 0 || pid > i32::MAX as u32 { return None; }
+    let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
+    let size = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0,
+        (&mut info as *mut libc::proc_bsdinfo).cast(), mem::size_of_val(&info) as i32) };
+    if size as usize != mem::size_of_val(&info) || info.pbi_pid != pid || info.pbi_start_tvsec == 0
+        || info.pbi_start_tvusec >= 1_000_000 { return None; }
+    let start = u128::from(info.pbi_start_tvsec).checked_mul(1_000_000)?
+        .checked_add(u128::from(info.pbi_start_tvusec))?;
+    Some((format!("p{pid}-{}-{}", info.pbi_start_tvsec, info.pbi_start_tvusec), start))
+}
+pub fn launch_id(pid: u32) -> Option<String> { launch_details(pid).map(|(id, _)| id) }
+
+fn is_system_finder_path(path: &std::path::Path) -> bool {
+    path == std::path::Path::new("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder")
+}
+/// The executable path is read between two identity checks, so PID reuse fails closed.
+pub fn is_same_system_finder(pid: u32, expected_launch: &str) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 || launch_id(pid).as_deref() != Some(expected_launch) { return false; }
+    let mut buffer = [0u8; 4096];
+    let len = unsafe { libc::proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    if len <= 0 || len as usize >= buffer.len() { return false; }
+    use std::os::unix::ffi::OsStrExt;
+    let end = buffer[..len as usize].iter().position(|b| *b == 0).unwrap_or(len as usize);
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&buffer[..end]));
+    is_system_finder_path(path) && launch_id(pid).as_deref() == Some(expected_launch)
+}
+
+fn reconcile_identity(first: Option<(String, u128)>, second: Option<(String, u128)>, captured_micros: u128,
+    diagnostics: &mut BTreeMap<String, usize>) -> Option<String> {
+    match (first, second) {
+        (Some((id, start)), Some((again, start_again))) if id == again && start == start_again && start < captured_micros => Some(id),
+        (None, None) => None,
+        (Some((_, start)), _) if start >= captured_micros => {
+            *diagnostics.entry("process_identity_started_during_snapshot".into()).or_default() += 1; None
+        }
+        _ => { *diagnostics.entry("process_identity_changed".into()).or_default() += 1; None }
+    }
+}
+
+pub fn preflight() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+fn rect(r: NSRect) -> Rect {
+    Rect {
+        x: r.origin.x,
+        y: r.origin.y,
+        width: r.size.width,
+        height: r.size.height,
+    }
+}
+pub fn layout() -> Result<Vec<Display>, String> {
+    unsafe {
+        let mut ids = [0; 16];
+        let mut count = 0;
+        if CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut count) != 0
+            || count == 0
+            || count >= 16
+        {
+            return Err("display directory incomplete".into());
+        }
+        let mut result = Vec::new();
+        let mut total = 0usize;
+        for id in &ids[..count as usize] {
+            let raw = CGDisplayCopyDisplayMode(*id);
+            if raw.is_null() {
+                return Err("display mode unavailable".into());
+            }
+            let mode = CFType::wrap_under_create_rule(raw);
+            let bounds = rect(CGDisplayBounds(*id));
+            let w = CGDisplayModeGetPixelWidth(mode.as_CFTypeRef());
+            let h = CGDisplayModeGetPixelHeight(mode.as_CFTypeRef());
+            let rotation = CGDisplayRotation(*id);
+            if !bounds.valid()
+                || w == 0
+                || h == 0
+                || w > 16384
+                || h > 16384
+                || !rotation.is_finite()
+            {
+                return Err("display geometry unsupported".into());
+            }
+            total = total
+                .checked_add(w.checked_mul(h).ok_or("pixel budget")?)
+                .ok_or("pixel budget")?;
+            if total > 64_000_000 {
+                return Err("capture pixel budget exceeded".into());
+            }
+            result.push(Display {
+                id: *id,
+                bounds,
+                pixel_width: w,
+                pixel_height: h,
+                rotation,
+            });
+        }
+        result.sort_by_key(|d| d.id);
+        Ok(result)
+    }
+}
+fn decode_window(d: &CFDictionary<CFString, CFType>) -> Result<Option<CgWindow>, &'static str> {
+    let get = |key| {
+        d.find(&unsafe { CFString::wrap_under_get_rule(key) })
+            .map(|v| v.clone())
+    };
+    let int = |key| {
+        get(key)
+            .and_then(|v| v.downcast::<CFNumber>())
+            .and_then(|v| v.to_i64())
+    };
+    let pid = int(unsafe { kCGWindowOwnerPID })
+        .filter(|pid| (0..=i32::MAX as i64).contains(pid))
+        .ok_or("invalid_owner_pid")? as u32;
+    // The SDK exposes the ID in a signed 32-bit CFNumber. Keep its bit pattern.
+    let id = int(unsafe { kCGWindowNumber })
+        .filter(|id| *id != 0 && (i32::MIN as i64..=u32::MAX as i64).contains(id))
+        .ok_or("invalid_window_id")? as u32;
+    let layer = int(unsafe { kCGWindowLayer })
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or("invalid_layer")?;
+    let alpha = get(unsafe { kCGWindowAlpha })
+        .and_then(|v| v.downcast::<CFNumber>())
+        .and_then(|v| v.to_f64())
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .ok_or("invalid_alpha")?;
+    let bounds = get(unsafe { kCGWindowBounds })
+        .and_then(|v| v.downcast::<CFDictionary>())
+        .ok_or("missing_bounds")?;
+    let mut r = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
+    if !unsafe { CGRectMakeWithDictionaryRepresentation(bounds.as_concrete_TypeRef(), &mut r) }
+        || !model::valid_cg_bounds(rect(r))
+    {
+        return Err("invalid_bounds");
+    }
+    // CGWindow.h specifies that an absent IsOnscreen key means false.
+    let onscreen = match get(unsafe { kCGWindowIsOnscreen }) {
+        None => false,
+        Some(v) => v
+            .downcast::<CFBoolean>()
+            .ok_or("invalid_onscreen_flag")?
+            .into(),
+    };
+    Ok(Some(CgWindow {
+        id,
+        pid,
+        launch_id: None,
+        bounds: rect(r),
+        layer,
+        onscreen,
+        alpha,
+    }))
+}
+
+fn window_list(
+    list: &CFArray<CFDictionary<CFString, CFType>>,
+    diagnostics: &mut BTreeMap<String, usize>,
+) -> Result<Vec<CgWindow>, String> {
+    if list.len() > 4096 { return Err("CG window directory limit".into()); }
+    let mut windows = Vec::new();
+    let mut ids = HashSet::new();
+    for dictionary in list.iter() {
+        let window = match decode_window(&dictionary) {
+            Ok(Some(window)) => window,
+            Ok(None) => continue,
+            Err(reason) => { *diagnostics.entry(reason.into()).or_default() += 1; continue; }
+        };
+        if !ids.insert(window.id) {
+            *diagnostics.entry("duplicate_window_id".into()).or_default() += 1;
+            continue;
+        }
+        windows.push(window);
+    }
+    Ok(windows)
+}
+
+pub fn snapshot() -> Result<Snapshot, String> { snapshot_impl(false) }
+/// Freeze observations additionally recheck every process identity; hot-path P
+/// performs one lookup per PID and retains the start-time barrier.
+pub fn snapshot_for_freeze() -> Result<Snapshot, String> { snapshot_impl(true) }
+fn snapshot_impl(recheck_identities: bool) -> Result<Snapshot, String> {
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    const ALL: u32 = 0;
+    const ON_SCREEN_ONLY: u32 = 1 << 0;
+    let displays = layout()?;
+    let clock = Instant::now();
+    let wall = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "system clock unavailable")?;
+    // Retain both raw snapshots before any CF decoding or PID enrichment.
+    let all_raw = unsafe { CGWindowListCopyWindowInfo(ALL, 0) };
+    if all_raw.is_null() { return Err("CG window directory unavailable".into()); }
+    let all = unsafe { CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(all_raw) };
+    let onscreen_raw = unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, 0) };
+    if onscreen_raw.is_null() { return Err("CG window directory unavailable".into()); }
+    let onscreen = unsafe { CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(onscreen_raw) };
+    let mut diagnostics = BTreeMap::new();
+    let mut all = window_list(&all, &mut diagnostics)?;
+    let mut onscreen = window_list(&onscreen, &mut diagnostics)?;
+    let mut identities: HashMap<u32, Option<(String, u128)>> = HashMap::new();
+    for window in all.iter().chain(onscreen.iter()) {
+        identities.entry(window.pid).or_insert_with(|| launch_details(window.pid));
+    }
+    let captured_micros = wall.as_micros();
+    let mut verified = HashMap::new();
+    for (pid, first) in identities {
+        let second = if recheck_identities { launch_details(pid) } else { first.clone() };
+        let value = reconcile_identity(first, second, captured_micros, &mut diagnostics);
+        verified.insert(pid, value);
+    }
+    for window in all.iter_mut().chain(onscreen.iter_mut()) {
+        window.launch_id = verified.get(&window.pid).cloned().flatten();
+    }
+    let elapsed_wall = SystemTime::now().duration_since(UNIX_EPOCH).ok()
+        .and_then(|end| end.checked_sub(wall));
+    if elapsed_wall.is_none_or(|elapsed| elapsed.abs_diff(clock.elapsed()) > std::time::Duration::from_millis(100)) {
+        diagnostics.insert("process_identity_clock_unstable".into(), 1);
+    }
+    let all = all.into_iter().map(|window| (window.id, window)).collect();
+    let (windows, mismatches) = model::order_cg_windows(all, onscreen);
+    mismatches.add_diagnostics(&mut diagnostics);
+    let complete = diagnostics.is_empty();
+    let empty = windows.iter().filter(|w| w.bounds.width == 0. || w.bounds.height == 0.).count();
+    if empty > 0 { diagnostics.insert("empty_bounds_retained".into(), empty); }
+    Ok(Snapshot { complete, displays, windows, cg_diagnostics: diagnostics })
+}
+
+static CAPTURE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct CaptureLease;
+impl Drop for CaptureLease {
+    fn drop(&mut self) {
+        CAPTURE_PENDING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+pub async fn capture(displays: Vec<Display>) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    if !preflight() {
+        return Err("screen recording not granted; enable it manually in System Settings".into());
+    }
+    if CAPTURE_PENDING
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return Err("previous native capture callback pending; no automatic retry".into());
+    }
+    let lease = Arc::new(CaptureLease);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let sender = Arc::new(Mutex::new(Some(tx)));
+        let done = RcBlock::new(
+            move |content: *mut SCShareableContent, error: *mut NSError| {
+                let fail = |message: &str| {
+                    if let Some(tx) = sender.lock().unwrap().take() {
+                        let _ = tx.send(Err(message.into()));
+                    }
+                };
+                if !error.is_null() || content.is_null() {
+                    fail("ScreenCaptureKit content unavailable");
+                    return;
+                }
+                // Callback pointers are borrowed only during this invocation. No target titles
+                // or SCWindow properties are read; only SCDisplay IDs are used.
+                let available = unsafe { (&*content).displays() };
+                let aggregate = Arc::new(Mutex::new((displays.len(), Vec::new(), 0usize)));
+                for d in &displays {
+                    let Some(display) = available.iter().find(|v| unsafe { v.displayID() } == d.id)
+                    else {
+                        fail("capture display missing");
+                        return;
+                    };
+                    let filter = unsafe {
+                        SCContentFilter::initWithDisplay_excludingWindows(
+                            SCContentFilter::alloc(),
+                            &display,
+                            &NSArray::<SCWindow>::new(),
+                        )
+                    };
+                    let config = unsafe { SCStreamConfiguration::new() };
+                    unsafe {
+                        config.setWidth(d.pixel_width);
+                        config.setHeight(d.pixel_height);
+                        config.setShowsCursor(false);
+                        config.setCapturesAudio(false);
+                        config.setScalesToFit(true);
+                    }
+                    let sender = sender.clone();
+                    let aggregate = aggregate.clone();
+                    let descriptor = d.clone();
+                    let held_filter = filter.clone();
+                    let held_config = config.clone();
+                    let pending = lease.clone();
+                    let callback = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
+                        let _keep_alive = (&held_filter, &held_config, &pending);
+                        let result = (|| {
+                            if !error.is_null() || image.is_null() {
+                                return Err("capture image unavailable".to_string());
+                            }
+                            let bitmap = NSBitmapImageRep::initWithCGImage(
+                                NSBitmapImageRep::alloc(),
+                                unsafe { &*image },
+                            );
+                            if bitmap.pixelsWide() as usize != descriptor.pixel_width
+                                || bitmap.pixelsHigh() as usize != descriptor.pixel_height
+                            {
+                                return Err("capture pixel layout mismatch".into());
+                            }
+                            // Empty typed properties, no file URL: encode one captured frame in memory.
+                            let data = unsafe {
+                                bitmap.representationUsingType_properties(
+                                    NSBitmapImageFileType::PNG,
+                                    &NSDictionary::new(),
+                                )
+                            }
+                            .ok_or("PNG encode failed")?;
+                            if data.len() > 64 * 1024 * 1024 {
+                                return Err("frame byte limit".into());
+                            }
+                            Ok((descriptor.id, data.to_vec()))
+                        })();
+                        match result {
+                            Err(e) => {
+                                if let Some(tx) = sender.lock().unwrap().take() {
+                                    let _ = tx.send(Err(e));
+                                }
+                            }
+                            Ok(frame) => {
+                                let mut a = aggregate.lock().unwrap();
+                                a.2 += frame.1.len();
+                                if a.2 > 128 * 1024 * 1024 {
+                                    if let Some(tx) = sender.lock().unwrap().take() {
+                                        let _ = tx.send(Err("total frame byte limit".into()));
+                                    }
+                                    return;
+                                }
+                                a.1.push(frame);
+                                a.0 -= 1;
+                                if a.0 == 0 {
+                                    if let Some(tx) = sender.lock().unwrap().take() {
+                                        let _ = tx.send(Ok(mem::take(&mut a.1)));
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    unsafe {
+                        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+                            &filter,
+                            &config,
+                            Some(&callback),
+                        );
+                    }
+                }
+            },
+        );
+        unsafe {
+            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false,false,&done);
+        }
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+        .await
+        .map_err(|_| "capture deadline")?
+        .map_err(|_| "capture callback closed".to_string())?
+}
+
+pub fn configure_overlay(window: &WebviewWindow, d: &Display) -> Result<(), String> {
+    let _main = objc2::MainThreadMarker::new().ok_or("overlay requires main thread")?;
+    let raw = window
+        .ns_window()
+        .map_err(|_| "overlay window missing")?
+        .cast::<NSWindow>();
+    let native = unsafe { raw.as_ref() }.ok_or("overlay native pointer")?;
+    native.setOpaque(true);
+    native.setBackgroundColor(Some(&NSColor::blackColor()));
+    native.setAlphaValue(1.);
+    native.setHasShadow(false);
+    native.setIgnoresMouseEvents(false);
+    native.setAcceptsMouseMovedEvents(true);
+    native.setCollectionBehavior(
+        Behavior::CanJoinAllSpaces
+            | Behavior::CanJoinAllApplications
+            | Behavior::FullScreenAuxiliary,
+    );
+    native.setLevel(1000);
+    let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    let b = d.bounds;
+    native.setFrame_display(
+        NSRect::new(
+            NSPoint::new(b.x, primary.size.height - b.y - b.height),
+            NSSize::new(b.width, b.height),
+        ),
+        true,
+    );
+    Ok(())
+}
+pub fn overlay_verified(window: &WebviewWindow, d: &Display) -> bool {
+    if objc2::MainThreadMarker::new().is_none() {
+        return false;
+    }
+    let Ok(raw) = window.ns_window() else {
+        return false;
+    };
+    let Some(native) = (unsafe { raw.cast::<NSWindow>().as_ref() }) else {
+        return false;
+    };
+    let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    let f = native.frame();
+    let expected = Rect {
+        x: d.bounds.x,
+        y: primary.size.height - d.bounds.y - d.bounds.height,
+        width: d.bounds.width,
+        height: d.bounds.height,
+    };
+    native.isVisible()
+        && native.isOnActiveSpace()
+        && native.isOpaque()
+        && !native.ignoresMouseEvents()
+        && native.alphaValue() == 1.
+        && native.level() >= 1000
+        && rect(f) == expected
+}
+
+/// The session retains this native identity and verifies it again before use.
+pub fn overlay_identity(window: &WebviewWindow, display: &Display) -> Option<u32> {
+    if !overlay_verified(window, display) { return None; }
+    let raw = window.ns_window().ok()?.cast::<NSWindow>();
+    let native = unsafe { raw.as_ref() }?;
+    let id = native.windowNumber();
+    u32::try_from(id).ok().filter(|id| *id != 0)
+}
+
+fn global_event_point(screen: NSPoint, primary_height: f64) -> Option<Point> {
+    let point = Point { x: screen.x, y: primary_height - screen.y };
+    (point.x.is_finite() && point.y.is_finite()).then_some(point)
+}
+/// Use the event's own location, not a later cursor sample or WebView coordinates.
+pub fn event_point(event: &NSEvent) -> Option<Point> {
+    let main = objc2::MainThreadMarker::new()?;
+    let window = event.window(main)?;
+    let screen = window.convertPointToScreen(event.locationInWindow());
+    let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    global_event_point(screen, primary.size.height)
+}
+
+pub fn pointer_location() -> Point {
+    let pointer = NSEvent::mouseLocation();
+    let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    Point {
+        x: pointer.x,
+        y: primary.size.height - pointer.y,
+    }
+}
+
+/// Ask AppKit which window would get a click at this point. This checks only
+/// our overlay; the underlying target is still matched by CG/AX geometry.
+pub fn overlay_receives_point(window: &WebviewWindow, display: &Display, point: Point) -> bool {
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    if !display.bounds.contains(point) || !overlay_verified(window, display) {
+        return false;
+    }
+    let Ok(raw) = window.ns_window() else {
+        return false;
+    };
+    let Some(native) = (unsafe { raw.cast::<NSWindow>().as_ref() }) else {
+        return false;
+    };
+    let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    let screen_point = NSPoint::new(point.x, primary.size.height - point.y);
+    let own_window = native.windowNumber();
+    own_window > 0
+        && NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(screen_point, 0, main)
+            == own_window
+}
+pub fn token() -> Result<String, String> {
+    let mut bytes = [0u8; 24];
+    if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+        return Err("session entropy unavailable".into());
+    }
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn configure_dashboard(window: &WebviewWindow) -> Result<(), String> {
+    let _main = objc2::MainThreadMarker::new().ok_or("dashboard requires main thread")?;
+    let p = window
+        .ns_window()
+        .map_err(|_| "dashboard window missing")?
+        .cast::<NSWindow>();
+    let w = unsafe { p.as_ref() }.ok_or("dashboard native pointer")?;
+    w.setCollectionBehavior(
+        Behavior::CanJoinAllSpaces
+            | Behavior::CanJoinAllApplications
+            | Behavior::FullScreenAuxiliary,
+    );
+    w.setLevel(3);
+    Ok(())
+}
+
+#[cfg(test)]
+mod sampling_identity_tests {
+    #[test]
+    fn finder_path_rejects_bundle_identifier_impersonation() {
+        assert!(super::is_system_finder_path(std::path::Path::new("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder")));
+        assert!(!super::is_system_finder_path(std::path::Path::new("/Applications/Fake.app/Contents/MacOS/Finder")));
+        assert!(!super::is_system_finder_path(std::path::Path::new("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder-copy")));
+    }
+
+    use super::*;
+    #[test]
+    fn native_event_coordinates_keep_fractional_screen_position() {
+        assert_eq!(global_event_point(NSPoint::new(-100.25, 40.75), 1000.), Some(Point { x: -100.25, y: 959.25 }));
+        assert!(global_event_point(NSPoint::new(f64::NAN, 0.), 1000.).is_none());
+    }
+    #[test]
+    fn reused_or_new_pid_is_not_bound_to_an_earlier_raw_catalog() {
+        let mut reasons = BTreeMap::new();
+        let identity = |name: &str, start| Some((name.to_owned(), start));
+        assert_eq!(reconcile_identity(identity("old",90),identity("old",90),100,&mut reasons).as_deref(),Some("old"));
+        assert!(reconcile_identity(identity("old",90),identity("new",101),100,&mut reasons).is_none());
+        assert_eq!(reasons["process_identity_changed"],1);
+        assert!(reconcile_identity(identity("new",100),identity("new",100),100,&mut reasons).is_none());
+        assert_eq!(reasons["process_identity_started_during_snapshot"],1);
+    }
+}

@@ -12,6 +12,18 @@ impl EffectLease {
     pub(crate) fn revoke(&self) {
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = false;
     }
+    // Private AppKit board fixtures need the same lease across a sequence of
+    // synchronous native calls, including inspection of returned items.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn enter_for_fixture(&self) -> Option<impl Drop + '_> {
+        let live = self.0.lock().ok()?;
+        (*live).then_some(live)
+    }
+    pub(crate) fn with_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let live = self.0.lock().ok()?;
+        if !*live { return None; }
+        Some(action())
+    }
     pub(crate) fn valid(&self) -> bool {
         self.0.lock().map(|v| *v).unwrap_or(false)
     }

@@ -1,3 +1,7 @@
+#[path = "identity.rs"]
+mod identity;
+pub(crate) use identity::valid_plugin_id;
+
 use std::collections::HashSet;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator};
@@ -5,7 +9,34 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, Value};
 use unicode_normalization::UnicodeNormalization;
 
-use super::{PublicPackageError, PublicPluginHost};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PublicPluginHost {
+    pub(crate) platform: PublicPlatform,
+    pub(crate) version: [u32; 3],
+    pub(crate) api_version: u32,
+}
+
+impl PublicPluginHost {
+    pub(crate) fn current(platform: PublicPlatform) -> Self {
+        // Installation compatibility must use the same release as the running
+        // application, rather than a second manually maintained version.
+        let version = [
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            env!("CARGO_PKG_VERSION_PATCH"),
+        ]
+        .map(|part| part.parse::<u32>().expect("Cargo release version must fit u32"));
+        Self {
+            platform,
+            version,
+            api_version: 1,
+        }
+    }
+}
+
+#[path = "package_error.rs"]
+mod package_error;
+pub(crate) use package_error::PublicPackageError;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -99,6 +130,16 @@ pub(crate) enum PublicActivationMode {
     Live,
     Submit,
 }
+
+impl PublicActivationMode {
+    pub(super) const fn request_timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(match self {
+            Self::Live => 5,
+            Self::Submit => 30,
+        })
+    }
+}
+
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -505,7 +546,7 @@ impl PublicSettingV1 {
         }
     }
 
-    fn validate(&self) -> bool {
+    pub(super) fn validate(&self) -> bool {
         let valid_label = match self {
             Self::Text { label, .. }
             | Self::Secret { label, .. }
@@ -690,6 +731,12 @@ pub(super) fn parse_manifest(
     bytes: &[u8],
     host: &PublicPluginHost,
 ) -> Result<PublicManifestV1, PublicPackageError> {
+    parse_manifest_profile(bytes, host, false)
+}
+
+/// Internal macOS signed acceptance profile. The ordinary public validator
+/// always supplies false and retains the release's declared platform matrix.
+pub(crate) fn parse_manifest_profile(bytes: &[u8], host: &PublicPluginHost, mac_https_candidate: bool) -> Result<PublicManifestV1, PublicPackageError> {
     let wire: Value =
         serde_json::from_slice(bytes).map_err(|_| PublicPackageError::InvalidPackage)?;
     if wire.get("commands").is_some()
@@ -699,7 +746,7 @@ pub(super) fn parse_manifest(
     }
     let mut manifest: PublicManifestV1 =
         serde_json::from_slice(bytes).map_err(|_| PublicPackageError::InvalidPackage)?;
-    validate_manifest(&manifest, host)?;
+    validate_manifest(&manifest, host, mac_https_candidate)?;
     if let Some(network) = &mut manifest.network {
         network.https_hosts.sort_unstable();
         if let Some(credentials) = &mut network.credentials {
@@ -730,9 +777,79 @@ fn valid_command(command: &PublicCommandV1) -> bool {
                 )))
 }
 
+pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOutputMode> {
+    let command = manifest.legacy_command()?;
+    if !manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        || command.activation_mode != PublicActivationMode::Submit
+        || !command.input_capabilities.is_empty()
+        || manifest.runtime.result_actions || manifest.share.is_some() || manifest.network.is_some()
+    {
+        return None;
+    }
+    match command.output_mode {
+        PublicOutputMode::Panel if manifest.window.is_none()
+            && manifest.panel.as_ref().is_some_and(|panel| !panel.runtime_actions)
+            && manifest.permissions == [PublicPermission::UiPanel] => Some(PublicOutputMode::Panel),
+        PublicOutputMode::Window if manifest.panel.is_none()
+            && manifest.window.as_ref().is_some_and(|window| !window.runtime_actions)
+            && manifest.permissions.contains(&PublicPermission::UiWindow)
+            && manifest.permissions.iter().all(|p| {
+                matches!(p, PublicPermission::UiWindow | PublicPermission::NotificationsPublish)
+                    || (cfg!(feature = "macos-plugin-local-qa")
+                        && *p == PublicPermission::TimerControl
+                        && manifest.permissions.contains(&PublicPermission::NotificationsPublish))
+            })
+            => Some(PublicOutputMode::Window),
+        _ => None,
+    }
+}
+
+pub(super) fn is_mac_file_window(manifest: &PublicManifestV1) -> bool {
+    manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.legacy_command().is_some_and(|c| {
+            c.activation_mode == PublicActivationMode::Submit
+                && c.output_mode == PublicOutputMode::Window && c.input_capabilities.is_empty()
+        })
+        && manifest.window.as_ref().is_some_and(|window| window.runtime_actions)
+        && manifest.panel.is_none() && manifest.share.is_none() && manifest.network.is_none()
+        && !manifest.runtime.result_actions
+        && manifest.permissions.len() == 2
+        && [PublicPermission::UiWindow, PublicPermission::FilesOpenText].iter()
+            .all(|p| manifest.permissions.contains(p))
+}
+
+pub(super) fn is_mac_history_panel(manifest: &PublicManifestV1) -> bool {
+    manifest
+        .supported_platforms
+        .contains(&PublicPlatform::Macos)
+        && manifest.legacy_command().is_some_and(|c| {
+            c.activation_mode == PublicActivationMode::Submit
+                && c.output_mode == PublicOutputMode::Panel
+        })
+        && manifest.panel.as_ref().is_some_and(|p| !p.runtime_actions)
+        && manifest.window.is_none()
+        && manifest.share.is_none()
+        && manifest.network.is_none()
+        && !manifest.runtime.result_actions
+        && manifest.permissions.iter().all(|p| {
+            matches!(
+                p,
+                PublicPermission::UiPanel
+                    | PublicPermission::ClipboardHistoryRead
+                    | PublicPermission::ClipboardHistoryCopy
+                    | PublicPermission::ClipboardHistoryPaste
+            )
+        })
+        && manifest
+            .permissions
+            .contains(&PublicPermission::ClipboardHistoryRead)
+        && manifest.permissions.contains(&PublicPermission::UiPanel)
+}
+
 fn validate_manifest(
     manifest: &PublicManifestV1,
     host: &PublicPluginHost,
+    mac_https_candidate: bool,
 ) -> Result<(), PublicPackageError> {
     if manifest.schema_version != 1
         || !valid_plugin_id(&manifest.plugin_id)
@@ -935,8 +1052,34 @@ fn validate_manifest(
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
+    let basic_window = mac_https_candidate && host.platform == PublicPlatform::Macos
+        && basic_mac_surface(manifest) == Some(PublicOutputMode::Window);
+    let scoped_file_window = mac_https_candidate && host.platform == PublicPlatform::Macos && is_mac_file_window(manifest);
+    let scoped_history=mac_https_candidate && host.platform==PublicPlatform::Macos && is_mac_history_panel(manifest);
+    let has_result_paste = manifest.permissions.contains(&PublicPermission::ClipboardPaste);
+    let scoped_actions = mac_https_candidate
+        && host.platform == PublicPlatform::Macos
+        && manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.runtime.result_actions
+        && manifest.window.is_none()
+        && manifest.panel.is_none()
+        && manifest.permissions.iter().all(|p| matches!(p,
+            PublicPermission::ClipboardWrite | PublicPermission::UrlOpen | PublicPermission::ClipboardPaste))
+        && (!has_result_paste || (manifest.network.is_none() && manifest.share.is_none()))
+        && manifest.normalized_commands().all(|(_, command)| {
+            command.output_mode == PublicOutputMode::MainResult
+                && (!has_result_paste || (command.activation_mode == PublicActivationMode::Submit
+                    && command.input_capabilities.is_empty()))
+        });
+    let scoped_https = mac_https_candidate && host.platform == PublicPlatform::Macos
+        && manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.legacy_command().is_some_and(|c| c.activation_mode == PublicActivationMode::Submit && c.output_mode == PublicOutputMode::MainResult)
+        && manifest.panel.is_none() && manifest.window.is_none() && !manifest.runtime.result_actions
+        && manifest.network.is_some();
+    let scoped_youdao = scoped_https && manifest.network.as_ref().is_some_and(|n| n.https_hosts.iter().any(|h| h == "openapi.youdao.com"))
+        && manifest.permissions.iter().filter(|p| p.is_host_service()).all(|p| *p == PublicPermission::CredentialsYoudaoTranslation);
     if manifest.permissions.iter().any(|p| p.is_host_service())
-        && (minimum_host < [0, 15, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+        && (minimum_host < [0, 15, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_youdao))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -955,7 +1098,7 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     if has_clipboard_history_copy
-        && (minimum_host < [0, 17, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+        && (minimum_host < [0, 17, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_history))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -969,7 +1112,7 @@ fn validate_manifest(
         .permissions
         .contains(&PublicPermission::FilesOpenText)
         && (minimum_host < [0, 13, 0]
-            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_file_window)
             || !manifest.permissions.contains(&PublicPermission::UiWindow)
             || manifest.window.is_none()
             || !manifest.legacy_command().is_some_and(|c| {
@@ -983,7 +1126,7 @@ fn validate_manifest(
         .permissions
         .contains(&PublicPermission::ClipboardPaste)
         && (minimum_host < [0, 14, 0]
-            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_actions)
             || !manifest.runtime.result_actions
             || !manifest
                 .permissions
@@ -993,14 +1136,14 @@ fn validate_manifest(
     }
     if manifest.permissions.contains(&PublicPermission::UrlOpen)
         && (minimum_host < [0, 12, 0]
-            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_actions)
             || !manifest.runtime.result_actions)
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.runtime.result_actions
         && (minimum_host < [0, 10, 0]
-            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_actions)
             || manifest
                 .normalized_commands()
                 .any(|(_, c)| c.output_mode != PublicOutputMode::MainResult))
@@ -1008,7 +1151,7 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.window.as_ref().is_some_and(|p| p.runtime_actions)
-        && (minimum_host < [0, 9, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+        && (minimum_host < [0, 9, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_file_window))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1090,7 +1233,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform))
+        .any(|permission| !permission.is_available(host.platform) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }
@@ -1143,21 +1286,6 @@ pub(super) fn parse_canonical_version(value: &str) -> Option<[u32; 3]> {
         *value = part.parse().ok()?;
     }
     parts.next().is_none().then_some(values)
-}
-
-pub(crate) fn valid_plugin_id(value: &str) -> bool {
-    (1..=64).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte))
-        && value
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && value
-            .as_bytes()
-            .last()
-            .is_some_and(u8::is_ascii_alphanumeric)
 }
 
 pub(super) fn valid_command_name(value: &str) -> bool {

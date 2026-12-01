@@ -54,10 +54,14 @@ import {
   type WebSearchEngine,
 } from './protocol'
 import { imageBytes, imageImportError } from './launcher-image'
+import { previewCapabilities, resultAvailable, settingsTabAvailable, type HostCapabilities } from './host-capabilities'
 import { createMessageCenterCore } from './message-center-core'
 import { safePublicPluginIconUrl } from './plugin-icon-url'
 
 export interface LauncherCore {
+  readonly submitMacImage: (displayId: string, target: { pluginId: string; commandId: string }, current: () => boolean) => Promise<number | undefined>
+  readonly resetMacImageSearch: () => void
+  readonly capabilities: HostCapabilities
   readonly client: LauncherClient
   readonly getSnapshot: () => LauncherSnapshot
   readonly subscribe: (listener: () => void) => () => void
@@ -261,6 +265,7 @@ interface CompositionOwner {
   invocationId?: string
   generation: number
   lastTrustedDraft: string
+  preview?: readonly ViewResult[]
 }
 
 interface TextControl {
@@ -327,9 +332,12 @@ const ERROR_TEXT: Record<CommandErrorCode, string> = {
   invalidCaller: '操作不可用，请重试。',
   staleRequest: '搜索结果已过期，请重新搜索。',
   unknownResult: '搜索结果已过期，请重新搜索。',
+  applicationLaunchUnconfirmed: '已向 macOS 提交打开请求，尚未确认是否启动。请先检查应用，再重新搜索。',
   applicationEntryUnavailable: '应用入口不可用，请重新扫描。',
   settingsFailed: '设置未能确认完成；若快捷键或开机启动行为异常，请重启 UiPilot 后检查设置。',
   hotkeyConflict: '快捷键已被命令占用，请选择其他快捷键。',
+  hotkeyPermissionRequired: '已保留原快捷键。请在「系统设置 → 隐私与安全性 → 输入监控」中允许 UiPilot；首次授权后请完整退出并重新启动 UiPilot，再重新录制。',
+  invalidHotkey: '请选择带修饰键的普通组合键。',
   windowFailed: '窗口操作失败。',
   invalidFileQuery: '查询无效。',
   fileSearchWorkerFailed: '搜索暂不可用。',
@@ -337,8 +345,11 @@ const ERROR_TEXT: Record<CommandErrorCode, string> = {
   searchUnavailable: '文件搜索服务不可用',
   fileNotFound: '文件已不存在。',
   fileOpenFailed: '无法在资源管理器中打开。',
+  fileActionUnconfirmed: '已向 macOS 提交请求，请检查结果后再重新搜索。',
   webSearchFailed: '操作不可用，请重试。',
   clipboardWriteFailed: '无法复制到剪贴板。',
+  webSearchOpenUnconfirmed: '未能确认浏览器已打开，请检查浏览器后重新搜索。',
+  clipboardWriteUnconfirmed: '复制结果未能确认，请先检查剪贴板，再重新搜索。',
   pluginPermissionDenied: '插件所需权限不可用，请在「设置 → 权限」中检查。',
   pluginListFailed: '无法加载插件清单。',
   pluginInstallFailed: '无法安装插件。',
@@ -564,6 +575,12 @@ export function safeLauncherActivation(value: unknown): LauncherResultActivation
   if (candidate?.kind === 'executeResult') {
     return exactPlainRecord(value, ['kind']) ? { kind: 'executeResult' } : undefined
   }
+  if (candidate?.kind === 'unavailablePlugin') {
+    const record = exactPlainRecord(value, ['kind', 'pluginId', 'commandId', 'favorite'])
+    return record && typeof record.pluginId === 'string' && record.pluginId.length <= 64 && PUBLIC_PLUGIN_ID.test(record.pluginId) &&
+      typeof record.commandId === 'string' && LAUNCHER_COMMAND.test(record.commandId) && typeof record.favorite === 'boolean'
+      ? { kind: 'unavailablePlugin', pluginId: record.pluginId, commandId: record.commandId, favorite: record.favorite } : undefined
+  }
   if (candidate?.kind === 'informational') {
     return exactPlainRecord(value, ['kind']) ? { kind: 'informational' } : undefined
   }
@@ -685,9 +702,17 @@ export function safeLauncherActivation(value: unknown): LauncherResultActivation
 
 function pluginFavoriteActivation(activation: LauncherResultActivation) {
   return activation.kind === 'pluginCompletion' || activation.kind === 'windowActivation' ||
-      activation.kind === 'mainResultActivation' || activation.kind === 'panelActivation'
+      activation.kind === 'mainResultActivation' || activation.kind === 'panelActivation' || activation.kind === 'unavailablePlugin'
     ? activation
     : undefined
+}
+
+export function launcherResultGroup(
+  row: Pick<ViewResult, 'favorite' | 'iconKind' | 'pluginIconUrl'>,
+  hasQuery: boolean,
+): number {
+  if (hasQuery && !row.favorite && !row.iconKind && !row.pluginIconUrl) return 0
+  return row.favorite?.favorite ? 1 : 2
 }
 
 export function sameFavoriteTarget(left: ResultFavoriteTarget, right: ResultFavoriteTarget): boolean {
@@ -754,7 +779,7 @@ function errorText(value: unknown): string {
   return typeof code === 'string' && ERROR_CODES.has(code) ? ERROR_TEXT[code as CommandErrorCode] : FALLBACK_ERROR
 }
 
-function projectSnapshot(model: Model): LauncherSnapshot {
+function projectSnapshot(model: Model, compositionPreview?: readonly ViewResult[]): LauncherSnapshot {
   const results = Object.freeze(
     model.results.filter((result) => !result.transientPanelEntry).map(({ key, title, subtitle, icon, pluginIconUrl, iconKind, detail, favorite, hasDefaultAction, activation, actions, defaultActionId }) =>
       Object.freeze({
@@ -903,6 +928,7 @@ function projectSnapshot(model: Model): LauncherSnapshot {
     queryControlValue: model.queryControlValue,
     querySequence: model.querySequence,
     results,
+    ...(compositionPreview?.length ? { compositionPreview } : {}),
     selectedIndex: results.findIndex(({ key }) => key === model.results[model.selectedIndex]?.key),
     searchPending: model.searchPending,
     executePending: model.executePending,
@@ -928,7 +954,10 @@ function projectSnapshot(model: Model): LauncherSnapshot {
   })
 }
 
-export function createLauncherCore(client: LauncherClient, maximumQuerySequence = Number.MAX_SAFE_INTEGER): LauncherCore {
+export function createLauncherCore(client: LauncherClient, maximumQuerySequence = Number.MAX_SAFE_INTEGER,
+  capabilities: HostCapabilities = previewCapabilities): LauncherCore {
+  const pluginPanelsAvailable = capabilities.plugins || (capabilities.platform === 'macos' && capabilities.macPluginPanels === true)
+  const pluginWindowsAvailable = capabilities.plugins || (capabilities.platform === 'macos' && capabilities.macPluginWindows === true)
   const messageCenter = createMessageCenterCore(client)
   const model: Model = {
     view: 'launcher',
@@ -1051,6 +1080,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   let controlKey = 2
   let activationNoticePending = false
   let compositionGeneration = 0
+  let restoringPreview: { rows: readonly ViewResult[]; epoch: number; sequence: number } | undefined
   let composition: CompositionOwner | undefined
   let settingsOperation: SettingsOperation | undefined
   let hotkeyRecording = false
@@ -1100,7 +1130,9 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   function publish(mutated: boolean): void {
     if (!mutated) return
-    snapshot = projectSnapshot(model)
+    if (restoringPreview && ((!model.searchPending && slashSearchTimer === undefined) || model.querySequence !== restoringPreview.sequence ||
+      model.viewEpoch !== restoringPreview.epoch)) restoringPreview = undefined
+    snapshot = projectSnapshot(model, composition?.preview ?? restoringPreview?.rows)
     for (const listener of [...listeners]) listener()
   }
 
@@ -1651,6 +1683,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function fileCommand(value: string): string | null {
+    if (!capabilities.files) return null
     if (value === '/find') return ''
     return value.startsWith('/find ') ? value.slice(6) : null
   }
@@ -2076,7 +2109,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   async function importImage(file?: Blob): Promise<void> {
-    if (shareLocked()) return
+    if (capabilities.platform !== 'windows' || shareLocked()) return
     if (destroyed || model.view !== 'launcher' || model.hidePending || !model.invocationId || !client.importLauncherImage) return
     const panel = model.launcherMode === 'panel' ? model.panel : undefined
     if (model.launcherMode !== 'applications' && !panel) return
@@ -2149,6 +2182,30 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     model.image = { ...model.image, phase: 'recognizing' }
     model.status = '正在识别…'
     beginSearch(true)
+    publish(true)
+  }
+
+  async function submitMacImage(displayId: string, target: { pluginId: string; commandId: string }, current: () => boolean): Promise<number | undefined> {
+    if (!capabilities.macPluginMainResults || capabilities.platform !== 'macos' || !model.invocationId ||
+      model.view !== 'launcher' || model.mainResultCommand || model.file || model.panel || !advanceApplicationSequence()) return
+    const owner: ApplicationSearchOwner = { token: ++token, epoch: model.viewEpoch, invocationId: model.invocationId, sequence: model.querySequence, query: model.query, submit: false }
+    searchToken = owner.token
+    model.searchPending = false
+    pendingDefaultActivation = undefined
+    clearResults()
+    publish(true)
+    const response = await client.searchApps({ invocationId: owner.invocationId, query: owner.query, querySequence: owner.sequence, submit: true,
+      imageId: displayId, imageCommand: { pluginId: target.pluginId, commandId: target.commandId } })
+    if (!current() || !ownsSearch(owner) || !response || response.mainResultCommand || response.windowTransferToken ||
+      response.items.some(item => item.activation.kind !== 'executeResult' && item.activation.kind !== 'informational')) return
+    finishSearch(owner, response)
+    return owner.sequence
+  }
+
+  function resetMacImageSearch(): void {
+    if (model.view !== 'launcher' || !model.invocationId || !advanceApplicationSequence()) return
+    clearResults()
+    beginSearch()
     publish(true)
   }
 
@@ -2293,7 +2350,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     if (!ownsSearch(captured)) return
     settleCompletionCommit(captured)
     const transferToken = response?.windowTransferToken
-    if (transferToken !== undefined) {
+    if (pluginWindowsAvailable && transferToken !== undefined) {
       let pending: Promise<void>
       try {
         pending = client.commitPluginWindowTransfer({ transferToken })
@@ -2323,7 +2380,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     }
     model.searchPending = false
     if (response !== null) {
-      const mainResultCommand = safeMainResultCommand(response.mainResultCommand)
+      const mainResultCommand = (capabilities.plugins || capabilities.macPluginMainResults) ? safeMainResultCommand(response.mainResultCommand) : undefined
       const activeCommand = model.mainResultCommand
       if ((response.mainResultCommand !== undefined && !mainResultCommand) ||
           (mainResultCommand && activeCommand &&
@@ -2339,10 +2396,10 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         const actionMetadata = parseResultActionMetadata(item)
         if (actionMetadata === null) return []
         const activation = safeLauncherActivation(item.activation)
-        if (activation === undefined || typeof item.resultId !== 'string' ||
-            (actionMetadata !== undefined && activation.kind !== 'executeResult') ||
+        if (activation === undefined || !resultAvailable(capabilities, activation, item, mainResultCommand?.pluginId) || typeof item.resultId !== 'string' ||
+            (actionMetadata !== undefined && (activation.kind !== 'executeResult' || (!capabilities.plugins && !mainResultCommand))) ||
             (activation.kind === 'executeResult' && item.resultId.length === 0) ||
-            (activation.kind === 'informational' && item.hasDefaultAction !== false)) return []
+            ((activation.kind === 'informational' || activation.kind === 'unavailablePlugin') && item.hasDefaultAction !== false)) return []
         const icon = safeApplicationIcon(item.icon)
         const pluginIconUrl = safePublicPluginIconUrl(item.pluginIconUrl)
         const iconKind = safeResultIconKind(item.iconKind)
@@ -2371,6 +2428,10 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
           } : {}),
         }]
       })
+      if (capabilities.platform === 'macos' && !model.mainResultCommand) {
+        const hasQuery = captured.query !== ''
+        applications.sort((left, right) => launcherResultGroup(left, hasQuery) - launcherResultGroup(right, hasQuery))
+      }
       model.results = applications
       // Empty main-result sets have no row capability marker; retiring a legacy empty set is a Host no-op.
       if (applications.some((row) => row.actions !== undefined) || (mainResultCommand && applications.length === 0)) {
@@ -2793,6 +2854,9 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   const consumedSelectionIds = new Set<string>()
   function commandHotkeyEntry(payload: unknown, selectionText?: string, selectionError?: string): void {
+    const macCommand = capabilities.platform === 'macos' && capabilities.macPluginMainResults === true && capabilities.macPluginCommandShortcutSettings === true
+    if (!(capabilities.commandHotkeys && capabilities.plugins) && !macCommand) return
+    if (macCommand && (selectionText !== undefined || selectionError !== undefined)) return
     const entry = parseCommandHotkeyEntry(payload)
     if (destroyed || !entry || consumeHotkeyRecording(entry) || !model.invocationId) return
     // A new entry owns the source immediately, including while its resolve is awaiting.
@@ -2809,7 +2873,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     const owns = () => owner.compositionGeneration === compositionGeneration && !destroyed && owner.token === commandEntryToken && owner.epoch === model.viewEpoch && owner.invocation === model.invocationId
     void client.resolvePublicPluginCommandEntry({ entry }).then((value) => {
       const resolved = parseCommandEntryResolution(value)
-      if (!owns() || !resolved || resolved.pluginId !== entry.pluginId || resolved.commandId !== entry.commandId) return
+      if (!owns() || !resolved || (macCommand && resolved.outputMode !== 'mainResult') || resolved.pluginId !== entry.pluginId || resolved.commandId !== entry.commandId) return
       if (model.view !== 'launcher' || model.launcherMode !== 'applications') {
         const session = model.panel?.sessionEpoch
         discardPanelUi(); discardQuicklinksUi()
@@ -2866,10 +2930,12 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     shareOwner++; model.share = undefined
     if (destroyed) return
     const event = parseLauncherShown(payload)
-    if (!event) return
+    if (!event || (event.target === 'messages' && !capabilities.messages) ||
+        (event.commandEntry && !(capabilities.commandHotkeys && capabilities.plugins) && !(capabilities.platform === 'macos' && capabilities.macPluginMainResults && capabilities.macPluginCommandShortcutSettings && !event.selectionTranslation)) ||
+        (event.builtinEntry && (!capabilities.commandHotkeys || !capabilities.builtinFeatures))) return
     if (event.selectionTranslation && consumedSelectionIds.has(event.selectionTranslation.id)) return
     if (event.selectionTranslation) consumedSelectionIds.add(event.selectionTranslation.id)
-    if (event.target === 'launcher' && (hotkeyRecording || (model.view === 'settings' && Date.now() <= hotkeyShowGraceUntil)) && consumeHotkeyRecording(event.commandEntry)) {
+    if (capabilities.platform === 'windows' && event.target === 'launcher' && (hotkeyRecording || (model.view === 'settings' && Date.now() <= hotkeyShowGraceUntil)) && consumeHotkeyRecording(event.commandEntry)) {
       commandEntryToken++
       stableCommandTarget = undefined
     stableBuiltinTarget = undefined
@@ -2899,10 +2965,11 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       publish(true)
     } else if (event.commandEntry) commandHotkeyEntry(event.commandEntry, event.selectionTranslation?.text)
     else if (event.builtinEntry) builtinHotkeyEntry(event.builtinEntry)
-    void messageCenter.refresh()
+    if (capabilities.messages) void messageCenter.refresh()
   }
 
   function navigate(target: ShowTarget): void {
+    if (target === 'messages' && !capabilities.messages) return
     if (shareLocked()) { void endShare().then(() => { if (!shareLocked()) navigate(target) }); return }
     shareOwner++; model.share = undefined
     const nextView = target === 'launcher' ? 'launcher' : 'settings'
@@ -2921,11 +2988,26 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     commandEntryToken++
     stableCommandTarget = undefined
     stableBuiltinTarget = undefined
-    if (destroyed || model.view !== 'settings' || model.settingsTab === key) return
+    if (destroyed || model.view !== 'settings' || model.settingsTab === key || !settingsTabAvailable(capabilities, key)) return
     messageCenter.leave()
     model.settingsTab = key
     publish(true)
     if (key === 'messages') void messageCenter.enter()
+  }
+
+  function finishComposition(control: ControlKey, value: string): void {
+    const preview = composition?.preview
+    composition = undefined
+    // Composition start retired the current result IDs, even when WK ends
+    // editing at exactly the original value. Fetch fresh IDs for Enter.
+    if (capabilities.platform === 'macos' && model.view === 'launcher' &&
+      model.launcherMode === 'applications' && control === model.queryControl && !model.mainResultCommand &&
+      model.query === value) {
+      if (preview?.length) restoringPreview = { rows: preview, epoch: model.viewEpoch, sequence: model.querySequence + 1 }
+      applyEdit(value)
+      return
+    }
+    commitControl(control, value)
   }
 
   function text(record: ClassifiedTextRecord): void {
@@ -2943,11 +3025,11 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       !ownsComposition(composition, record.control)) return
     if (record.kind === 'ordinaryInput' || record.kind === 'compositionStart') {
       commandEntryToken++
-      void client.cancelTranslationSelection?.().catch(() => {})
+      if (capabilities.plugins) void client.cancelTranslationSelection?.().catch(() => {})
     }
     if (record.kind === 'ordinaryInput') {
-      if (ownsComposition(composition, record.control)) composition = undefined
-      commitControl(record.control, record.value)
+      if (ownsComposition(composition, record.control)) finishComposition(record.control, record.value)
+      else commitControl(record.control, record.value)
       return
     }
     if (record.kind === 'compositionStart') {
@@ -2968,10 +3050,19 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         invocationId: model.invocationId,
         generation: compositionGeneration,
         lastTrustedDraft: getControlDraft(record.control) ?? '',
+        ...(capabilities.platform === 'macos' && queryControl && model.view === 'launcher' &&
+          model.launcherMode === 'applications' && !model.mainResultCommand
+          ? { preview: snapshot.compositionPreview ?? snapshot.results } : {}),
       }
       model.shownNotice = undefined
       if (queryControl || mainResultControl) {
         searchToken = ++token
+        if (composition.preview) {
+          cancelMinuteRefresh()
+          cancelSlashSearch()
+          pendingDefaultActivation = undefined
+          invalidateFavoriteInteraction()
+        }
         model.searchPending = false
         model.status = ''
         clearResults()
@@ -2987,9 +3078,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       return
     }
     if (ownsComposition(composition, record.control)) {
-      const value = composition.lastTrustedDraft
-      composition = undefined
-      commitControl(record.control, value)
+      finishComposition(record.control, composition.lastTrustedDraft)
     }
   }
 
@@ -3005,13 +3094,14 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   function retireControl(control: ControlKey): void {
     if (composition?.control !== control) return
+    const hadPreview = Boolean(composition.preview?.length)
     const restored = restoreControl(control)
     composition = undefined
-    publish(restored)
+    publish(restored || hadPreview)
   }
 
   function setAutostart(checked: boolean): void {
-    if (!settingsEditable() || model.settings!.autostart === checked) return
+    if (!capabilities.autostart || !settingsEditable() || model.settings!.autostart === checked) return
     const operation = startSettingsOperation('save')
     if (!operation) return
     model.settings!.autostart = checked
@@ -3041,7 +3131,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function setWebSearchEngine(engine: WebSearchEngine): void {
-    if (!settingsEditable() || model.settings?.webSearchEngine === engine) return
+    if (!capabilities.webSearch || !settingsEditable() || model.settings?.webSearchEngine === engine) return
     const operation = startSettingsOperation('webSearchEngine')
     if (!operation) return
     model.settings!.webSearchEngine = engine
@@ -3188,11 +3278,13 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   function finishSettingsMutation(operation: SettingsOperation, failed: boolean, error?: unknown): void {
     if (!ownsSettingsOperation(operation)) return
-    const conflict = failed && typeof error === 'object' && error !== null &&
-      Object.prototype.hasOwnProperty.call(error, 'code') && (error as { code?: unknown }).code === 'hotkeyConflict'
+    const code = failed && typeof error === 'object' && error !== null &&
+      Object.prototype.hasOwnProperty.call(error, 'code') ? (error as { code?: unknown }).code : undefined
+    const rejection = code === 'hotkeyConflict' || code === 'invalidHotkey' ||
+      (capabilities.platform === 'macos' && code === 'hotkeyPermissionRequired') ? code : undefined
     const current = ownsSettingsView(operation)
-    if (failed && !conflict) model.settingsUncertain = true
-    if (conflict && current && operation.previous && model.settings) {
+    if (failed && !rejection) model.settingsUncertain = true
+    if (rejection && current && operation.previous && model.settings) {
       const previous = operation.previous
       setControlDraft(model.settings.hotkey.key, previous.hotkey)
       model.settings.hotkey.value = previous.hotkey
@@ -3204,8 +3296,9 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     releaseSettingsOperation(operation)
     if (model.view === 'settings') {
       void requestSettingsLoad()
-      if (conflict && current && model.viewEpoch === viewEpoch) {
-        model.status = ERROR_TEXT.hotkeyConflict
+      if (rejection && current && model.viewEpoch === viewEpoch) {
+        model.status = rejection === 'hotkeyConflict' && capabilities.platform === 'macos'
+          ? '快捷键已被占用，请选择其他组合键。' : ERROR_TEXT[rejection]
         publish(true)
       }
     } else {
@@ -3276,7 +3369,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   async function resetSettings(): Promise<void> {
-    if (!settingsEditable() || !model.settings) return
+    if (capabilities.platform !== 'windows' || !settingsEditable() || !model.settings) return
     const operation = startSettingsOperation('save')
     if (!operation) return
     setControlDraft(model.settings.hotkey.key, 'Shift+Space')
@@ -3312,7 +3405,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   async function changeScreenshotSaveDirectory(restore: boolean): Promise<void> {
-    if (!settingsEditable() || !model.settings) return
+    if (!capabilities.screenshot || !settingsEditable() || !model.settings) return
     const operation = startSettingsOperation('screenshotDirectory')
     if (!operation) return
     try {
@@ -3337,7 +3430,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   const restoreScreenshotSaveDirectory = () => changeScreenshotSaveDirectory(true)
 
   async function saveScreenshotHotkey(value: string | null): Promise<void> {
-    if (!settingsEditable() || !model.settings) return
+    if (!capabilities.screenshot || !settingsEditable() || !model.settings) return
     const operation = startSettingsOperation('hotkey')
     if (!operation) return
     try {
@@ -3423,10 +3516,21 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   let recordingQueue: Promise<void> = Promise.resolve()
+  let recordingInvocationId: string | undefined
   function setHotkeyRecordingPhase(phase: HotkeyRecordingPhase): Promise<void> {
     // Arm the host before the shared recorder accepts input. Sequential IPC also
     // prevents a late start response from undoing a subsequent cancellation.
-    recordingQueue = recordingQueue.catch(() => {}).then(() => client.setHotkeyRecording({ recording: phase === 'recording' }))
+    const recording = phase === 'recording'
+    const request: { recording: boolean; invocationId?: string } = { recording }
+    if (capabilities.platform === 'macos') {
+      // A view can change before the queued IPC runs. An old recorder's
+      // release must carry its original owner, even after a new menu show.
+      if (recording) recordingInvocationId = model.invocationId
+      if (!recordingInvocationId) return recording ? Promise.reject(new Error('missing recording owner')) : Promise.resolve()
+      request.invocationId = recordingInvocationId
+      if (!recording) recordingInvocationId = undefined
+    }
+    recordingQueue = recordingQueue.catch(() => {}).then(() => client.setHotkeyRecording(request))
     const armed = phase === 'recording' ? recordingQueue : recordingQueue.catch(() => {})
     if (destroyed) return armed
     if (phase === 'recording' && model.view === 'settings') {
@@ -3528,6 +3632,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function preparePanelHostInputFocusListener(): Promise<boolean> {
+    if (!pluginPanelsAvailable) return Promise.resolve(true)
     if (panelFocusListenerRegistration) return panelFocusListenerRegistration
     panelFocusListenerRegistration = (async () => {
       let registered: (() => void) | undefined
@@ -3603,6 +3708,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       model.executePending ||
       imageImportPending ||
       result.activation.kind !== 'panelActivation' ||
+      (capabilities.platform === 'macos' && (!model.requestId || !!stableCommandTarget)) ||
       !model.invocationId
     ) return
     const owner = {
@@ -3616,6 +3722,8 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       resultKey: result.key,
       imageId: model.image?.id,
       imageImportSequence,
+      requestId: model.requestId,
+      resultId: result.resultId,
       pluginId: result.activation.pluginId,
       commandId: result.activation.commandId,
       argument: result.activation.initialArgument,
@@ -3625,9 +3733,14 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     publish(true)
     let pending: ReturnType<LauncherClient['openPluginPanel']>
     try {
-      pending = client.openPluginPanel({ pluginId: owner.pluginId, commandId: owner.commandId, argument: owner.argument,
+      pending = client.openPluginPanel({
+        pluginId: owner.pluginId, commandId: owner.commandId, argument: owner.argument,
         ...(owner.imageId === undefined ? {} : { imageId: owner.imageId }),
-        ...(stableCommandTarget ? { stableCommandTarget: { ...stableCommandTarget } } : {}) })
+        ...(capabilities.platform === 'macos' ? {
+          invocationId: owner.invocationId, querySequence: owner.querySequence,
+          requestId: owner.requestId, resultId: owner.resultId,
+        } : stableCommandTarget ? { stableCommandTarget: { ...stableCommandTarget } } : {}),
+      })
     } catch (error) {
       pending = Promise.reject(error)
     }
@@ -4110,6 +4223,11 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         openQuicklinks()
         return
       }
+      if (selected.activation.kind === 'unavailablePlugin') {
+        model.status = '此 Mac 版本尚未开放插件运行；收藏和命令配置已保留。'
+        publish(true)
+        return
+      }
       if (selected.activation.kind === 'informational') return
       if (selected.hasDefaultAction === false) return
       resultId = selected.resultId
@@ -4141,6 +4259,14 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       (error: unknown) => {
         if (destroyed || captured.token !== executeToken || captured.epoch !== model.viewEpoch || captured.invocationId !== model.invocationId) return
         model.executePending = false
+        if (typeof error === 'object' && error !== null && 'code' in error && (error.code === 'clipboardWriteUnconfirmed' || error.code === 'webSearchOpenUnconfirmed')) {
+          if (model.requestId !== requestId) {
+            publish(true)
+            return
+          }
+          cancelMinuteRefresh()
+          clearResults()
+        }
         model.status = errorText(error)
         publish(true)
       },
@@ -4269,11 +4395,11 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   async function requestHide(): Promise<void> {
-    void client.cancelTranslationSelection?.().catch(() => {})
+    if (capabilities.plugins) void client.cancelTranslationSelection?.().catch(() => {})
     commandEntryToken++
     stableCommandTarget = undefined
     stableBuiltinTarget = undefined
-    if (destroyed || model.hidePending) return
+    if (destroyed || model.hidePending || (capabilities.platform === 'macos' && !model.invocationId)) return
     discardImage()
     retireResultActionSource()
     cancelMinuteRefresh()
@@ -4284,11 +4410,12 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     invalidateFavoriteInteraction()
     leaveFileMode()
     discardQuicklinksUi()
-    const captured = { token: ++token, epoch: model.viewEpoch }
+    const captured = { token: ++token, epoch: model.viewEpoch, invocationId: model.invocationId }
     hideToken = captured.token
     publish(true)
     try {
-      await client.hideLauncher()
+      if (capabilities.platform === 'macos') await client.hideLauncher(captured.invocationId)
+      else await client.hideLauncher()
       if (destroyed || captured.token !== hideToken || captured.epoch !== model.viewEpoch) return
       model.hidePending = false
       discardPanelUi()
@@ -4370,7 +4497,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   function keyDown(key: 'ArrowUp' | 'ArrowDown' | 'Enter' | 'Escape', isComposing: boolean, repeat = false): void {
     if (shareLocked()) { if (key === 'Escape' && !isComposing && !repeat) void endShare(); return }
-    if (destroyed || isComposing) return
+    if (destroyed || isComposing || composition?.preview) return
     if (key === 'Escape') {
       if (model.resultActionMenu) { closeResultActionMenu(); return }
       if (model.image) {
@@ -4492,7 +4619,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   async function start(): Promise<void> {
     if (started || destroyed) return
     started = true
-    void pollShare()
+    if (capabilities.platform === 'windows') void pollShare()
     if (!await preparePanelHostInputFocusListener()) {
       failInitialization()
       return
@@ -4507,11 +4634,13 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     try {
       registered = await client.listenShown(shown)
       hiddenRegistered = await client.listenHidden(hidden)
-      builtinFeaturesChangedRegistered = await client.listenBuiltinFeaturesChanged?.(builtinFeaturesChanged)
-      panelErrorsRegistered = await client.listenPluginPanelError(handlePanelError)
-      panelStatusRegistered = await client.listenPluginPanelStatus?.(handlePanelStatus)
-      panelResetsRegistered = await client.listenPluginPanelReset(handlePanelReset)
-      screenshotErrorsRegistered = await client.listenScreenshotError((payload) => {
+      if (capabilities.builtinFeatures) builtinFeaturesChangedRegistered = await client.listenBuiltinFeaturesChanged?.(builtinFeaturesChanged)
+      if (pluginPanelsAvailable) {
+        panelErrorsRegistered = await client.listenPluginPanelError(handlePanelError)
+        panelStatusRegistered = await client.listenPluginPanelStatus?.(handlePanelStatus)
+        panelResetsRegistered = await client.listenPluginPanelReset(handlePanelReset)
+      }
+      if (capabilities.screenshot) screenshotErrorsRegistered = await client.listenScreenshotError((payload) => {
         const error = exactPlainRecord(payload, ['code', 'invocationId', 'querySequence'])
         if (destroyed || !error || typeof error.code !== 'string' || model.view !== 'launcher' ||
             error.invocationId !== model.invocationId || error.querySequence !== model.querySequence) return
@@ -4536,10 +4665,10 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       registered()
       hiddenRegistered()
       builtinFeaturesChangedRegistered?.()
-      panelErrorsRegistered()
+      panelErrorsRegistered?.()
       panelStatusRegistered?.()
-      panelResetsRegistered()
-      screenshotErrorsRegistered()
+      panelResetsRegistered?.()
+      screenshotErrorsRegistered?.()
       return
     }
     unlisten = registered
@@ -4549,7 +4678,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     unlistenPanelStatus = panelStatusRegistered
     unlistenPanelReset = panelResetsRegistered
     unlistenScreenshotError = screenshotErrorsRegistered
-    await messageCenter.start()
+    if (capabilities.messages) await messageCenter.start()
     if (destroyed) return
     const operation = startSettingsOperation('load', {
       scope: 'startup',
@@ -4719,6 +4848,9 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   return {
     client,
+    capabilities,
+    submitMacImage,
+    resetMacImageSearch,
     getSnapshot,
     subscribe,
     start,

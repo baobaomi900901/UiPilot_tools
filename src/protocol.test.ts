@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
   parseLauncherShown,
+  parseFindForwardPayload,
+  parseFindDocumentsAccess,
   parseBuiltinFeatures,
   parseResultActionMetadata,
   parseResultActionOutcome,
@@ -10,6 +12,24 @@ import {
   parsePublicPluginInventory,
   parsePublicPluginPrepareSummary,
 } from './protocol'
+
+it('distinguishes an active saved grant, a session grant, and a bookmark that needs consent again', () => {
+  for (const [status, persistence] of [
+    ['notGranted', 'none'], ['granted', 'session'], ['granted', 'remembered'],
+    ['needsReauthorization', 'none'], ['needsReauthorization', 'remembered'],
+  ]) {
+    const reply = { status, persistence, revision: '0' }
+    expect(parseFindDocumentsAccess(reply)).toEqual(reply)
+  }
+  for (const invalid of [
+    { status: 'granted', persistence: 'remembered', revision: '01' },
+    { status: 'granted', persistence: 'none', revision: '0' },
+    { status: 'notGranted', persistence: 'remembered', revision: '0' },
+    { status: 'needsReauthorization', persistence: 'session', revision: '0' },
+    { status: 'granted', persistence: 'remembered', revision: '1', path: '/private' },
+    { status: 'granted', revision: '0' }, null,
+  ]) expect(parseFindDocumentsAccess(invalid)).toBeNull()
+})
 
 describe('main result action protocol', () => {
   it('accepts only opaque display metadata with consistent explicit defaults', () => {
@@ -305,4 +325,13 @@ describe('plugin detail configuration protocol', () => {
     expect(parsePublicPluginInventory({ ...inventory, items: [{ ...item, commands: [command, command] }] })).toBeNull()
     expect(parsePublicPluginInventory({ ...inventory, items: [{ ...item, installationDirectory: 42 }] })).toBeNull()
   })
+})
+
+
+it('limits Find session preservation to an empty Mac focus-only forward', () => {
+  const payload = {invocationId:'find-1', forwardSequence:'2', query:'', pinned:true, preserveSession:true}
+  expect(parseFindForwardPayload(payload, true)).toEqual(payload)
+  expect(parseFindForwardPayload(payload)).toBeNull()
+  expect(parseFindForwardPayload({...payload, query:'new'}, true)).toBeNull()
+  expect(parseFindForwardPayload({...payload, preserveSession:'true'}, true)).toBeNull()
 })

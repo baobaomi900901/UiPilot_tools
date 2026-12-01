@@ -18,7 +18,6 @@ use windows::{
 
 pub(super) const FILE_NAME: &str = "credentials-v1.dpapi";
 const MAX_FILE: usize = 128 * 1024;
-const MAX_VALUE: usize = 8192;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -394,20 +393,6 @@ impl CredentialStore {
         );
         entropy
     }
-}
-fn valid_name(name: &str) -> bool {
-    !name.trim().is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control)
-}
-fn valid_values(service: Service, values: &BTreeMap<String, String>) -> bool {
-    values.len() <= service.fields().len()
-        && values.iter().all(|(key, value)| {
-            service.fields().contains(&key.as_str())
-                && value.len() <= MAX_VALUE
-                && (value.is_empty()
-                    || (!value.trim().is_empty()
-                        && value.trim() == value
-                        && !value.chars().any(char::is_control)))
-        })
 }
 fn ordinary(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;

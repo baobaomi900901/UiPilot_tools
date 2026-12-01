@@ -232,19 +232,7 @@ impl ResultActionOutcome {
         }
     }
 }
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ResultActionMetadata {
-    pub(crate) actions: Vec<ResultActionDisplay>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) default_action_id: Option<String>,
-}
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ResultActionDisplay {
-    pub(crate) action_id: String,
-    pub(crate) title: String,
-}
+pub(crate) use crate::model::{ResultActionMetadata, ResultActionDisplay};
 
 // The Runtime service supplies the timeout operation; this is its single observer.
 pub(crate) fn prepare_deadline_observer(
@@ -276,7 +264,7 @@ pub(crate) fn parse(
     value: Value,
 ) -> Result<Vec<PublicActionResult>, PluginRuntimeError> {
     let invalid = || PluginRuntimeError::InvalidOperation;
-    if !super::content_action::valid_json(&value) {
+    if !super::content_json::valid_json(&value) {
         return Err(invalid());
     }
     let envelope = value.as_object().ok_or_else(invalid)?;
@@ -573,7 +561,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test,windows))]
 mod lifecycle_tests {
     use super::*;
     use crate::{

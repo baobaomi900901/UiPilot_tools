@@ -1,0 +1,300 @@
+//! Fixed, user-invoked local-QA driver. No web command reaches this module.
+use crate::public_plugins::management_macos::{ManagementState, SourceKind};
+use std::{fs, path::PathBuf, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
+use tauri::{AppHandle, Manager, WebviewWindow};
+
+static LOCKED_AT_START: OnceLock<bool> = OnceLock::new();
+fn session_locked() -> bool {
+    use core_foundation::{base::{CFType, TCFType}, boolean::CFBoolean, dictionary::{CFDictionary, CFDictionaryRef}, string::CFString};
+    #[link(name="CoreGraphics",kind="framework")]
+    unsafe extern "C" { fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef; }
+    let raw = unsafe { CGSessionCopyCurrentDictionary() };
+    if raw.is_null() { return false; }
+    let session = unsafe { CFDictionary::<CFString,CFType>::wrap_under_create_rule(raw) };
+    session.find(&CFString::new("CGSSessionScreenIsLocked"))
+        .and_then(|value| value.downcast::<CFBoolean>()).is_some_and(bool::from)
+}
+pub(crate) fn locked_ipc() -> bool {
+    active() && LOCKED_AT_START.get() == Some(&true) && session_locked()
+}
+static OUTCOME:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(3);
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+static DIRECTORY: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
+pub(crate) fn panel_timing(stage: &'static str) {
+    if active() {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let micros = START.get_or_init(std::time::Instant::now).elapsed().as_micros();
+        println!("{{\"panelTiming\":\"{stage}\",\"tUs\":{micros}}}");
+    }
+}
+pub(crate) fn active()->bool { ROOT.get().is_some() }
+pub(crate) fn identifier()->Option<&'static str> { ROOT.get()?.file_name()?.to_str() }
+pub(crate) fn finish()->! {
+    cleanup();
+    std::process::exit(OUTCOME.load(std::sync::atomic::Ordering::Acquire));
+}
+pub(crate) fn cleanup() {
+    if let Some(dir)=DIRECTORY.lock().unwrap().take() { let _=dir.close(); }
+}
+pub fn run()->i32 {
+    if !crate::plugin_runtime_local_qa_preflight() ||
+       !crate::public_plugins::panel_native_macos::cef_launcher::probe() {
+        println!("{{\"status\":\"launcherSmokeRejected\",\"stage\":\"preflight\"}}");return 3;
+    }
+    let Some(home)=std::env::home_dir() else {return 3};
+    let Ok(dir)=tempfile::Builder::new().prefix("com.uipilot.launcher.local-qa.smoke-")
+        .tempdir_in(home.join("Library/Application Support")) else {return 3};
+    if ROOT.set(dir.path().to_owned()).is_err() {return 3;}
+    let _ = LOCKED_AT_START.set(session_locked());
+    *DIRECTORY.lock().unwrap()=Some(dir);
+    crate::macos_host::run();
+    cleanup();OUTCOME.load(std::sync::atomic::Ordering::Acquire)
+}
+const PACKAGES:[(&str,&[u8]);3]=[
+ ("com.uipilot.demo-return",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-return-1.0.2-mac-qa.uipilot-plugin")),
+ ("com.uipilot.demo-panel",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-panel-1.0.5-mac-qa.uipilot-plugin")),
+ ("com.uipilot.demo-win",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-win-1.0.4-mac-qa.uipilot-plugin")),
+];
+fn install(app:&AppHandle)->Option<()> {
+    let root=ROOT.get()?;
+    if app.path().app_data_dir().ok()?.canonicalize().ok()?!=root.canonicalize().ok()? {return None;}
+    let host=app.state::<Arc<ManagementState>>();
+    for (plugin,bytes) in PACKAGES {
+        let path=root.join(format!("{plugin}.uipilot-plugin"));
+        fs::write(&path,bytes).ok()?;
+        stage(plugin);
+        let preview=host.with(root,|m|{
+            let revision=m.list()?.revision;
+            let select=m.reserve(SourceKind::Archive,&revision)?;
+            m.selected(select,Some(&path))
+        }).map_err(|e|eprintln!("fixture selection: {e:?}")).ok()??;
+        if preview.plugin.plugin_id!=plugin {return None;}
+        host.commit_install(root,host.epoch().ok()?,&preview.token,&preview.expected_revision,preview.required_permissions).map_err(|e|eprintln!("fixture install: {e:?}")).ok()?;
+    }
+    Some(())
+}
+fn wait(mut condition:impl FnMut()->bool)->bool {
+    let deadline=Instant::now()+Duration::from_secs(15);
+    while Instant::now()<deadline {
+        if condition() {return true;}
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    false
+}
+fn evaluate(main:&WebviewWindow, code:&str)->bool {
+    let (tx,rx)=std::sync::mpsc::sync_channel(1);
+    main.eval_with_callback(format!("(()=>{{{code}}})()"),move |value|{let _=tx.try_send(value=="true");}).is_ok() &&
+        rx.recv_timeout(Duration::from_secs(2)).ok()==Some(true)
+}
+fn input(main:&WebviewWindow,prefix:&str,text:&str)->bool {
+    wait(||evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.focus();e.select();let trusted=false;const observe=v=>{{trusted=v.isTrusted&&v instanceof InputEvent}};e.addEventListener('input',observe,{{once:true}});const inserted=document.execCommand('insertText',false,'{text}');e.removeEventListener('input',observe);return inserted&&trusted&&e.value==='{text}'")))
+}
+fn enter(main:&WebviewWindow,prefix:&str)->bool {
+    evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true,cancelable:true}}));return true"))
+}
+fn stage(name:&str) {println!("{{\"launcherSmokeStage\":\"{name}\"}}");}
+fn query_arrows(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'static str> {
+    if !active() || locked_ipc() { return Err("queryArrowOwner"); }
+    let invocation = crate::macos_host::visible_invocation(app).ok_or("queryArrowOwner")?;
+    if !input(main,"launcher-query-","demo") { return Err("queryArrowInput"); }
+    let prefix = "const e=document.activeElement;if(!e?.matches('input[id^=launcher-query-]')||e.value!=='demo')return false;";
+    if !wait(|| evaluate(main, &format!("{prefix}const opts=[...document.querySelectorAll('#launcher-results [role=option]')];return opts.length>=2 && opts[0].id===e.getAttribute('aria-activedescendant')"))) {
+        return Err("queryArrowResults");
+    }
+    for (code, caret, index) in [(123,3,0),(124,4,0),(125,4,1),(126,4,0)] {
+        let host = app.clone();
+        let (tx,rx)=std::sync::mpsc::sync_channel(1);
+        main.with_webview(move |web| {
+            unsafe extern "C" { fn uipilot_smoke_wk_key(web:*mut std::ffi::c_void, code:u16)->bool; }
+            let current=crate::macos_host::visible_invocation(&host)==Some(invocation);
+            let _=tx.try_send(current && unsafe { uipilot_smoke_wk_key(web.inner(),code) });
+        }).map_err(|_|"queryArrowDispatch")?;
+        if rx.recv_timeout(Duration::from_secs(2)).ok()!=Some(true) { return Err("queryArrowDispatch"); }
+        let check=format!("{prefix}const row=document.querySelectorAll('#launcher-results [role=option]')[{index}];return row?.id===e.getAttribute('aria-activedescendant') && e.selectionStart==={caret} && e.selectionEnd==={caret}");
+        if !wait(|| evaluate(main, &check)) { return Err("queryArrowSelection"); }
+    }
+    stage("mainQueryArrows");
+    Ok(())
+}
+
+fn measure_window(app: &AppHandle, case: &str, submit: Instant, after: u64) -> Option<(u64, usize)> {
+    use crate::public_plugins::panel_native_macos::cef_launcher::smoke_visible_window;
+    let mut visible = None;
+    while submit.elapsed() < Duration::from_secs(15) {
+        if let Some((epoch, shell, painted)) = smoke_visible_window(app, after, false) {
+            let elapsed = submit.elapsed().as_micros();
+            let first_visible = visible.get_or_insert(elapsed);
+            if painted {
+                println!("{{\"windowLaunchCase\":\"{case}\",\"visibleUs\":{first_visible},\"paintedUs\":{elapsed}}}");
+                return Some((epoch, shell));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    None
+}
+
+fn drive(app:&AppHandle)->Result<(),&'static str>{
+    install(app).ok_or("install")?;
+    stage("installed");
+    let main=app.get_webview_window("main").ok_or("main")?;
+    let show=|| {
+        let old=crate::macos_host::visible_invocation(app);
+        let host = app.clone();
+        if app.run_on_main_thread(move || {
+            let Some(thread) = objc2::MainThreadMarker::new() else { return; };
+            let own = objc2_app_kit::NSApplication::sharedApplication(thread);
+            #[allow(deprecated)]
+            if !locked_ipc() { own.activateIgnoringOtherApps(true); }
+            crate::macos_host::show(&host);
+        }).is_err() { return false; }
+        wait(||crate::macos_host::visible_invocation(app).is_some_and(|id|Some(id)!=old) &&
+            main.is_visible().unwrap_or(false) && (main.is_focused().unwrap_or(false) || locked_ipc()) &&
+            evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
+    };
+    let mut panel_hidden_by_escape = false;
+    for (name,query) in [("return","demo-return"),("panel","demo-panel"),("window","/demo-win QaWindow")] {
+        if !show() { return Err("queryInput"); }
+        if name=="return" && !locked_ipc() { query_arrows(app,&main)?; }
+        if name=="window" && panel_hidden_by_escape {
+            if !wait(|| evaluate(&main, "const input=document.activeElement;return input?.matches('input[id^=launcher-query-]:enabled')&&input.value===''&&!document.querySelector('.panel-suffix-input')")) {
+                return Err("panelEscapeReopen");
+            }
+            stage("panelEscapeHideAndReopen");
+        }
+        if !input(&main,"launcher-query-",query) {return Err("queryInput");}
+        let command=query.split_whitespace().next().unwrap().trim_start_matches('/');
+        let choose=format!("const e=document.querySelector('[role=option][aria-selected=true]');return !!e&&e.textContent.toLowerCase().includes('{command}')");
+        if !wait(||evaluate(&main,&choose)) {return Err(match name{"return"=>"returnDiscovery","panel"=>"panelDiscovery",_=>"windowDiscovery"});}
+        let submitted = Instant::now();
+        if !enter(&main,"launcher-query-") {return Err("selection");}
+        match name {
+            "return"=>{
+                if !wait(||evaluate(&main,"return !!document.querySelector('input[id^=launcher-main-result-suffix-]:enabled')")) {return Err("returnCapsule");}
+                stage("returnCapsule");
+                if !input(&main,"launcher-main-result-suffix-","QaReturn") {return Err("returnTextEntry");}
+                stage("returnTextEntry");
+                if !enter(&main,"launcher-main-result-suffix-") {return Err("returnSubmit");}
+                stage("returnSubmit");
+                if !wait(||evaluate(&main,"return Array.from(document.querySelectorAll('[role=option]')).some(e=>e.textContent.includes('QaReturn')&&e.textContent.includes('Demo return result'))")) {
+                    println!("{{\"returnWindow\":true,\"visible\":{},\"focused\":{},\"invocation\":{}}}",
+                        main.is_visible().unwrap_or(false), main.is_focused().unwrap_or(false),
+                        crate::macos_host::visible_invocation(app).is_some());
+                    let flags=[
+                        ("capsule", "return !!document.querySelector('[id^=launcher-main-result-suffix-]')"),
+                        ("argument","return document.querySelector('[id^=launcher-main-result-suffix-]')?.value==='QaReturn'"),
+                        ("row","return !!document.querySelector('[role=option]')"),
+                        ("returnedTitle","return [...document.querySelectorAll('.result-title')].some(e=>e.textContent.includes('QaReturn'))"),
+                        ("returnedSubtitle","return [...document.querySelectorAll('.result-subtitle')].some(e=>e.textContent.includes('Demo return result'))"),
+                        ("noResults","return document.body.textContent.includes('没有结果')"),
+                    ];
+                    for (flag,js) in flags {println!("{{\"launcherSmokeCheck\":\"{flag}\",\"observed\":{}}}", evaluate(&main,js));}
+                    return Err("mainResult");
+                }
+            }
+            "panel"|"window"=>{
+                let window=name=="window";
+                if window && !locked_ipc() {
+                    use crate::public_plugins::panel_native_macos::cef_launcher::smoke_visible_window;
+                    let (first, shell) = measure_window(app, "first", submitted, 0).ok_or("windowFirstPaint")?;
+                    let submit_window = |query| {
+                        if !show() || !input(&main, "launcher-query-", query) || !wait(|| evaluate(&main, &choose)) {
+                            return Err("windowRediscovery");
+                        }
+                        let submitted = Instant::now();
+                        enter(&main, "launcher-query-").then_some(submitted).ok_or("windowResubmit")
+                    };
+                    let (reused, reused_shell) = measure_window(app, "reuse", submit_window("/demo-win QaWindowReuse")?, first)
+                        .ok_or("windowReusePaint")?;
+                    if reused_shell != shell { return Err("windowReusedShell"); }
+                    if smoke_visible_window(app, first, true).map(|(epoch, _, _)| epoch) != Some(reused) {
+                        return Err("windowExplicitClose");
+                    }
+                    let (reopened, reopened_shell) = measure_window(app, "reopen", submit_window("/demo-win QaWindowReopen")?, reused)
+                        .ok_or("windowReopenPaint")?;
+                    // Measure the common case where the user reads the window before issuing another command.
+                    std::thread::sleep(Duration::from_secs(3));
+                    let later_submitted = submit_window("/demo-win QaWindowLater")?;
+                    let (_, later_shell) = measure_window(app, "reuseAfterPause", later_submitted, reopened)
+                        .ok_or("windowLaterReusePaint")?;
+                    if later_shell != reopened_shell { return Err("windowLaterReusedShell"); }
+                    let messages = app.state::<Arc<crate::macos_messages::Messages>>();
+                    if !wait(|| messages.smoke_has_window_message("QaWindowLater")) {
+                        return Err("windowNotificationMissing");
+                    }
+                    let delivered = later_submitted.elapsed();
+                    if delivered < Duration::from_secs(10) {
+                        return Err("windowNotificationEarly");
+                    }
+                    println!("{{\"windowNotificationObservedUs\":{}}}", delivered.as_micros());
+                    stage("windowNotificationDelivered");
+                    stage("windowReuseAndReopen");
+                    stage(name);
+                    continue;
+                }
+                if !window {
+                    if !wait(||evaluate(&main,"return !!document.querySelector('input[id^=launcher-panel-suffix-]:enabled')")) {
+                        return Err("panelMount");
+                    }
+                    stage("panelMount");
+                }
+                if !wait(||crate::public_plugins::panel_native_macos::cef_launcher::smoke_painted(app,window)) {
+                    crate::public_plugins::panel_native_macos::cef_launcher::smoke_paint_state(app,window);
+                    return Err(if window{"windowAckPaint"}else{"panelAckPaint"});
+                }
+                if !window && !locked_ipc() {
+                    if !input(&main, "launcher-panel-suffix-", "QaCaret") ||
+                        !evaluate(&main, "const e=document.activeElement;if(!e?.matches('input[id^=launcher-panel-suffix-]'))return false;e.setSelectionRange(1,3);return e.selectionStart===1&&e.selectionEnd===3") {
+                        return Err("panelCommandFCaretSetup");
+                    }
+                    let epoch = crate::public_plugins::panel_native_macos::cef_launcher::smoke_return_focus(app)
+                        .ok_or("panelCommandFFocusAck")?;
+                    let check = format!("const el=document.activeElement; return document.hasFocus() && el?.matches('input[id^=launcher-panel-suffix-]:enabled') && el.dataset.panelEpoch === '{epoch}' && el.value === 'QaCaret' && el.selectionStart === el.value.length && el.selectionEnd === el.value.length");
+                    if !evaluate(&main, &check) { return Err("panelCommandFSuffix"); }
+                    stage("panelCommandFFocusedSuffix");
+                    for (right, caret) in [(false, 6), (true, 7)] {
+                        if !crate::public_plugins::panel_native_macos::cef_launcher::smoke_suffix_arrow(app, epoch, right) {
+                            return Err("panelSuffixNativeArrow");
+                        }
+                        let check = format!("const el=document.activeElement;return el?.dataset.panelEpoch === '{epoch}' && el.value === 'QaCaret' && el.selectionStart === {caret} && el.selectionEnd === {caret}");
+                        if !wait(|| evaluate(&main, &check)) { return Err("panelSuffixArrowCaret"); }
+                    }
+                    stage("panelSuffixArrows");
+                    if !evaluate(&main, "const e=document.activeElement;if(!e?.matches('.panel-suffix-input'))return false;const d=e.dataset;window.addEventListener('keydown',k=>{d.qaMenuKey=k.key.toLowerCase()==='k'?'yes':'no';d.qaMenuMeta=k.metaKey?'yes':'no';d.qaMenuTrusted=k.isTrusted?'yes':'no';d.qaMenuTarget=k.target===e?'yes':'no';queueMicrotask(()=>d.qaMenuHandled=k.defaultPrevented?'yes':'no')},{capture:true,once:true});return true") { return Err("panelMenuKeyObserver"); }
+                    if !crate::public_plugins::panel_native_macos::cef_launcher::smoke_menu_submit(app, epoch) {
+                        for flag in ["Key", "Meta", "Trusted", "Target", "Handled"] {
+                            let seen = evaluate(&main, &format!("return document.querySelector('.panel-suffix-input')?.dataset.qaMenu{flag} === 'yes'"));
+                            println!("{{\"menuKeyFlag\":\"{flag}\",\"passed\":{seen}}}");
+                        }
+                        let ipc_error = evaluate(&main,"return document.querySelector('.launcher-status-region')?.textContent?.includes('操作面板暂不可用') === true");
+                        println!("{{\"menuIpcError\":{ipc_error}}}");
+                        return Err("panelMenuSubmit");
+                    }
+                    stage("panelMenuSubmit");
+                    if !crate::public_plugins::panel_native_macos::cef_launcher::smoke_panel_escape(app, epoch) {
+                        return Err("panelEscapeDispatch");
+                    }
+                    if !wait(|| !main.is_visible().unwrap_or(true) && crate::macos_host::visible_invocation(app).is_none()) {
+                        return Err("panelEscapeHide");
+                    }
+                    panel_hidden_by_escape = true;
+                }
+            }
+            _=>unreachable!()
+        }
+        stage(name);
+    }
+    Ok(())
+}
+pub(crate) fn start(app:AppHandle) {
+    std::thread::spawn(move ||{
+        let result=drive(&app);
+        match result { Ok(()) if LOCKED_AT_START.get() == Some(&true) =>
+                println!("{{\"status\":\"launcherSmokePassed\",\"scope\":\"lockedSessionIpc\",\"focusTested\":false}}"),
+            Ok(())=>println!("{{\"status\":\"launcherSmokePassed\",\"scope\":\"focusedLauncher\",\"focusTested\":true}}"),
+            Err(stage)=>println!("{{\"status\":\"launcherSmokeFailed\",\"stage\":\"{stage}\"}}") }
+        let code=if result.is_ok(){0}else{3};
+        OUTCOME.store(code,std::sync::atomic::Ordering::Release);
+        app.exit(code);
+    });
+}

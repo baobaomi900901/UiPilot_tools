@@ -50,7 +50,7 @@ function installDialogPolyfill(window) {
   }
 }
 
-async function loadPanel({ notes = sampleNotes } = {}) {
+async function loadPanel({ notes = sampleNotes, input = '' } = {}) {
   const html = await readFile(panelHtmlUrl, 'utf8')
   const dom = new JSDOM(html, {
     url: 'https://notes.uipilot.invalid/',
@@ -88,7 +88,7 @@ async function loadPanel({ notes = sampleNotes } = {}) {
       panelReady = Promise.resolve().then(() =>
         handler({
           requestId: 'notes-request-1',
-          input: '',
+          input,
           platform: 'windows',
           theme: 'dark',
           invokedAt: '2026-08-26T12:00:00Z',
@@ -184,14 +184,14 @@ const invocation = Object.freeze({
 test('manifest declares the fixed panel notes contract', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package/plugin.json', import.meta.url), 'utf8'))
   assert.equal(manifest.pluginId, 'com.uipilot.notes')
-  assert.equal(manifest.version, '1.2.10')
+  assert.equal(manifest.version, '1.2.13')
   assert.equal(manifest.minimumHostVersion, '0.16.0')
   assert.equal(manifest.command.defaultName, 'notes')
   assert.equal(manifest.command.activationMode, 'submit')
   assert.equal(manifest.command.outputMode, 'panel')
   assert.equal(manifest.command.inputRequired, false)
   assert.equal(manifest.command.inputPlaceholder, '搜索目录')
-  assert.deepEqual(manifest.supportedPlatforms, ['windows'])
+  assert.deepEqual(manifest.supportedPlatforms, ['windows', 'macos'])
   assert.deepEqual(manifest.permissions, ['ui.panel'])
   assert.deepEqual(manifest.panel, {
     entry: 'dist/panel.html',
@@ -284,7 +284,7 @@ test('storage helpers persist through get set and remove contracts', async () =>
   assert.match(logic, /notes\.entries/)
   assert.match(panel, /STORAGE_KEY/)
   assert.match(panel, /uipilotPluginPanel\.storage/)
-  assert.match(panel, /await storage\.set\(STORAGE_KEY, notes\)/)
+  assert.match(panel, /await storage\.set\(STORAGE_KEY, entries\)/)
   assert.match(panel, /await storage\.get\(STORAGE_KEY\)/)
 
   const store = new Map()
@@ -497,6 +497,61 @@ test('registers exactly one onHostKey handler and routes host keys', async (t) =
   assert.equal(panel.dialogOpen('#new-dialog'), true)
 })
 
+test('host and focused directory arrows wrap the filtered list and scroll the selected edge into view', async (t) => {
+  const other = { ...sampleNotes[0], id: 'hidden', title: 'Hidden', content: '' }
+  const notes = [other, ...sampleNotes.map(note => ({ ...note, title: 'Match ' + note.title }))]
+  const panel = await loadPanel({ notes, input: 'match' })
+  t.after(panel.cleanup)
+  const list = panel.document.getElementById('note-list')
+  Object.defineProperty(list, 'clientHeight', { value: 20 })
+  const local = (key, target = list) => target.dispatchEvent(new panel.window.KeyboardEvent('keydown', {
+    key, bubbles: true, cancelable: true,
+  }))
+  panel.hostKey({ key: 'ArrowUp' })
+  await panel.flush()
+  assert.equal(panel.selectedId(), '2')
+  assert.equal(panel.document.activeElement, list)
+  assert.equal(local('ArrowDown'), false)
+  await panel.flush()
+  assert.equal(panel.selectedId(), '1')
+  assert.equal(list.scrollTop, 0)
+  assert.equal(local('ArrowUp'), false)
+  await panel.flush()
+  assert.equal(panel.selectedId(), '2')
+  assert.ok(list.scrollTop > 0)
+  panel.editor().focus()
+  panel.editor().value = 'unsaved'
+  assert.equal(local('ArrowDown', panel.editor()), true)
+  assert.equal(panel.document.activeElement, panel.editor())
+  panel.hostKey({ key: 'ArrowDown' })
+  await panel.flush()
+  assert.equal(panel.dialogOpen('#unsaved-dialog'), true)
+  panel.document.getElementById('unsaved-close-btn').click()
+  await panel.flush()
+  assert.equal(panel.selectedId(), '2')
+  assert.equal(panel.editor().value, 'unsaved')
+  panel.editor().value = sampleNotes[1].content
+  panel.hostKey({ key: 'ArrowDown' })
+  await panel.flush()
+  assert.equal(panel.selectedId(), '1')
+})
+
+test('zero and one filtered rows do not create a selection or dirty transition on wrap', async (t) => {
+  for (const [input, selected] of [['no match', null], ['project', '1']]) {
+    const panel = await loadPanel({ input })
+    try {
+      panel.hostKey({ key: 'ArrowDown' })
+      await panel.flush()
+      if (selected) panel.editor().value = 'unsaved'
+      panel.hostKey({ key: 'ArrowUp' })
+      await panel.flush()
+      assert.equal(panel.selectedId(), selected)
+      assert.equal(panel.dialogOpen('#unsaved-dialog'), false)
+      if (selected) assert.equal(panel.editor().value, 'unsaved')
+    } finally { panel.cleanup() }
+  }
+})
+
 test('new-note dialog is concise and places cancel before save', async (t) => {
   const panel = await loadPanel()
   t.after(panel.cleanup)
@@ -528,6 +583,42 @@ test('new-note dialog is concise and places cancel before save', async (t) => {
   input.value = 'Meeting notes'
   input.dispatchEvent(new panel.window.Event('input', { bubbles: true }))
   assert.equal(actions[1].getAttribute('aria-disabled'), 'false')
+})
+
+test('new title Enter saves once, Escape discards, and composition owns its keys', async (t) => {
+  const panel = await loadPanel({ notes: [] })
+  t.after(panel.cleanup)
+  const find = (id) => panel.document.getElementById(id)
+  const input = find('new-title-input')
+  const key = (key, options = {}) => input.dispatchEvent(new panel.window.KeyboardEvent('keydown', {
+    key, bubbles: true, cancelable: true, ...options,
+  }))
+  find('new-btn').click()
+  input.value = '  '
+  key('Enter')
+  input.value = '中文'
+  key('Enter', { repeat: true })
+  input.dispatchEvent(new panel.window.CompositionEvent('compositionstart'))
+  key('Enter')
+  key('Escape')
+  assert.equal(find('new-dialog').open, true)
+  assert.deepEqual(panel.storedNotes(), [])
+  input.dispatchEvent(new panel.window.CompositionEvent('compositionend'))
+  key('Enter', { isComposing: true })
+  assert.equal(find('new-dialog').open, true)
+  assert.equal(key('Enter'), false)
+  key('Enter', { repeat: true })
+  find('new-form').dispatchEvent(new panel.window.Event('submit', { cancelable: true }))
+  await panel.flush()
+  assert.equal(find('new-dialog').open, false)
+  assert.deepEqual(panel.storedNotes().map(note => note.title), ['中文'])
+  find('new-btn').click()
+  input.value = '放弃'
+  assert.equal(key('Escape'), false)
+  await panel.flush()
+  assert.equal(find('new-dialog').open, false)
+  assert.deepEqual(panel.storedNotes().map(note => note.title), ['中文'])
+  assert.equal(panel.requestHideCalls(), 0)
 })
 
 test('note item menu renames, pins newest-first, and requires delete confirmation', async (t) => {
@@ -683,7 +774,7 @@ test('Escape arbitration covers dialogs, unsaved flows, and clean hide handoff',
   assert.equal(panel.dialogOpen('#unsaved-dialog'), true)
   assert.equal(panel.requestHideCalls(), 0)
 
-  panel.document.querySelector('#unsaved-cancel-btn').click()
+  panel.document.querySelector('#unsaved-close-btn').click()
   await panel.flush()
   assert.equal(panel.dialogOpen('#unsaved-dialog'), false)
   assert.equal(panel.requestHideCalls(), 0)
@@ -699,7 +790,7 @@ test('Escape arbitration covers dialogs, unsaved flows, and clean hide handoff',
   await panel.flush()
   panel.document.querySelector('#unsaved-discard-btn').click()
   await panel.flush()
-  assert.equal(panel.requestHideCalls(), 1)
+  assert.equal(panel.requestHideCalls(), 0)
 
   const cleanPanel = await loadPanel()
   t.after(cleanPanel.cleanup)
@@ -714,7 +805,7 @@ test('Escape arbitration covers dialogs, unsaved flows, and clean hide handoff',
   assert.equal(cleanPanel.requestHideCalls(), 0)
 })
 
-test('Escape save path calls requestHide once after sync preventDefault', async (t) => {
+test('Escape save path keeps Notes open after sync preventDefault', async (t) => {
   const panel = await loadPanel()
   t.after(panel.cleanup)
   await panel.flush()
@@ -741,7 +832,70 @@ test('Escape save path calls requestHide once after sync preventDefault', async 
   await panel.flush()
   panel.document.querySelector('#unsaved-form').requestSubmit()
   await panel.flush()
-  assert.equal(panel.requestHideCalls(), 1)
+  assert.equal(panel.requestHideCalls(), 0)
+})
+
+test('unsaved dialog owns both Tab directions and Enter, and write failure keeps the draft retryable', async (t) => {
+  const panel = await loadPanel()
+  t.after(panel.cleanup)
+  const node = id => panel.document.getElementById(id)
+  const press = (key, options = {}) => panel.document.activeElement.dispatchEvent(
+    new panel.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }),
+  )
+  panel.hostKey({ key: 'ArrowDown' })
+  await panel.flush()
+  const editor = panel.editor()
+  editor.focus()
+  editor.value = 'new body'
+  press('Escape')
+  const discard = node('unsaved-discard-btn')
+  const save = node('unsaved-save-btn')
+  assert.equal(panel.document.activeElement, discard)
+  assert.equal(node('unsaved-close-btn').tabIndex, -1)
+  assert.deepEqual([...node('unsaved-dialog').querySelectorAll('.dialog-actions button')], [discard, save])
+  for (const shiftKey of [true, false]) {
+    press('Tab', { shiftKey })
+    assert.equal(panel.document.activeElement, save)
+    press('Tab', { shiftKey })
+    assert.equal(panel.document.activeElement, discard)
+  }
+  press('Enter', { repeat: true })
+  press('Enter', { isComposing: true })
+  assert.equal(node('unsaved-dialog').open, true)
+  press('Escape')
+  await panel.flush()
+  assert.equal(panel.document.activeElement, editor)
+  assert.equal(editor.value, 'new body')
+  const storage = panel.window.uipilotPluginPanel.storage
+  const set = storage.set
+  storage.set = async () => { throw new Error('test write failure') }
+  panel.hostKey({ key: 'ArrowDown' })
+  press('Tab')
+  press('Enter')
+  await panel.flush()
+  assert.equal(panel.selectedId(), '1')
+  assert.equal(editor.value, 'new body')
+  assert.equal(panel.document.activeElement, editor)
+  assert.deepEqual(panel.storedNotes(), sampleNotes)
+  assert.equal(panel.statuses.at(-1).message, '保存失败')
+  storage.set = set
+  panel.hostKey({ key: 'ArrowDown' })
+  assert.equal(panel.document.activeElement, discard)
+  press('Tab')
+  press('Enter')
+  await panel.flush()
+  assert.equal(panel.selectedId(), '2')
+  assert.equal(panel.storedNotes().find(note => note.id === '1').content, 'new body')
+  assert.equal(panel.document.activeElement, node('note-list'))
+  editor.focus()
+  editor.value = 'discard me'
+  press('Escape')
+  press('Enter')
+  await panel.flush()
+  assert.equal(panel.selectedId(), '2')
+  assert.equal(editor.value, sampleNotes[1].content)
+  assert.equal(panel.document.activeElement, editor)
+  assert.equal(panel.requestHideCalls(), 0)
 })
 
 test('list Enter copies content then requests hide once', async (t) => {

@@ -1,3 +1,4 @@
+import type { MacLoginItemClient } from './macos-login-item'
 import { safePublicPluginIconUrl } from './plugin-icon-url'
 import type { CredentialClient } from './credential-protocol'
 
@@ -66,6 +67,7 @@ export type LauncherResultActivation =
   | { kind: 'openScreenshot' }
   | { kind: 'builtinActivation'; feature: 'webSearch'; initialArgument: string }
   | { kind: 'executeResult' }
+  | { kind: 'unavailablePlugin'; pluginId: string; commandId: string; favorite: boolean }
   | { kind: 'informational' }
 
 export type CompletionOrigin = Readonly<{
@@ -386,6 +388,7 @@ export type ExecuteOutcome =
   | { status: 'activationRefusedLaunchRequested'; message: string }
   | { status: 'textCopied' }
   | { status: 'fileRevealRequested' }
+  | { status: 'fileOpenRequested' }
   | { status: 'folderOpenRequested' }
 
 export type CommandErrorCode =
@@ -393,14 +396,18 @@ export type CommandErrorCode =
   | 'staleRequest'
   | 'unknownResult'
   | 'applicationEntryUnavailable'
+  | 'applicationLaunchUnconfirmed'
   | 'settingsFailed'
   | 'hotkeyConflict'
+  | 'hotkeyPermissionRequired'
+  | 'invalidHotkey'
   | 'windowFailed'
   | 'invalidFileQuery'
   | 'fileSearchWorkerFailed'
   | 'fileSearchStarting'
   | 'searchUnavailable'
   | 'clipboardWriteFailed'
+  | 'clipboardWriteUnconfirmed'
   | 'pluginPermissionDenied'
   | 'pluginListFailed'
   | 'pluginInstallFailed'
@@ -409,7 +416,9 @@ export type CommandErrorCode =
   | 'dataCleanupPending'
   | 'fileNotFound'
   | 'fileOpenFailed'
+  | 'fileActionUnconfirmed'
   | 'webSearchFailed'
+  | 'webSearchOpenUnconfirmed'
 
 export interface CommandError {
   code: CommandErrorCode
@@ -473,6 +482,10 @@ export interface LauncherClient {
   getPluginShareState?(): Promise<PluginShareView | null>
   selectPluginShare?(input: { transferId: string; pluginId: string; receiverId: string }): Promise<void>
   endPluginShare?(input: { transferId: string }): Promise<void>
+  readonly macLauncherImage?: import('./macos-launcher-image').MacLauncherImageClient
+  readonly macPluginManagement?: import('./macos-plugin-management-client').MacPluginManagementClient
+  macosHotkeyStatus?: () => Promise<unknown>
+  macosLoginItem?: MacLoginItemClient
   credentials?: CredentialClient
   validateYoudaoTranslation(input: { appId: string; appKey: string }): Promise<{ valid: boolean; message: string }>
   listenShown(handler: (payload: unknown) => void): Promise<() => void>
@@ -504,7 +517,7 @@ export interface LauncherClient {
   executeResult(input: { requestId: string; resultId: string }): Promise<ExecuteOutcome>
   executeResultAction(input: { requestId: string; resultId: string; actionId: string }): Promise<unknown>
   retireResultActions(input: { requestId: string }): Promise<void>
-  openPluginPanel(input: { pluginId: string; commandId: string; argument: string; imageId?: string; stableCommandTarget?: CommandHotkeyEntry }): Promise<PluginPanelCommandResult>
+  openPluginPanel(input: { invocationId?: string; querySequence?: number; requestId?: string; resultId?: string; pluginId: string; commandId: string; argument: string; imageId?: string; stableCommandTarget?: CommandHotkeyEntry }): Promise<PluginPanelCommandResult>
   submitPluginPanel(input: {
     sessionEpoch: U64Decimal
     argument: string
@@ -550,10 +563,10 @@ export interface LauncherClient {
   selectScreenshotSaveDirectory(): Promise<ScreenshotSaveDirectoryView | null>
   setScreenshotSaveDirectory(input: { input: { directory: string | null } }): Promise<ScreenshotSaveDirectoryView>
   setScreenshotHotkey(input: { input: { hotkey: string | null } }): Promise<void>
-  setHotkeyRecording(input: { recording: boolean }): Promise<void>
+  setHotkeyRecording(input: { recording: boolean; invocationId?: string }): Promise<void>
   setThemePreference(input: { preference: { theme: ThemePreference } }): Promise<void>
   setWebSearchEngine(input: { preference: { engine: WebSearchEngine } }): Promise<void>
-  hideLauncher(): Promise<void>
+  hideLauncher(invocationId?: string): Promise<void>
 }
 
 export interface PluginWindowClient {
@@ -595,7 +608,7 @@ export type PluginTimerErrorName =
   | 'TimerInputNotAllowed'
   | 'MessageStoreUnavailable'
   | 'TimerUnavailable'
-export interface FindForwardPayload { invocationId: string; forwardSequence: U64Decimal; query: string }
+export interface FindForwardPayload { invocationId: string; forwardSequence: U64Decimal; query: string; pinned?: boolean; preserveSession?: boolean }
 export type OpenFindOutcome = { status: 'forwarded' } | { status: 'superseded' }
 export interface OpenFindInput { query: string; invocationId: string; querySequence: number }
 export interface FindInitializationPrepared {
@@ -612,7 +625,24 @@ export type FindReadyOutcome =
   | { status: 'superseded' }
 export interface FindPreviewPreferenceResult { filePreviewRevision: U64Decimal; filePreviewEnabled: boolean }
 export interface FindThemeChanged { themeRevision: U64Decimal; theme: ThemePreference }
+export type MacFindScope = 'public-preview' | 'indexed-local-qa'
+export type FindDocumentsOperation = 'get' | 'grant' | 'revoke'
+export type FindDocumentsAccess = Readonly<{
+  status: 'notGranted' | 'granted' | 'needsReauthorization'
+  revision: U64Decimal
+  persistence: 'none' | 'session' | 'remembered'
+}>
 export interface FindClient {
+  macos?: {
+    documents?: {
+      get(input: { invocationId: string }): Promise<unknown>
+      grant(input: { invocationId: string; remember: boolean }): Promise<unknown>
+      revoke(input: { invocationId: string }): Promise<unknown>
+    }
+    scope: MacFindScope
+    cancelQuery(input: { invocationId: string; querySequence: number }): Promise<void>
+    openDocument(input: { requestId: string; resultId: string }): Promise<ExecuteOutcome>
+  }
   listenForward(handler: (payload: unknown) => void): Promise<() => void>
   listenThemeChanged(handler: (payload: unknown) => void): Promise<() => void>
   prepareInitialization(): Promise<unknown>
@@ -774,6 +804,7 @@ export type FileIndexStatus = 'building' | 'ready' | 'partial' | 'rebuilding' | 
 export type FileResultKind = 'file' | 'folder'
 
 export interface FileResultItem {
+  canOpenDocument?: boolean
   resultId: string
   name: string
   kind: FileResultKind
@@ -792,6 +823,7 @@ export interface FileSearchResponse {
 
 
 export interface FileResultView {
+  canOpenDocument?: boolean
   key: string
   name: string
   kind: FileResultKind
@@ -836,6 +868,7 @@ export interface LauncherSnapshot {
   query: string
   queryControlValue: string
   querySequence: number
+  compositionPreview?: readonly ViewResult[]
   results: readonly ViewResult[]
   selectedIndex: number
   searchPending: boolean
@@ -1138,7 +1171,7 @@ function parsePublicSettingDefinition(value: unknown): PublicSettingDefinition |
   return null
 }
 
-function parsePublicSettingView(value: unknown): PublicSettingView | null {
+export function parsePublicSettingView(value: unknown): PublicSettingView | null {
   const view = plainRecord(value)
   if (!view || !Object.prototype.hasOwnProperty.call(view, 'definition')) return null
   const definition = parsePublicSettingDefinition(view.definition)
@@ -1288,7 +1321,7 @@ function parseHttpsHosts(value: unknown, allowEmpty = false): string[] | null {
   return hosts
 }
 
-function parseNetworkCredentials(value: unknown, hosts: readonly string[]): PluginNetworkCredential[] | null {
+export function parseNetworkCredentials(value: unknown, hosts: readonly string[]): PluginNetworkCredential[] | null {
   if (!Array.isArray(value) || !exactDenseArray(value) || value.length > 8) return null
   const credentials: PluginNetworkCredential[] = []
   for (const item of value) {
@@ -1595,13 +1628,33 @@ export function parseMessageHostCommandError(value: unknown): MessageHostCommand
   return null
 }
 
-export function parseFindForwardPayload(value: unknown): FindForwardPayload | null {
+export function parseFindDocumentsAccess(value: unknown): FindDocumentsAccess | null {
+  const record = plainRecord(value)
+  if (!record || !exactKeys(record, ['persistence', 'revision', 'status'])) return null
+  const revision = parseU64Decimal(record.revision)
+  const status = record.status
+  if (!revision || (status !== 'granted' && status !== 'notGranted' && status !== 'needsReauthorization')) return null
+  const persistence = record.persistence
+  if (persistence !== 'none' && persistence !== 'session' && persistence !== 'remembered') return null
+  if (status === 'granted' && persistence === 'none') return null
+  if (status === 'notGranted' && persistence !== 'none') return null
+  if (status === 'needsReauthorization' && persistence === 'session') return null
+  return Object.freeze({ revision, status, persistence })
+}
+
+export function parseFindForwardPayload(value: unknown, macos = false): FindForwardPayload | null {
   const payload = plainRecord(value)
-  const forwardSequence = payload ? parseU64Decimal(payload.forwardSequence) : null
-  if (!payload || !exactKeys(payload, ['forwardSequence', 'invocationId', 'query']) ||
-      typeof payload.invocationId !== 'string' || payload.invocationId.length === 0 ||
-      typeof payload.query !== 'string' || !forwardSequence) return null
-  return { invocationId: payload.invocationId, forwardSequence, query: payload.query }
+  if (!payload) return null
+  const hasPin = macos && Object.prototype.hasOwnProperty.call(payload, 'pinned')
+  const hasPreserve = macos && Object.prototype.hasOwnProperty.call(payload, 'preserveSession')
+  const keys = ['forwardSequence', 'invocationId', 'query', ...(hasPin ? ['pinned'] : []), ...(hasPreserve ? ['preserveSession'] : [])].sort()
+  const forwardSequence = parseU64Decimal(payload.forwardSequence)
+  if (!exactKeys(payload, keys) || typeof payload.invocationId !== 'string' || payload.invocationId.length === 0 ||
+      typeof payload.query !== 'string' || !forwardSequence || (hasPin && typeof payload.pinned !== 'boolean') ||
+      (hasPreserve && (typeof payload.preserveSession !== 'boolean' || (payload.preserveSession && payload.query.trim() !== '')))) return null
+  return { invocationId: payload.invocationId, forwardSequence, query: payload.query,
+    ...(hasPin ? { pinned: payload.pinned as boolean } : {}),
+    ...(hasPreserve ? { preserveSession: payload.preserveSession as boolean } : {}) }
 }
 
 const FIND_THUMBNAIL_PREFIX = 'data:image/png;base64,'
@@ -1683,7 +1736,13 @@ export function parseRefreshAtUtc(value: unknown): string | null {
 
 function parseFileResultItem(value: unknown): FileResultItem | null {
   const item = plainRecord(value)
-  if (!item || !exactKeys(item, ['fullPath', 'kind', 'modifiedUtc', 'name', 'resultId', 'sizeBytes'])) return null
+  if (!item) return null
+  const keys = ['fullPath', 'kind', 'modifiedUtc', 'name', 'resultId', 'sizeBytes']
+  if (Object.prototype.hasOwnProperty.call(item, 'canOpenDocument')) {
+    if (typeof item.canOpenDocument !== 'boolean' || (item.canOpenDocument && item.kind !== 'file')) return null
+    keys.unshift('canOpenDocument')
+  }
+  if (!exactKeys(item, keys)) return null
   if (
     typeof item.resultId !== 'string' ||
     typeof item.name !== 'string' ||

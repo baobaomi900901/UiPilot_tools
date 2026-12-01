@@ -243,14 +243,8 @@ pub(crate) struct PublicPluginWindowIdentity {
     pub(crate) icon_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PublicMainResult {
-    pub(crate) plugin_result_id: String,
-    pub(crate) title: String,
-    pub(crate) subtitle: Option<String>,
-    pub(crate) detail: Option<String>,
-    pub(crate) copy_text: Option<String>,
-}
+pub(crate) use super::main_result_contract::{parse_main_result_response, PublicMainResult};
+use super::main_result_contract::MAX_MAIN_RESPONSE_BYTES;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PublicWindowResponse {
@@ -315,26 +309,7 @@ pub(crate) struct PublicPluginUninstallCommit {
     receipt: Option<PluginOwnerCleanupReceipt>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum PublicPluginManagementError {
-    RefreshTargetMismatch,
-    RefreshVersionMismatch,
-    StaleInventory,
-    InvalidPackage,
-    IncompatiblePlatform,
-    IncompatibleApi,
-    UnsupportedPermission,
-    PermissionDenied,
-    RuntimeNotReady,
-    NameConflict,
-    InvalidToken,
-    ExpiredToken,
-    InvalidCaller,
-    DataCleanupPending,
-    #[serde(rename = "pluginUnavailable")]
-    Unavailable,
-}
+pub(crate) use super::diagnostic_types::PublicPluginManagementError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WindowStorageError {
@@ -4812,6 +4787,32 @@ impl PublicPluginManager {
                         .contains(&PublicPermission::ClipboardWrite)
             })
     }
+    pub(crate) fn check_copy_text_response(
+        &self,
+        plugin_id: &str,
+        command_id: &str,
+        generation: u64,
+    ) -> Result<(), PluginRuntimeError> {
+        let bundle = self.bundles.confirmed_bundle(plugin_id)
+            .map_err(|_| PluginRuntimeError::Unavailable)?
+            .ok_or(PluginRuntimeError::ExpiredRequest)?;
+        let config = &bundle.config;
+        if config.command(command_id).is_none() || !config.installed || !config.enabled
+            || config.fault.is_some() || config.active_generation != generation
+            || bundle.runtime.generation != generation
+        {
+            return Err(PluginRuntimeError::ExpiredRequest);
+        }
+        // Returning an undeclared action is a protocol fault. A user revoking a
+        // declared capability is an authorization denial, not a Runtime fault.
+        if !bundle.runtime.manifest.permissions.contains(&PublicPermission::ClipboardWrite) {
+            return Err(PluginRuntimeError::InvalidOperation);
+        }
+        if !config.permission_grants.contains(&PublicPermission::ClipboardWrite) {
+            return Err(PluginRuntimeError::PermissionDenied);
+        }
+        Ok(())
+    }
     pub(crate) fn execute_api(
         &self,
         caller_label: &str,
@@ -6566,39 +6567,6 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-const MAX_MAIN_RESPONSE_BYTES: usize = 64 * 1024;
-const MAX_MAIN_RESULTS: usize = 20;
-const MAX_RESULT_TITLE_CHARS: usize = 256;
-const MAX_RESULT_SUBTITLE_CHARS: usize = 512;
-const MAX_RESULT_DETAIL_BYTES: usize = 16 * 1024;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MainResultResponseWire {
-    request_id: String,
-    results: Vec<MainResultWire>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MainResultWire {
-    id: String,
-    title: String,
-    #[serde(default)]
-    subtitle: Option<String>,
-    #[serde(default)]
-    detail: Option<String>,
-    #[serde(default)]
-    default_action: Option<CopyTextActionWire>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
-enum CopyTextActionWire {
-    #[serde(rename = "copyText")]
-    CopyText { text: String },
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WindowResponseWire {
@@ -6651,54 +6619,6 @@ fn parse_data_response(
         return Err(PluginRuntimeError::InvalidOperation);
     }
     Ok(response)
-}
-pub(crate) fn parse_main_result_response(
-    context: &PluginRequestContext,
-    value: Value,
-) -> Result<Vec<PublicMainResult>, PluginRuntimeError> {
-    if serde_json::to_vec(&value)
-        .map_err(|_| PluginRuntimeError::InvalidOperation)?
-        .len()
-        > MAX_MAIN_RESPONSE_BYTES
-    {
-        return Err(PluginRuntimeError::InvalidOperation);
-    }
-    let response = serde_json::from_value::<MainResultResponseWire>(value)
-        .map_err(|_| PluginRuntimeError::InvalidOperation)?;
-    if response.request_id != context.request_id || response.results.len() > MAX_MAIN_RESULTS {
-        return Err(PluginRuntimeError::InvalidOperation);
-    }
-    let mut ids = BTreeSet::new();
-    response
-        .results
-        .into_iter()
-        .map(|result| {
-            if result.id.is_empty()
-                || !ids.insert(result.id.clone())
-                || result.title.chars().count() > MAX_RESULT_TITLE_CHARS
-                || result
-                    .subtitle
-                    .as_ref()
-                    .is_some_and(|value| value.chars().count() > MAX_RESULT_SUBTITLE_CHARS)
-                || result
-                    .detail
-                    .as_ref()
-                    .is_some_and(|value| value.len() > MAX_RESULT_DETAIL_BYTES)
-            {
-                return Err(PluginRuntimeError::InvalidOperation);
-            }
-            let copy_text = result.default_action.map(|action| match action {
-                CopyTextActionWire::CopyText { text } => text,
-            });
-            Ok(PublicMainResult {
-                plugin_result_id: result.id,
-                title: result.title,
-                subtitle: result.subtitle,
-                detail: result.detail,
-                copy_text,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -6830,6 +6750,140 @@ mod tests {
             Arc::new(TestPublisher::successful()),
         )
         .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires the exact archives from scripts/verify-macos-plugin-archives.mjs"]
+    fn archive_management_matches_macos_fixtures() {
+        let archives = PathBuf::from(
+            std::env::var_os("UIPILOT_ARCHIVE_TEST_INPUT")
+                .expect("run the archive verification script"),
+        );
+        assert!(archives.is_absolute());
+        let dir = TestDir::new("shared-plugin-archives");
+        let install = |host: &PublicPluginManager,
+                       file: &str,
+                       id: &str,
+                       version: &str,
+                       operation: PrepareOperation,
+                       permissions: &[PublicPermission]| {
+            let now = Instant::now();
+            let preview = host
+                .prepare(
+                    "main",
+                    PublicPluginInstallSource::Archive {
+                        path: archives.join(file),
+                    },
+                    now,
+                )
+                .unwrap();
+            assert_eq!(preview.plugin_id, id);
+            assert_eq!(preview.version, version);
+            assert_eq!(preview.operation, operation);
+            assert_eq!(preview.permissions, permissions);
+            host.commit_with_readiness(
+                "main",
+                &preview.token,
+                permissions.iter().copied().collect(),
+                now,
+                |_| true,
+            )
+            .unwrap();
+        };
+        let settings = "com.uipilot.demo-settings";
+        let saved = BTreeMap::from([
+            ("greeting".into(), json!("中文 hello")),
+            ("count".into(), json!(3)),
+            ("uppercase".into(), json!(true)),
+            ("style".into(), json!("boxed")),
+        ]);
+        {
+            let host = manager(&dir);
+            install(
+                &host,
+                "demo-settings.uipilot-plugin",
+                settings,
+                "1.0.0",
+                PrepareOperation::Install,
+                &[],
+            );
+            host.save_settings(settings, &saved).unwrap();
+        }
+
+        let host = manager(&dir);
+        let assert_settings = |version: &str| {
+            let inventory = host.inventory().unwrap();
+            let [item] = inventory.items.as_slice() else {
+                panic!("expected only the settings fixture");
+            };
+            assert_eq!(item.plugin_id, settings);
+            assert_eq!(item.version, version);
+            let values = item
+                .settings
+                .iter()
+                .map(|setting| {
+                    (
+                        setting.definition.key().to_owned(),
+                        setting.value.clone().unwrap(),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
+            assert_eq!(values, saved);
+        };
+        assert_settings("1.0.0");
+        install(
+            &host,
+            "demo-settings-upgrade.uipilot-plugin",
+            settings,
+            "1.0.1",
+            PrepareOperation::Replace,
+            &[],
+        );
+        assert_settings("1.0.1");
+
+        let multi = "com.uipilot.demo-multi";
+        let copy = PublicPermission::ClipboardWrite;
+        install(
+            &host,
+            "demo-multi.uipilot-plugin",
+            multi,
+            "1.0.0",
+            PrepareOperation::Install,
+            &[copy],
+        );
+        for (id, mode) in [
+            ("upper", PublicActivationMode::Live),
+            ("lower", PublicActivationMode::Submit),
+        ] {
+            let route = host.route_by_id(multi, id, "MiXeD").unwrap().unwrap();
+            assert_eq!(route.activation_mode, mode);
+            assert_eq!(route.output_mode, PublicOutputMode::MainResult);
+        }
+
+        let return_plugin = "com.uipilot.demo-return";
+        install(
+            &host,
+            "demo-return.uipilot-plugin",
+            return_plugin,
+            "1.0.2",
+            PrepareOperation::Install,
+            &[copy],
+        );
+        let return_route = || host.route("/demo-return 中文").unwrap().unwrap();
+        let route = return_route();
+        assert_eq!(route.plugin_id, return_plugin);
+        assert!(host.can_copy_text(return_plugin, &route.command_id, route.generation));
+        host.set_permission_access_with_effects(
+            return_plugin,
+            copy,
+            false,
+            &host.inventory().unwrap().revision,
+            &mut ManagementEffects::default(),
+        )
+        .unwrap();
+        assert!(!host.can_copy_text(return_plugin, &route.command_id, route.generation));
+        let current = return_route();
+        assert!(!host.can_copy_text(return_plugin, &current.command_id, current.generation));
     }
 
     fn change_permission(
