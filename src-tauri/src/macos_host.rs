@@ -475,11 +475,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let _=tauri::Emitter::emit_to(&app_handle,"main","message-center://state-changed",event);
     });
     let plugins=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>();
-    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.presentation_services_available()) && notifications.start() {
-        if let Some(timers)=crate::public_plugins::timer_macos::Timers::native(notifications.clone()){
-            let _=plugins.inner().register_timers(timers);
+    if let Some(runtime) = plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade)
+        .filter(|runtime| runtime.presentation_services_available())
+    {
+        let roles = runtime.signed_surfaces();
+        let window_available = roles.is_none_or(|r| r & 2 != 0);
+        if window_available && notifications.start() {
+            if !plugins.register_notifications(notifications.clone()) {
+                notifications.shutdown();
+            } else if roles.is_none() {
+                if let Some(timers) = crate::public_plugins::timer_macos::Timers::native(notifications) {
+                    let _ = plugins.inner().register_timers(timers);
+                }
+            }
         }
-        let _=plugins.notifications.set(notifications);
     }
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
     if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r| r.presentation_services_available()) {

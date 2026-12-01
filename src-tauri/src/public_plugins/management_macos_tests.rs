@@ -2616,3 +2616,82 @@ fn installed_panel_and_window_hotkeys_use_the_registered_binding_and_catalog_ide
         }).unwrap();
     }
 }
+
+#[cfg(feature = "macos-plugin-signed-presentation")]
+#[test]
+fn signed_window_demo_notification_uses_current_install_and_ten_second_schedule() {
+    use super::super::{launcher_runtime_macos::LauncherRuntime, notifications_macos::Notifications,
+        request_contract::PluginInvocationTheme};
+    use crate::macos_messages::Messages;
+    const DEMO: &str = "com.uipilot.demo-win";
+    let temp = Temp::new();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.demo-win/package");
+    let package = temp.0.join("window");
+    fs::create_dir_all(package.join("dist")).unwrap();
+    fs::copy(source.join("icon.png"), package.join("icon.png")).unwrap();
+    for entry in fs::read_dir(source.join("dist")).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), package.join("dist").join(entry.file_name())).unwrap();
+    }
+    let mut manifest: Value = serde_json::from_slice(&fs::read(source.join("plugin.json")).unwrap()).unwrap();
+    let write_manifest = |v: &Value| fs::write(package.join("plugin.json"), serde_json::to_vec(v).unwrap()).unwrap();
+    let state = Arc::new(ManagementState::default());
+    let runtime = LauncherRuntime::local_service(state.clone());
+    let preview = |roles| state.with(&temp.0, |m| {
+        m.signed_surfaces = Some(roles);
+        let revision = m.list()?.revision;
+        let selection = m.reserve(SourceKind::Directory, &revision)?;
+        m.selected(selection, Some(&package))?.ok_or(Error::Stale)
+    });
+    write_manifest(&manifest);
+    assert!(preview(2).is_err());
+    manifest["supportedPlatforms"] = json!(["windows","macos"]);
+    write_manifest(&manifest);
+    assert!(preview(1).is_err());
+    let denied = preview(2).unwrap();
+    assert!(denied.required_permissions.contains(&PublicPermission::NotificationsPublish));
+    let confirm = |p: Preview, permissions| state.commit_install(&temp.0, state.epoch().unwrap(), &p.token, &p.expected_revision, permissions);
+    assert!(matches!(confirm(denied, vec![PublicPermission::UiWindow]), Err(Error::ConsentRequired)));
+    let install = || {
+        let p = preview(2).unwrap();
+        let grants = p.required_permissions.clone();
+        confirm(p, grants).unwrap()
+    };
+    let installed = install();
+    let receipts = Arc::new(Mutex::new(Vec::new()));
+    let sink = receipts.clone();
+    let broker = Notifications::new(Arc::new(Messages::load(&temp.0)), move |_, name, text| {
+        sink.lock().unwrap().push((name.to_owned(), text.to_owned()));
+    });
+    // Startup can register the broker after the command inventory has been loaded.
+    assert!(state.register_notifications(broker.clone()));
+    let run = |snapshot: &Snapshot, input| runtime.initialize_window(&temp.0, &state.epoch().unwrap(),
+        DEMO, "default", snapshot.authority_revision.parse().unwrap(), input, PluginInvocationTheme::Light, 1);
+    let start = Instant::now();
+    assert!(run(&installed, "first").is_some());
+    broker.deliver_due(start + Duration::from_millis(9_999));
+    assert!(receipts.lock().unwrap().is_empty());
+    broker.deliver_due(Instant::now() + Duration::from_secs(10));
+    {
+        let entries = receipts.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "demo Window");
+        assert!(entries[0].1.starts_with("first "));
+    }
+    let grant = |s: &Snapshot, value| state.with(&temp.0, |m|
+        m.permission(DEMO, PublicPermission::NotificationsPublish, value, &s.revision)).unwrap();
+    assert!(run(&installed, "revoked before delivery").is_some());
+    let revoked = grant(&installed, false);
+    assert!(run(&revoked, "denied").is_none());
+    let enabled = grant(&revoked, true);
+    assert!(run(&enabled, "replaced before delivery").is_some());
+    manifest["version"] = json!("1.0.5");
+    write_manifest(&manifest);
+    let replaced = install();
+    assert!(run(&enabled, "stale generation").is_none());
+    assert!(run(&replaced, "replacement").is_some());
+    broker.deliver_due(Instant::now() + Duration::from_secs(10));
+    let entries = receipts.lock().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries[1].1.starts_with("replacement "));
+}
