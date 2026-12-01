@@ -14,13 +14,10 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run build --workspace @uipilot/plugin-cli
-      - name: Pack the shared Notes plugin once
+      - name: Pack maintained business plugins once
         run: |
-          mkdir shared-plugins
-          node packages/plugin-cli/dist/cli.mjs pack examples/public-plugins/com.uipilot.notes/package --platform windows --output shared-plugins/notes.uipilot-plugin
-          cd shared-plugins
-          sha256sum notes.uipilot-plugin > SHA256SUMS
-          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+          node scripts/desktop-business-archives.mjs pack shared-plugins
+          cat shared-plugins/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: shared-plugins-${{ github.sha }}
@@ -52,11 +49,10 @@ jobs:
         with:
           name: shared-plugins-${{ github.sha }}
           path: ${{ runner.temp }}/shared-plugins
-      - name: Validate the shared Notes archive on Mac
+      - name: Verify shared business archives and validate Mac-compatible plugins
         run: |
-          (cd "$RUNNER_TEMP/shared-plugins" && shasum -a 256 -c SHA256SUMS)
           npm run build --workspace @uipilot/plugin-cli
-          node packages/plugin-cli/dist/cli.mjs validate "$RUNNER_TEMP/shared-plugins/notes.uipilot-plugin" --platform macos
+          node scripts/desktop-business-archives.mjs verify "$RUNNER_TEMP/shared-plugins" macos
       - name: Run local checks and signed internal bundle smoke
         id: mac_candidate
         run: |
@@ -102,15 +98,11 @@ jobs:
         with:
           name: shared-plugins-${{ github.sha }}
           path: ${{ runner.temp }}/shared-plugins
-      - name: Validate the same Notes archive on Windows
+      - name: Verify shared business archives and validate Windows-compatible plugins
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'shared-plugins'
-          $archive = Join-Path $dir 'notes.uipilot-plugin'
-          $expected = (Get-Content (Join-Path $dir 'SHA256SUMS') -Raw).Split(' ')[0]
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Notes archive hash mismatch' }
           npm run build --workspace @uipilot/plugin-cli
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node packages/plugin-cli/dist/cli.mjs validate $archive --platform windows
+          node scripts/desktop-business-archives.mjs verify (Join-Path $env:RUNNER_TEMP 'shared-plugins') windows
       # The owned Tauri build stages the Provider files required by tauri-build during cargo test.
       - name: Build Windows installer
         run: npm run tauri -- build -- --locked
