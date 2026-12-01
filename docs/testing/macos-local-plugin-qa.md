@@ -4,6 +4,16 @@
 
 本机包安装到打包时确定的绝对路径。移动、修改嵌套服务、放宽服务授权或破坏资源密封均会导致身份校验失败。App 包只承载代码与固定资源。本机构建使用独立身份 `com.uipilot.launcher.local-qa`，插件安装、用户设置、存储和日志位于其独立的应用数据目录，不读取或迁移普通版库存。
 
+## 单独检查插件验收包
+
+将 `NEW_FIXED_PATH_APP` 设为本机 QA App 的固定绝对路径，`PACKAGE` 设为待检 `.uipilot-plugin` 归档的绝对路径，然后运行：
+
+```sh
+"$NEW_FIXED_PATH_APP/Contents/MacOS/UiPilot_tools" --plugin-local-qa-validate "$PACKAGE"
+```
+
+这条命令校验本机宿主身份，使用安装预览的同一份 Rust 归档读取器和权限规则核对清单、版本与资源。成功时以退出码 0 输出 `localQaPackageValid`、插件 ID、版本和快照摘要，拒绝时以退出码 4 输出原因。过程只读，不创建库存、不执行插件。可以分别传入剪贴板历史、番茄钟、OCR 和翻译的 Mac QA 包。正式发布包的兼容性仍使用插件 CLI 的 `validate --platform macos` 检查；插件的实际运行及凭据可用性通过后面的启动器场景验收。
+
 ## 代码身份与运行范围
 
 - 宿主和嵌入式 XPC 服务分别验证静态签名、当前运行代码、角色标识和 CodeDirectory 哈希。宿主资源密封覆盖嵌套代码，运行中宿主的哈希须与深度验证后的磁盘代码一致。
@@ -97,3 +107,13 @@ open -n -W -a "$NEW_FIXED_PATH_APP" \
 
 
 静态签名复用的原生回归使用 `python3 -B scripts/test-macos-local-pair-cache.py`。它在临时签名小包中验证热复用、不同身份参数、未刷盘内存映射改写、符号链接和权限模式变化；不使用用户插件库存或剪贴板。`--plugin-runtime-local-qa-smoke` 的 `localQaCommand ... elapsedMs=...` 只记录固定测试命令的耗时，不能代替用户界面及实际系统复制的时延测量。
+
+## 业务插件的独立验收库存
+
+以同一可执行文件运行 `--plugin-local-qa-launcher-smoke`，每次只选择一个场景。驱动从固定归档安装插件，再从启动器打开。日志末行记录此次运行的范围和实际焦点状态。
+
+| 环境变量 | 自动检查 | 实机补验 |
+| --- | --- | --- |
+| `UIPILOT_CLIPBOARD_HISTORY_SMOKE=1` | 在解锁会话打开原版历史面板，使用该进程创建的专属剪贴板，方向键进入正文后按 Return 并核对复制结果 | 对日常系统剪贴板复核文字、图片、文件及撤权后的表现 |
+| `UIPILOT_CLIPBOARD_HISTORY_SMOKE=read` | 锁屏下从专属剪贴板采集文本，核对原版页面的实际列表回复和内容首帧 | 解锁后使用上一行复核焦点、Enter 和系统复制 |
+| `UIPILOT_POMODORO_SMOKE=1` | 原版窗口开始、暂停、重置，再运行完整十分钟。详细回执及会话条件见[番茄钟说明](../../examples/public-plugins/com.uipilot.pomodoro/README.md) | 扬声器实际听感、回到启动器后的停铃时机 |
