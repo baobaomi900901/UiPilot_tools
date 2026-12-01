@@ -184,7 +184,7 @@ const invocation = Object.freeze({
 test('manifest declares the fixed panel notes contract', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package/plugin.json', import.meta.url), 'utf8'))
   assert.equal(manifest.pluginId, 'com.uipilot.notes')
-  assert.equal(manifest.version, '1.2.10')
+  assert.equal(manifest.version, '1.2.11')
   assert.equal(manifest.minimumHostVersion, '0.16.0')
   assert.equal(manifest.command.defaultName, 'notes')
   assert.equal(manifest.command.activationMode, 'submit')
@@ -528,6 +528,42 @@ test('new-note dialog is concise and places cancel before save', async (t) => {
   input.value = 'Meeting notes'
   input.dispatchEvent(new panel.window.Event('input', { bubbles: true }))
   assert.equal(actions[1].getAttribute('aria-disabled'), 'false')
+})
+
+test('new title Enter saves once, Escape discards, and composition owns its keys', async (t) => {
+  const panel = await loadPanel({ notes: [] })
+  t.after(panel.cleanup)
+  const find = (id) => panel.document.getElementById(id)
+  const input = find('new-title-input')
+  const key = (key, options = {}) => input.dispatchEvent(new panel.window.KeyboardEvent('keydown', {
+    key, bubbles: true, cancelable: true, ...options,
+  }))
+  find('new-btn').click()
+  input.value = '  '
+  key('Enter')
+  input.value = '中文'
+  key('Enter', { repeat: true })
+  input.dispatchEvent(new panel.window.CompositionEvent('compositionstart'))
+  key('Enter')
+  key('Escape')
+  assert.equal(find('new-dialog').open, true)
+  assert.deepEqual(panel.storedNotes(), [])
+  input.dispatchEvent(new panel.window.CompositionEvent('compositionend'))
+  key('Enter', { isComposing: true })
+  assert.equal(find('new-dialog').open, true)
+  assert.equal(key('Enter'), false)
+  key('Enter', { repeat: true })
+  find('new-form').dispatchEvent(new panel.window.Event('submit', { cancelable: true }))
+  await panel.flush()
+  assert.equal(find('new-dialog').open, false)
+  assert.deepEqual(panel.storedNotes().map(note => note.title), ['中文'])
+  find('new-btn').click()
+  input.value = '放弃'
+  assert.equal(key('Escape'), false)
+  await panel.flush()
+  assert.equal(find('new-dialog').open, false)
+  assert.deepEqual(panel.storedNotes().map(note => note.title), ['中文'])
+  assert.equal(panel.requestHideCalls(), 0)
 })
 
 test('note item menu renames, pins newest-first, and requires delete confirmation', async (t) => {

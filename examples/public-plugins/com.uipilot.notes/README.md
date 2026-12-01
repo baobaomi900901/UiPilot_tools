@@ -7,7 +7,7 @@
 - `activationMode`: `submit`
 - `outputMode`: `panel`
 - 权限: `ui.panel`
-- `version`: `1.2.8`
+- `version`: `1.2.11`
 - `minimumHostVersion`: `0.16.0`
 - `panel.hostKeys`: `ArrowDown`, `ArrowUp`, `Primary+N`
 - 业务参考: `com.uipilot.note`
@@ -20,7 +20,7 @@
 3. 确认 `ui.panel` 权限。
 4. 在主界面输入 `/notes` 并回车。
 
-开发目录安装会把 `package` **复制**到本地插件库；修改 Panel 资源后需在设置里重新选择 `package` 开发目录更新（保留数据），确认版本显示为 **1.2.8** 后再测。
+开发目录安装会把 `package` **复制**到本地插件库；修改 Panel 资源后需在设置里重新选择 `package` 开发目录更新（保留数据），确认版本显示为 **1.2.11** 后再测。
 
 ### 浏览器预览
 
@@ -73,7 +73,7 @@ node packages/plugin-cli/dist/cli.mjs validate examples/public-plugins/com.uipil
 
 宿主右下角“操作 Ctrl+K”按打开前焦点显示当前操作：主输入框的搜索/进入目录，笔记目录的编辑/复制并隐藏/重命名/删除，正文的保存/复制。通用组提供新建笔记；只有从内容区打开时才显示返回主输入框。Esc/Ctrl+K 仅关闭菜单并恢复焦点，菜单不显示使用说明文案。原有 Ctrl+N、Ctrl+F、Ctrl+S 和方向键交互不变。
 
-本版本使用 Host 0.16.0 新增的 onActions；更新主程序后，在设置里重新安装本开发目录（保留数据）使 Notes 版本为 1.2.8。
+本版本使用 Host 0.16.0 新增的 onActions；更新主程序后，在设置里重新安装本开发目录（保留数据）使 Notes 版本为 1.2.11。
 
 ### 1.2.9 动作焦点修正
 
@@ -82,3 +82,7 @@ node packages/plugin-cli/dist/cli.mjs validate examples/public-plugins/com.uipil
 ### 1.2.10 外层分割线归属
 
 插件根容器不再绘制顶部边框。输入区与内容区的分割线由宿主统一绘制；插件内部侧栏、工具栏和列表分隔样式保持不变。更新此插件时请同时使用已更新的宿主。
+
+### 1.2.11 新建笔记键盘操作
+
+在笔记名称输入框中，Enter 保存非空名称，Esc 放弃新建。中文输入法组字时，先由输入法处理确认和取消。

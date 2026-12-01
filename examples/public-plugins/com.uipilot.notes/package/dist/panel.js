@@ -31,6 +31,7 @@ let statusRevision = 0
 const noteActionsMenu = document.querySelector('#note-actions-menu')
 
 const newDialog = document.querySelector('#new-dialog')
+let composingNewTitle = false
 const newForm = document.querySelector('#new-form')
 const newTitleInput = document.querySelector('#new-title-input')
 const newSaveBtn = document.querySelector('#new-save-btn')
@@ -513,6 +514,7 @@ function openNewDialog() {
 }
 
 function closeNewDialog() {
+  composingNewTitle = false
   newDialog.close()
   newTitleInput.value = ''
   newSaveBtn.setAttribute('aria-disabled', 'true')
@@ -958,7 +960,8 @@ async function finishEscapeUnsaved(decision) {
 }
 
 function handleEscapeKeydown(event) {
-  if (event.key !== 'Escape' || event.isComposing) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      (newDialog.open && (composingNewTitle || event.repeat))) {
     return
   }
 
@@ -1086,6 +1089,17 @@ newBtn.addEventListener('click', () => {
   }
 })
 
+newTitleInput.addEventListener('compositionstart', () => { composingNewTitle = true })
+newTitleInput.addEventListener('compositionend', () => { composingNewTitle = false })
+newTitleInput.addEventListener('keydown', (event) => {
+  if (!newDialog.open || !isEnterKey(event) || event.defaultPrevented ||
+      composingNewTitle || event.isComposing || event.keyCode === 229) return
+  // CEF's native Return delivers keydown without a text event for implicit form submission.
+  event.preventDefault()
+  if (!event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey &&
+      newTitleInput.value.trim()) newForm.requestSubmit(newSaveBtn)
+})
+
 newTitleInput.addEventListener('input', () => {
   newSaveBtn.setAttribute('aria-disabled', String(newTitleInput.value.trim().length === 0))
 })
@@ -1097,7 +1111,7 @@ newCancelBtn.addEventListener('click', () => {
 newForm.addEventListener('submit', async (event) => {
   event.preventDefault()
   const title = newTitleInput.value
-  if (!title.trim()) {
+  if (!newDialog.open || composingNewTitle || !title.trim()) {
     return
   }
   closeNewDialog()
