@@ -67,7 +67,7 @@ pub fn run()->i32 {
 }
 const PACKAGES:[(&str,&[u8]);3]=[
  ("com.uipilot.demo-return",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-return-1.0.2-mac-qa.uipilot-plugin")),
- ("com.uipilot.demo-panel",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-panel-1.0.5-mac-qa.uipilot-plugin")),
+ ("com.uipilot.demo-panel",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-panel-1.0.6-mac-qa.uipilot-plugin")),
  ("com.uipilot.demo-win",include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.demo-win-1.0.4-mac-qa.uipilot-plugin")),
 ];
 fn install(app:&AppHandle)->Option<()> {
