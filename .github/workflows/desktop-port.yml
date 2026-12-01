@@ -158,6 +158,22 @@ jobs:
           "$($installer.Name) SHA-256 $hash" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
       - name: Run local checks
         run: npm run verify:local
+      - name: Run selected native Windows plugin suites and record per-test receipts
+        run: |
+          $build = cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --no-run --message-format=json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $artifacts = @($build | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'uipilot_lib' -and $_.profile.test -and $_.executable
+          })
+          if ($artifacts.Count -ne 1) { throw 'Expected one native Windows library test executable' }
+          & .\scripts\run-windows-plugin-tests.ps1 -TestExecutable $artifacts[0].executable -ReportPath (Join-Path $env:RUNNER_TEMP "windows-execution-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.log")
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-plugin-test-log-${{ github.sha }}
+          path: ${{ runner.temp }}/windows-execution-${{ github.run_id }}-${{ github.run_attempt }}.log
+          if-no-files-found: warn
       - name: Verify platform entry and staging
         run: |
           node --test scripts/platform-launcher.test.mjs
