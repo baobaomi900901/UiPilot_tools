@@ -1,0 +1,143 @@
+{
+  "hostSourceCommit": "cc578180607682cbf7b41dea1ff996ff89b943d8",
+  "windowsMainReviewed": "bccecb134ed06e9692a8322be9d8a9b39e03c4a3",
+  "hostVersion": "0.22.0",
+  "date": "2026-12-02",
+  "purpose": "shared-desktop-acceptance",
+  "artifacts": [
+    {
+      "path": "UiPilot-cc578180-QA.app/Contents/MacOS/UiPilot_tools",
+      "bytes": 29208768,
+      "sha256": "b30fba4d8ca643a2224cd0de4f8feae2cc2a179869bc64fb6faa6ac4c4334135"
+    },
+    {
+      "path": "UiPilot-Windows-x64-cc578180-QA.zip",
+      "bytes": 51877277,
+      "sha256": "d34dc794313c70b3de3de6c1da1ba29345ce31aa2422c8434e29a435f6e6b61b"
+    },
+    {
+      "path": "UiPilot-Desktop-Business-Candidates-551987ae.zip",
+      "bytes": 1902132,
+      "sha256": "ca27a67fffbc0cf92e8b7e49d48edd4e33710a5e56f064d34b644a119ae120aa"
+    },
+    {
+      "path": "UiPilot-cc578180-arm64-internal.dmg",
+      "bytes": 8891082,
+      "sha256": "7f7874f6319a6efafc2e6d8435e0dd033ccbeeacf36a4de2a527d8038f10d3e4"
+    },
+    {
+      "path": "signed-final-cc578180/UiPilot-0.22.0-arm64-signed-control.dmg",
+      "bytes": 185439887,
+      "sha256": "00ea781ea4a20008ce66f0d196e52d99366df5c84f360d174d624d07d707f8a5"
+    }
+  ],
+  "pluginCandidates": [
+    {
+      "id": "com.uipilot.clipboard-history",
+      "version": "1.2.1",
+      "sha256": "5da883a7470499f3d61d24fe37c450182fb5fc2574e0dea32d1445e89050a465",
+      "localArchiveDigest": "69f1c0a15fb4736e8921d5bdb47749a344641e3e3117229f7d1588c888ce8d7c"
+    },
+    {
+      "id": "com.uipilot.notes",
+      "version": "1.2.13",
+      "sha256": "7829eae621fb1d7bf183431d6933eefc738d340954bf9e59a8d8542bd282dc21",
+      "localArchiveDigest": "7af9a7bc3cb162712755f91577b1448a336e726daf3872721a2f10a8a4e52868"
+    },
+    {
+      "id": "com.uipilot.ocr",
+      "version": "1.1.0",
+      "sha256": "5ed56783ceacaefaa75e297bd60ccdaa4aa152bec8daec186429e79397deab36",
+      "localArchiveDigest": "c2307a51e6d316d250f17a86a0f38293b929f36614a89ebfc53aed925e490b6d"
+    },
+    {
+      "id": "com.uipilot.pomodoro",
+      "version": "1.2.0",
+      "sha256": "189165c904fda7eda558bb77bb40a617a1ddd71f970ad18264aa0e35171cce3c",
+      "localArchiveDigest": "546ae37fa490fc10be940ba26962d40951db246556936b861e78e6735c44a263"
+    },
+    {
+      "id": "com.uipilot.translate",
+      "version": "1.5.0",
+      "sha256": "77299376f8c3c51b6a1953652eb904773fe5048a482351591da746140fff380f",
+      "localArchiveDigest": "a79eb1375db0e6624717a781340628f63351f94a6b3cad262e5403b115393c7a"
+    }
+  ],
+  "mac": {
+    "architecture": "arm64",
+    "minimum": "15.7.4",
+    "qaBundleIdentifier": "com.uipilot.launcher.local-qa",
+    "qaCdHash": "737fd2765b93c666103e0d5a4500cd567ea6e019",
+    "qaIsFixedPath": true,
+    "focusedLauncherScenarios": [
+      "launcher",
+      "history",
+      "share",
+      "providers",
+      "storage",
+      "custom-entry",
+      "workbench",
+      "pomodoro"
+    ],
+    "focusedReceiptDirectory": "cc578180-focused-ci-2",
+    "pomodoroMode": "quick",
+    "runtime": {
+      "status": "localQaSmokePassed",
+      "commandsPublished": 2,
+      "sandboxDenied": true
+    },
+    "firstRun": {
+      "scenario": "share",
+      "stage": "shareSourceLauncher",
+      "runtime": "exitUnproved",
+      "repeat": "passed",
+      "evidence": "cc578180-focused-ci/share.stderr.log"
+    },
+    "signedLibrary": {
+      "passed": 911,
+      "failed": 0,
+      "ignored": 48
+    },
+    "signedBinary": {
+      "passed": 4,
+      "failed": 0
+    },
+    "signedArchiveReader": "same-five-hashes-role-swap-denied",
+    "adHocControls": {
+      "format": "UDZO",
+      "receipts": {
+        "--plugin-runtime-preflight": {
+          "exitCode": 3,
+          "status": "blockedSigningIdentity",
+          "connectionsCreated": 0
+        },
+        "--plugin-renderer-preflight": {
+          "exitCode": 3,
+          "status": "blockedSigningIdentity",
+          "rendererStarts": 0
+        },
+        "--plugin-renderer-signed-installed-smoke": {
+          "exitCode": 3,
+          "status": "blockedSigningIdentity",
+          "rendererStarts": 0
+        }
+      }
+    }
+  },
+  "windows": {
+    "target": "x86_64-pc-windows-gnu",
+    "build": "cross-compiled-on-macos",
+    "testGroups": 14,
+    "compiledTestNames": 113,
+    "nativeExecution": "pending",
+    "nsisInstallation": "pending",
+    "nextStep": "tests\\run-windows-plugin-tests.cmd",
+    "log": "tests\\windows-execution.log"
+  },
+  "pending": [
+    "Windows native five-archive staging, suite execution and installer checks",
+    "Developer ID / provisioned keychain save, relaunch and deletion; notarization",
+    "Real provider credentials and cross-application AX selection, paste and OS file selection",
+    "Screen capture user acceptance with the screenshot reviewer"
+  ]
+}

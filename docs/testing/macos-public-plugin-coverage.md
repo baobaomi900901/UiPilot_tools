@@ -17,7 +17,13 @@
 | 截图 | 组合配置构建、签名、裁剪与 G0 回归已通过 | 录屏授权、真实桌面冻结、多屏拖框、复制与 PNG 保存。见[截图交接记录](2026-12-01-macos-screenshot-basic-delivery.md) |
 | Windows x64 | 在 Apple Silicon 上对统一宿主的 Windows x64 目标及测试进行编译检查，并链接 x64 PE 主程序和测试程序 | 在 Windows 上运行测试、构建并安装该提交的 MSVC/NSIS 正式候选 |
 
-### 发布状态
+### 同一提交的双端候选 cc578180
+
+当前候选用同一提交生成 Windows x64 宿主和 Mac arm64 宿主。Notes、剪贴板历史、OCR、番茄钟和翻译的五份候选归档逐字节相同。仓库保留各插件的独立版本。Windows 便携包解压后双击 `tests\run-windows-plugin-tests.cmd`，会先在临时目录暂存五份归档，再运行 14 组测试。回执位于 `tests\windows-execution.log`。本轮本机核对了 EXE 内的 113 个用例名，原生执行和安装包验收待 Windows 设备回传。
+
+Mac 固定路径 QA 包的八个桌面场景已取得焦点回执，包含自定义目录中的面板和窗口。首轮分享面板遇到一次 XPC 退出确认失败，第二轮完整通过，首次失败记录已保留。签名模式的 Rust 库 911 项通过，另有 48 项默认忽略，启动入口 4 项通过。临时签名的只读镜像在创建 XPC 或启动 CEF 前按预期拒绝。正式签名的握手和钥匙串成功路径仍待实机验证。[候选标识、制品哈希、实际回执与待验范围](../releases/2026-12-02-desktop-shared-candidate.json)
+
+### 先前候选 00590f33
 
 已交给人工验收的单分支集成候选 `00590f33` 在同一源码上生成了可运行的 Mac arm64 本机 QA App、普通内测 DMG 和 Windows x64 Release 主程序。Mac 固定路径 QA 包已在解锁桌面完成七个启动器场景，从启动器打开三形态、剪贴板历史、分享、OCR/翻译、存储、JSON 工作台和番茄钟由各场景回执覆盖。五个业务插件均通过本机归档预检。Notes 交付同一份双端归档，另四个业务包保留 Windows 发布声明，Mac QA 包使用相同业务资源。按平台验证后的宿主产物和共享插件可由同一次 CI 归档。[双端打包说明](../packaging-tool.md) [冻结候选的制品与插件校验值](../releases/2026-12-02-desktop-0.22.0-acceptance.json)
 
