@@ -257,6 +257,7 @@ interface CompositionOwner {
   invocationId?: string
   generation: number
   lastTrustedDraft: string
+  preview?: readonly ViewResult[]
 }
 
 interface TextControl {
@@ -762,7 +763,7 @@ function errorText(value: unknown): string {
   return typeof code === 'string' && ERROR_CODES.has(code) ? ERROR_TEXT[code as CommandErrorCode] : FALLBACK_ERROR
 }
 
-function projectSnapshot(model: Model): LauncherSnapshot {
+function projectSnapshot(model: Model, compositionPreview?: readonly ViewResult[]): LauncherSnapshot {
   const results = Object.freeze(
     model.results.filter((result) => !result.transientPanelEntry).map(({ key, title, subtitle, icon, pluginIconUrl, iconKind, detail, favorite, hasDefaultAction, activation, actions, defaultActionId }) =>
       Object.freeze({
@@ -908,6 +909,7 @@ function projectSnapshot(model: Model): LauncherSnapshot {
     queryControlValue: model.queryControlValue,
     querySequence: model.querySequence,
     results,
+    ...(compositionPreview?.length ? { compositionPreview } : {}),
     selectedIndex: results.findIndex(({ key }) => key === model.results[model.selectedIndex]?.key),
     searchPending: model.searchPending,
     executePending: model.executePending,
@@ -996,6 +998,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   let controlKey = 2
   let activationNoticePending = false
   let compositionGeneration = 0
+  let restoringPreview: { rows: readonly ViewResult[]; epoch: number; sequence: number } | undefined
   let composition: CompositionOwner | undefined
   let settingsOperation: SettingsOperation | undefined
   let hotkeyRecording = false
@@ -1045,7 +1048,9 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   function publish(mutated: boolean): void {
     if (!mutated) return
-    snapshot = projectSnapshot(model)
+    if (restoringPreview && ((!model.searchPending && slashSearchTimer === undefined) || model.querySequence !== restoringPreview.sequence ||
+      model.viewEpoch !== restoringPreview.epoch)) restoringPreview = undefined
+    snapshot = projectSnapshot(model, composition?.preview ?? restoringPreview?.rows)
     for (const listener of [...listeners]) listener()
   }
 
@@ -2783,12 +2788,14 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function finishComposition(control: ControlKey, value: string): void {
+    const preview = composition?.preview
     composition = undefined
     // Composition start retired the current result IDs, even when WK ends
     // editing at exactly the original value. Fetch fresh IDs for Enter.
     if (capabilities.platform === 'macos' && model.view === 'launcher' &&
       model.launcherMode === 'applications' && control === model.queryControl && !model.mainResultCommand &&
       model.query === value) {
+      if (preview?.length) restoringPreview = { rows: preview, epoch: model.viewEpoch, sequence: model.querySequence + 1 }
       applyEdit(value)
       return
     }
@@ -2834,10 +2841,19 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         invocationId: model.invocationId,
         generation: compositionGeneration,
         lastTrustedDraft: getControlDraft(record.control) ?? '',
+        ...(capabilities.platform === 'macos' && queryControl && model.view === 'launcher' &&
+          model.launcherMode === 'applications' && !model.mainResultCommand
+          ? { preview: snapshot.compositionPreview ?? snapshot.results } : {}),
       }
       model.shownNotice = undefined
       if (queryControl || mainResultControl) {
         searchToken = ++token
+        if (composition.preview) {
+          cancelMinuteRefresh()
+          cancelSlashSearch()
+          pendingDefaultActivation = undefined
+          invalidateFavoriteInteraction()
+        }
         model.searchPending = false
         model.status = ''
         clearResults()
@@ -2869,9 +2885,10 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
   function retireControl(control: ControlKey): void {
     if (composition?.control !== control) return
+    const hadPreview = Boolean(composition.preview?.length)
     const restored = restoreControl(control)
     composition = undefined
-    publish(restored)
+    publish(restored || hadPreview)
   }
 
   function setAutostart(checked: boolean): void {
@@ -4243,7 +4260,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function keyDown(key: 'ArrowUp' | 'ArrowDown' | 'Enter' | 'Escape', isComposing: boolean): void {
-    if (destroyed || isComposing) return
+    if (destroyed || isComposing || composition?.preview) return
     if (key === 'Escape') {
       if (model.resultActionMenu) { closeResultActionMenu(); return }
       if (model.view === 'settings') navigate('launcher')

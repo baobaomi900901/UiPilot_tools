@@ -822,6 +822,7 @@ export interface LauncherSnapshot {
   query: string
   queryControlValue: string
   querySequence: number
+  compositionPreview?: readonly ViewResult[]
   results: readonly ViewResult[]
   selectedIndex: number
   searchPending: boolean

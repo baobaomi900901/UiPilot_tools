@@ -919,7 +919,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   }, [activeFileIndex, file, snapshot.view])
 
   const imageMode = Boolean(imagePaste.image || imagePaste.capturing) && imagePaste.resultsSequence !== snapshot.querySequence
-  const visibleResults = imageMode ? [] : snapshot.results
+  const previewingResults = snapshot.compositionPreview !== undefined
+  const visibleResults = imageMode ? [] : snapshot.compositionPreview ?? snapshot.results
   const statusResult = visibleResults[snapshot.selectedIndex]
   const launcherResultsActive = snapshot.view === 'launcher' && !file && !panelActive && !imageMode
   const resultOperation = launcherResultsActive && statusResult && !snapshot.resultActionRerun
@@ -1015,7 +1016,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     </Tooltip>
   )
   const indexedLauncherResults = visibleResults.map((item, index) => ({ item, index }))
-  const hasLauncherQuery = snapshot.queryControlValue !== ''
+  const hasLauncherQuery = (previewingResults ? snapshot.query : snapshot.queryControlValue) !== ''
   const isApplicationResult = ({ item }: (typeof indexedLauncherResults)[number]) =>
     item.favorite === undefined && item.iconKind === undefined && item.pluginIconUrl === undefined
   const launcherResultSections = snapshot.mainResultCommand
@@ -1395,6 +1396,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     const row = (
       <div
         key={item.key}
+        inert={previewingResults || undefined}
+        aria-disabled={previewingResults || undefined}
         id={`launcher-result-${item.key}`}
         role="option"
         aria-selected={snapshot.selectedIndex === index}
@@ -1454,7 +1457,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         </span>
       </div>
     )
-    if (!resultFavorite && !hasActions && !hasPluginSettings) return row
+    if (previewingResults || (!resultFavorite && !hasActions && !hasPluginSettings)) return row
     return (
       <Dropdown
         key={item.key}

@@ -5187,6 +5187,32 @@ describe('IME ownership', () => {
     expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'current', resultId: 'fresh' })
   })
 
+  it('shows the last committed Mac rows as an inert preview until cancellation refreshes their IDs', async () => {
+    const { core, client, emit } = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos' })
+    const fresh = deferred<SearchResponse | null>()
+    const row = { resultId: 'one', title: 'Original', activation: executeActivation }
+    vi.mocked(client.searchApps).mockResolvedValueOnce({ requestId: 'original', items: [row] }).mockReturnValueOnce(fresh.promise)
+    emit(shown('ime-preview'))
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    const control = core.getSnapshot().queryControl
+    core.text({ kind: 'compositionStart', control })
+    core.text({ kind: 'compositionInput', control, value: 'H', inputType: 'insertCompositionText' })
+    expect(core.getSnapshot().compositionPreview?.map(item => item.title)).toEqual(['Original'])
+    expect(core.getSnapshot().results).toEqual([])
+    core.activateResult(0)
+    core.openResultActionMenu(0)
+    core.keyDown('Enter', false)
+    expect(client.executeResult).not.toHaveBeenCalled()
+    expect(core.getSnapshot().resultActionMenu).toBeUndefined()
+    core.text({ kind: 'compositionInput', control, value: '', inputType: 'deleteCompositionText' })
+    core.text({ kind: 'compositionBoundary', control })
+    expect(core.getSnapshot().compositionPreview?.map(item => item.title)).toEqual(['Original'])
+    fresh.resolve({ requestId: 'updated', items: [row] })
+    await vi.waitFor(() => expect(core.getSnapshot().compositionPreview).toBeUndefined())
+    core.keyDown('Enter', false)
+    expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'updated', resultId: 'one' })
+  })
+
   it('permanently retires the pre-composition search even when draft text returns', async () => {
     const { core, client, emit } = await startedCore()
     const old = deferred<SearchResponse | null>()
