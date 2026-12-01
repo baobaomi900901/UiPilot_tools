@@ -1,0 +1,86 @@
+{
+  "date": "2026-12-02",
+  "kind": "desktop-acceptance-candidate",
+  "hostVersion": "0.22.0",
+  "hostSourceCommit": "00590f330a17afcd91ec1619a546c44ddf1221c4",
+  "macQaBundleIdentifier": "com.uipilot.launcher.local-qa",
+  "macMinimumVersion": "15.7.4",
+  "windowsBuildTarget": "x86_64-pc-windows-gnu",
+  "windowsNativeExecution": "pending",
+  "nsisInstallation": "pending",
+  "artifacts": [
+    {
+      "path": "UiPilot-00590f33-QA.app/Contents/MacOS/UiPilot_tools",
+      "size": 29214736,
+      "sha256": "dda1df81324437a9bd066345ee00c1e588d2a94cdaf276e7245297a445757f0c"
+    },
+    {
+      "path": "UiPilot-00590f33-internal-arm64.dmg",
+      "size": 8894298,
+      "sha256": "dd9840e82f5019978a3d33192b1e9588e74db447a08505ba39f07df237e78c55"
+    },
+    {
+      "path": "UiPilot-Mac-Plugins-00590f33-QA.zip",
+      "size": 1927932,
+      "sha256": "d856afbf2f4b9b8ff32d5184b3120928bf4378eb0bd193147e595f46dcabf617"
+    },
+    {
+      "path": "UiPilot-Windows-x64-00590f33-QA.zip",
+      "size": 50264495,
+      "sha256": "6aca1923fdc8da54bbdeab172fd257d41fbae73e33136b137847537dff6466e3"
+    },
+    {
+      "path": "UiPilot-Windows-Plugins-00590f33.zip",
+      "size": 1983630,
+      "sha256": "9f21afe260982f94eaec30eea87e3bb2229788911d214e1b4726d7716e1b90a1"
+    }
+  ],
+  "businessPlugins": [
+    {
+      "pluginId": "com.uipilot.clipboard-history",
+      "version": "1.2.1",
+      "releasePlatforms": [
+        "windows"
+      ],
+      "releaseSha256": "b2cba51603862026118972664fb0fcfaf1e3af1665d3b4cb1cf08beaff2f49e0",
+      "macQaSha256": "5da883a7470499f3d61d24fe37c450182fb5fc2574e0dea32d1445e89050a465"
+    },
+    {
+      "pluginId": "com.uipilot.notes",
+      "version": "1.2.13",
+      "releasePlatforms": [
+        "windows",
+        "macos"
+      ],
+      "releaseSha256": "7829eae621fb1d7bf183431d6933eefc738d340954bf9e59a8d8542bd282dc21",
+      "macQaSha256": "7829eae621fb1d7bf183431d6933eefc738d340954bf9e59a8d8542bd282dc21"
+    },
+    {
+      "pluginId": "com.uipilot.ocr",
+      "version": "1.1.0",
+      "releasePlatforms": [
+        "windows"
+      ],
+      "releaseSha256": "c97ce7859f9f33e3d5d1d717abcee9d7124301c05f609e480a7ae62e3c2bcd87",
+      "macQaSha256": "5ed56783ceacaefaa75e297bd60ccdaa4aa152bec8daec186429e79397deab36"
+    },
+    {
+      "pluginId": "com.uipilot.pomodoro",
+      "version": "1.2.0",
+      "releasePlatforms": [
+        "windows"
+      ],
+      "releaseSha256": "a6aef96c63399b26621f81cd6c1ceeba5c8344a28d34170c54c92a31e25cf48e",
+      "macQaSha256": "189165c904fda7eda558bb77bb40a617a1ddd71f970ad18264aa0e35171cce3c"
+    },
+    {
+      "pluginId": "com.uipilot.translate",
+      "version": "1.5.0",
+      "releasePlatforms": [
+        "windows"
+      ],
+      "releaseSha256": "606ce76035886d923b88ce79c1e89edfacb29d610adfc582481c22e9ce196797",
+      "macQaSha256": "77299376f8c3c51b6a1953652eb904773fe5048a482351591da746140fff380f"
+    }
+  ]
+}
