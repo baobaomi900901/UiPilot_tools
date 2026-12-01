@@ -11,7 +11,7 @@
 | Mac 插件运行验收包 | 启用 `macos-plugin-local-qa`，使用固定路径组装宿主、XPC 和 CEF | 分别跑身份预检和启动器验收。[操作说明](testing/macos-local-plugin-qa.md) |
 | 双平台 Notes | 从 `examples/public-plugins/com.uipilot.notes/package` 用插件 CLI 打一次包 | 两端对同一归档运行 `validate`，使用相同 SHA-256 追踪安装及运行结果 |
 
-手动触发 [Desktop port verification](../.github/workflows/desktop-port.yml) 会从选定的同一 Git 提交打出 Notes 归档。两个原生任务下载同一文件，逐端核对哈希并运行 CLI、宿主回归和构建。工作流产出的共享插件归档可从该次运行下载。Windows 原生任务需要预置 Provider 的 x64 runner，Mac 任务需要 Apple Silicon runner。发布记录可按 Git 提交、宿主版本、插件 ID 和版本、文件 SHA-256 对应到构建和实机结果。普通内部包、本机 QA 包和 Developer ID 分发包各自使用对应的签名与验收记录。
+手动触发 [Desktop port verification](../.github/workflows/desktop-port.yml) 会从选定的同一 Git 提交打出 Notes 归档。两个原生任务下载同一文件，逐端核对哈希并运行 CLI、宿主回归和构建。共享插件、通过原生检查的 Windows x64 安装程序和 Mac arm64 内测 DMG 均可从该次运行下载；文件由产物名中的同一提交号关联，摘要记录在运行汇总中。Windows 原生任务需要预置 Provider 的 x64 runner，Mac 任务需要 Apple Silicon runner。发布记录可按 Git 提交、宿主版本、插件 ID 和版本、文件 SHA-256 对应到构建和实机结果。普通内部包、本机 QA 包和 Developer ID 分发包各自使用对应的签名与验收记录。
 
 ## Windows 终端打包
 

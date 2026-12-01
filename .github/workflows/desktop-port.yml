@@ -58,6 +58,7 @@ jobs:
           npm run build --workspace @uipilot/plugin-cli
           node packages/plugin-cli/dist/cli.mjs validate "$RUNNER_TEMP/shared-plugins/notes.uipilot-plugin" --platform macos
       - name: Run local checks and signed internal bundle smoke
+        id: mac_candidate
         run: |
           npm run verify:local
           cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-plugin-local-qa,macos-screenshot-preview
@@ -67,6 +68,15 @@ jobs:
           node --test scripts/platform-launcher.test.mjs scripts/macos-host-acl.test.mjs scripts/verify-macos-bundle.test.mjs
           npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos-internal.conf.json -- --locked
           node scripts/verify-macos-bundle.mjs
+          images=("$CARGO_TARGET_DIR"/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1 && test -f "${images[0]}" || exit 1
+          shasum -a 256 "${images[0]}" >> "$GITHUB_STEP_SUMMARY"
+          echo "path=${images[0]}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-internal-${{ github.sha }}
+          path: ${{ steps.mac_candidate.outputs.path }}
+          if-no-files-found: error
   windows:
     needs: shared_plugin
     runs-on: [self-hosted, Windows, X64, uipilot-provider]
@@ -103,6 +113,7 @@ jobs:
       - name: Build Windows installer
         run: npm run tauri -- build -- --locked
       - name: Record Windows installer SHA-256
+        id: windows_candidate
         run: |
           $metadata = cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -110,6 +121,7 @@ jobs:
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $installer = Get-Item -LiteralPath (Join-Path $dir "UiPilot_tools_${version}_x64-setup.exe") -ErrorAction Stop
           $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
+          "path=$($installer.FullName)" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Output "$($installer.Name) SHA-256 $hash"
           "$($installer.Name) SHA-256 $hash" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
       - name: Run local checks
@@ -125,3 +137,8 @@ jobs:
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-process-elevation-package.ps1 -Mode Check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run test:managed-everything
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-installer-${{ github.sha }}
+          path: ${{ steps.windows_candidate.outputs.path }}
+          if-no-files-found: error
