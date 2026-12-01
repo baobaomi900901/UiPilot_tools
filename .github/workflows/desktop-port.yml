@@ -133,7 +133,7 @@ jobs:
           echo "UIPILOT_QA_DIR=$qa_dir" >> "$GITHUB_ENV"
           npm run tauri -- build --target aarch64-apple-darwin --bundles app --features macos-plugin-local-qa,macos-screenshot-preview --config src-tauri/tauri.macos-screenshot.conf.json -- --locked
           python3 scripts/stage-macos-plugin-local-qa.py "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/macos/UiPilot_tools.app" "$qa_dir/UiPilot-QA.app" --cef-archive "$CEF_ARCHIVE" --cmake "$CMAKE_BIN"
-      - name: Verify focused launcher and six business scenarios
+      - name: Verify focused launcher, business plugins and custom document entries
         if: inputs.macos_launcher_qa
         run: python3 scripts/verify-macos-launcher-qa.py "$UIPILOT_QA_DIR/UiPilot-QA.app" "$UIPILOT_QA_DIR/logs" --business-plugins "$RUNNER_TEMP/desktop-candidates" --desktop-candidates
       - uses: actions/upload-artifact@v4

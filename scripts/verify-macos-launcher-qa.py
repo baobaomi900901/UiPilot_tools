@@ -16,13 +16,15 @@ BUSINESS = ("clipboard-history", "notes", "ocr", "pomodoro", "translate")
 
 LAUNCHER = "--plugin-local-qa-launcher-smoke"
 SCENARIOS = [
-    ("launcher", None, ["return", "panelMenuSubmit", "panelEscapeHideAndReopen", "windowReuseAndReopen"]),
-    ("history", "UIPILOT_CLIPBOARD_HISTORY_SMOKE", ["historyFocusedEnterCopiedOnPrivateBoard"]),
-    ("share", "UIPILOT_SHARE_SMOKE", ["shareCancelAndRetry", "shareExactTextReceived"]),
-    ("providers", "UIPILOT_PROVIDER_SMOKE", ["ocrOriginalImageDeniedReadonly", "translateOriginalSharePrefillAndDenial"]),
-    ("storage", "UIPILOT_STORAGE_SMOKE", ["QaNotesReopened", "QaStoreQuotaRecovery", "QaWindowStorageRequestBound"]),
-    ("workbench", "UIPILOT_WORKBENCH_SMOKE", ["workbenchSystemOpenPanelCancelled", "workbenchReopenedDraftAndCancelledSystemSheet"]),
-    ("pomodoro", "UIPILOT_POMODORO_SMOKE", ["pomodoroWaitingThreeSeconds", "pomodoroMessageAndNativePlayback", "pomodoroNativePlaybackStopped"]),
+    ("launcher", {}, ["return", "panelMenuSubmit", "panelEscapeHideAndReopen", "windowReuseAndReopen"]),
+    ("history", {"UIPILOT_CLIPBOARD_HISTORY_SMOKE": "1"}, ["historyFocusedEnterCopiedOnPrivateBoard"]),
+    ("share", {"UIPILOT_SHARE_SMOKE": "1"}, ["shareCancelAndRetry", "shareExactTextReceived"]),
+    ("providers", {"UIPILOT_PROVIDER_SMOKE": "1"}, ["ocrOriginalImageDeniedReadonly", "translateOriginalSharePrefillAndDenial"]),
+    ("storage", {"UIPILOT_STORAGE_SMOKE": "1"}, ["QaNotesReopened", "QaStoreQuotaRecovery", "QaWindowStorageRequestBound"]),
+    ("custom-entry", {"UIPILOT_STORAGE_SMOKE": "1", "UIPILOT_CUSTOM_ENTRY_SMOKE": "1"},
+     ["customPanelEntryArchive", "customWindowEntryArchive", "QaNotesReopened", "QaWindowStorageRequestBound"]),
+    ("workbench", {"UIPILOT_WORKBENCH_SMOKE": "1"}, ["workbenchSystemOpenPanelCancelled", "workbenchReopenedDraftAndCancelledSystemSheet"]),
+    ("pomodoro", {"UIPILOT_POMODORO_SMOKE": "quick"}, ["pomodoroWaitingThreeSeconds", "pomodoroMessageAndNativePlayback", "pomodoroNativePlaybackStopped"]),
 ]
 
 
@@ -118,20 +120,17 @@ def main():
     output = args.new_log_directory
     output.mkdir()
     env = os.environ.copy()
-    for _, variable, _ in SCENARIOS:
-        if variable:
-            env.pop(variable, None)
+    for _, overrides, _ in SCENARIOS:
+        for name in overrides:
+            env.pop(name, None)
     verify(executable, output, "preflight", ["--plugin-runtime-local-qa-preflight"], env,
            {"status": "localQaEligible", "connectionsCreated": 0}, [])
     verify(executable, output, "runtime", ["--plugin-runtime-local-qa-smoke"], env,
            {"status": "localQaSmokePassed", "sandboxDenied": True}, [])
     if args.business_plugins:
         verify_archives(executable, output, args.business_plugins, env, args.desktop_candidates)
-    for name, variable, checkpoints in SCENARIOS:
-        scenario_env = env.copy()
-        if variable:
-            scenario_env[variable] = "quick" if name == "pomodoro" else "1"
-        verify(executable, output, name, [LAUNCHER], scenario_env,
+    for name, overrides, checkpoints in SCENARIOS:
+        verify(executable, output, name, [LAUNCHER], {**env, **overrides},
                {"status": "launcherSmokePassed", "scope": "focusedLauncher", "focusTested": True}, checkpoints)
 
 
