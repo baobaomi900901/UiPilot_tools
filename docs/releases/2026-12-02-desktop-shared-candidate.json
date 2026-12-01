@@ -29,6 +29,11 @@
       "path": "signed-final-cc578180/UiPilot-0.22.0-arm64-signed-control.dmg",
       "bytes": 185439887,
       "sha256": "00ea781ea4a20008ce66f0d196e52d99366df5c84f360d174d624d07d707f8a5"
+    },
+    {
+      "path": "UiPilot-Desktop-Return-Panel-Window-cc578180.zip",
+      "bytes": 27110,
+      "sha256": "f998285cc15ca9423153be91813866a5e4e3e2815429f01d2eafcb9248fc1de7"
     }
   ],
   "pluginCandidates": [
@@ -139,5 +144,47 @@
     "Developer ID / provisioned keychain save, relaunch and deletion; notarization",
     "Real provider credentials and cross-application AX selection, paste and OS file selection",
     "Screen capture user acceptance with the screenshot reviewer"
-  ]
+  ],
+  "sdkReferenceAudit": {
+    "sourceDirectories": 17,
+    "declaredMacInReleasedSource": 4,
+    "dualDeclaredCopies": 17,
+    "windowsCliAccepted": 17,
+    "macSignedCliAccepted": 17,
+    "windowsManifestAndMacSignedArchiveAccepted": 17,
+    "referenceIds": [
+      "com.uipilot.clipboard-history",
+      "com.uipilot.auth-check",
+      "com.uipilot.demo-credentials",
+      "com.uipilot.demo-http",
+      "com.uipilot.json-workbench",
+      "com.uipilot.demo-multi",
+      "com.uipilot.demo-panel",
+      "com.uipilot.demo-recovery",
+      "com.uipilot.demo-return",
+      "com.uipilot.demo-settings",
+      "com.uipilot.templates",
+      "com.uipilot.demo-win",
+      "com.uipilot.notes",
+      "com.uipilot.ocr",
+      "com.uipilot.pomodoro",
+      "com.uipilot.text-snippet",
+      "com.uipilot.translate"
+    ],
+    "execution": "Static CLI, manifest, module graph and archive checks; excludes Runtime execution and native Windows device results."
+  },
+  "standardRegression": {
+    "command": "npm run verify:local",
+    "exitCode": 0,
+    "frontend": {
+      "passed": 1079,
+      "skipped": 18
+    },
+    "rust": {
+      "passed": 832,
+      "ignored": 30
+    },
+    "cli": 270,
+    "pluginTests": 362
+  }
 }

@@ -19,7 +19,7 @@
 
 ### 同一提交的双端候选 cc578180
 
-当前候选用同一提交生成 Windows x64 宿主和 Mac arm64 宿主。Notes、剪贴板历史、OCR、番茄钟和翻译的五份候选归档逐字节相同。仓库保留各插件的独立版本。Windows 便携包解压后双击 `tests\run-windows-plugin-tests.cmd`，会先在临时目录暂存五份归档，再运行 14 组测试。回执位于 `tests\windows-execution.log`。本轮本机核对了 EXE 内的 113 个用例名，原生执行和安装包验收待 Windows 设备回传。
+当前候选用同一提交生成 Windows x64 宿主和 Mac arm64 宿主。仓库共有 17 份业务插件、示例和验收夹具。只把其清单改为声明双平台，17 份均通过两端 CLI、Windows 清单解析和 Mac 签名归档读取，并验证了各自 Runtime 模块图。正式双端运行情况另看各项实测。Notes、剪贴板历史、OCR、番茄钟和翻译的五份候选归档逐字节相同。仓库保留各插件的独立版本。Windows 便携包解压后双击 `tests\run-windows-plugin-tests.cmd`，会先在临时目录暂存五份归档，再运行 14 组测试。回执位于 `tests\windows-execution.log`。本轮本机核对了 EXE 内的 113 个用例名，原生执行和安装包验收待 Windows 设备回传。
 
 Mac 固定路径 QA 包的八个桌面场景已取得焦点回执，包含自定义目录中的面板和窗口。首轮分享面板遇到一次 XPC 退出确认失败，第二轮完整通过，首次失败记录已保留。签名模式的 Rust 库 911 项通过，另有 48 项默认忽略，启动入口 4 项通过。临时签名的只读镜像在创建 XPC 或启动 CEF 前按预期拒绝。正式签名的握手和钥匙串成功路径仍待实机验证。[候选标识、制品哈希、实际回执与待验范围](../releases/2026-12-02-desktop-shared-candidate.json)
 
