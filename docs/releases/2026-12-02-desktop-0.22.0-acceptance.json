@@ -33,6 +33,12 @@
       "path": "UiPilot-Windows-Plugins-00590f33.zip",
       "size": 1983630,
       "sha256": "9f21afe260982f94eaec30eea87e3bb2229788911d214e1b4726d7716e1b90a1"
+    },
+    {
+      "path": "UiPilot-Windows-x64-00590f33-runner-bcf5aaa4-QA.zip",
+      "size": 50270254,
+      "sha256": "ca7f477438eac99df995744b8af90e110ece514f315b9f9a1a4c81416520b2cb",
+      "runnerSourceCommit": "bcf5aaa46378b788386cd00f3fe189fadf149fae"
     }
   ],
   "businessPlugins": [

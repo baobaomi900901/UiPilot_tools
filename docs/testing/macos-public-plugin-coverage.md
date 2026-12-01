@@ -28,6 +28,8 @@
 | 密钥和在线服务 | 数据保护钥匙串的保存、重启读取及清除需要相应签名授权。真实识别和译文还需要有效服务凭据。本轮覆盖无凭据时的宿主拒绝、原版错误页面和分享预填。[钥匙串条件](macos-keychain-signed-qa.md) |
 | 跨系统发布 | Windows x64 交叉构建已链接，前端和资源已核验。仍需 Windows 系统中运行测试并验证 MSVC/NSIS 安装。对外分发的 Mac 包另需 Developer ID 签名及公证。 |
 
+Windows 便携补充包 `UiPilot-Windows-x64-00590f33-runner-bcf5aaa4-QA.zip` 复用上述候选的 EXE。完整解压后双击 `tests\run-windows-plugin-tests.cmd`，逐项 Windows 执行回执保存在 `tests\windows-execution.log`。当前在冻结的测试程序内核到 14 组共 112 个用例；实际 Windows 执行数以回传日志为准。[脚本](../../scripts/run-windows-plugin-tests.ps1)
+
 本机可继续验收系统文件选择、系统通用剪贴板、实际全局快捷键和外部选区。系统录屏授权与截图实操由截图审核任务跟踪。[本机 QA 入口](macos-local-plugin-qa.md)
 
 ## 2026-11-24 对标 Windows 0.22
