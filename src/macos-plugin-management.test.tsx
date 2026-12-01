@@ -714,18 +714,18 @@ it('rechecks a cold collector and discards a selection after navigation to anoth
   expect(folder.mock.calls.some(([input])=>input.effect.action==='confirm')).toBe(false)
 })
 
-it('explains the native Window gate in signed settings and in the install preview', async () => {
-  const workbench: MacPluginRow = {...row,name:'JSON 工作台',permissions:[
+it.each([true, false])('shows the native Window availability in settings and the install preview (available=%s)', async available => {
+  const workbench: MacPluginRow = {...row,availableOutput:available ? 'window' : null,name:'JSON 工作台',permissions:[
     {permission:'ui.window',granted:true},{permission:'files.openText',granted:true}]}
   const api: MacPluginManagementClient = {...fixture(),list: async () => ({revision:'12',plugins:[workbench]}),
     prepare: async () => ({token:'workbench',expectedRevision:'12',plugin:workbench,requiredPermissions:['ui.window','files.openText']})}
   await act(async()=>root.render(<MacPluginManagement client={api} mainResults windows />))
   await select()
-  expect(host.textContent).toContain('独立窗口尚待验证媒体隔离，当前不能打开。')
+  expect(host.textContent?.includes('此宿主当前无法打开该插件的独立窗口。')).toBe(!available)
   expect(button('读取用户在文件选择器中选定的文本文件')).toBeDefined()
   await click('导入插件包')
   const dialog = document.querySelector('[role=dialog]')!
-  expect(dialog.textContent).toContain('独立窗口尚待验证媒体隔离，当前不能打开。')
+  expect(dialog.textContent?.includes('此宿主当前无法打开该插件的独立窗口。')).toBe(!available)
   expect(dialog.textContent).toContain('读取用户在文件选择器中选定的文本文件')
 })
 
@@ -921,9 +921,9 @@ it.each([{surface: 'ui.panel', panels: true, windows: false}, {surface: 'ui.wind
   await act(async () => root.render(<MacPluginManagement client={api} panels={panels} windows={windows} />))
   await select()
   expect(host.textContent).not.toContain('运行可用后生效')
-  expect(host.textContent).not.toContain('独立窗口尚待验证媒体隔离')
+  expect(host.textContent).not.toContain('此宿主当前无法打开该插件的独立窗口。')
   await click('导入插件包')
   const dialog = document.querySelector('[role=dialog]')!
   expect(dialog.textContent).not.toContain('当前 Mac 暂不能运行此插件')
-  expect(dialog.textContent).not.toContain('独立窗口尚待验证媒体隔离')
+  expect(dialog.textContent).not.toContain('此宿主当前无法打开该插件的独立窗口。')
 })

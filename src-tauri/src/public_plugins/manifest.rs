@@ -1064,7 +1064,7 @@ fn is_shared_result_action_package(manifest: &PublicManifestV1) -> bool {
         })
 }
 
-fn is_signed_history_panel(manifest: &PublicManifestV1) -> bool {
+pub(super) fn is_signed_history_panel(manifest: &PublicManifestV1) -> bool {
     is_mac_history_panel(manifest)
         && (!manifest.permissions.contains(&PublicPermission::ClipboardHistoryPaste)
             || (!manifest.permissions.contains(&PublicPermission::ClipboardHistoryCopy)

@@ -136,6 +136,7 @@ pub(crate) struct SecretField {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginRow {
+    pub(crate) available_output: Option<PublicOutputMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fault: Option<super::PublicPluginFault>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -193,11 +194,7 @@ pub(crate) fn revision(value: &str) -> Result<u64> {
 fn presented_surface(manifest:&PublicManifestV1,mode:PublicOutputMode)->bool {
     if !cfg!(feature="macos-plugin-local-qa"){return true;}
     if mode == PublicOutputMode::Panel && super::manifest::is_mac_history_panel(manifest) {
-        // The installed CEF route supports list/change/copy and mutation. Paste
-        // requires an independently admitted target transfer.
-        return !manifest.permissions.contains(&PublicPermission::ClipboardHistoryPaste)
-            && manifest.legacy_command().is_some_and(|command| command.input_capabilities.is_empty())
-            && manifest.panel.as_ref().is_some_and(|panel| panel.entry == "dist/panel.html");
+        return super::manifest::is_signed_history_panel(manifest);
     }
     if super::manifest::basic_mac_surface(manifest)!=Some(mode){return false;}
     matches!(mode, PublicOutputMode::Panel | PublicOutputMode::Window)
@@ -219,6 +216,7 @@ fn row(
     values: BTreeMap<String, Value>,
 ) -> PluginRow {
     PluginRow {
+        available_output: None,
         icon_url: None,
         fault: None, cleanup_pending: false,
         plugin_id: manifest.plugin_id.clone(),
@@ -455,6 +453,12 @@ impl Management {
         }
     }
 
+    fn available_output(&self, manifest: &PublicManifestV1) -> Option<PublicOutputMode> {
+        if !self.allows_installed_commands(manifest) { return None; }
+        let mode = manifest.normalized_commands().next()?.1.output_mode;
+        (mode == PublicOutputMode::MainResult || self.allows_surface(manifest, mode)).then_some(mode)
+    }
+
     fn allows_installed_commands(&self, manifest: &PublicManifestV1) -> bool {
         if self.main_results_only { return manifest.signed_main_result_package(); }
         self.signed_surfaces.is_none_or(|roles| {
@@ -480,7 +484,8 @@ impl Management {
                 row.manifest
                     .normalized_commands()
                     .filter(|(_, c)| c.output_mode==PublicOutputMode::MainResult ||
-                        (cfg!(feature="macos-plugin-local-qa") || (c.output_mode == PublicOutputMode::Panel && self.signed_surfaces.is_some_and(|roles| signed_package_surface(&row.manifest, roles) == Some(PublicOutputMode::Panel))))
+                        (cfg!(feature="macos-plugin-local-qa") || self.signed_surfaces.is_some())
+                            && self.allows_surface(&row.manifest, c.output_mode)
                             && command_surface(&row.manifest,c.output_mode,c.activation_mode,&row.grants).is_some())
                     .map(|(id, c)| RuntimeCommand {
                         output_mode:c.output_mode,
@@ -508,7 +513,9 @@ impl Management {
             revision: revision.to_string(),
             plugins: rows.into_iter().map(|installed|{
                 let supported = self.signed_surfaces.is_none_or(|roles| signed_package_surface(&installed.manifest, roles).is_some());
+                let available_output = self.available_output(&installed.manifest);
                 let mut row = view(installed);
+                row.available_output = available_output;
                 if self.main_results_only || !supported {
                     for command in &mut row.commands { command.surface = None; }
                 }
@@ -647,6 +654,7 @@ impl Management {
             .unwrap_or_default();
         let values = reconcile_settings(old.map(|p| &p.values), &manifest.settings);
         let mut plugin = row(manifest, old.is_none_or(|p| p.enabled), &grants, values);
+        plugin.available_output = self.available_output(manifest);
         for command in &mut plugin.commands {
             if let Some(previous) = old.and_then(|p| p.commands.iter().find(|c| c.id == command.id))
             {

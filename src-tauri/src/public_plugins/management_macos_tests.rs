@@ -2819,6 +2819,7 @@ fn signed_window_demo_notification_uses_current_install_and_ten_second_schedule(
     write_manifest(&manifest);
     assert!(preview(1).is_err());
     let denied = preview(2).unwrap();
+    assert_eq!(denied.plugin.available_output, Some(PublicOutputMode::Window));
     assert!(denied.required_permissions.contains(&PublicPermission::NotificationsPublish));
     let confirm = |p: Preview, permissions| state.commit_install(&temp.0, state.epoch().unwrap(), &p.token, &p.expected_revision, permissions);
     assert!(matches!(confirm(denied, vec![PublicPermission::UiWindow]), Err(Error::ConsentRequired)));
@@ -2828,6 +2829,16 @@ fn signed_window_demo_notification_uses_current_install_and_ten_second_schedule(
         confirm(p, grants).unwrap()
     };
     let installed = install();
+    assert_eq!(installed.plugins[0].available_output, Some(PublicOutputMode::Window));
+    state.with(&temp.0, |manager| {
+        for roles in [1, 2] {
+            manager.signed_surfaces = Some(roles);
+            let snapshot = manager.list()?;
+            assert_eq!(snapshot.plugins[0].available_output, (roles == 2).then_some(PublicOutputMode::Window));
+            assert_eq!(manager.shortcut_catalog.iter().any(|c| c.plugin_id == DEMO), roles == 2);
+        }
+        Ok(())
+    }).unwrap();
     let receipts = Arc::new(Mutex::new(Vec::new()));
     let sink = receipts.clone();
     let broker = Notifications::new(Arc::new(Messages::load(&temp.0)), move |_, name, text| {

@@ -13,6 +13,7 @@ export function isMacPluginPermission(v: unknown): v is MacPluginPermission { re
 export type OrdinarySetting = Exclude<PublicSettingDefinition, { type: 'secret' }>
 export type SettingValues = Readonly<Record<string, string | number | boolean>>
 export interface MacPluginRow {
+  availableOutput?: 'mainResult' | 'panel' | 'window' | null
   iconUrl?: string
   fault?: 'runtimeUnavailable'
   cleanupPending?: true
@@ -54,10 +55,12 @@ function record(v: unknown): v is Record<string, unknown> { return typeof v === 
 function exact(v: Record<string, unknown>, keys: readonly string[]) { return Object.keys(v).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(v, k)) }
 function text(v: unknown): v is string { return typeof v === 'string' && v.length > 0 && v.length <= 4096 }
 function row(v: unknown, previewToken?: string): MacPluginRow | null {
-  if (!record(v) || !exact(v, ['pluginId', ...('fault' in v ? ['fault'] : []), ...('iconUrl' in v ? ['iconUrl'] : []), 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values', ...(Object.prototype.hasOwnProperty.call(v, 'networkCredentials') ? ['networkCredentials'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'httpsHosts') ? ['httpsHosts'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'secretFields') ? ['secretFields'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'cleanupPending') ? ['cleanupPending'] : [])]) ||
+  if (!record(v) || !exact(v, ['pluginId', ...('availableOutput' in v ? ['availableOutput'] : []), ...('fault' in v ? ['fault'] : []), ...('iconUrl' in v ? ['iconUrl'] : []), 'name', 'description', 'version', 'enabled', 'commands', 'permissions', 'settings', 'values', ...(Object.prototype.hasOwnProperty.call(v, 'networkCredentials') ? ['networkCredentials'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'httpsHosts') ? ['httpsHosts'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'secretFields') ? ['secretFields'] : []), ...(Object.prototype.hasOwnProperty.call(v, 'cleanupPending') ? ['cleanupPending'] : [])]) ||
       !text(v.pluginId) || !text(v.name) || !text(v.version) || !(v.description === null || typeof v.description === 'string') || typeof v.enabled !== 'boolean' ||
       !Array.isArray(v.commands) || v.commands.length < 1 || v.commands.length > 16 || !Array.isArray(v.permissions) || v.permissions.length > 8 ||
       !Array.isArray(v.settings) || v.settings.length > 128 || !record(v.values)) return null
+  if ('availableOutput' in v && !(v.availableOutput === null || v.availableOutput === 'mainResult' ||
+      v.availableOutput === 'panel' || v.availableOutput === 'window')) return null
   if ('fault' in v && (v.fault !== 'runtimeUnavailable' || v.enabled || previewToken !== undefined)) return null
   if (Object.prototype.hasOwnProperty.call(v, 'cleanupPending') && (v.cleanupPending !== true || v.enabled)) return null
   if ('iconUrl' in v) {

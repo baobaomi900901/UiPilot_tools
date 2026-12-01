@@ -1,4 +1,3 @@
-import { macProviderPermissions } from './macos-plugin-management-client'
 import { HistoryFolderSettings } from './macos-history-folder-settings'
 import { PluginInventoryHeader, PluginInventoryRow } from './plugin-inventory-view'
 import { PluginIcon } from './plugin-icon'
@@ -69,7 +68,7 @@ function ConfigurationSwitch({ busy, disabled, onChange, ...props }: SwitchProps
   return <Switch {...props} disabled={disabled} aria-disabled={!!disabled || busy} aria-busy={busy}
     onChange={(checked, event) => { if (!disabled && !busy) onChange?.(checked, event) }} />
 }
-const windowAvailability = '独立窗口尚待验证媒体隔离，当前不能打开。'
+const windowAvailability = '此宿主当前无法打开该插件的独立窗口。'
 function fileWindow(row: MacPluginRow | undefined) {
   return row?.permissions.some(p => p.permission === 'ui.window') === true
 }
@@ -130,13 +129,16 @@ function InstallPermissions({ prepared, installed }: { prepared: MacPluginPrevie
 }
 export function MacPluginManagement({ client, ref, onStatusChange, initialTarget, onTargetHandled, commandShortcuts = false, onRecordingPhase, mainResults = false, panels = false, windows = false }: { panels?: boolean; windows?: boolean; commandShortcuts?: boolean; onRecordingPhase?: (phase:HotkeyRecordingPhase)=>void|Promise<void>; mainResults?: boolean; client?: MacPluginManagementClient; ref?: Ref<MacPluginManagementHandle>; onStatusChange?: (status: MacPluginManagementStatus) => void; initialTarget?: MacPluginCommandTarget; onTargetHandled?: () => void }) {
   function canRun(row: MacPluginRow) {
-    if (fileWindow(row)) return windows && row.permissions.every(p => p.permission === 'ui.window' || p.permission === 'notifications.publish' || p.permission === 'timer.control')
-    if (row.permissions.some(p => p.permission === 'ui.panel')) {
-      const historyPanel = row.permissions.some(p => p.permission === 'clipboard.history.read') &&
-        row.permissions.every(p => ['ui.panel', 'clipboard.history.read', 'clipboard.history.copy'].includes(p.permission))
-      return panels && (row.permissions.length === 1 || historyPanel || macProviderPermissions(row.pluginId, row.permissions.map(p => p.permission)))
+    // Older inventory responses identify their presentation through UI permissions.
+    const mode = row.availableOutput === undefined
+      ? fileWindow(row) ? 'window' : row.permissions.some(p => p.permission === 'ui.panel') ? 'panel' : 'mainResult'
+      : row.availableOutput
+    switch (mode) {
+      case 'mainResult': return mainResults
+      case 'panel': return panels
+      case 'window': return windows
+      default: return false
     }
-    return mainResults
   }
   const [builtins, setBuiltins] = useState<readonly MacBuiltinRow[]>([])
   const [snapshot, setSnapshot] = useState<MacPluginSnapshot | null>(null)
