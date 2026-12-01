@@ -39,7 +39,7 @@ def check_console():
         raise SystemExit("Focused launcher QA requires this runner's logged-in, unlocked desktop")
 
 
-def verify(executable, output, name, flags, env, expected, checkpoints):
+def verify(executable, output, name, flags, env, expected, checkpoints, installed=None):
     if flags == [LAUNCHER]:
         check_console()
     log = output / f"{name}.log"
@@ -66,6 +66,11 @@ def verify(executable, output, name, flags, env, expected, checkpoints):
     receipt = next((item for item in reversed(records) if "status" in item), {})
     stages = {item.get("launcherSmokeStage") for item in records}
     missing = [stage for stage in checkpoints if stage not in stages]
+    if installed:
+        for plugin, digest in installed.items():
+            actual = [r.get("sha256") for r in records if r.get("installedArchive") == plugin]
+            if actual != [digest]:
+                missing.append(f"installation receipt for {plugin} ({digest})")
     if name == "pomodoro":
         # The host can start unlocked, then take its locked-session reset path at expiry.
         # Both paths emit the 'stopped' stage; only the focus receipt covers the UI action.
@@ -99,6 +104,7 @@ def verify_archives(executable, output, directory, env, desktop_candidates=False
     checksums = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in packages]
     if sorted(checksums) != sorted((directory / "SHA256SUMS").read_text().splitlines()):
         raise SystemExit("Mac QA archive checksums do not match")
+    digests = {}
     for package in packages:
         plugin_id, version = sources[package.name]
         with zipfile.ZipFile(package) as archive:
@@ -106,7 +112,9 @@ def verify_archives(executable, output, directory, env, desktop_candidates=False
         if (manifest["pluginId"], manifest["version"]) != (plugin_id, version):
             raise SystemExit(f"Unexpected plugin identity in {package.name}")
         expected = {"status": "localQaPackageValid", "pluginId": plugin_id, "version": version}
+        digests[plugin_id] = hashlib.sha256(package.read_bytes()).hexdigest()
         verify(executable, output, package.stem, ["--plugin-local-qa-validate", package.resolve()], env, expected, [])
+    return digests
 
 
 def main():
@@ -127,11 +135,20 @@ def main():
            {"status": "localQaEligible", "connectionsCreated": 0}, [])
     verify(executable, output, "runtime", ["--plugin-runtime-local-qa-smoke"], env,
            {"status": "localQaSmokePassed", "sandboxDenied": True}, [])
+    env.pop("UIPILOT_QA_BUSINESS_ARCHIVES", None)
+    digests = {}
     if args.business_plugins:
-        verify_archives(executable, output, args.business_plugins, env, args.desktop_candidates)
+        digests = verify_archives(executable, output, args.business_plugins, env, args.desktop_candidates)
     for name, overrides, checkpoints in SCENARIOS:
-        verify(executable, output, name, [LAUNCHER], {**env, **overrides},
-               {"status": "launcherSmokePassed", "scope": "focusedLauncher", "focusTested": True}, checkpoints)
+        selected = {"history": ["clipboard-history"], "providers": ["ocr", "translate"],
+                    "storage": ["notes"], "pomodoro": ["pomodoro"]}.get(name, [])
+        installed = {}
+        scenario_env = {**env, **overrides}
+        if selected and args.desktop_candidates and args.business_plugins:
+            scenario_env["UIPILOT_QA_BUSINESS_ARCHIVES"] = str(args.business_plugins.resolve(strict=True))
+            installed = {"com.uipilot." + slug: digests["com.uipilot." + slug] for slug in selected}
+        verify(executable, output, name, [LAUNCHER], scenario_env,
+               {"status": "launcherSmokePassed", "scope": "focusedLauncher", "focusTested": True}, checkpoints, installed)
 
 
 if __name__ == "__main__":

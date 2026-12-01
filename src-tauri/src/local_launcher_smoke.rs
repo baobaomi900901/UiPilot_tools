@@ -73,12 +73,17 @@ const PACKAGES:[(&str,&[u8]);3]=[
 fn install(app:&AppHandle)->Option<()> {
     let root=ROOT.get()?;
     if app.path().app_data_dir().ok()?.canonicalize().ok()?!=root.canonicalize().ok()? {return None;}
+    let release_directory = std::env::var_os("UIPILOT_QA_BUSINESS_ARCHIVES").map(PathBuf::from);
     if workbench::selected() {
         install_archive(app, root, workbench::PLUGIN, &workbench::archive()?)?;
         return workbench::grant_file(app, false);
     }
     if storage::selected() {
-        let notes = storage::custom_entry_archive(&storage::notes_archive()?, "panel")?;
+        let notes = match &release_directory {
+            Some(dir) => release_archive(dir, "com.uipilot.notes")?,
+            None => storage::notes_archive()?,
+        };
+        let notes = storage::custom_entry_archive(&notes, "panel")?;
         install_archive(app,root,"com.uipilot.notes",&notes)?;
         let (plugin, archive) = PACKAGES[2];
         return install_archive(app,root,plugin,&storage::custom_entry_archive(archive, "window")?);
@@ -96,9 +101,33 @@ fn install(app:&AppHandle)->Option<()> {
     } else if pomodoro::selected() {
         &[("com.uipilot.pomodoro", include_bytes!("../tests/fixtures/launcher-local-qa/pomodoro-1.2.0-local-qa.uipilot-plugin"))]
     } else { &PACKAGES };
-    for &(plugin,bytes) in fixtures { install_archive(app, root, plugin, bytes)?; }
+    for &(plugin, bytes) in fixtures {
+        if let Some(directory) = &release_directory {
+            install_archive(app, root, plugin, &release_archive(directory, plugin)?)?;
+        } else {
+            install_archive(app, root, plugin, bytes)?;
+        }
+    }
     Some(())
 }
+// Only the explicit local-QA smoke can automatically consent to these release archives.
+fn release_archive(directory: &std::path::Path, plugin: &str) -> Option<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let prefix = format!("{plugin}-");
+    let (digest, filename) = include_str!("../../docs/releases/desktop-business-0.22.0.SHA256SUMS")
+        .lines().filter_map(|line| line.split_once("  "))
+        .find(|(_, name)| name.starts_with(&prefix))?;
+    let mut bytes = Vec::new();
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(directory.join(filename)).ok()?;
+    let metadata = file.metadata().ok()?;
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    if !metadata.is_file() || metadata.len() > LIMIT { return None; }
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    (format!("{:x}", Sha256::digest(&bytes)) == digest).then_some(bytes)
+}
+
 fn install_archive(app: &AppHandle, root: &std::path::Path, plugin: &str, bytes: &[u8]) -> Option<()> {
     let host=app.state::<Arc<ManagementState>>();
     let path = root.join(format!("{plugin}.uipilot-plugin"));
@@ -112,6 +141,8 @@ fn install_archive(app: &AppHandle, root: &std::path::Path, plugin: &str, bytes:
     if preview.plugin.plugin_id != plugin { return None; }
     host.commit_install(root, host.epoch().ok()?, &preview.token, &preview.expected_revision, preview.required_permissions)
         .map_err(|e| eprintln!("fixture install: {e:?}")).ok()?;
+    use sha2::{Digest, Sha256};
+    println!("{}", serde_json::json!({"installedArchive":plugin,"sha256":format!("{:x}", Sha256::digest(bytes))}));
     Some(())
 }
 fn wait(mut condition:impl FnMut()->bool)->bool {
