@@ -266,6 +266,13 @@ fn main() {
         ]),
     ))
     .expect("failed to build Tauri application");
+
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+    {
+        // Tauri supplies resource.lib to binaries. The library test harness links it separately.
+        println!("cargo:rustc-link-search=native={}", std::env::var("OUT_DIR").unwrap());
+    }
 }
 
 #[path = "src/macos_g0/diagnostic_vocabulary.rs"]

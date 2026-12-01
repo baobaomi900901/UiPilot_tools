@@ -1,6 +1,11 @@
 // The standalone installer helper does not use the host.
 #![cfg(not(feature = "installer-helper-build"))]
 
+// The Windows GNU library test executable imports Common Controls 6 before main.
+#[cfg(all(test, windows, target_env = "gnu"))]
+#[link(name = "resource.lib", kind = "static", modifiers = "+verbatim,-bundle")]
+unsafe extern "C" {}
+
 mod host_capabilities;
 
 #[cfg(windows)]
