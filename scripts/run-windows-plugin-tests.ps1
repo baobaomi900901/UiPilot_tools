@@ -1,13 +1,20 @@
 # Run beside the shipped libtest EXE, or pass -TestExecutable to use a local Windows build.
 [CmdletBinding()]
 param(
-    [string] $TestExecutable = (Join-Path $PSScriptRoot 'UiPilotWindowsTests.exe'),
-    [string] $ReportPath = (Join-Path $PSScriptRoot 'windows-execution.log'),
+    [string] $TestExecutable,
+    [string] $ReportPath,
     [string] $CandidateDirectory
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell can bind parameter defaults before it sets the script root.
+if (!$PSBoundParameters.ContainsKey('TestExecutable')) {
+    $TestExecutable = Join-Path $PSScriptRoot 'UiPilotWindowsTests.exe'
+}
+if (!$PSBoundParameters.ContainsKey('ReportPath')) {
+    $ReportPath = Join-Path $PSScriptRoot 'windows-execution.log'
+}
 $report = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('uipilot-tests-' + [Guid]::NewGuid().ToString('N').Substring(0, 12))

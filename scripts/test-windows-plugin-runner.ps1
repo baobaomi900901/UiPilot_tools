@@ -60,6 +60,13 @@ mod public_plugins { mod tests {
     if ($LASTEXITCODE -ne 0 -or @(Select-String -LiteralPath $report -Pattern '^STAGED id=').Count -ne 5) {
         throw 'The five native staging receipts were not retained.'
     }
+    # Match the shipped .cmd: a fresh Windows PowerShell process gets only the archive directory.
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $root 'UiPilotWindowsTests.exe')
+    & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runner -CandidateDirectory $archives
+    $defaultReport = Join-Path $root 'windows-execution.log'
+    if ($LASTEXITCODE -ne 0 -or !(Get-Content -LiteralPath $defaultReport -Raw).Contains('PASS: 1 selected tests passed')) {
+        throw 'Windows PowerShell failed to find the test program or report beside the script.'
+    }
     [IO.File]::WriteAllText($archive, 'different bytes')
     & $runner -TestExecutable $exe -ReportPath $report -CandidateDirectory $archives
     if ($LASTEXITCODE -eq 0 -or !(Get-Content -LiteralPath $report -Raw).Contains('Unexpected native staging receipt')) {
