@@ -6,6 +6,8 @@ UiPilot 是 Windows x64 和 Apple Silicon 上的桌面启动器。当前源码�
 
 Apple Silicon 内测包已在 M1 Pro / macOS 15.7.4 上验证从 DMG 安装、快捷键唤起与输入；核心启动器已验证应用搜索、启动和激活。按本轮安排跳过更高系统和更新芯片的实机测试。Windows 提供公开插件宿主。Mac 的普通构建支持插件管理，本机专用验收构建可从启动器运行 Return、Panel 和 Window。构建与签名条件见[本机插件验收说明](docs/testing/macos-local-plugin-qa.md)。详见[设备验收记录](docs/releases/2026-11-06-desktop-port-device-checks.md)和[插件兼容性说明](docs/plugin-sdk/public-plugin-developer-guide.md#windows-与-macos-兼容性)。
 
+双端维护从同一 Git 提交选择宿主与插件版本。Notes 1.2.13 使用同一份双平台归档，剪贴板历史、番茄钟、OCR 和翻译的 Mac QA 归档会逐文件对照业务源码。各宿主和插件的实际通过范围见[双端验收记录](docs/testing/macos-public-plugin-coverage.md)，打包和 CI 入口见[发布说明](docs/packaging-tool.md)。
+
 在 arm64 的 Node 22 环境运行 `npm ci`，再运行 `npm run dev` 预览前端，或用 `npm run build` 检查 TypeScript 并构建页面。Mac 原生入口为 `npm run tauri -- dev`，要求 aarch64-apple-darwin Rust 1.96.1 和 macOS SDK。Mac 核心宿主与前端已可一起打包。内部测试包使用本机临时签名：
 
 ```sh
