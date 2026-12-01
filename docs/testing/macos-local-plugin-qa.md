@@ -151,6 +151,7 @@ open -n -W -a "$NEW_FIXED_PATH_APP" \
 | `UIPILOT_POMODORO_SMOKE=1` | 原版窗口开始、暂停、重置，再运行完整十分钟。详细回执及会话条件见[番茄钟说明](../../examples/public-plugins/com.uipilot.pomodoro/README.md) | 扬声器实际听感、回到启动器后的停铃时机 |
 | `UIPILOT_SHARE_SMOKE=1` | 独立测试插件从面板发起分享，经正常启动器选择、取消、重试，目标面板核对收到的文本 | 解锁后用 ⌘K 和物理按键完成选择 |
 | `UIPILOT_PROVIDER_SMOKE=1` | 真实 OCR 面板接收固定图片并显示无凭据时的只读错误，原版翻译面板收到离线来源的文本、完成预填并显示有道拒绝 | 配置真实服务后验收识别、从成功结果分享和翻译 |
+| `UIPILOT_STORAGE_SMOKE=1` | 原版 Notes 保存并重开长正文，面板读写接近 5 MiB 的值、拒绝超额写入并恢复，独立窗口核对当前请求的存储读写 | 此场景只使用临时库存 |
 
 ### 跨应用划词翻译
 
