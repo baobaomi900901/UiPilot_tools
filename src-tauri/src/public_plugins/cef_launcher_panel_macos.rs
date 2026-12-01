@@ -1,11 +1,14 @@
 //! Local acceptance host only. Each installed Panel has a separately attested
 //! browser process, anonymous socket and pixel file. No page chooses a path.
+#[cfg(feature="macos-plugin-local-qa")]
 #[path = "cef_window_picker_macos.rs"]
 mod window_picker;
 #[path = "cef_storage_macos.rs"]
 mod storage_wire;
+#[cfg(feature="macos-plugin-local-qa")]
 #[path = "cef_share_macos.rs"]
 mod launcher_share;
+#[cfg(feature="macos-plugin-local-qa")]
 pub(crate) use launcher_share::{share_state, share_select, share_end};
 use super::window::WindowDestination;
 use super::*;
@@ -71,6 +74,7 @@ unsafe extern "C" {
 
 pub(super) use crate::public_plugins::cef_renderer_macos::peer_live;
 use crate::public_plugins::cef_renderer_macos::{Browser,RendererLauncher,RendererSpare,PREWARM_KEYS,receive_packet};
+#[cfg(feature="macos-plugin-local-qa")]
 #[path = "cef_renderer_local_macos.rs"]
 mod local_renderer;
 #[cfg(feature="macos-plugin-local-qa")]
@@ -78,7 +82,10 @@ mod local_renderer;
 mod diagnostics;
 #[cfg(feature="macos-plugin-local-qa")]
 pub(crate) use diagnostics::*;
+#[cfg(feature="macos-plugin-local-qa")]
 use diagnostics::smoke_stage;
+#[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+fn smoke_stage(_: &str) {}
 enum DocumentPort {
     Panel(Endpoint),
     Window(Arc<ManagementState>, Arc<WindowDocument>),
@@ -136,11 +143,20 @@ struct Active {
     sender: std::sync::mpsc::SyncSender<Value>,
     focus: Mutex<Option<(u64, std::sync::mpsc::SyncSender<bool>)>>,
     focus_seq: AtomicU64,
+    #[cfg(feature="macos-plugin-local-qa")]
     diagnostics: diagnostics::Observations,
     image_dirty: AtomicBool,
     menu_ticket: Mutex<Option<String>>,
     share_hidden: AtomicBool,
     hide: Mutex<Option<(u64,std::time::Instant,bool)>>,
+}
+#[cfg(any(test,feature="macos-plugin-signed-presentation"))]
+fn signed_document_operation(window:bool, body:&str)->bool {
+    let op=body.split_once('\n').map_or(body,|(op,_)|op);
+    if matches!(op,"take"|"storage"|"storage.begin"|"storage.chunk"|"storage.commit"|"storage.read"|"storage.abort") {return true;}
+    if window {return op=="ack";}
+    body.starts_with('{') || matches!(op,"ready"|"keys.ready"|"keys.take"|"keys.done"|"status"|"host.focus"|
+        "actions.ready"|"actions.submit"|"actions.restore"|"host.hide.admit"|"host.hide.observed"|"host.hide.commit")
 }
 fn history_operation(body: &str) -> Option<(u32, &str)> {
     if body == "history.clear" { return Some((38, "")); }
@@ -184,6 +200,7 @@ impl Active {
         }
         let _ = self.shutdown.shutdown(Shutdown::Both);
         self.endpoint.close();
+        #[cfg(feature="macos-plugin-local-qa")]
         if self.endpoint.shell().is_none() { launcher_share::retired(&self.app,self.epoch); }
         let view = self.view.swap(0, Ordering::SeqCst);
         if view != 0 {
@@ -224,6 +241,7 @@ impl Active {
         let focused = rx.recv_timeout(Duration::from_secs(2)).ok() == Some(true);
         self.focus.lock().ok()?.take();
         if !focused || !self.current() { return None; }
+        #[cfg(feature="macos-plugin-local-qa")]
         self.diagnostics.focus_ack(req);
         Some("null".into())
     }
@@ -281,6 +299,8 @@ impl Active {
         if !self.current() {
             return None;
         }
+        #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+        if !signed_document_operation(matches!(&self.endpoint,DocumentPort::Window(..)),body) {return None;}
         if body.starts_with("storage\n") || body.starts_with("storage.") {
             let result = self.storage.lock().ok()?.handle(body, |bytes| match &self.endpoint {
                 DocumentPort::Panel(ep) => {
@@ -314,9 +334,11 @@ impl Active {
                 );
             }
         };
+        #[cfg(feature="macos-plugin-local-qa")]
         if let Some(input) = body.strip_prefix("share.begin\n") {
             return launcher_share::begin(self,ep,input).map(|ok| ok.to_string());
         }
+        #[cfg(feature="macos-plugin-local-qa")]
         if let Some(input) = body.strip_prefix("share.received\n") {
             return launcher_share::received(self,ep,input);
         }
@@ -335,6 +357,7 @@ impl Active {
         if body.starts_with("host.hide.") {return self.hide_control(body);}
         if let Some(ticket) = body.strip_prefix("actions.ready\n") {
             if self.menu_ticket.lock().ok()?.as_deref() != Some(ticket) { return None; }
+            #[cfg(feature="macos-plugin-local-qa")]
             self.diagnostics.menu_ready(true);
             return Some("null".into());
         }
@@ -429,12 +452,14 @@ struct Owner {
     next: AtomicU64,
     warm: Arc<RendererSpare<Browser>>,
     active: Mutex<Option<Arc<Active>>>,
+    #[cfg(feature="macos-plugin-local-qa")]
     share_view: Mutex<Option<launcher_share::TransferView>>,
 }
 impl Owner {
     fn queue_actions(panel: &Active, source: &str, ticket: &str) -> bool {
         let session = panel.epoch;
         let Ok(mut pending) = panel.menu_ticket.lock() else { return false };
+        #[cfg(feature="macos-plugin-local-qa")]
         panel.diagnostics.menu_ready(false);
         *pending = (source == "hostInput").then(|| ticket.to_owned());
         if panel.send(json!({"op":"actions","sessionEpoch":session.to_string(),"source":source,"ticket":ticket})) {
@@ -623,7 +648,7 @@ impl Owner {
             .ok()?;
         // This phase transition is available only following the authenticated
         // CEF blank callback. WebKit native navigation proof remains separate.
-        if !authority.admit_renderer_navigation(&guard) {
+        if !browser.checkout_valid() || !authority.admit_renderer_navigation(&guard) {
             return None;
         }
         let destination = PanelDestination {
@@ -661,10 +686,14 @@ impl Owner {
             sender: tx,
             focus: Mutex::new(None),
             focus_seq: AtomicU64::new(0),
+            #[cfg(feature="macos-plugin-local-qa")]
             diagnostics: Default::default(),
             image_dirty: AtomicBool::new(false),
             menu_ticket: Default::default(),
+            #[cfg(feature="macos-plugin-local-qa")]
             share_hidden: AtomicBool::new(launcher_share::initial_hidden(self,epoch)),
+#[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+            share_hidden: AtomicBool::new(false),
             hide: Mutex::new(None),
         });
         let admitted = (|| {
@@ -680,7 +709,7 @@ impl Owner {
             }
             let rows = state.endpoint.assets()?;
             smoke_stage("assets");
-            if !state.write(json!({"op":"mount","resources":rows})) {
+            if !browser.checkout_valid() || !state.write(json!({"op":"mount","resources":rows})) {
                 return None;
             }
             let pixels = browser.pixels.try_clone().ok()?;
@@ -788,6 +817,7 @@ impl Owner {
         let launcher = self.renderer.clone();
         std::thread::spawn(move || {
             let window = state.endpoint.shell().is_some();
+            #[cfg(feature="macos-plugin-local-qa")]
             let timed_request = match &state.endpoint {
                 DocumentPort::Window(_, doc) if crate::local_window_timing::active() =>
                     crate::local_window_timing::number(&doc.context.request_id),
@@ -844,6 +874,7 @@ impl Owner {
                 match packet["op"].as_str() {
                     Some("loaded") if !loaded => {
                         loaded = true;
+                        #[cfg(feature="macos-plugin-local-qa")]
                         if let Some(request)=timed_request {
                             crate::local_window_timing::event("documentLoaded",json!({"request":request}));
                         }
@@ -854,6 +885,7 @@ impl Owner {
                         let Some(body) = packet["body"].as_str() else {
                             break;
                         };
+                        #[cfg(feature="macos-plugin-local-qa")]
                         if window && body.starts_with("file\n") {
                             if !window_picker::enqueue(&state, sequence, &body[5..]) { break; }
                             continue;
@@ -861,12 +893,15 @@ impl Owner {
                         if window && body == "close" {
                             break;
                         }
+                        #[cfg(feature="macos-plugin-local-qa")]
                         diagnostics::before_call(window,body);
                         let value = state.dispatch(body);
+                        #[cfg(feature="macos-plugin-local-qa")]
                         diagnostics::after_call(&state,window,body,value.as_deref());
                         let panel_ack = !window && !acknowledged && body.starts_with('{')
                             && value.as_deref() == Some("true");
                         if window && body.starts_with("ack\n") && value.as_deref() == Some("true") {
+                            #[cfg(feature="macos-plugin-local-qa")]
                             if let Some(request)=timed_request.filter(|_| !acknowledged) {
                                 crate::local_window_timing::event("updateAcknowledged",json!({"request":request}));
                             }
@@ -896,6 +931,7 @@ impl Owner {
                                         && view != 0
                                         && unsafe {
                                             let visible=uipilot_cef_window_present(view as *mut c_void);
+                                            #[cfg(feature="macos-plugin-local-qa")]
                                             if let Some(request)=timed_request.filter(|_| visible) {
                                                 uipilot_cef_trace_visible(view as *mut c_void,request);
                                             }
@@ -936,6 +972,7 @@ impl Owner {
         state_for_wait.current().then_some(())
     }
 }
+#[cfg(feature="macos-plugin-local-qa")]
 pub(crate) fn probe() -> bool {
     let Some(renderer) = local_renderer::launcher() else {
         eprintln!("rendererProbe role=host stage=rendererPath");
@@ -962,30 +999,37 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
     let Some(root) = app.path().app_data_dir().ok() else {
         return;
     };
+    #[cfg(feature="macos-plugin-local-qa")]
     let Some(renderer) = local_renderer::launcher() else { return };
+    #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+    let Some(renderer) = crate::public_plugins::cef_renderer_signed_macos::launcher() else {return;};
     // A missing or mismatched component must not advertise effective presentation.
-    let Some(browser) = renderer.open(false) else {
-        return;
-    };
+    let panel = renderer.open(false).filter(Browser::checkout_valid);
+    let window = renderer.open(true).filter(Browser::checkout_valid);
+    if panel.is_none() && window.is_none() { return; }
+    let panel_ready = panel.is_some();
     let owner = Arc::new(Owner {
-        app: app.clone(),
-        root,
-        renderer,
-        runtime,
-        host,
+        app: app.clone(), root, renderer, runtime, host:host.clone(),
         next: AtomicU64::new(1),
-        warm: RendererSpare::ready(browser),
+        warm: RendererSpare::from_optional(panel),
         active: Mutex::new(None),
+        #[cfg(feature="macos-plugin-local-qa")]
         share_view: Default::default(),
     });
-    if let Some(window) = owner.renderer.open(true) {
+    #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+    let roles = u8::from(panel_ready) | (u8::from(window.is_some()) << 1);
+    if let Some(window) = window {
         app.manage(Arc::new(WindowTransfers::new(Arc::new(WindowOwner {
             owner: owner.clone(),
             warm: RendererSpare::ready(window),
         }))));
     }
-    app.manage(owner.clone());
-    app.manage(owner as Presenter);
+    if panel_ready {
+        app.manage(owner.clone());
+        app.manage(owner as Presenter);
+    }
+    #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+    host.signed_renderer_roles.store(roles, Ordering::Release);
 }
 
 struct WindowOwner {
@@ -1048,7 +1092,7 @@ impl WindowRenderer for WindowOwner {
                 session_generation: session,
             })
             .ok()?;
-        if !authority.admit_renderer_navigation(&guard) {
+        if !browser.checkout_valid() || !authority.admit_renderer_navigation(&guard) {
             return None;
         }
         let alive = Arc::new(());

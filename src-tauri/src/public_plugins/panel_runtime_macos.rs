@@ -200,7 +200,7 @@ pub(in crate::public_plugins) struct WindowInitialization {
     origin: Option<(std::sync::Weak<LauncherRuntime>,Arc<()>,super::super::panel_native_macos::window::WindowDestination)>,
 }
 impl WindowInitialization {
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     pub(in crate::public_plugins) fn shell_owner(&self) -> (&str,u64) {
         (&self.context.plugin_id,self.context.plugin_generation)
     }

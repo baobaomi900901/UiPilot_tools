@@ -100,11 +100,13 @@ pub(crate) fn setup(app: &mut tauri::App) {
     app.manage(registries);
     app.manage(Arc::clone(&service));
     if service.runtime.presentation_services_available() {
-        #[cfg(feature="macos-plugin-local-qa")]
+        #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
         crate::public_plugins::panel_native_macos::cef_launcher::register(app.handle(),service.runtime.clone(),service.management.clone());
+        if service.runtime.signed_surfaces().is_none() {
         let _ = service.management.history_paste.set(Arc::new(paste::PanelPaste(app.handle().clone())));
         if let Some(owner) = crate::clipboard_history::macos_owner::HistoryOwner::native() {
             let _ = service.management.history_owner.set(owner);
+        }
         }
     }
     service.refresh();

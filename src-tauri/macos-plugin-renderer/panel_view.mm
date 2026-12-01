@@ -63,6 +63,7 @@ static NSMapTable<NSString*,UiPluginShell*>* shells() {
   if([shells() objectForKey:self.subject]==self) [shells() removeObjectForKey:self.subject];
 }
 @end
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
 extern "C" bool uipilot_cef_smoke_painted(void*,bool);
 static int windowTraceFd = STDERR_FILENO;
 extern "C" void uipilot_cef_trace_output(int fd) { windowTraceFd = fd; }
@@ -81,6 +82,7 @@ extern "C" void uipilot_cef_trace_visible(void* handle,uint64_t request) {
   view->timingRequest=request;
   traceContentFrame(view);
 }
+#endif
 @implementation UiInstalledPanelView
 - (BOOL)isFlipped {return YES;}
 - (BOOL)acceptsFirstResponder {return YES;}
@@ -98,7 +100,11 @@ extern "C" void uipilot_cef_trace_visible(void* handle,uint64_t request) {
   CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   CGImageRef image=CGImageCreate(w,h,8,32,w*4,space,kCGBitmapByteOrder32Little|kCGImageAlphaPremultipliedFirst,provider,NULL,false,kCGRenderingIntentDefault);
   CGColorSpaceRelease(space);CGDataProviderRelease(provider);
-  if(image) { self.layer.contents=(__bridge id)image; CGImageRelease(image);lastFrame=sequence; if(timingRequest) traceContentFrame(self); }
+  if(image) { self.layer.contents=(__bridge id)image; CGImageRelease(image);lastFrame=sequence;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+    if(timingRequest) traceContentFrame(self);
+#endif
+ }
 }
 - (BOOL)sendPointer:(NSDictionary*)packet {
   if(!input || self.hidden || !self.window) return NO;
@@ -312,6 +318,7 @@ extern "C" void uipilot_panel_view_share_hidden(void* handle,bool hidden) {
 }
 // The plugin never receives a path. Only this view's attached system sheet
 // can grant transient read access, which ends after the bounded native read.
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
 extern "C" bool uipilot_cef_pick_text(void* handle,void* context,
     void (*complete)(void*,int32_t,const uint8_t*,size_t)) {
   if(!NSThread.isMainThread || !handle || !context || !complete) return false;
@@ -351,11 +358,14 @@ extern "C" void uipilot_cef_finish_picker(void* handle,bool focus) {
   if(focus && view.shell.active==view && view.shell.visible && view->input)
     [view.shell makeFirstResponder:view];
 }
+#endif
 extern "C" void uipilot_panel_view_close(void* handle) {
   if(!NSThread.isMainThread || !handle) return;
   UiInstalledPanelView* view=(__bridge_transfer UiInstalledPanelView*)handle;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
   [view.filePicker cancel:nil];
   uipilot_cef_finish_picker(handle,false);
+#endif
   [view cancelPointer];
   [NSNotificationCenter.defaultCenter removeObserver:view.blurObserver];
   view.blurObserver=nil;
@@ -439,6 +449,7 @@ extern "C" bool uipilot_panel_view_focus(void* handle,void* target) {
          destination.window==window && [window makeFirstResponder:destination];
 }
 
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
 // Used only by the focused same-bundle LOCAL launcher smoke.
 extern "C" bool uipilot_smoke_wk_key(void* target, unsigned short code) {
   if (!NSThread.isMainThread || !target) return false;
@@ -490,6 +501,7 @@ extern "C" bool uipilot_cef_smoke_suffix_arrow(void* handle, void* target, bool 
   return !panel.hidden && panel.window==web.window && uipilot_smoke_wk_key(target,right?124:123);
 }
 
+#endif
 // Only the trusted launcher WKWebView may deliver the host-owned hide event.
 // The content process supplies neither script nor selector nor window identity.
 extern "C" void uipilot_cef_panel_hide(void* handle,void* web,uint64_t epoch,bool commit,
@@ -509,6 +521,7 @@ extern "C" void uipilot_cef_panel_hide(void* handle,void* web,uint64_t epoch,boo
   }];
 }
 
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
 extern "C" uint32_t uipilot_cef_view_paint_state(void* handle) {
   if (!handle || !NSThread.isMainThread) return 0;
   UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
@@ -553,3 +566,4 @@ extern "C" uintptr_t uipilot_cef_smoke_visible_window(void* handle, bool close) 
   }
   return reinterpret_cast<uintptr_t>((__bridge void*)shell);
 }
+#endif

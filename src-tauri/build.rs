@@ -52,11 +52,13 @@ fn main() {
             smoke.file("macos-plugin-renderer/smoke.c").compile("uipilot_renderer_smoke");
             cc::Build::new().file("macos-plugin-renderer/peer.m").flag("-fobjc-arc").compile("uipilot_renderer_peer");
         }
-        if local_qa {
+        if local_qa || std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_SIGNED_PRESENTATION").is_some() {
             for file in ["panel_view.mm", "panel_pixels.h", "panel_channel.h"] {
                 println!("cargo:rerun-if-changed=macos-plugin-renderer/{file}");
             }
-            cc::Build::new().cpp(true).file("macos-plugin-renderer/panel_view.mm")
+            let mut viewport=cc::Build::new();
+            if local_qa {viewport.define("UIPILOT_RUNTIME_LOCAL_QA", None);}
+            viewport.cpp(true).file("macos-plugin-renderer/panel_view.mm")
                 .flag("-std=c++20").flag("-fobjc-arc").flag("-mmacosx-version-min=15.7.4")
                 .compile("uipilot_renderer_panel_view");
             println!("cargo:rustc-link-lib=framework=QuartzCore");

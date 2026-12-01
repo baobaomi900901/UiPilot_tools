@@ -32,6 +32,25 @@ impl RuntimeTransport for SignedMainResult {
     }
 }
 
+#[cfg(feature="macos-plugin-signed-presentation")]
+pub(super) struct SignedPresentation(pub(super) std::sync::Weak<super::ManagementState>);
+#[cfg(feature="macos-plugin-signed-presentation")]
+impl RuntimeTransport for SignedPresentation {
+    fn signed_surfaces(&self)->Option<u8>{
+        Some(self.0.upgrade().map_or(0,|m|m.signed_renderer_roles.load(std::sync::atomic::Ordering::Acquire)))
+    }
+    fn timeout_proof(&self)->bool{true}
+    fn readiness(&self,frame:&[u8],active:&AtomicBool)->Option<Vec<u8>>{SignedMainResult.readiness(frame,active)}
+    fn run(&self,input:RuntimeInput,cancel:Cancellation)->Result<TerminalResult,Error> {
+        let manifest=input.package.manifest();
+        if manifest.signed_main_result_package(){return SignedMainResult.run(input,cancel);}
+        let command=input.invocation.command_id.as_deref().unwrap_or("default");
+        if input.invocation.image.is_some() || command!="default" || !manifest.signed_surface().is_some_and(|mode|
+            super::super::package_macos::signed_surface_available(self.signed_surfaces().unwrap_or(0),mode)) {return Err(Error::Unavailable);}
+        SignedAcceptance.run(input,cancel)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

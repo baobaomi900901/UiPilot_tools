@@ -664,6 +664,23 @@ impl PublicManifestV1 {
             })
     }
 
+    // Product CEF currently provides storage, host keys and basic Window updates.
+    #[cfg(target_os="macos")]
+    pub(crate) fn signed_surface(&self) -> Option<PublicOutputMode> {
+        let command=self.legacy_command()?;
+        if !self.supported_platforms.contains(&PublicPlatform::Macos)
+            || command.activation_mode!=PublicActivationMode::Submit || !command.input_capabilities.is_empty()
+            || self.network.is_some() || self.share.is_some() || self.runtime.result_actions {return None;}
+        match command.output_mode {
+            PublicOutputMode::Panel if self.window.is_none() && self.permissions==[PublicPermission::UiPanel] &&
+                self.panel.as_ref().is_some_and(|p| p.entry=="dist/panel.html" && !p.runtime_actions) => Some(PublicOutputMode::Panel),
+            PublicOutputMode::Window if self.panel.is_none() && self.permissions.contains(&PublicPermission::UiWindow) &&
+                self.permissions.iter().all(|p| matches!(p, PublicPermission::UiWindow | PublicPermission::NotificationsPublish)) &&
+                self.window.as_ref().is_some_and(|w|w.entry=="dist/window.html" && !w.runtime_actions) => Some(PublicOutputMode::Window),
+            _=>None,
+        }
+    }
+
     /// A legacy boundary: never projects a new commands package to one scalar command.
     pub(crate) fn legacy_command(&self) -> Option<&PublicCommandV1> {
         if self.commands.is_none() {

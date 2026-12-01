@@ -229,8 +229,12 @@ pub(super) struct RendererSpare<T> {
 
 impl<T: Send + 'static> RendererSpare<T> {
     pub(super) fn ready(value: T) -> Arc<Self> {
+        Self::from_optional(Some(value))
+    }
+
+    pub(super) fn from_optional(value: Option<T>) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(SpareState::Ready(value)),
+            state: Mutex::new(value.map_or(SpareState::Empty, SpareState::Ready)),
             finished: std::sync::Condvar::new(),
         })
     }

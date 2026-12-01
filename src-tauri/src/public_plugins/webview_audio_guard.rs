@@ -207,7 +207,7 @@ impl WebViewGuardAuthority {
         current.remove(&instance.label).map(|record| record.owner)
     }
 
-    #[cfg(all(target_os="macos",feature="macos-plugin-local-qa"))]
+    #[cfg(all(target_os="macos",any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation")))]
     pub(super) fn admit_renderer_navigation(&self, guard:&WebViewGuardHandle)->bool {
         self.authorize_navigation(guard)
     }

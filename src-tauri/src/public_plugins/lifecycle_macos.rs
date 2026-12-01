@@ -615,6 +615,9 @@ impl MacPluginLifecycle {
         );
         if reload { self.commit_changed(candidate, &id) } else { self.commit(candidate, &id) }
     }
+    pub(super) fn package_manifest(&self, id: &str) -> Option<&super::manifest::PublicManifestV1> {
+        self.packages.get(id).map(VerifiedPackage::manifest)
+    }
     pub(super) fn disabled_package(&mut self, id: &str, signed: bool) -> Result<Option<VerifiedPackage>> {
         self.current()?;
         Ok(self.document.plugins.get(id).filter(|row| !row.enabled && !row.cleanup_pending && (signed || row.fault.is_some()))

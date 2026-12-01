@@ -129,7 +129,10 @@ impl Tree {
         }
         Ok(())
     }
-    fn finish(self, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
+    fn finish(self,host:&PublicPluginHost,candidate:bool)->Result<VerifiedPackage>{
+        self.finish_with_surfaces(host,candidate,0)
+    }
+    fn finish_with_surfaces(self, host:&PublicPluginHost, candidate:bool, signed_surfaces:u8)->Result<VerifiedPackage> {
         if self
             .resources
             .keys()
@@ -142,6 +145,10 @@ impl Tree {
             .get("plugin.json")
             .ok_or(PublicPackageError::InvalidPackage)?;
         validate_mac_json(manifest_bytes).ok_or(PublicPackageError::InvalidPackage)?;
+        // Product enabling of one CEF surface must never enable any other candidate capability.
+        let product_surface = signed_surfaces != 0 && serde_json::from_slice(manifest_bytes).ok()
+            .and_then(|manifest| signed_package_surface(&manifest, signed_surfaces)).is_some();
+        let mac_https_candidate=candidate || product_surface;
         let manifest = parse_manifest_profile(manifest_bytes, host, mac_https_candidate)?;
         let basic = mac_https_candidate.then(|| super::manifest::basic_mac_surface(&manifest)).flatten();
         let history=mac_https_candidate && super::manifest::is_mac_history_panel(&manifest);
@@ -226,7 +233,7 @@ pub(super) struct WindowContent {
     assets:ViewAssets,
 }
 impl WindowContent {
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     pub(super) fn renderer_paths(&self)->impl Iterator<Item=&str>{
         self.assets.0.keys().map(String::as_str)
     }
@@ -265,7 +272,7 @@ pub(super) struct PanelContent {
     files: ViewAssets,
 }
 impl PanelContent {
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     pub(super) fn renderer_paths(&self) -> impl Iterator<Item=&str> {
         self.files.0.keys().map(String::as_str)
     }
@@ -499,6 +506,21 @@ fn directory_tree(path: &Path) -> Result<Tree> {
 }
 pub(super) fn read_archive(path: &Path, host: &PublicPluginHost) -> Result<VerifiedPackage> {
     read_archive_profile(path, host, false)
+}
+pub(super) fn signed_surface_available(roles: u8, mode: PublicOutputMode) -> bool {
+    match mode {
+        PublicOutputMode::Panel => roles & 1 != 0,
+        PublicOutputMode::Window => roles & 2 != 0,
+        _ => false,
+    }
+}
+
+pub(super) fn signed_package_surface(manifest: &PublicManifestV1, roles: u8) -> Option<PublicOutputMode> {
+    manifest.signed_surface().filter(|mode| signed_surface_available(roles, *mode))
+}
+pub(super) fn read_signed_surface_source(path:&Path,host:&PublicPluginHost,directory:bool,roles:u8)->Result<VerifiedPackage>{
+    let tree=if directory {directory_tree(path)?} else {archive_tree(path)?};
+    tree.finish_with_surfaces(host,false,roles)
 }
 pub(super) fn read_archive_profile(path: &Path, host: &PublicPluginHost, mac_https_candidate: bool) -> Result<VerifiedPackage> {
     archive_tree(path)?.finish(host, mac_https_candidate)
