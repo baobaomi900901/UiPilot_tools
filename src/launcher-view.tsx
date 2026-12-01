@@ -2198,7 +2198,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     plugins?.status === 'error' || (plugins?.items.length ?? 0) > 0
   const busy = settings?.operation !== undefined
   const locked = busy || settings?.readOnly === true
-  const screenshotDirectoryAvailable = core.capabilities.screenshot
+  const screenshotDirectoryAvailable = core.capabilities.platform === 'windows' && core.capabilities.screenshot
   const screenshotDirectoryPath = screenshotDirectoryAvailable ? settings?.screenshotSaveDirectoryPath : '~/Desktop'
   const generalSettingsPanel = (
     <OverlayScrollbarsComponent className="settings-tab-panel settings-general-panel" options={settingsScrollbarOptions}>
@@ -2230,7 +2230,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               {core.capabilities.platform === 'macos' && <MacHotkeyStatusNotice read={core.client.macosHotkeyStatus} revision={hotkeyStatusRevision} />}
             </Form.Item>
             {core.capabilities.macSelectionShortcutSettings && <Form.Item label="划词翻译"><TranslationSelectionHotkey platform="macos" client={core.client} disabled={locked} onRecordingPhase={handleHotkeyRecordingPhase} /></Form.Item>}
-            {core.capabilities.screenshot && (
+            {core.capabilities.screenshot && core.capabilities.platform === 'windows' && (
               <Form.Item label="截图快捷键" htmlFor="settings-screenshot-hotkey" help={settings.screenshotHotkeyStatus === 'unavailable' ? '快捷键不可用，请重新录制或清除后重试。' : settings.screenshotHotkeyStatus === 'active' ? '已启用' : '未设置'}>
                 <HotkeyRecorderInput
                   label="截图快捷键"

@@ -89,6 +89,9 @@ export function resultAvailable(host: HostCapabilities, activation: LauncherResu
       activation.kind === 'completion' && activation.completionText === '/web-search ' && item.title === '/web-search' &&
       item.hasDefaultAction === false && item.favorite?.target.kind === 'builtin' && item.favorite.target.feature === 'webSearch') return true
   if (host.webSearch && !item.favorite && item.iconKind === 'webSearch' && activation.kind === 'executeResult') return true
+  if (host.platform === 'macos' && activation.kind === 'openScreenshot')
+    return host.screenshot && item.title === '/screenshot' && item.iconKind === 'screenshot' &&
+      item.favorite?.target.kind === 'builtin' && item.favorite.target.feature === 'screenshot'
   // Mac supports query values before the full reusable built-in command system.
   if (host.platform === 'macos' && !item.favorite && (
     (['calculator', 'unit', 'date', 'timeZone', 'currency'].includes(item.iconKind ?? '') &&

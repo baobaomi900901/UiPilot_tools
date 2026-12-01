@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UiPilot · 区域截图</title>
+</head>
+<body>
+  <main id="capture" aria-label="截图选区">
+    <img id="frame" alt="" draggable="false">
+    <div id="shade" aria-hidden="true"></div>
+    <div id="selection" hidden aria-hidden="true"></div>
+    <div id="hint">拖动选择区域 · Esc 取消</div>
+    <div id="toolbar" role="group" aria-label="截图操作" hidden>
+      <output id="size" aria-label="选区像素尺寸"></output>
+      <button id="copy" type="button" aria-keyshortcuts="Meta+C">复制</button>
+      <button id="save" type="button" aria-keyshortcuts="Meta+S" title="保存到桌面">保存 PNG</button>
+      <button id="cancel" type="button" aria-keyshortcuts="Escape">取消</button>
+    </div>
+    <div id="status" role="status"></div>
+  </main>
+  <script type="module" src="/src/macos-screenshot.ts"></script>
+</body>
+</html>

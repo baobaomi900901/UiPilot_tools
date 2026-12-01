@@ -66,6 +66,17 @@ pub(crate) fn trusted_page(label: &str, page: &url::Url, config: &tauri::Config)
             trusted_caller(label, "find", page, config))
 }
 
+pub(crate) fn mac_screenshot_enabled() -> bool {
+    cfg!(all(target_os = "macos", feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+pub(crate) fn screenshot_page(label: &str, page: &url::Url, config: &tauri::Config) -> bool {
+    label.starts_with("mac-shot-") && page.path() == "/macos-screenshot.html"
+        && page.query().is_none() && page.fragment().is_none()
+        && trusted_caller(label, label, page, config)
+}
+
 fn require(window: &WebviewWindow, expected: &str) -> Result<(), &'static str> {
     use tauri::Manager;
     let page = window.url().map_err(|_| "invalidCaller")?;
@@ -108,7 +119,7 @@ pub(crate) fn get_host_capabilities(window: WebviewWindow) -> Result<HostCapabil
         mac_plugin_share: cfg!(all(target_os = "macos", feature = "macos-plugin-local-qa")) && surfaces.0,
         mac_plugin_panels: surfaces.0, mac_plugin_windows: surfaces.1,
         plugin_management: cfg!(target_os = "macos"),
-        plugins: windows, files: windows || mac_find_enabled(), screenshot: windows, messages: windows || cfg!(target_os = "macos"), credentials: windows || cfg!(target_os = "macos"),
+        plugins: windows, files: windows || mac_find_enabled(), screenshot: windows || mac_screenshot_enabled(), messages: windows || cfg!(target_os = "macos"), credentials: windows || cfg!(target_os = "macos"),
         login_items: cfg!(all(target_os = "macos", feature = "macos-login-item-preview")),
         quicklinks: true, web_search: true, builtin_features: windows, command_hotkeys: windows, autostart: windows, double_tap: cfg!(any(windows, target_os = "macos")),
     })

@@ -1,14 +1,24 @@
-//! Only the two currently available managed Mac builtins are writable here.
+//! Inventory and enable switches for the managed Mac built-ins.
 use crate::{host_capabilities::require_main, settings::{ManagedBuiltinFeature, SettingsStore}};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, WebviewWindow};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Feature { WebSearch, Quicklinks }
+pub(crate) enum Feature {
+    WebSearch,
+    Quicklinks,
+    #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+    Screenshot,
+}
 impl Feature {
     fn managed(self) -> ManagedBuiltinFeature {
-        match self { Self::WebSearch => ManagedBuiltinFeature::WebSearch, Self::Quicklinks => ManagedBuiltinFeature::Quicklinks }
+        match self {
+            Self::WebSearch => ManagedBuiltinFeature::WebSearch,
+            Self::Quicklinks => ManagedBuiltinFeature::Quicklinks,
+            #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+            Self::Screenshot => ManagedBuiltinFeature::Screenshot,
+        }
     }
 }
 #[derive(Serialize)]
@@ -18,7 +28,9 @@ pub(crate) struct Row { feature: Feature, name: &'static str, command: &'static 
 pub(crate) struct Update { feature: Feature, enabled: bool }
 fn inventory(settings: &SettingsStore) -> Vec<Row> {
     let settings = settings.snapshot();
-    [(Feature::WebSearch, "网页搜索", "/web-search"), (Feature::Quicklinks, "快速链接", "/quicklinks")]
+    [(Feature::WebSearch, "网页搜索", "/web-search"), (Feature::Quicklinks, "快速链接", "/quicklinks"),
+     #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+     (Feature::Screenshot, "区域截图", "/screenshot")]
         .into_iter().map(|(feature, name, command)| Row { feature, name, command, enabled: settings.builtin_feature_enabled(feature.managed()) }).collect()
 }
 fn update(settings: &SettingsStore, input: Update) -> Result<Vec<Row>, &'static str> {
@@ -45,11 +57,12 @@ mod tests {
     #[test]
     fn rejects_unavailable_features_and_extra_fields() {
         for value in [
-            serde_json::json!({"feature":"screenshot","enabled":true}),
             serde_json::json!({"feature":"find","enabled":false}),
             serde_json::json!({"feature":"webSearch","enabled":"false"}),
             serde_json::json!({"feature":"quicklinks","enabled":true,"path":"/tmp/x"}),
         ] { assert!(serde_json::from_value::<Update>(value).is_err()); }
+        assert_eq!(serde_json::from_value::<Update>(serde_json::json!({"feature":"screenshot","enabled":true})).is_ok(),
+            crate::host_capabilities::mac_screenshot_enabled());
     }
     #[test]
     fn toggles_survive_reload_and_preserve_engine_favorites_and_other_features() {

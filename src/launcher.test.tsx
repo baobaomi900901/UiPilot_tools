@@ -9801,6 +9801,35 @@ describe('real adapter and startup', () => {
     } finally { core.destroy() }
   })
 
+  it('offers the Mac screenshot favorite and routes Enter only to region capture', async () => {
+    const { client, emit } = fakeClient()
+    let favorite = false
+    vi.mocked(client.setBuiltinFeatureFavorite).mockImplementation(async () => { favorite = true })
+    vi.mocked(client.searchApps).mockImplementation(async () => ({
+      requestId: 'mac-screenshot', items: [{
+        resultId: 'region', title: '/screenshot', iconKind: 'screenshot', hasDefaultAction: true,
+        activation: { kind: 'openScreenshot' },
+        favorite: { target: { kind: 'builtin', feature: 'screenshot' }, favorite },
+      }],
+    }))
+    const core = createLauncherCore(client, undefined, { ...hostSnapshot('macos'), screenshot: true })
+    await core.start()
+    try {
+      emit(shown('mac-screenshot'))
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+      core.openPluginContextMenu(0)
+      core.setPluginFavorite(0, true)
+      core.closePluginContextMenu()
+      await vi.waitFor(() => expect(core.getSnapshot().results[0].favorite?.favorite).toBe(true))
+      expect(client.setBuiltinFeatureFavorite).toHaveBeenCalledExactlyOnceWith({ feature: 'screenshot', favorite: true })
+      expect(core.getSnapshot().results[0].actions).toEqual([{ actionId: 'screenshot-region', title: '区域截图' }])
+      core.keyDown('Enter', false)
+      await vi.waitFor(() => expect(client.startScreenshot).toHaveBeenCalledExactlyOnceWith({
+        mode: 'region', invocationId: 'mac-screenshot', querySequence: expect.any(Number),
+      }))
+    } finally { core.destroy() }
+  })
+
   it('routes Mac text and slash queries through application search only', async () => {
     const { client, emit } = fakeClient()
     client.cancelTranslationSelection = vi.fn(async () => {})

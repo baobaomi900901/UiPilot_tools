@@ -131,3 +131,24 @@ test('G0 is an explicit local build with separate dashboard and input-only overl
     assert.ok(!read('capabilities/macos-main.json').permissions.includes(permission));
   }
 });
+
+test('Mac screenshot preview limits capture to the launcher and output to the overlay', () => {
+  const security = read('tauri.macos-screenshot.conf.json').app.security;
+  const selected = security.capabilities;
+  assert.deepEqual(selected, ['macos-main', 'macos-screenshot-main', 'macos-screenshot-overlay']);
+  assert.equal(security.csp.replace(' mac-shot-frame:', ''), read('tauri.conf.json').app.security.csp);
+  assert.equal(read('tauri.macos-screenshot.conf.json').identifier, undefined);
+  const main = read('capabilities/macos-screenshot-main.json');
+  const overlay = read('capabilities/macos-screenshot-overlay.json');
+  assert.deepEqual(main.webviews, ['main']);
+  assert.deepEqual(main.permissions, ['allow-start-screenshot']);
+  assert.deepEqual(overlay.webviews, ['mac-shot-*']);
+  for (const acl of [main, overlay]) {
+    assert.deepEqual(acl.platforms, ['macOS']);
+    assert.equal(acl.remote, undefined);
+    assert.equal(acl.windows, undefined);
+    assert.ok(!read('tauri.macos.conf.json').app.security.capabilities.includes(acl.identifier));
+  }
+  assert.deepEqual(overlay.permissions.filter(p => !p.startsWith('core:')).sort(),
+    ['allow-mac-shot-cancel', 'allow-mac-shot-info', 'allow-mac-shot-output', 'allow-mac-shot-ready', 'allow-mac-shot-select']);
+});
