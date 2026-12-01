@@ -15,6 +15,18 @@
 
 本地复验时，先执行 `npm run build --workspace @uipilot/plugin-cli`。对打包输出目录分别执行 `node scripts/desktop-business-archives.mjs verify <目录> windows` 和 `node scripts/desktop-business-archives.mjs verify <目录> macos`，即可核对文件集合、哈希和对应平台的包清单。要导出本机 Mac 验收包，运行 `python3 scripts/package-macos-business-qa.py <标准归档目录> <新的验收目录>`，随后用固定路径 QA App 的 `--plugin-local-qa-validate` 逐包核对宿主准入。
 
+### 包含插件 Runtime、渲染器与钥匙串的 Mac 分发候选
+
+从同一提交使用 `macos-plugin-signed-presentation` 构建 arm64 宿主，依次组装同团队签名的 XPC、支持已安装文档的 CEF；需要数据保护钥匙串的版本再绑定宿主 profile。构建与授权参数见 [Runtime/CEF 操作说明](../src-tauri/macos-plugin-runtime/README.md) 和 [钥匙串组装说明](testing/macos-keychain-signed-qa.md)。
+
+用最终的 App 制作磁盘映像。命令复制并核对组件，挂载生成的只读 DMG，复验其中的宿主签名和两项启动预检，最后输出 DMG 的 SHA-256。
+
+```sh
+python3 scripts/package-macos-plugin-dmg.py UiPilot-Combined.app UiPilot-0.22.0-arm64.dmg --identity CERTIFICATE_SHA1
+```
+
+该步使用与宿主相同的 Developer ID Application 身份签署磁盘映像。发布操作员完成公证、装订和从下载副本安装的验证后，再记录最终分发文件的 SHA-256。使用临时签名进行离线组装回归时，可对相同布局运行 `--adhoc-control`，校验挂载后仍返回零连接、零渲染器启动。
+
 ## Windows 终端打包
 
 在项目根目录运行 `.\Pack.cmd`，也可以双击该文件。仅使用终端菜单，不启动桌面打包窗口。
