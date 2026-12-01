@@ -22,6 +22,16 @@ impl Messages {
         let out=self.store().and_then(|s|s.publish(PublishInput {plugin_id:plugin.into(),plugin_name_snapshot:name.into(),content:text.into()})).map_err(|_|())?;
         Ok(event(&out.summary.revision,out.summary.unread_count))
     }
+
+    #[cfg(feature = "macos-plugin-local-qa")]
+    pub(crate) fn smoke_has_window_message(&self, argument: &str) -> bool {
+        crate::local_launcher_smoke::active() && self.store()
+            .and_then(MessageStore::read_snapshot)
+            .is_ok_and(|snapshot| snapshot.messages.iter().any(|row| {
+                row.plugin_id == "com.uipilot.demo-win"
+                    && row.content.strip_prefix(argument).is_some_and(|suffix| suffix.starts_with(' '))
+            }))
+    }
 }
 fn event(revision:&str,unread:usize) -> Value { json!({"status":"ready","revision":revision,"unreadCount":unread}) }
 fn snapshot(snapshot:MessageSnapshot, icons: &BTreeMap<String,String>) -> Value {

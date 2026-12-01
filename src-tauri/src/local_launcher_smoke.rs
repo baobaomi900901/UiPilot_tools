@@ -214,9 +214,20 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
                         .ok_or("windowReopenPaint")?;
                     // Measure the common case where the user reads the window before issuing another command.
                     std::thread::sleep(Duration::from_secs(3));
-                    let (_, later_shell) = measure_window(app, "reuseAfterPause", submit_window("/demo-win QaWindowLater")?, reopened)
+                    let later_submitted = submit_window("/demo-win QaWindowLater")?;
+                    let (_, later_shell) = measure_window(app, "reuseAfterPause", later_submitted, reopened)
                         .ok_or("windowLaterReusePaint")?;
                     if later_shell != reopened_shell { return Err("windowLaterReusedShell"); }
+                    let messages = app.state::<Arc<crate::macos_messages::Messages>>();
+                    if !wait(|| messages.smoke_has_window_message("QaWindowLater")) {
+                        return Err("windowNotificationMissing");
+                    }
+                    let delivered = later_submitted.elapsed();
+                    if delivered < Duration::from_secs(10) {
+                        return Err("windowNotificationEarly");
+                    }
+                    println!("{{\"windowNotificationObservedUs\":{}}}", delivered.as_micros());
+                    stage("windowNotificationDelivered");
                     stage("windowReuseAndReopen");
                     stage(name);
                     continue;
