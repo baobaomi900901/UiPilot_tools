@@ -21,6 +21,15 @@ mod checks {
     #[test] fn nested_failure() { panic!("expected control failure"); }
     #[test] #[ignore] fn ignored_case() {}
 }
+mod public_plugins { mod tests {
+    #[test] #[ignore] fn windows_admits_published_desktop_candidates() {
+        let root = std::path::PathBuf::from(std::env::var_os("UIPILOT_DESKTOP_CANDIDATES").unwrap());
+        for entry in std::fs::read_dir(root).unwrap() {
+            let filename = entry.unwrap().file_name();
+            println!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {}", filename.to_str().unwrap());
+        }
+    }
+} }
 '@ | Set-Content -LiteralPath $source -Encoding ascii
     & $Rustc --test $source -o $exe
     if ($LASTEXITCODE -ne 0) { throw 'Failed to build libtest control' }
@@ -36,9 +45,25 @@ mod checks {
         ('[{"module":"checks","cases":["' + $caseName + '"]}]') | Set-Content -LiteralPath $selection -Encoding ascii
         & $runner -TestExecutable $exe -ReportPath $report
         $log = Get-Content -LiteralPath $report -Raw
-        if ($LASTEXITCODE -ne $code -or !$log.Contains('--list discovered 3 tests') -or !$log.Contains($observation)) {
+        if ($LASTEXITCODE -ne $code -or !$log.Contains('--list discovered 4 tests') -or !$log.Contains($observation)) {
             throw ("Unexpected control result for " + $caseName + ": " + $log)
         }
+    }
+    $archives = Join-Path $root 'shared archives'
+    [void] [IO.Directory]::CreateDirectory($archives)
+    foreach ($name in 'clipboard-history', 'notes', 'ocr', 'pomodoro', 'translate') {
+        $archive = Join-Path $archives ("com.uipilot.{0}-1.2.3-desktop-candidate.uipilot-plugin" -f $name)
+        [IO.File]::WriteAllBytes($archive, [Text.Encoding]::ASCII.GetBytes('abc'))
+    }
+    '[{"module":"checks","cases":["directory_is_isolated"]}]' | Set-Content -LiteralPath $selection -Encoding ascii
+    & $runner -TestExecutable $exe -ReportPath $report -CandidateDirectory $archives
+    if ($LASTEXITCODE -ne 0 -or @(Select-String -LiteralPath $report -Pattern '^STAGED id=').Count -ne 5) {
+        throw 'The five native staging receipts were not retained.'
+    }
+    [IO.File]::WriteAllText($archive, 'different bytes')
+    & $runner -TestExecutable $exe -ReportPath $report -CandidateDirectory $archives
+    if ($LASTEXITCODE -eq 0 -or !(Get-Content -LiteralPath $report -Raw).Contains('Unexpected native staging receipt')) {
+        throw 'Changed archive bytes did not invalidate the staging receipt.'
     }
     Write-Host 'PASS: discovery, isolated working directory, failures, ignored and missing cases'
 } finally {

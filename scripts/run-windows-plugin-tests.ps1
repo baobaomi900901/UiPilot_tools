@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [string] $TestExecutable = (Join-Path $PSScriptRoot 'UiPilotWindowsTests.exe'),
-    [string] $ReportPath = (Join-Path $PSScriptRoot 'windows-execution.log')
+    [string] $ReportPath = (Join-Path $PSScriptRoot 'windows-execution.log'),
+    [string] $CandidateDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -16,7 +17,7 @@ function Write-Report([string] $Line) {
     [IO.File]::AppendAllText($report, $Line + [Environment]::NewLine, $utf8)
 }
 
-function Invoke-Libtest([string[]] $Arguments) {
+function Invoke-Libtest([string[]] $Arguments, [string] $Archives) {
     $process = New-Object Diagnostics.Process
     try {
         $start = $process.StartInfo
@@ -29,6 +30,7 @@ function Invoke-Libtest([string[]] $Arguments) {
         $start.RedirectStandardError = $true
         $start.WorkingDirectory = $scratch
         foreach ($key in @('TMP', 'TEMP', 'TMPDIR')) { $start.EnvironmentVariables[$key] = $scratch }
+        if ($Archives) { $start.EnvironmentVariables['UIPILOT_DESKTOP_CANDIDATES'] = $Archives }
         [void] $process.Start()
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
@@ -41,6 +43,34 @@ function Invoke-Libtest([string[]] $Arguments) {
     } finally {
         $process.Dispose()
     }
+}
+
+function Test-DesktopCandidates([string] $Directory, $Discovered) {
+    $archives = (Get-Item -LiteralPath $Directory -ErrorAction Stop).FullName
+    $case = 'public_plugins::tests::windows_admits_published_desktop_candidates'
+    if (!$Discovered.Contains($case)) { throw ("Native archive staging test missing: " + $case) }
+    $run = Invoke-Libtest -Arguments @($case, '--ignored', '--exact', '--nocapture', '--test-threads=1') -Archives $archives
+    Write-Report $run.Out
+    if ($run.Err) { Write-Report $run.Err }
+    if ($run.Code -ne 0 -or $run.Out -notmatch '(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+        throw 'Native Windows archive staging did not pass'
+    }
+    $wanted = 'clipboard-history', 'notes', 'ocr', 'pomodoro', 'translate'
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    # With --nocapture, libtest can place the first receipt after its test-name prefix.
+    $rows = [regex]::Matches($run.Out, '(?m)([a-f0-9]{64})  (com\.uipilot\.([a-z-]+))-([0-9]+\.[0-9]+\.[0-9]+)-desktop-candidate\.uipilot-plugin\r?$')
+    foreach ($row in $rows) {
+        $plugin = $row.Groups[3].Value
+        $id = $row.Groups[2].Value
+        $version = $row.Groups[4].Value
+        $hash = $row.Groups[1].Value
+        $archive = Join-Path $archives ("{0}-{1}-desktop-candidate.uipilot-plugin" -f $id, $version)
+        if ($wanted -cnotcontains $plugin -or !$seen.Add($id) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ine $hash) {
+            throw ("Unexpected native staging receipt: " + $id)
+        }
+        Write-Report ("STAGED id={0} version={1} sha256={2}" -f $id, $version, $hash)
+    }
+    if ($seen.Count -ne $wanted.Count) { throw ("Incomplete native archive staging receipts: " + $seen.Count) }
 }
 
 try {
@@ -66,6 +96,7 @@ try {
     }
     if ($available.Count -eq 0) { throw '--list did not discover any tests' }
     Write-Report ("--list discovered " + $available.Count + " tests in the executable.")
+    if ($CandidateDirectory) { Test-DesktopCandidates $CandidateDirectory $available }
     $configuration = Get-Content -LiteralPath $selection -Raw | ConvertFrom-Json
     $groups = @($configuration)
     if ($groups.Count -eq 0) { throw 'No test groups configured' }

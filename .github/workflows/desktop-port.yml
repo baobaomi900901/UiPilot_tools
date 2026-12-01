@@ -212,11 +212,7 @@ jobs:
             $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'uipilot_lib' -and $_.profile.test -and $_.executable
           })
           if ($artifacts.Count -ne 1) { throw 'Expected one native Windows library test executable' }
-          $case = 'public_plugins::tests::windows_admits_published_desktop_candidates'
-          $nativeReceipt = & $artifacts[0].executable --ignored --exact $case --show-output --test-threads=1 --color never
-          if ($LASTEXITCODE -or $nativeReceipt -notcontains "test $case ... ok") { throw 'Native Windows archive admission did not pass' }
-          $nativeReceipt
-          & .\scripts\run-windows-plugin-tests.ps1 -TestExecutable $artifacts[0].executable -ReportPath (Join-Path $env:RUNNER_TEMP "windows-execution-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.log")
+          & .\scripts\run-windows-plugin-tests.ps1 -TestExecutable $artifacts[0].executable -CandidateDirectory $env:UIPILOT_DESKTOP_CANDIDATES -ReportPath (Join-Path $env:RUNNER_TEMP "windows-execution-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.log")
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
