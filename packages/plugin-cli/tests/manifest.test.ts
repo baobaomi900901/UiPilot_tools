@@ -43,6 +43,26 @@ describe('validateManifest', () => {
     }
   }
 
+  it('admits desktop named OCR alongside a text command with independent provider permissions', () => {
+    const { command, ...base } = imageManifest()
+    const commands = [{ ...command, id: 'scan' }, {
+      id: 'text', defaultName: 'status', activationMode: 'live', outputMode: 'mainResult', inputRequired: false,
+    }]
+    const shared = { ...base, supportedPlatforms: ['windows', 'macos'], commands }
+    const hostService = { network: { httpsHosts: ['aip.baidubce.com'] }, permissions: ['credentials.baiduOcr', 'network.https'] }
+    for (const candidate of [shared, { ...shared, ...hostService }]) {
+      const bytes = Buffer.from(JSON.stringify(candidate))
+      expect(validateManifest(bytes, 'macos', undefined, 'macos-signed').ok).toBe(true)
+      expect(validateManifest(bytes, 'windows').ok).toBe(true)
+      expect(validateManifest(bytes, 'macos').ok).toBe(false)
+    }
+    const wrong = Buffer.from(JSON.stringify({ ...shared, ...hostService, commands: [
+      { ...commands[0], activationMode: 'live' }, commands[1],
+    ] }))
+    expect(validateManifest(wrong, 'macos', undefined, 'macos-signed').ok).toBe(false)
+    expect(validateManifest(wrong, 'windows').ok).toBe(false)
+  })
+
   it('accepts opted-in image OCR on single and named commands while old commands omit capabilities', () => {
     const value = imageManifest()
     expect(validate(value)).toMatchObject({ ok: true })
@@ -59,7 +79,7 @@ describe('validateManifest', () => {
     ['panel output', (v: any) => { v.command.outputMode = 'panel'; v.panel = { entry: 'dist/panel.html' }; v.permissions = ['ui.panel'] }],
     ['window output', (v: any) => { v.command.outputMode = 'window'; v.window = { entry: 'dist/window.html' }; v.permissions = ['ui.window'] }],
     ['old host floor', (v: any) => { v.minimumHostVersion = '0.19.0' }],
-    ['macOS declaration', (v: any) => { v.supportedPlatforms = ['windows', 'macos'] }],
+    ['missing target platform', (v: any) => { v.supportedPlatforms = ['macos'] }],
   ])('rejects image OCR with %s', (_label, mutate) => {
     const value = imageManifest()
     mutate(value)

@@ -564,7 +564,11 @@ The hook grants no effect permission and does not authorize automatic speech.
 
 ## Host 0.20.0：图片输入与百度 OCR
 
-Windows 的 `submit + mainResult` 命令可声明 `inputCapabilities: ["image.ocr"]`，要求 `minimumHostVersion >= 0.20.0`。单命令和多命令包均可使用；未知或重复能力、live、window 及其他平台组合被拒绝。Host 0.20.0 不支持图片 Panel；Host 0.21.0 的扩展见下一节。省略该字段保留原文字合同。此声明表示图片 OCR 输入能力，不代表网络或凭据授权。
+Windows 和采用签名 Runtime 的 Mac 宿主均支持图片 MainResult。
+
+`submit + mainResult` 命令可声明 `inputCapabilities: ["image.ocr"]`，要求 `minimumHostVersion >= 0.20.0`。单命令和多命令包均可使用；未知或重复能力、live 或 window 被拒绝。Host 0.20.0 不支持图片 Panel；Host 0.21.0 的扩展见下一节。省略该字段保留原文字合同。此声明表示图片 OCR 输入能力，不代表网络或凭据授权。
+
+Mac 和双平台包可仅使用本次请求的只读图片描述符。调用宿主百度 OCR 时还需声明并获得 `credentials.baiduOcr` 和 `network.https`，唯一 HTTPS 主机为 `aip.baidubce.com`，不配置插件 bearer 凭据。两种模式均可额外声明 `clipboard.write`；包内命令均为 MainResult，且不声明结果动作。文本命令可与图片命令共存，仅后者出现在图片列表中。
 
 主输入框粘贴图片后，宿主列出已启用且兼容的 OCR 命令，用户回车选择后才调用 Runtime。`PluginInvocation.input` 仍是字符串，图片请求另含只读 `image: {id, mimeType, width, height, byteLength}`。图片满足 OCR 命令的必需输入，无需额外输入文字；无图片时不能执行识别。
 

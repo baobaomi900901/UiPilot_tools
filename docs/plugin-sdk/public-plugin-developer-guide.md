@@ -1293,7 +1293,7 @@ The hook grants no effect permission and does not authorize automatic speech.
 
 ## Host 0.20.0 图片 OCR 兼容合同
 
-Windows 的 `submit + mainResult + image.ocr` 从 Host 0.20.0 起可用，单命令和多命令保持兼容。用户先粘贴图片，再选择命令识别，结果使用显式 `copyText`；无需读取系统剪贴板或保存供应商密钥。当前业务示例已迁移为下面的 Host 0.21.0 Panel。
+从 Host 0.20.0 起，Windows 和配备已核验签名 Runtime 的 Mac 可执行 `submit + mainResult + image.ocr`。单命令和多命令均支持，Mac 通过 `--platform macos --profile macos-signed` 校验清单。图片命令收到当前请求专用的只读描述符。调用宿主管理的百度 OCR 时需另行声明并获得百度 OCR 及 HTTPS 权限，网络清单只包含 `aip.baidubce.com`。用户先粘贴图片，再选择命令识别，结果使用显式 `copyText`；无需读取系统剪贴板或保存供应商密钥。当前业务示例已迁移为下面的 Host 0.21.0 Panel。
 
 ## Host 0.21.0 图片 OCR Panel 插件
 

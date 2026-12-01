@@ -948,8 +948,7 @@ fn image_discovery_reads_only_eligible_installed_command_metadata() {
     assert!(state.installed_image_commands(&temp.0, false).unwrap().is_empty());
     assert!(!temp.0.join("plugin-management-v1").exists());
 
-    // The Mac 0.19 installer still rejects image-capable packages. Exercise
-    // catalog selection independently with the same manifest shape as 0.22.
+    // Isolate catalog eligibility and ordering from package staging and runtime availability.
     let mut manifest: Value = serde_json::from_slice(&fs::read(temp.0.join("package/plugin.json")).unwrap()).unwrap();
     manifest["command"]["inputCapabilities"] = json!(["image.ocr"]);
     manifest["permissions"] = json!(["clipboard.write"]);

@@ -488,11 +488,21 @@ function permissionAvailable(permission: PublicPermission, platform: PluginPlatf
 
 // Match the capability shapes shared by Windows and the signed Mac launcher.
 // API/minimum-host checks and resource validation still run for both platforms.
-function sharedDesktopSurface(m: PublicManifestV1, signedMac: boolean): 'panel' | 'timer' | 'history' | 'provider' | 'actions' | 'https' | 'youdao' | 'window-actions' | 'file-window' | 'window' | 'return' | undefined {
+function sharedDesktopSurface(m: PublicManifestV1, signedMac: boolean): 'panel' | 'timer' | 'history' | 'provider' | 'actions' | 'https' | 'youdao' | 'image-result' | 'window-actions' | 'file-window' | 'window' | 'return' | undefined {
   const dual = m.supportedPlatforms.length === 2 && m.supportedPlatforms.includes('windows') && m.supportedPlatforms.includes('macos')
   const macOnly = signedMac && m.supportedPlatforms.length === 1 && m.supportedPlatforms[0] === 'macos'
   if (!dual && !macOnly) return
   const c = m.command
+  const commands = normalizedCommands(m)
+  if (!m.panel && !m.window && !m.share && !m.runtime.resultActions &&
+      commands.some(({ command }) => command.inputCapabilities?.length) &&
+      commands.every(({ command }) => command.outputMode === 'mainResult' && (!command.inputCapabilities?.length ||
+        (command.activationMode === 'submit' && command.inputCapabilities.length === 1 && command.inputCapabilities[0] === 'image.ocr')))) {
+    if (!m.network && m.permissions.every(p => p === 'clipboard.write')) return 'image-result'
+    if (m.network && !m.network.credentials && m.network.httpsHosts.length === 1 && m.network.httpsHosts[0] === 'aip.baidubce.com' &&
+        m.permissions.includes('network.https') && m.permissions.includes('credentials.baiduOcr') &&
+        m.permissions.every(p => p === 'network.https' || p === 'credentials.baiduOcr' || p === 'clipboard.write')) return 'image-result'
+  }
   if (!m.panel && !m.window && !m.share && normalizedCommands(m).every(({ command }) =>
     command.outputMode === 'mainResult' && !command.inputCapabilities?.length)) {
     if (c?.activationMode === 'submit' && !m.commands && !m.runtime.resultActions && !m.network &&
@@ -619,14 +629,14 @@ function validateParsedManifest(
     manifest.apiVersion !== 1 ||
     !minimumHost ||
     (manifest.share !== undefined && (versionGreater(SHARE_MIN_HOST, minimumHost) || !panelPlatform || manifest.commands !== undefined || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.panel == null || !manifest.permissions.includes('ui.panel'))) ||
-    (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length) && (versionGreater([0, 20, 0], minimumHost) || !providerPlatform)) ||
+    (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length) && (versionGreater([0, 20, 0], minimumHost) || (!providerPlatform && shared !== 'image-result'))) ||
     (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length && command.outputMode === 'panel') && (versionGreater([0, 21, 0], minimumHost) || manifest.commands !== undefined || manifest.panel?.runtimeActions !== true || !manifest.permissions.includes('ui.panel'))) ||
     (manifest.permissions.includes('files.openText') && (versionGreater([0, 13, 0], minimumHost) || (!windowsOnly && shared !== 'file-window') || !manifest.permissions.includes('ui.window') || !manifest.window || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'window' || manifest.commands !== undefined)) ||
     (manifest.permissions.includes('speech.speak') && (versionGreater([0, 18, 0], minimumHost) || !panelPlatform || !manifest.permissions.includes('ui.panel') || !manifest.panel || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.commands !== undefined)) ||
     (platform === 'windows' && !windowsOnly && manifest.permissions.includes('clipboard.history.paste') && !historyPlatform) ||
     (manifest.permissions.includes('clipboard.history.copy') && (versionGreater([0, 17, 0], minimumHost) || !historyPlatform)) ||
     (manifest.permissions.includes('selection.read') && (versionGreater([0, 16, 0], minimumHost) || !providerPlatform)) ||
-    (manifest.permissions.some(permission => permission.startsWith('credentials.')) && (versionGreater([0, 15, 0], minimumHost) || (!providerPlatform && shared !== 'youdao'))) ||
+    (manifest.permissions.some(permission => permission.startsWith('credentials.')) && (versionGreater([0, 15, 0], minimumHost) || (!providerPlatform && shared !== 'youdao' && shared !== 'image-result'))) ||
     (manifest.permissions.includes('clipboard.paste') && (versionGreater([0, 14, 0], minimumHost) || !manifest.runtime.resultActions || !manifest.permissions.includes('clipboard.write') || !actionPlatform)) ||
     (manifest.permissions.includes('url.open') && (versionGreater([0, 12, 0], minimumHost) || !manifest.runtime.resultActions || !actionPlatform)) ||
     (manifest.runtime.resultActions === true && (versionGreater([0, 10, 0], minimumHost) || !actionPlatform || normalizedCommands(manifest).some(({ command }) => command.outputMode !== 'mainResult'))) ||

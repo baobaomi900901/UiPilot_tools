@@ -1025,6 +1025,7 @@ fn management_permission(package: &VerifiedPackage, permission: PublicPermission
     }
     match permission {
         PublicPermission::NotificationsPublish => super::manifest::is_notification_main_result(package.manifest()),
+        PublicPermission::CredentialsBaiduOcr => super::manifest::is_desktop_image_main_result(package.manifest()),
         PublicPermission::UiWindow | PublicPermission::FilesOpenText => {
             super::manifest::is_mac_file_window(package.manifest())
         }

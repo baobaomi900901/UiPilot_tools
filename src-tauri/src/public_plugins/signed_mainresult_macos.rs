@@ -15,6 +15,12 @@ fn admitted(manifest: &PublicManifestV1, command_id: &str) -> bool {
     manifest.signed_main_result_package() && manifest.command_by_id(command_id).is_some()
 }
 
+pub(super) fn admits_invocation(manifest: &PublicManifestV1, command_id: &str, has_image: bool) -> bool {
+    admitted(manifest, command_id) && (!has_image || manifest.command_by_id(command_id).is_some_and(|command| {
+        command.input_capabilities.contains(&super::super::manifest::PublicInputCapability::ImageOcr)
+    }))
+}
+
 impl RuntimeTransport for SignedMainResult {
     fn supports_presentation_services(&self) -> bool {
         false
@@ -36,7 +42,7 @@ impl RuntimeTransport for SignedMainResult {
         // The normal product and earlier signed acceptance builds use the same
         // inventory. Recheck the immutable manifest before any plugin reaches XPC.
         let command_id = input.invocation.command_id.as_deref().unwrap_or("default");
-        if input.invocation.image.is_some() || !admitted(input.package.manifest(), command_id) {
+        if !admits_invocation(input.package.manifest(), command_id, input.invocation.image.is_some()) {
             return Err(Error::Unavailable);
         }
         SignedAcceptance.run(input, cancel)

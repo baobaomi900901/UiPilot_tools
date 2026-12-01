@@ -657,12 +657,17 @@ impl PublicManifestV1 {
     #[cfg(target_os = "macos")]
     pub(crate) fn signed_main_result_package(&self) -> bool {
         let host = PublicPluginHost::current(PublicPlatform::Macos);
+        if validate_manifest(self, &host, true).is_err() {
+            return false;
+        }
+        if is_desktop_image_main_result(self) {
+            return true;
+        }
         let supported_permissions = self.permissions.iter().all(|permission| {
             matches!(permission, PublicPermission::ClipboardWrite | PublicPermission::ClipboardPaste
                 | PublicPermission::UrlOpen | PublicPermission::NetworkHttps)
         }) || is_desktop_youdao_main_result(self) || is_notification_main_result(self);
-        validate_manifest(self, &host, true).is_ok()
-            && self.panel.is_none() && self.window.is_none() && self.share.is_none()
+        self.panel.is_none() && self.window.is_none() && self.share.is_none()
             && supported_permissions
             && (self.network.is_none() || !self.runtime.result_actions || is_network_result_action(self))
             && self.normalized_commands().all(|(_, cmd)| {
@@ -832,6 +837,33 @@ pub(super) fn is_signed_translation_panel(manifest: &PublicManifestV1) -> bool {
         && manifest.network.as_ref().is_some_and(|net| net.credentials.is_none() && net.https_hosts == ["openapi.youdao.com"])
         && manifest.share.as_ref().is_some_and(|share| share.version == 1 && share.source == Some(true)
             && matches!(share.receivers.as_deref(), Some([r]) if r.id == "translate" && r.command_id == "default" && r.types == ["text/plain"] && r.max_bytes == 8192))
+}
+
+// Image discovery belongs to the command. Pixel access stays in the host's
+// bounded Baidu service, independently of receipt of an image descriptor.
+pub(super) fn is_desktop_image_main_result(manifest: &PublicManifestV1) -> bool {
+    use PublicPermission::{ClipboardWrite, CredentialsBaiduOcr, NetworkHttps};
+    let uses_images = manifest.normalized_commands().any(|(_, command)| !command.input_capabilities.is_empty());
+    if !uses_images || !manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        || manifest.panel.is_some() || manifest.window.is_some() || manifest.share.is_some()
+        || manifest.runtime.result_actions
+        || !manifest.normalized_commands().all(|(_, command)| {
+            command.output_mode == PublicOutputMode::MainResult
+                && (command.input_capabilities.is_empty() ||
+                    (command.input_capabilities == [PublicInputCapability::ImageOcr]
+                        && command.activation_mode == PublicActivationMode::Submit))
+        }) {
+        return false;
+    }
+    match &manifest.network {
+        None => manifest.permissions.iter().all(|p| *p == ClipboardWrite),
+        Some(network) => {
+            network.credentials.is_none() && network.https_hosts == ["aip.baidubce.com"]
+                && manifest.permissions.contains(&CredentialsBaiduOcr)
+                && manifest.permissions.contains(&NetworkHttps)
+                && manifest.permissions.iter().all(|p| matches!(p, ClipboardWrite | CredentialsBaiduOcr | NetworkHttps))
+        }
+    }
 }
 
 // A legacy submit command can use the host's registered translation service without
@@ -1321,10 +1353,12 @@ fn validate_manifest(
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
+    let desktop_image = (shared_windows_target || (mac_https_candidate && host.platform == PublicPlatform::Macos))
+        && is_desktop_image_main_result(manifest);
     if manifest
         .normalized_commands()
         .any(|(_, command)| !command.input_capabilities.is_empty())
-        && (minimum_host < [0, 20, 0] || (!windows_provider && !local_provider))
+        && (minimum_host < [0, 20, 0] || (!windows_provider && !local_provider && !desktop_image))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1377,7 +1411,7 @@ fn validate_manifest(
     let shared_youdao = shared_windows_target && is_desktop_youdao_main_result(manifest);
     let scoped_https = scoped_https || scoped_network_action || (mac_https_candidate && (local_panel || basic_window) && https_surface.is_some());
     if manifest.permissions.iter().any(|p| p.is_host_service())
-        && (minimum_host < [0, 15, 0] || (!windows_provider && !scoped_youdao && !shared_youdao && !local_provider))
+        && (minimum_host < [0, 15, 0] || (!windows_provider && !scoped_youdao && !shared_youdao && !local_provider && !desktop_image))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1532,7 +1566,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .iter()
-        .any(|permission| !(notification_command && *permission == PublicPermission::NotificationsPublish) && !permission.is_available(host.platform) && !local_provider && !(local_panel && *permission == PublicPermission::SpeechSpeak) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
+        .any(|permission| !(notification_command && *permission == PublicPermission::NotificationsPublish) && !permission.is_available(host.platform) && !local_provider && !(desktop_image && matches!(permission, PublicPermission::CredentialsBaiduOcr | PublicPermission::NetworkHttps)) && !(local_panel && *permission == PublicPermission::SpeechSpeak) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }
@@ -1959,7 +1993,7 @@ mod schema_tests {
                 ("minimumHostVersion", serde_json::json!("0.19.0")),
                 (
                     "supportedPlatforms",
-                    serde_json::json!(["windows", "macos"]),
+                    serde_json::json!(["macos"]),
                 ),
             ] {
                 let mut invalid_value = original.clone();
@@ -2066,6 +2100,7 @@ mod schema_tests {
         }
         for case in cases {
             let bytes = match case["source"].as_str().unwrap() {
+                "baidu-ocr-mainresult" => include_bytes!("../../../tests/fixtures/public-plugins/baidu-ocr-mainresult/plugin.json").as_slice(),
                 "macos-youdao" => include_bytes!("../../../tests/fixtures/public-plugins/macos-youdao/plugin.json").as_slice(),
                 "notes" => manifest_bytes!("notes"), "pomodoro" => manifest_bytes!("pomodoro"),
                 "clipboard-history" => manifest_bytes!("clipboard-history"), "ocr" => manifest_bytes!("ocr"),

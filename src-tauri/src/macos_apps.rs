@@ -193,7 +193,7 @@ pub(crate) async fn search_apps(
     }
     if image_id.is_some() || image_command.is_some() {
         let (Some(display), Some(target)) = (image_id, image_command) else { return Err(Error::stale()); };
-        if submit != Some(true) || completion_origin.is_some() || !service.runtime.presentation_services_available() { return Err(Error::stale()); }
+        if submit != Some(true) || completion_origin.is_some() || !service.runtime.available() { return Err(Error::stale()); }
         let id = invocation_id.parse::<u64>().map_err(|_| Error::stale())?;
         if id.to_string() != invocation_id { return Err(Error::stale()); }
         let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
