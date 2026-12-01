@@ -660,7 +660,7 @@ impl PublicManifestV1 {
         let supported_permissions = self.permissions.iter().all(|permission| {
             matches!(permission, PublicPermission::ClipboardWrite | PublicPermission::ClipboardPaste
                 | PublicPermission::UrlOpen | PublicPermission::NetworkHttps)
-        }) || is_desktop_youdao_main_result(self);
+        }) || is_desktop_youdao_main_result(self) || is_notification_main_result(self);
         validate_manifest(self, &host, true).is_ok()
             && self.panel.is_none() && self.window.is_none() && self.share.is_none()
             && supported_permissions
@@ -913,6 +913,21 @@ pub(super) fn mac_provider_panel(manifest: &PublicManifestV1) -> bool {
     manifest.network.as_ref().is_some_and(|net| net.credentials.is_none() && net.https_hosts == [host])
         && manifest.permissions.len() == permissions.len()
         && permissions.iter().all(|permission| manifest.permissions.contains(permission))
+}
+
+pub(super) fn is_notification_main_result(manifest: &PublicManifestV1) -> bool {
+    manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.legacy_command().is_some_and(|command| {
+            command.output_mode == PublicOutputMode::MainResult
+                && command.activation_mode == PublicActivationMode::Submit
+                && command.input_capabilities.is_empty()
+        })
+        && manifest.permissions == [PublicPermission::NotificationsPublish]
+        && !manifest.runtime.result_actions
+        && manifest.network.is_none()
+        && manifest.share.is_none()
+        && manifest.panel.is_none()
+        && manifest.window.is_none()
 }
 
 // HTTPS belongs to the Runtime request. No renderer flag, share capability,
@@ -1513,10 +1528,11 @@ fn validate_manifest(
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
+    let notification_command = mac_https_candidate && host.platform == PublicPlatform::Macos && is_notification_main_result(manifest);
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform) && !local_provider && !(local_panel && *permission == PublicPermission::SpeechSpeak) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
+        .any(|permission| !(notification_command && *permission == PublicPermission::NotificationsPublish) && !permission.is_available(host.platform) && !local_provider && !(local_panel && *permission == PublicPermission::SpeechSpeak) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }

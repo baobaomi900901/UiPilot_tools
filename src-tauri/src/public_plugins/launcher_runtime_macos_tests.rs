@@ -1904,3 +1904,68 @@ fn three_demo_return_frozen_service_and_copy() {
 #[cfg(feature = "macos-plugin-signed-presentation")]
 #[path = "runtime_https_surface_tests.rs"]
 mod runtime_https_surface;
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn submit_main_result_notification_is_request_bound_and_revocation_cancels_delayed_delivery() {
+    use crate::public_plugins::{manifest::PublicPermission, notifications_macos::Notifications};
+
+    let temp = Temp::new();
+    temp.edit(|m| m["permissions"] = json!(["notifications.publish"]));
+    fs::write(temp.0.join("package/runtime.js"), r#"
+        export async function onCommand(i,api) {
+          const publish=() => api.notifications.publish({content:'instant'});
+          let title='accepted';
+          try {
+            if (i.input === 'now') {
+              await publish();
+              await publish();
+            } else {
+              await api.notifications.schedule({content:i.input,delayMs:10000});
+            }
+          } catch(e) { title=e.code; }
+          return {requestId:i.requestId, results:[{id:'status',title}]};
+        }
+    "#).unwrap();
+    let host=Arc::new(ManagementState::default());
+    let registry=registry();
+    let runtime=LauncherRuntime::local_service_with_roles(host.clone(),registry.clone(),Duration::from_secs(5),
+        Some(Arc::new(std::sync::atomic::AtomicU8::new(0))));
+    let events=Arc::new(Mutex::new(Vec::new()));
+    let observed=events.clone();
+    let notifications=Notifications::new(Arc::new(crate::macos_messages::Messages::load(&temp.0)),
+        move |_,_,text| observed.lock().unwrap().push(text.to_owned()));
+    assert!(host.register_notifications(notifications.clone()));
+    let preview=host.with(&temp.0,|m|{
+        let rev=m.list()?.revision;
+        let choice=m.reserve(SourceKind::Directory,&rev)?;
+        Ok(m.selected(choice,Some(&temp.0.join("package")))?.unwrap())
+    }).unwrap();
+    assert_eq!(preview.required_permissions,[PublicPermission::NotificationsPublish]);
+    host.commit_install(&temp.0,host.epoch().unwrap(),&preview.token,&preview.expected_revision,preview.required_permissions).unwrap();
+    start(&runtime,&registry);
+    let submit=|seq, text:&str| {
+        let query=format!("/settings-demo {text}");
+        let Route::Published(response)=launch(&runtime,&temp.0,seq,&query,true).unwrap() else {panic!("missing result")};
+        response.items[0].title.clone()
+    };
+    assert_eq!(submit(1,"now"),"alreadyPublished");
+    assert_eq!(events.lock().unwrap().as_slice(), ["instant"]);
+    assert_eq!(submit(2,"scheduled"),"accepted");
+    notifications.deliver_due(Instant::now());
+    assert_eq!(events.lock().unwrap().as_slice(), ["instant"]);
+    notifications.deliver_due(Instant::now()+Duration::from_secs(11));
+    assert_eq!(events.lock().unwrap().as_slice(), ["instant","scheduled"]);
+    assert_eq!(submit(3,"retired"),"accepted");
+    let grant=|enabled| host.with(&temp.0,|m|{
+        let rev=m.list()?.revision;
+        m.permission(ID,PublicPermission::NotificationsPublish,enabled,&rev)?;
+        Ok(())
+    }).unwrap();
+    grant(false);
+    assert_eq!(submit(4,"denied"),"permissionDenied");
+    grant(true);
+    notifications.deliver_due(Instant::now()+Duration::from_secs(11));
+    assert_eq!(events.lock().unwrap().as_slice(), ["instant","scheduled"]);
+    drain(&runtime,&host);
+}

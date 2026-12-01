@@ -171,13 +171,13 @@ it('accepts exactly the signed file Window permission pair in either order', () 
   expect(parseMacPluginPreview({...preview,plugin:{...window,permissions:[...window.permissions,{permission:'network.https',granted:false}]}})).toBeNull()
 })
 
-it.each([{permissions: ['ui.panel']}, {permissions: ['ui.window']}, {permissions: ['ui.window', 'notifications.publish']}, {permissions: ['ui.window', 'timer.control', 'notifications.publish']}])('accepts the basic Mac surface permission set %j', ({permissions}) => {
+it.each([{permissions: ['notifications.publish']}, {permissions: ['ui.panel']}, {permissions: ['ui.window']}, {permissions: ['ui.window', 'notifications.publish']}, {permissions: ['ui.window', 'timer.control', 'notifications.publish']}])('accepts the basic Mac surface permission set %j', ({permissions}) => {
   const candidate = { ...plugin, permissions: permissions.map(permission => ({ permission, granted: false })) }
   expect(parseMacPluginPreview({ token: 'surface', expectedRevision: '7', plugin: candidate, requiredPermissions: permissions })?.plugin.permissions).toEqual(candidate.permissions)
   expect(parseMacPluginSnapshot({ revision: '7', plugins: [candidate] })?.plugins).toHaveLength(1)
 })
 
-it.each([{permissions: ['ui.window', 'timer.control']}, {permissions: ['notifications.publish', 'timer.control']}, {permissions: ['notifications.publish']}, {permissions: ['ui.window', 'ui.panel']}, {permissions: ['ui.window', 'clipboard.write']}, {permissions: ['ui.window', 'notifications.publish', 'files.openText']}])('rejects unsupported Mac surface permission combinations %j', ({permissions}) => {
+it.each([{permissions: ['ui.window', 'timer.control']}, {permissions: ['notifications.publish', 'timer.control']}, {permissions: ['ui.window', 'ui.panel']}, {permissions: ['ui.window', 'clipboard.write']}, {permissions: ['ui.window', 'notifications.publish', 'files.openText']}])('rejects unsupported Mac surface permission combinations %j', ({permissions}) => {
   const candidate = { ...plugin, permissions: permissions.map(permission => ({ permission, granted: false })) }
   expect(parseMacPluginSnapshot({ revision: '7', plugins: [candidate] })).toBeNull()
 })

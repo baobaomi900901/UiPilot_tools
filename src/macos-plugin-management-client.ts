@@ -78,7 +78,7 @@ function row(v: unknown, previewToken?: string): MacPluginRow | null {
   if (new Set(v.permissions.map(p => p.permission)).size !== v.permissions.length) return null
   const names = v.permissions.map(p => p.permission as MacPluginPermission)
   if (names.includes('timer.control') && !(names.includes('notifications.publish') && names.includes('ui.window'))) return null
-  if ((names.includes('files.openText') || names.includes('notifications.publish')) && !names.includes('ui.window')) return null
+  if ((names.includes('files.openText') || (names.includes('notifications.publish') && names.length !== 1)) && !names.includes('ui.window')) return null
   if (names.includes('ui.window')) {
     const scopes = [
       ['ui.window', 'network.https'],

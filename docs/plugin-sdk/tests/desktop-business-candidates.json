@@ -41,6 +41,7 @@
   {"label":"file workbench cannot use unknown entry","source":"demo-json-workbench","valid":false,"set":{"/window/entry":"dist/other.html"}},
   {"label":"file workbench must opt into window actions","source":"demo-json-workbench","valid":false,"set":{"/window/runtimeActions":false}},
   {"label":"action window with unrelated permission","source":"demo-json-workbench","valid":false,"set":{"/permissions":["ui.window","clipboard.write"]}},
+  {"label":"submit result runtime notification","source":"demo-settings","valid":true,"ordinaryMac":false,"set":{"/permissions":["notifications.publish"]}},
   {"label":"simple demo-return","source":"demo-return","valid":true,"ordinaryMac":true},
   {"label":"simple demo-settings","source":"demo-settings","valid":true,"ordinaryMac":true},
   {"label":"simple demo-multi","source":"demo-multi","valid":true,"ordinaryMac":true},

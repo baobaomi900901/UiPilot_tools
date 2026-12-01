@@ -495,6 +495,8 @@ function sharedDesktopSurface(m: PublicManifestV1, signedMac: boolean): 'panel' 
   const c = m.command
   if (!m.panel && !m.window && !m.share && normalizedCommands(m).every(({ command }) =>
     command.outputMode === 'mainResult' && !command.inputCapabilities?.length)) {
+    if (c?.activationMode === 'submit' && !m.commands && !m.runtime.resultActions && !m.network &&
+        m.permissions.length === 1 && m.permissions[0] === 'notifications.publish') return 'return'
     if (!m.runtime.resultActions && !m.network && m.permissions.every(p => p === 'clipboard.write')) return 'return'
     if (m.runtime.resultActions && m.network && m.permissions.includes('network.https') &&
         m.permissions.every(p => p === 'network.https' || p === 'clipboard.write' || p === 'url.open')) return 'actions'
