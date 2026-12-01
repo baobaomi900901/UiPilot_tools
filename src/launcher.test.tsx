@@ -6650,6 +6650,51 @@ describe('execute and hide continuation', () => {
 })
 
 describe('React view and accessibility', () => {
+  it.each(['', 'note'])('cycles Mac arrows in displayed group order and preserves row identity (%j)', async query => {
+    installMatchMedia(false)
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    const fake = fakeClient()
+    const notes = panelItem('', 'com.uipilot.notes')
+    notes.title = 'Notes'
+    notes.activation.favorite = notes.favorite.favorite = true
+    const app = { resultId: 'app-id', title: 'App', activation: executeActivation }
+    vi.mocked(fake.client.searchApps).mockResolvedValue({
+      requestId: 'group-request', items: [findLauncherItem(query), app, notes],
+    })
+    const core = createLauncherCore(fake.client, undefined, { ...previewCapabilities, platform: 'macos', macPluginPanels: true })
+    await core.start()
+    const view = await mountLauncherView(core)
+    try {
+      await act(async () => {
+        fake.emit(shown('notes-groups'))
+        if (query) core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: query, inputType: 'insertText' })
+      })
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(3))
+      const input = view.host.querySelector<HTMLInputElement>('[role="combobox"]')!
+      const rows = [...view.host.querySelectorAll<HTMLElement>('[role="option"]')]
+      const titles = rows.map(row => row.querySelector('.result-title')!.textContent)
+      expect(titles).toEqual(query ? ['App', 'Notes', '/find'] : ['Notes', '/find', 'App'])
+      const key = async (key: string) => {
+        await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+      }
+      expect(input.getAttribute('aria-activedescendant')).toBe(rows[0]!.id)
+      for (const [direction, index] of [['ArrowUp', 2], ['ArrowDown', 0], ['ArrowDown', 1], ['ArrowDown', 2], ['ArrowDown', 0]] as const) {
+        await key(direction)
+        expect(input.getAttribute('aria-activedescendant')).toBe(rows[index]!.id)
+        expect(rows[index]!.getAttribute('aria-selected')).toBe('true')
+      }
+      if (query) {
+        await key('Enter')
+        expect(fake.client.executeResult).toHaveBeenCalledWith({ requestId: 'group-request', resultId: 'app-id' })
+      } else {
+        await act(async () => { rows[0]!.click() })
+        expect(fake.client.openPluginPanel).toHaveBeenCalledWith(expect.objectContaining({
+          pluginId: 'com.uipilot.notes', requestId: 'group-request', resultId: notes.resultId,
+        }))
+      }
+    } finally { await view.unmount(); core.destroy() }
+  })
+
   it('groups nonempty searches into applications, favorites, and all features', async () => {
     installMatchMedia(false)
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })

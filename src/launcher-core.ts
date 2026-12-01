@@ -699,6 +699,14 @@ function pluginFavoriteActivation(activation: LauncherResultActivation) {
     : undefined
 }
 
+export function launcherResultGroup(
+  row: Pick<ViewResult, 'favorite' | 'iconKind' | 'pluginIconUrl'>,
+  hasQuery: boolean,
+): number {
+  if (hasQuery && !row.favorite && !row.iconKind && !row.pluginIconUrl) return 0
+  return row.favorite?.favorite ? 1 : 2
+}
+
 export function sameFavoriteTarget(left: ResultFavoriteTarget, right: ResultFavoriteTarget): boolean {
   if (left.kind !== right.kind) return false
   return left.kind === 'publicPlugin'
@@ -2234,6 +2242,10 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
           } : {}),
         }]
       })
+      if (capabilities.platform === 'macos' && !model.mainResultCommand && !captured.query.startsWith('/')) {
+        const hasQuery = captured.query !== ''
+        applications.sort((left, right) => launcherResultGroup(left, hasQuery) - launcherResultGroup(right, hasQuery))
+      }
       model.results = applications
       // Empty main-result sets have no row capability marker; retiring a legacy empty set is a Host no-op.
       if (applications.some((row) => row.actions !== undefined) || (mainResultCommand && applications.length === 0)) {

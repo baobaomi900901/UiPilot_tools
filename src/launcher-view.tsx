@@ -41,7 +41,7 @@ import { AppVersion } from './app-version'
 import { createContextActionsMenu, type ContextActionsMenu, type ContextAction } from './context-actions-ui.js'
 import { OverlayScrollbarsComponent } from 'overlayscrollbars-react'
 
-import { sameFavoriteTarget, type HotkeyRecordingPhase, type LauncherCore } from './launcher-core'
+import { launcherResultGroup, sameFavoriteTarget, type HotkeyRecordingPhase, type LauncherCore } from './launcher-core'
 import { CredentialSettings, type CredentialSettingsHandle, type CredentialSettingsStatus } from './credential-settings'
 import { MessageCenterPanel } from './message-center-panel'
 import { bindNativeTextInput } from './native-input'
@@ -1017,30 +1017,16 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   )
   const indexedLauncherResults = visibleResults.map((item, index) => ({ item, index }))
   const hasLauncherQuery = (previewingResults ? snapshot.query : snapshot.queryControlValue) !== ''
-  const isApplicationResult = ({ item }: (typeof indexedLauncherResults)[number]) =>
-    item.favorite === undefined && item.iconKind === undefined && item.pluginIconUrl === undefined
   const launcherResultSections = snapshot.mainResultCommand
     ? undefined
     : [
-        ...(hasLauncherQuery
-          ? [{
-              key: 'applications',
-              title: '应用',
-              results: indexedLauncherResults.filter(isApplicationResult),
-            }]
-          : []),
-        {
-          key: 'favorites',
-          title: '常用',
-          results: indexedLauncherResults.filter(({ item }) => item.favorite?.favorite === true),
-        },
-        {
-          key: 'all',
-          title: '所有功能',
-          results: indexedLauncherResults.filter((result) =>
-            result.item.favorite?.favorite !== true && (!hasLauncherQuery || !isApplicationResult(result))),
-        },
-      ].filter(({ results }) => results.length > 0)
+        { key: 'applications', title: '应用' },
+        { key: 'favorites', title: '常用' },
+        { key: 'all', title: '所有功能' },
+      ].map((section, group) => ({
+        ...section,
+        results: indexedLauncherResults.filter(({ item }) => launcherResultGroup(item, hasLauncherQuery) === group),
+      })).filter(section => section.results.length > 0)
 
   const removeInputImage = () => {
     const filter = imagePaste.query
