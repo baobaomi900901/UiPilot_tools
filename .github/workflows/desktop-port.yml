@@ -3,7 +3,31 @@ on: workflow_dispatch
 permissions:
   contents: read
 jobs:
+  shared_plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build --workspace @uipilot/plugin-cli
+      - name: Pack the shared Notes plugin once
+        run: |
+          mkdir shared-plugins
+          node packages/plugin-cli/dist/cli.mjs pack examples/public-plugins/com.uipilot.notes/package --platform windows --output shared-plugins/notes.uipilot-plugin
+          cd shared-plugins
+          sha256sum notes.uipilot-plugin > SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shared-plugins-${{ github.sha }}
+          path: shared-plugins/
+          if-no-files-found: error
   macos:
+    needs: shared_plugin
     runs-on: [self-hosted, macOS, ARM64, uipilot-build]
     timeout-minutes: 60
     steps:
@@ -24,15 +48,27 @@ jobs:
         run: |
           npm ci
           cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      - uses: actions/download-artifact@v4
+        with:
+          name: shared-plugins-${{ github.sha }}
+          path: ${{ runner.temp }}/shared-plugins
+      - name: Validate the shared Notes archive on Mac
+        run: |
+          (cd "$RUNNER_TEMP/shared-plugins" && shasum -a 256 -c SHA256SUMS)
+          npm run build --workspace @uipilot/plugin-cli
+          node packages/plugin-cli/dist/cli.mjs validate "$RUNNER_TEMP/shared-plugins/notes.uipilot-plugin" --platform macos
       - name: Run local checks and signed internal bundle smoke
         run: |
           npm run verify:local
+          cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-plugin-local-qa
+          cargo test --locked --offline --manifest-path src-tauri/macos-plugin-runtime/engine/Cargo.toml
           cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-find-preview
           cargo check --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-find-system-qa
           node --test scripts/platform-launcher.test.mjs scripts/macos-host-acl.test.mjs scripts/verify-macos-bundle.test.mjs
           npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos-internal.conf.json -- --locked
           node scripts/verify-macos-bundle.mjs
   windows:
+    needs: shared_plugin
     runs-on: [self-hosted, Windows, X64, uipilot-provider]
     timeout-minutes: 90
     steps:
@@ -50,6 +86,19 @@ jobs:
           npm ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      - uses: actions/download-artifact@v4
+        with:
+          name: shared-plugins-${{ github.sha }}
+          path: ${{ runner.temp }}/shared-plugins
+      - name: Validate the same Notes archive on Windows
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'shared-plugins'
+          $archive = Join-Path $dir 'notes.uipilot-plugin'
+          $expected = (Get-Content (Join-Path $dir 'SHA256SUMS') -Raw).Split(' ')[0]
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Notes archive hash mismatch' }
+          npm run build --workspace @uipilot/plugin-cli
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node packages/plugin-cli/dist/cli.mjs validate $archive --platform windows
       # The owned Tauri build stages the Provider files required by tauri-build during cargo test.
       - name: Build Windows installer
         run: npm run tauri -- build -- --locked

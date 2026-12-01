@@ -1,5 +1,20 @@
 # 终端交互打包
 
+## 从同一提交构建双端候选
+
+宿主版本取自仓库根目录的 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json`。每个业务插件保留自己的 `package/plugin.json` 版本和最低宿主版本。同一宿主版本可以搭配不同版本的插件。
+
+| 产物 | 入口 | 验证 |
+| --- | --- | --- |
+| Windows x64 安装包 | Windows 上运行 `.\Pack.cmd` 选择主程序，或运行 `npm run tauri -- build -- --locked` | 使用 MSVC 和该版本的 Provider 构建输入，核对 NSIS 安装包 SHA-256 |
+| Mac arm64 普通内部包 | Mac 上运行 `npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos-internal.conf.json -- --locked` | `node scripts/verify-macos-bundle.mjs` 核对签名、架构和包内容 |
+| Mac 插件运行验收包 | 启用 `macos-plugin-local-qa`，使用固定路径组装宿主、XPC 和 CEF | 分别跑身份预检和启动器验收。[操作说明](testing/macos-local-plugin-qa.md) |
+| 双平台 Notes | 从 `examples/public-plugins/com.uipilot.notes/package` 用插件 CLI 打一次包 | 两端对同一归档运行 `validate`，使用相同 SHA-256 追踪安装及运行结果 |
+
+手动触发 [Desktop port verification](../.github/workflows/desktop-port.yml) 会从选定的同一 Git 提交打出 Notes 归档。两个原生任务下载同一文件，逐端核对哈希并运行 CLI、宿主回归和构建。工作流产出的共享插件归档可从该次运行下载。Windows 原生任务需要预置 Provider 的 x64 runner，Mac 任务需要 Apple Silicon runner。发布记录可按 Git 提交、宿主版本、插件 ID 和版本、文件 SHA-256 对应到构建和实机结果。普通内部包、本机 QA 包和 Developer ID 分发包各自使用对应的签名与验收记录。
+
+## Windows 终端打包
+
 在项目根目录运行 `.\Pack.cmd`，也可以双击该文件。仅使用终端菜单，不启动桌面打包窗口。
 
 ```text
