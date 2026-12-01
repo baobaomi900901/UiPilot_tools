@@ -24,6 +24,15 @@ function validate(value: unknown, hostVersion?: readonly [number, number, number
 }
 
 describe('sharing manifest v1', () => {
+  it('accepts typed text sharing for a dual-platform offline Panel on Windows and the explicit Mac role', () => {
+    const value = manifest()
+    value.supportedPlatforms = ['windows', 'macos']
+    const bytes = Buffer.from(JSON.stringify(value))
+    expect(validate(value).ok).toBe(true)
+    expect(validateManifest(bytes, 'macos', undefined, 'macos-signed').ok).toBe(true)
+    expect(validateManifest(bytes, 'macos').ok).toBe(false)
+  })
+
   it('bundles the standalone validator without Ajv runtime dependencies', async () => {
     const result = await build({
       entryPoints: ['src/generated/manifest-validator.mjs'], bundle: true,
@@ -93,7 +102,6 @@ describe('sharing manifest v1', () => {
     ...[null, [], ['text/html'], ['text/plain', 'text/plain']].map(types => [`invalid types ${JSON.stringify(types)}`, (v: any) => { v.share.receivers[0].types = types }] as [string, (v: any) => void]),
     ...[null, 0, -1, 16385, 1.5, '8192'].map(maxBytes => [`invalid maxBytes ${maxBytes}`, (v: any) => { v.share.receivers[0].maxBytes = maxBytes }] as [string, (v: any) => void]),
     ['old host floor', v => { v.minimumHostVersion = '0.21.0' }],
-    ['macOS', v => { v.supportedPlatforms = ['windows', 'macos'] }],
     ['live', v => { v.command.activationMode = 'live' }],
     ['mainResult', v => { v.command.outputMode = 'mainResult'; delete v.panel; v.permissions = [] }],
     ['window', v => { v.command.outputMode = 'window'; delete v.panel; v.window = { entry: 'dist/window.html' }; v.permissions = ['ui.window'] }],

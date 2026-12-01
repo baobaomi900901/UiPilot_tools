@@ -664,7 +664,7 @@ it('historical Host 0.4 rejects both two-item and single-item commands arrays', 
 
 
 describe('panel Runtime action opt-in', () => {
-  it('enforces booleans, minimum version and Windows-only declaration', () => {
+  it('enforces booleans, minimum version and desktop offline Panel scope', () => {
     const value: any = timerManifest()
     value.command.outputMode = 'panel'
     value.minimumHostVersion = '0.6.0'
@@ -685,7 +685,7 @@ describe('panel Runtime action opt-in', () => {
     expect(validate(value).ok).toBe(false)
     value.minimumHostVersion = '0.6.0'
     value.supportedPlatforms = ['windows', 'macos']
-    expect(validate(value).ok).toBe(false)
+    expect(validate(value).ok).toBe(true)
   })
 })
 
@@ -708,7 +708,7 @@ describe('window Runtime action opt-in', () => {
     expect(validate(value).ok).toBe(false)
     value.minimumHostVersion = '0.9.0'
     value.supportedPlatforms = ['windows', 'macos']
-    expect(validate(value).ok).toBe(false)
+    expect(validate(value).ok).toBe(true)
   })
 })
 
@@ -717,7 +717,7 @@ it('matches the Rust result-action manifest parity fixtures', async () => {
   for (const item of cases) {
     const value: any = multiCommandManifest()
     value.minimumHostVersion = item.minimum
-    if (item.minimum === '0.2.0') { value.command = value.commands[0]; delete value.command.id; delete value.commands }
+    value.command = value.commands[0]; delete value.command.id; delete value.commands
     value.runtime = item.runtime; value.supportedPlatforms = item.platforms
     if (item.permissions) value.permissions = item.permissions
     expect(validate(value).ok, item.name).toBe(item.valid)

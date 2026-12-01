@@ -965,6 +965,17 @@ fn mac_window_actions(manifest: &PublicManifestV1) -> bool {
         && !manifest.runtime.result_actions
 }
 
+fn is_shared_result_action_package(manifest: &PublicManifestV1) -> bool {
+    use PublicPermission::{ClipboardPaste, ClipboardWrite, UrlOpen};
+    manifest.runtime.result_actions && manifest.network.is_none() && manifest.share.is_none()
+        && manifest.panel.is_none() && manifest.window.is_none()
+        && manifest.permissions.iter().all(|p| matches!(p, ClipboardWrite | ClipboardPaste | UrlOpen))
+        && manifest.normalized_commands().all(|(_, command)| {
+            command.output_mode == PublicOutputMode::MainResult && command.input_capabilities.is_empty()
+                && (!manifest.permissions.contains(&ClipboardPaste) || command.activation_mode == PublicActivationMode::Submit)
+        })
+}
+
 fn is_signed_history_panel(manifest: &PublicManifestV1) -> bool {
     is_mac_history_panel(manifest)
         && !manifest.permissions.contains(&PublicPermission::ClipboardHistoryPaste)
@@ -1187,10 +1198,11 @@ fn validate_manifest(
     let shared_windows_target = host.platform == PublicPlatform::Windows
         && manifest.supported_platforms.contains(&PublicPlatform::Macos);
     let windows_provider = windows_only || (shared_windows_target && is_signed_provider_panel(manifest));
+    let windows_panel = windows_provider || (shared_windows_target && is_offline_sdk_panel(manifest));
     let windows_history = windows_only || (shared_windows_target && is_signed_history_panel(manifest));
     if manifest.share.is_some()
         && (minimum_host < SHARE_MIN_HOST
-            || (!windows_provider && !local_panel)
+            || (!windows_panel && !local_panel)
             || !manifest.legacy_command().is_some_and(|command| {
                 command.activation_mode == PublicActivationMode::Submit
                     && command.output_mode == PublicOutputMode::Panel
@@ -1243,6 +1255,7 @@ fn validate_manifest(
                 && (!has_result_paste || (command.activation_mode == PublicActivationMode::Submit
                     && command.input_capabilities.is_empty()))
         });
+    let windows_actions = windows_only || (shared_windows_target && is_shared_result_action_package(manifest));
     let scoped_https = mac_https_candidate && host.platform == PublicPlatform::Macos
         && manifest.supported_platforms.contains(&PublicPlatform::Macos)
         && manifest.legacy_command().is_some_and(|c| c.activation_mode == PublicActivationMode::Submit && c.output_mode == PublicOutputMode::MainResult)
@@ -1298,7 +1311,7 @@ fn validate_manifest(
         .permissions
         .contains(&PublicPermission::ClipboardPaste)
         && (minimum_host < [0, 14, 0]
-            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_actions)
+            || (!windows_actions && !scoped_actions)
             || !manifest.runtime.result_actions
             || !manifest
                 .permissions
@@ -1308,14 +1321,14 @@ fn validate_manifest(
     }
     if manifest.permissions.contains(&PublicPermission::UrlOpen)
         && (minimum_host < [0, 12, 0]
-            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_actions)
+            || (!windows_actions && !scoped_actions)
             || !manifest.runtime.result_actions)
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.runtime.result_actions
         && (minimum_host < [0, 10, 0]
-            || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_actions)
+            || (!windows_actions && !scoped_actions)
             || manifest
                 .normalized_commands()
                 .any(|(_, c)| c.output_mode != PublicOutputMode::MainResult))
@@ -1328,7 +1341,7 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.panel.as_ref().is_some_and(|p| p.runtime_actions)
-        && (minimum_host < [0, 6, 0] || (!windows_provider && !local_panel))
+        && (minimum_host < [0, 6, 0] || (!windows_panel && !local_panel))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1650,7 +1663,6 @@ mod schema_tests {
             ),
             ("/share/receivers/0/commandId", json!("translate")),
             ("/minimumHostVersion", json!("0.21.0")),
-            ("/supportedPlatforms", json!(["windows", "macos"])),
             ("/command/activationMode", json!("live")),
             ("/panel", Value::Null),
             ("/permissions", json!([])),
@@ -1948,12 +1960,17 @@ mod schema_tests {
             let bytes = match case["source"].as_str().unwrap() {
                 "notes" => manifest_bytes!("notes"), "pomodoro" => manifest_bytes!("pomodoro"),
                 "clipboard-history" => manifest_bytes!("clipboard-history"), "ocr" => manifest_bytes!("ocr"),
-                "translate" => manifest_bytes!("translate"), _ => unreachable!(),
+                "translate" => manifest_bytes!("translate"), "text-snippet" => manifest_bytes!("text-snippet"),
+                "demo-auth-check" => manifest_bytes!("demo-auth-check"), "demo-credentials" => manifest_bytes!("demo-credentials"),
+                "demo-templates" => manifest_bytes!("demo-templates"), "demo-json-workbench" => manifest_bytes!("demo-json-workbench"), _ => unreachable!(),
             };
             let mut manifest: Value = serde_json::from_slice(bytes).unwrap();
             manifest["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);
             if let Some(changes) = case["set"].as_object() {
-                for (pointer, value) in changes { *manifest.pointer_mut(pointer).unwrap() = value.clone(); }
+                for (pointer, value) in changes {
+                    if let Some(field) = manifest.pointer_mut(pointer) { *field = value.clone(); }
+                    else { let name = pointer.strip_prefix('/').unwrap(); assert!(!name.contains('/')); manifest[name] = value.clone(); }
+                }
             }
             let expected = case["valid"].as_bool().unwrap();
             let bytes = serde_json::to_vec(&manifest).unwrap();
@@ -1961,7 +1978,7 @@ mod schema_tests {
             #[cfg(all(target_os = "macos", feature = "macos-plugin-signed-presentation"))]
             {
                 let admitted = parse_manifest_profile(&bytes, &PublicPluginHost::current(PublicPlatform::Macos), true)
-                    .is_ok_and(|parsed| parsed.signed_surface().is_some());
+                    .is_ok_and(|parsed| parsed.signed_surface().is_some() || parsed.signed_main_result_package());
                 assert_eq!(admitted, expected, "Mac signed: {}", case["label"]);
             }
         }
@@ -2055,7 +2072,7 @@ mod schema_tests {
         assert!(parse(&value).is_err());
         value["minimumHostVersion"] = serde_json::json!("0.6.0");
         value["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);
-        assert!(parse(&value).is_err());
+        assert!(parse(&value).is_ok());
     }
 
     #[test]

@@ -93,7 +93,7 @@
       "windows",
       "macos"
     ],
-    "valid": false
+    "valid": true
   },
   {
     "name": "extra",
@@ -171,7 +171,7 @@
       "clipboard.write",
       "url.open"
     ],
-    "valid": false
+    "valid": true
   },
   {
     "name": "paste-valid",
@@ -250,7 +250,7 @@
       "clipboard.write",
       "clipboard.paste"
     ],
-    "valid": false
+    "valid": true
   },
   {
     "name": "paste-history-not-authority",

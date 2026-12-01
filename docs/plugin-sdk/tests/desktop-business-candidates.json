@@ -11,5 +11,21 @@
   {"label":"OCR changed focus routing","source":"ocr","set":{"/panel/hostKeyFocus":"host"},"valid":false},
   {"label":"OCR declared arbitrary identifier","source":"ocr","set":{"/pluginId":"com.example.ocr"},"valid":false},
   {"label":"translation receiver changed size","source":"translate","set":{"/share/receivers/0/maxBytes":8193},"valid":false},
-  {"label":"translation below sharing API minimum","source":"translate","set":{"/minimumHostVersion":"0.21.0"},"valid":false}
+  {"label":"translation below sharing API minimum","source":"translate","set":{"/minimumHostVersion":"0.21.0"},"valid":false},
+  {"label":"dual text-snippet","source":"text-snippet","valid":true},
+  {"label":"dual demo-templates","source":"demo-templates","valid":true},
+  {"label":"dual demo-auth-check","source":"demo-auth-check","valid":true},
+  {"label":"dual demo-credentials","source":"demo-credentials","valid":true},
+  {"label":"typed offline text share","source":"demo-templates","valid":true,"set":{"/minimumHostVersion":"0.22.0","/share":{"version":1,"source":true,"receivers":[{"id":"notes","commandId":"default","title":"Open","maxBytes":128,"types":["text/plain"]}]}}},
+  {"label":"offline actions plus arbitrary read","source":"demo-templates","valid":false,"set":{"/permissions":["ui.panel","clipboard.history.read"]}},
+  {"label":"typed share rejects image","source":"demo-templates","valid":false,"set":{"/minimumHostVersion":"0.22.0","/share":{"version":1,"receivers":[{"id":"image","commandId":"default","title":"Image","maxBytes":128,"types":["image/png"]}]}}},
+  {"label":"paste requires submit actions","source":"text-snippet","valid":false,"set":{"/commands/0/activationMode":"live"}},
+  {"label":"URL requires actions","source":"text-snippet","valid":false,"set":{"/runtime/resultActions":false}},
+  {"label":"bearer host outside declared scope","source":"demo-auth-check","valid":false,"set":{"/network/credentials/0/host":"other.example"}},
+  {"label":"bearer secret metadata required","source":"demo-credentials","valid":false,"set":{"/settings":[]}},
+  {"label":"frozen file workbench","source":"demo-json-workbench","valid":true},
+  {"label":"offline window actions without file permission","source":"demo-json-workbench","valid":true,"set":{"/permissions":["ui.window"],"/window/entry":"dist/actions.html"}},
+  {"label":"file workbench cannot use unknown entry","source":"demo-json-workbench","valid":false,"set":{"/window/entry":"dist/other.html"}},
+  {"label":"file workbench must opt into window actions","source":"demo-json-workbench","valid":false,"set":{"/window/runtimeActions":false}},
+  {"label":"action window with unrelated permission","source":"demo-json-workbench","valid":false,"set":{"/permissions":["ui.window","clipboard.write"]}}
 ]

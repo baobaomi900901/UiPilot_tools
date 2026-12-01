@@ -6,7 +6,7 @@ A V1 package can declare both `windows` and `macos` for the installed clipboard-
 
 The `macos-signed` validator profile is explicit and reports static eligibility. Installation and use on Mac require the signed presentation build, verification of the requested Panel or Window role, and the user's current grants. The clipboard-history profile covers list, change notifications, remove, clear and explicit copy. Routed paste has its own permission and remains outside this candidate. OCR and translation require their declared provider identities and credentials for live requests. Each host continues to enforce its own permission, document and generation checks.
 
-The signed business-candidate CLI profile currently covers Panel and Window candidates. The production signed MainResult runtime has its own admission for result actions and scoped HTTPS/Bearer. A Windows package using the text-snippet result-action, URL and paste combination still requires a Windows-only declaration.
+The explicit signed profile also checks shared MainResult action and scoped HTTPS/Bearer packages, offline Panels with Runtime actions and typed text sharing, and offline action Windows including the file-open Workbench. The corresponding desktop example sources are text-snippet, auth-check, demo-credentials, Templates and JSON Workbench. Request and secret access, explicit result actions and file dialogs still require their matching host roles and grants.
 
 New to public plugin development? Start with the [third-party plugin developer tutorial](./public-plugin-developer-guide.md), then use this document as the complete contract reference.
 
