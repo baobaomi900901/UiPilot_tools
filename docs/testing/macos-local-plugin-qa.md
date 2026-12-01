@@ -14,6 +14,38 @@
 
 这条命令校验本机宿主身份，使用安装预览的同一份 Rust 归档读取器和权限规则核对清单、版本与资源。成功时以退出码 0 输出 `localQaPackageValid`、插件 ID、版本和快照摘要，拒绝时以退出码 4 输出原因。过程只读，不创建库存、不执行插件。可以分别传入剪贴板历史、番茄钟、OCR 和翻译的 Mac QA 包。正式发布包的兼容性仍使用插件 CLI 的 `validate --platform macos` 检查；插件的实际运行及凭据可用性通过后面的启动器场景验收。
 
+### 从业务插件源码更新 Mac QA 归档
+
+剪贴板历史、番茄钟、OCR 和翻译各自维护一份业务源码，位于 `examples/public-plugins/com.uipilot.<名称>/package/`。在仓库根目录执行下面的示例，把 `slug` 换成 `clipboard-history`、`pomodoro`、`ocr` 或 `translate`。现有 CLI 按发布版本的规则验证并打包 Windows 源码。以下命令在临时副本中向清单追加 `macos`，用系统 `zip` 替换归档里的这一个文件，再用本机 QA 宿主验证完整归档。
+
+```sh
+set -e
+slug=ocr
+id="com.uipilot.$slug"
+work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
+cp -R "examples/public-plugins/$id/package" "$work/package"
+version=$(node -p 'require(process.argv[1]).version' "$work/package/plugin.json")
+name="$id-$version-mac-qa.uipilot-plugin"
+if [ "$slug" = pomodoro ]; then name="pomodoro-$version-local-qa.uipilot-plugin"; fi
+npm run build --workspace @uipilot/plugin-cli
+node packages/plugin-cli/dist/cli.mjs pack "$work/package" --platform windows --output "$work/$name"
+node - "$work/package/plugin.json" <<'JS'
+const fs = require('node:fs')
+const path = process.argv[2]
+const manifest = JSON.parse(fs.readFileSync(path, 'utf8'))
+if (JSON.stringify(manifest.supportedPlatforms) !== '["windows"]') throw Error('Review supportedPlatforms')
+manifest.supportedPlatforms.push('macos')
+fs.writeFileSync(path, JSON.stringify(manifest, null, 2) + '\n')
+JS
+(cd "$work/package" && zip -q -X "$work/$name" plugin.json)
+"$NEW_FIXED_PATH_APP/Contents/MacOS/UiPilot_tools" --plugin-local-qa-validate "$work/$name"
+cp "$work/$name" "src-tauri/tests/fixtures/launcher-local-qa/$name"
+npm test --workspace @uipilot/plugin-cli -- macos-business-archives
+```
+
+版本号变化时，将对应夹具和宿主 `include_bytes!` 引用切换到新文件名，并同步 `.gitignore` 中该归档的精确例外，再运行最后一条测试。测试核对四个清单的全部字段、版本、插件 ID、完整目录和文件列表，以及每个业务资源的原始字节。
+
 ## 代码身份与运行范围
 
 - 宿主和嵌入式 XPC 服务分别验证静态签名、当前运行代码、角色标识和 CodeDirectory 哈希。宿主资源密封覆盖嵌套代码，运行中宿主的哈希须与深度验证后的磁盘代码一致。
@@ -117,3 +149,5 @@ open -n -W -a "$NEW_FIXED_PATH_APP" \
 | `UIPILOT_CLIPBOARD_HISTORY_SMOKE=1` | 在解锁会话打开原版历史面板，使用该进程创建的专属剪贴板，方向键进入正文后按 Return 并核对复制结果 | 对日常系统剪贴板复核文字、图片、文件及撤权后的表现 |
 | `UIPILOT_CLIPBOARD_HISTORY_SMOKE=read` | 锁屏下从专属剪贴板采集文本，核对原版页面的实际列表回复和内容首帧 | 解锁后使用上一行复核焦点、Enter 和系统复制 |
 | `UIPILOT_POMODORO_SMOKE=1` | 原版窗口开始、暂停、重置，再运行完整十分钟。详细回执及会话条件见[番茄钟说明](../../examples/public-plugins/com.uipilot.pomodoro/README.md) | 扬声器实际听感、回到启动器后的停铃时机 |
+| `UIPILOT_SHARE_SMOKE=1` | 独立测试插件从面板发起分享，经正常启动器选择、取消、重试，目标面板核对收到的文本 | 解锁后用 ⌘K 和物理按键完成选择 |
+| `UIPILOT_PROVIDER_SMOKE=1` | 真实 OCR 面板接收固定图片并显示无凭据时的只读错误，原版翻译面板收到离线来源的文本、完成预填并显示有道拒绝 | 配置真实服务后验收识别、从成功结果分享和翻译 |

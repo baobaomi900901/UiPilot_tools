@@ -154,7 +154,7 @@ pub(crate) async fn open_plugin_panel(
             )
             .ok_or_else(Error::stale)?;
         let owner = owner.ok_or_else(not_ready)?;
-        if input.image_id.as_ref().is_some_and(|image| app.state::<crate::macos_launcher_image_session::Images>()
+        if input.image_id.as_ref().is_some_and(|image| !ticket.accepts_images() || app.state::<crate::macos_launcher_image_session::Images>()
             .confirmed(&input.invocation_id,image).is_none()) { return Err(Error::stale()); }
         let identity = owner.open(ticket).ok_or_else(not_ready)?;
         if let Some(image_id) = input.image_id {

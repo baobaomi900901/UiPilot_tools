@@ -190,3 +190,15 @@ it('accepts the persisted disabled runtime fault only in installed rows', () => 
   }
   expect(parseMacPluginPreview({token:'opaque', expectedRevision:'1', plugin:fault, requiredPermissions:[]})).toBeNull()
 })
+
+it.each([
+  ['com.uipilot.ocr','aip.baidubce.com',['ui.panel','clipboard.write','credentials.baiduOcr','network.https']],
+  ['com.uipilot.translate','openapi.youdao.com',['ui.panel','clipboard.write','credentials.baiduOcr','network.https','speech.speak','selection.read','credentials.youdaoTranslation','credentials.deepseek']],
+] as const)('parses the installed provider %s with its exact scope', (pluginId,host,names) => {
+  const row = {...plugin,pluginId,httpsHosts:[host],permissions:names.map(permission=>({permission,granted:!permission.startsWith('credentials.')}))}
+  const parse = (patch: object) => parseMacPluginSnapshot({...snapshot,plugins:[{...row,...patch}]})
+  expect(parse({})?.plugins[0].permissions).toEqual(row.permissions)
+  expect(parse({httpsHosts:[host,'unexpected.example']})).toBeNull()
+  expect(parse({pluginId:'com.test.other'})).toBeNull()
+  expect(parse({permissions:row.permissions.filter(p=>p.permission !== 'ui.panel')})).toBeNull()
+})

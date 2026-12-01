@@ -278,6 +278,7 @@ struct Active {
     focus_seq: AtomicU64,
     smoke_focus_ack: AtomicU64,
     smoke_menu_ready: AtomicBool,
+    image_dirty: AtomicBool,
     smoke_updates: AtomicU64,
     menu_ticket: Mutex<Option<String>>,
     share_hidden: AtomicBool,
@@ -689,7 +690,11 @@ impl PanelPresentation for Owner {
         target
     }
     fn image_changed(&self, session: u64) -> bool {
-        self.get(session).is_some_and(|state| state.send(json!({"op":"imageChanged"})))
+        self.get(session).is_some_and(|state| {
+            if !state.current() { return false; }
+            if !state.send(json!({"op":"imageChanged"})) { state.image_dirty.store(true,Ordering::Release); }
+            true
+        })
     }
     fn current(&self, id: u64) -> bool {
         self.get(id).is_some_and(|s| s.current())
@@ -856,6 +861,7 @@ impl Owner {
             focus_seq: AtomicU64::new(0),
             smoke_focus_ack: AtomicU64::new(0),
             smoke_menu_ready: AtomicBool::new(false),
+            image_dirty: AtomicBool::new(false),
             smoke_updates: AtomicU64::new(0),
             menu_ticket: Default::default(),
             share_hidden: AtomicBool::new(launcher_share::initial_hidden(self,epoch)),
@@ -1009,6 +1015,10 @@ impl Owner {
             loop {
                 if !state.current() {
                     break;
+                }
+                if loaded && state.image_dirty.swap(false,Ordering::AcqRel)
+                    && !state.send(json!({"op":"imageChanged"})) {
+                    state.image_dirty.store(true,Ordering::Release);
                 }
                 if loaded && history_changed.swap(false, Ordering::AcqRel) {
                     if let DocumentPort::Panel(ep) = &state.endpoint {

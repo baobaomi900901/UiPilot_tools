@@ -2129,7 +2129,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   async function importImage(file?: Blob): Promise<void> {
     const macPanel = capabilities.platform === 'macos' && model.launcherMode === 'panel' && !!file && !!client.macLauncherImage
     if ((!macPanel && capabilities.platform !== 'windows') || shareLocked()) return
-    if (destroyed || model.view !== 'launcher' || model.hidePending || !model.invocationId || !client.importLauncherImage) return
+    if (destroyed || model.view !== 'launcher' || model.hidePending || !model.invocationId || (!macPanel && !client.importLauncherImage)) return
     const panel = model.launcherMode === 'panel' ? model.panel : undefined
     if (model.launcherMode !== 'applications' && !panel) return
     if (panel && (panel.closePending || !panel.inputCapabilities?.includes('image.ocr'))) return
@@ -2157,7 +2157,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       if (!file && source.clipboardSequence === undefined) { imageImportPending = false; return }
       const image = macPanel && owner.panelEpoch && file && source.bytes
         ? await client.macLauncherImage!.import(owner.invocationId, owner.sequence, {kind:'bytes', bytes:source.bytes, mimeType:file.type}, undefined, owner.panelEpoch)
-        : await client.importLauncherImage({ importSequence: owner.sequence, ...source,
+        : await client.importLauncherImage!({ importSequence: owner.sequence, ...source,
         ...(owner.panelEpoch === undefined ? {} : { panel: { sessionEpoch: owner.panelEpoch } }) })
       if (!owns()) return
       imageImportPending = false

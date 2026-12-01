@@ -13185,6 +13185,31 @@ describe('Mac launcher plugin presentation capabilities', () => {
     expect(resultAvailable({ ...host, macPluginPanels: true }, window.activation, window)).toBe(false)
   })
 
+  it('opens a confirmed Mac image in its installed Panel and uses that session for subsequent pasted bytes', async () => {
+    const fake = fakeClient()
+    const image = {id:'shown-image',mimeType:'image/png' as const,width:2,height:2,byteLength:1,previewDataUrl:'data:image/png;base64,AA=='}
+    const importPanel = vi.fn(async () => image)
+    const target = {pluginId:'com.uipilot.ocr',commandId:'default',name:'ocr',panel:true}
+    const row = {resultId:'installed-ocr',title:'/ocr',hasDefaultAction:false,
+      activation:{kind:'panelActivation' as const,pluginId:target.pluginId,commandId:'default',initialArgument:'',favorite:false}}
+    const identity = {sessionEpoch:u64('20'),pluginId:target.pluginId,commandLabel:'ocr',hostKeys:[],inputCapabilities:['image.ocr'] as const}
+    vi.mocked(fake.client.searchApps).mockImplementation(async req=>({requestId:'catalog',items:req.query==='/ocr'?[row]:[]}))
+    vi.mocked(fake.client.openPluginPanel).mockResolvedValue(identity)
+    vi.mocked(fake.client.submitPluginPanel).mockResolvedValue(identity)
+    const core=createLauncherCore({...fake.client,macLauncherImage:{import:importPanel,clear:vi.fn()}},undefined,
+      {...host,macPluginMainResults:true,macPluginPanels:true})
+    try {
+      await core.start()
+      fake.emit(shown('91'))
+      await core.submitMacImage('shown-image',target,()=>true)
+      await vi.waitFor(()=>expect(core.getSnapshot().panel?.inputCapabilities).toEqual(['image.ocr']))
+      expect(fake.client.openPluginPanel).toHaveBeenCalledWith(expect.objectContaining({
+        requestId:'catalog',resultId:'installed-ocr',imageId:'shown-image',invocationId:'91'}))
+      await core.importImage(new Blob(['x'],{type:'image/png'}))
+      expect(importPanel).toHaveBeenCalledWith('91',expect.any(Number),{kind:'bytes',mimeType:'image/png',bytes:[120]},undefined,'20')
+    } finally { core.destroy() }
+  })
+
   it('opens and submits a Mac Panel through the current launcher result identity', async () => {
     const fake = fakeClient()
     vi.mocked(fake.client.searchApps).mockResolvedValue({ requestId: 'mac-panel-catalog', items: [panel], replaceLocalResults: true })

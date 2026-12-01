@@ -18,6 +18,12 @@ packages/plugin-cli/schema/uipilot-plugin-v1.schema.json text eol=lf
 examples/public-plugins/com.uipilot.demo-multi/package/plugin.json text eol=lf
 examples/public-plugins/com.uipilot.demo-multi/package/dist/runtime.js text eol=lf
 
+# Preserve the source bytes packaged into the Mac QA archives on either OS.
+examples/public-plugins/com.uipilot.clipboard-history/package/** text=auto eol=lf
+examples/public-plugins/com.uipilot.ocr/package/** text=auto eol=lf
+examples/public-plugins/com.uipilot.pomodoro/package/** text=auto eol=lf
+examples/public-plugins/com.uipilot.translate/package/** text=auto eol=lf
+
 # Verbatim plugin.json files from the released Windows sharing archives.
 tests/fixtures/public-plugins/macos-share/ocr.json -text whitespace=cr-at-eol
 tests/fixtures/public-plugins/macos-share/translate.json -text whitespace=cr-at-eol

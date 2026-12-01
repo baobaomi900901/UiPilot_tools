@@ -344,24 +344,30 @@ pub(crate) async fn import_macos_launcher_image(
     panel_epoch: Option<String>,
 ) -> Result<Preview, &'static str> {
     crate::host_capabilities::require_main(&window)?;
-    let panel = if let Some(epoch) = panel_epoch {
+    #[cfg(feature="macos-plugin-local-qa")]
+    let panel = if let Some(epoch) = panel_epoch.as_ref() {
         let id = epoch.parse::<u64>().map_err(|_| "expiredImage")?;
-        if id == 0 || id.to_string() != epoch || displayed_image_id.is_some() { return Err("expiredImage"); }
+        if id == 0 || &id.to_string() != epoch || displayed_image_id.is_some()
+            || !crate::macos_host::visible_invocation(window.app_handle()).is_some_and(|v| v.to_string() == invocation_id) {
+            return Err("expiredImage");
+        }
         let presenter = window.try_state::<crate::macos_apps::launcher_panel::Presenter>().ok_or("expiredImage")?.inner().clone();
         let target = presenter.image_target(id).ok_or("expiredImage")?;
         let revision = target.reserve_import(sequence)?;
         Some((presenter, id, target, revision))
-    } else {
+    } else { None };
+    #[cfg(not(feature="macos-plugin-local-qa"))]
+    if panel_epoch.is_some() { return Err("expiredImage"); }
+    if panel_epoch.is_none() {
         window.state::<Images>().reserve(&invocation_id, sequence, displayed_image_id.as_deref())?;
-        None
-    };
+    }
     let current = || {
+        #[cfg(feature="macos-plugin-local-qa")]
         if let Some((presenter, id, target, _)) = &panel {
-            crate::macos_host::visible_invocation(window.app_handle()).is_some_and(|v| v.to_string() == invocation_id)
-                && presenter.image_target(*id).is_some_and(|t| Arc::ptr_eq(&t,target))
-        } else {
-            window.state::<Images>().0.lock().is_ok_and(|s| s.owner.as_ref()==Some(&invocation_id) && s.sequence==sequence)
+            return crate::macos_host::visible_invocation(window.app_handle()).is_some_and(|v| v.to_string() == invocation_id)
+                && presenter.image_target(*id).is_some_and(|t| Arc::ptr_eq(&t,target));
         }
+        window.state::<Images>().0.lock().is_ok_and(|s| s.owner.as_ref()==Some(&invocation_id) && s.sequence==sequence)
     };
     static DECODE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _permit = DECODE.lock().await;
@@ -388,6 +394,7 @@ pub(crate) async fn import_macos_launcher_image(
     })?;
     crate::host_capabilities::require_main(&window)?;
     if !current() { return Err("expiredImage"); }
+    #[cfg(feature="macos-plugin-local-qa")]
     if let Some((presenter,id,target,revision)) = panel {
         let preview = target.replace_current(Some(ConfirmedImage(Arc::new(image))), Some((sequence,revision)))
             .flatten().ok_or("expiredImage")?;

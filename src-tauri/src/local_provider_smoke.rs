@@ -18,6 +18,13 @@ pub(super) const PACKAGES: &[(&str,&[u8])] = &[
 ];
 
 pub(crate) fn observe(body: &str, reply: Option<&str>) {
+    if let Some((op,args)) = body.split_once('\n') {
+        if matches!(op,"share.claim"|"share.received"|"share.failed"|"action"|"speech") {
+            let result = reply.and_then(|v|serde_json::from_str::<Value>(v).ok());
+            let accepted = serde_json::from_str::<Value>(args).ok().and_then(|v|v.get("accepted")?.as_bool());
+            println!("{}",serde_json::json!({"providerOperation":op,"hasReply":reply.is_some(),"payloadMatched":result.as_ref().and_then(|v|v.pointer("/payload/text")).is_some_and(|v|v=="QaShareEdited"),"receiverAccepted":accepted}));
+        }
+    }
     if let Some(action) = body.strip_prefix("action\n") {
         let Some(request) = serde_json::from_str::<Value>(action).ok() else {return};
         let response = reply.and_then(|r| serde_json::from_str::<Value>(r).ok());
@@ -55,8 +62,9 @@ pub(super) fn drive(app:&AppHandle, main:&WebviewWindow, show:impl Fn()->bool) -
         || !enter(main,"launcher-query-") || !wait(||smoke_business_panel_painted(app)) { return Err("providerShareSource"); }
     if !smoke_share_action(app) || !wait(||evaluate(main,"const r=document.querySelector('.plugin-share-receivers [role=option]');return !!r&&!r.disabled&&r.textContent.includes('翻译')"))
         || !evaluate(main,"const r=document.querySelector('.plugin-share-receivers [role=option]');if(!r||r.disabled)return false;r.click();return true") { return Err("providerShareReceiver"); }
-    if !wait(||share_state(app).is_some_and(|s|s["phase"]=="accepted" && s["target"]["pluginId"]=="com.uipilot.translate")
-        && TRANSLATE_DENIED.load(Ordering::Acquire) && smoke_business_panel_painted(app)) {return Err("translateShareDenial");}
+    if !wait(||share_state(app).is_some_and(|s|s["phase"]=="accepted" && s["target"]["pluginId"]=="com.uipilot.translate")) { return Err("translateShareReceipt"); }
+    if !wait(||TRANSLATE_DENIED.load(Ordering::Acquire)) {return Err("translateActionDenial");}
+    if !wait(||smoke_business_panel_painted(app)) {return Err("translatePaint");}
     if !wait(|| {smoke_provider_dom(true); TRANSLATE_DOM.load(Ordering::Acquire)}) { return Err("translatePrefill"); }
     stage("translateOriginalSharePrefillAndDenial");
     Ok(())

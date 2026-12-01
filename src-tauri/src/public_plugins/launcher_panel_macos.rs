@@ -53,6 +53,9 @@ pub(crate) struct PanelLaunch {
     epoch: ManagementEpoch,
     source: crate::result_registry::ExecutionTicket,
 }
+impl PanelLaunch {
+    pub(crate) fn accepts_images(&self) -> bool { self.command.images }
+}
 impl LauncherRuntime {
     pub(crate) fn prepare_panel(
         &self,

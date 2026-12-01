@@ -84,7 +84,9 @@ function row(v: unknown, previewToken?: string): MacPluginRow | null {
       !['ui.panel','clipboard.history.read'].every(required => (v.permissions as {permission:string}[]).some(p => p.permission === required))) return null
   const provider = macProviderPermissions(v.pluginId, names)
   if (!provider && (names.includes('selection.read') || names.includes('credentials.baiduOcr') || names.includes('credentials.deepseek'))) return null
-  if (!provider && v.permissions.length >= 4 && !['ui.panel','clipboard.history.read','clipboard.history.copy','clipboard.history.paste'].every(key => (v.permissions as {permission:string}[]).some(p => p.permission === key))) return null
+  if (!provider && v.permissions.length > 4) return null
+  if (provider && (!Array.isArray(v.httpsHosts) || v.httpsHosts.length !== 1 || v.httpsHosts[0] !== (v.pluginId === 'com.uipilot.ocr' ? 'aip.baidubce.com' : 'openapi.youdao.com') || v.networkCredentials !== undefined)) return null
+  if (!provider && v.permissions.length === 4 && !['ui.panel','clipboard.history.read','clipboard.history.copy','clipboard.history.paste'].every(key => (v.permissions as {permission:string}[]).some(p => p.permission === key))) return null
   if (v.permissions.some(p => p.permission === 'clipboard.paste') &&
       (!v.permissions.some(p => p.permission === 'clipboard.write') ||
        v.permissions.some(p => !['clipboard.write','url.open','clipboard.paste'].includes(p.permission)))) return null
