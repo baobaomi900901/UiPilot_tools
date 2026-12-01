@@ -40,6 +40,8 @@ fn candidates(app: &AppHandle) -> Vec<(Entry, RuntimeCommand)> {
 }
 
 fn refresh(app: AppHandle) {
+    #[cfg(feature="macos-plugin-local-qa")]
+    super::selection_hotkey::refresh(&app);
     let sequence = app
         .state::<Registry>()
         .refresh

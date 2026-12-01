@@ -106,8 +106,8 @@ pub(crate) fn command_key_available(app:&AppHandle,text:&str)->bool {
 
 #[derive(serde::Serialize)]
 pub(super) struct SelectionSettings {
-    hotkey: Option<String>,
-    status: &'static str,
+    pub(super) hotkey: Option<String>,
+    pub(super) status: &'static str,
 }
 
 fn selection_settings(hotkey: Option<String>) -> SelectionSettings {
@@ -116,9 +116,13 @@ fn selection_settings(hotkey: Option<String>) -> SelectionSettings {
 }
 
 #[tauri::command]
-pub(super) fn get_translation_selection_settings(window: WebviewWindow) -> Result<SelectionSettings, HotkeyError> {
+pub(super) async fn get_translation_selection_settings(window: WebviewWindow) -> Result<SelectionSettings, HotkeyError> {
     require_main(&window).map_err(|code| HotkeyError { code })?;
-    Ok(selection_settings(window.state::<SettingsStore>().snapshot().translation_selection_hotkey))
+    let key = window.state::<SettingsStore>().snapshot().translation_selection_hotkey;
+    #[cfg(feature="macos-plugin-local-qa")]
+    { if let Some(wait)=super::selection_hotkey::reconcile(window.app_handle()) {let _=wait.await;} return Ok(super::selection_hotkey::status(window.app_handle(),key)); }
+    #[cfg(not(feature="macos-plugin-local-qa"))]
+    Ok(selection_settings(key))
 }
 
 fn check_selection_chord(text: &str, settings: &crate::settings::Settings, active: Option<Gesture>) -> Result<(), HotkeyError> {
@@ -135,7 +139,7 @@ fn check_selection_chord(text: &str, settings: &crate::settings::Settings, activ
 }
 
 #[tauri::command]
-pub(super) fn set_translation_selection_hotkey(window: WebviewWindow, hotkey: Option<String>) -> Result<SelectionSettings, HotkeyError> {
+pub(super) async fn set_translation_selection_hotkey(window: WebviewWindow, hotkey: Option<String>) -> Result<SelectionSettings, HotkeyError> {
     require_main(&window).map_err(|code| HotkeyError { code })?;
     with_free_command(window.app_handle(),hotkey.as_deref(),|| {
     let launcher = window.state::<LauncherHotkey>();
@@ -146,7 +150,15 @@ pub(super) fn set_translation_selection_hotkey(window: WebviewWindow, hotkey: Op
     }
     store.set_translation_selection_hotkey(hotkey.clone()).map_err(|_| FAILED)?;
     Ok(selection_settings(hotkey.clone()))
-    })
+    })?;
+    #[cfg(feature="macos-plugin-local-qa")]
+    {
+        let app=window.app_handle();
+        if let Some(wait)=super::selection_hotkey::reconcile(app) {let _=wait.await;}
+        return Ok(super::selection_hotkey::status(app,hotkey));
+    }
+    #[cfg(not(feature="macos-plugin-local-qa"))]
+    Ok(selection_settings(hotkey))
 }
 
 trait Port {
@@ -342,6 +354,8 @@ impl LauncherHotkey {
 }
 
 pub(super) fn on_pressed(app: &AppHandle, shortcut: &Shortcut, event: ShortcutState) {
+    #[cfg(feature="macos-plugin-local-qa")]
+    if super::selection_hotkey::pressed(app,shortcut,event) { return; }
     let Some(state) = app.try_state::<LauncherHotkey>() else { return; };
     let owner = app.state::<Mutex<super::Presentation>>().lock().expect("presentation state").recording_owner();
     match state.action(shortcut.id(), event, owner) {

@@ -439,6 +439,7 @@ export interface LauncherShown {
   target: ShowTarget
   notice: LifecycleNotice | null
   commandEntry?: CommandHotkeyEntry
+  macSelectionCommand?: string
   selectionTranslation?: SelectionTranslation
   builtinEntry?: 'quicklinks' | 'webSearch'
 }
@@ -517,7 +518,7 @@ export interface LauncherClient {
   executeResult(input: { requestId: string; resultId: string }): Promise<ExecuteOutcome>
   executeResultAction(input: { requestId: string; resultId: string; actionId: string }): Promise<unknown>
   retireResultActions(input: { requestId: string }): Promise<void>
-  openPluginPanel(input: { invocationId?: string; querySequence?: number; requestId?: string; resultId?: string; pluginId: string; commandId: string; argument: string; imageId?: string; stableCommandTarget?: CommandHotkeyEntry }): Promise<PluginPanelCommandResult>
+  openPluginPanel(input: { invocationId?: string; querySequence?: number; requestId?: string; resultId?: string; pluginId: string; commandId: string; argument: string; imageId?: string; selectionGesture?: true; stableCommandTarget?: CommandHotkeyEntry }): Promise<PluginPanelCommandResult>
   submitPluginPanel(input: {
     sessionEpoch: U64Decimal
     argument: string
@@ -679,6 +680,7 @@ export interface ViewResult {
 }
 
 export interface PluginPanelCommandResult {
+  selectionText?: string
   sessionEpoch: U64Decimal
   pluginId: string
   commandLabel: string
@@ -898,8 +900,10 @@ export function parseLauncherShown(value: unknown): LauncherShown | null {
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) return null
   const candidate = value as Record<string, unknown>
-  const keys = Object.keys(candidate).filter((key) => key !== 'commandEntry' && key !== 'builtinEntry' && key !== 'selectionTranslation').sort()
+  const keys = Object.keys(candidate).filter((key) => key !== 'macSelectionCommand' && key !== 'commandEntry' && key !== 'builtinEntry' && key !== 'selectionTranslation').sort()
   if (keys.length !== shownKeys.length || keys.some((key, index) => key !== shownKeys[index])) return null
+  if ('macSelectionCommand' in candidate && (typeof candidate.macSelectionCommand !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(candidate.macSelectionCommand) ||
+      candidate.target !== 'launcher' || 'commandEntry' in candidate || 'builtinEntry' in candidate || 'selectionTranslation' in candidate)) return null
   if (Object.prototype.hasOwnProperty.call(candidate, 'commandEntry') && (candidate.target !== 'launcher' || !parseCommandHotkeyEntry(candidate.commandEntry))) return null
   if (Object.prototype.hasOwnProperty.call(candidate, 'builtinEntry') &&
       (candidate.target !== 'launcher' || !['quicklinks', 'webSearch'].includes(candidate.builtinEntry as string) || Object.prototype.hasOwnProperty.call(candidate, 'commandEntry'))) return null
@@ -1367,6 +1371,11 @@ export function parsePluginPanelCommandResult(value: unknown): PluginPanelComman
   const keys = record.inputPlaceholder === undefined
     ? ['commandLabel', 'hostKeys', 'pluginId', 'sessionEpoch']
     : ['commandLabel', 'hostKeys', 'inputPlaceholder', 'pluginId', 'sessionEpoch']
+  if ('selectionText' in record) {
+    if (record.pluginId !== 'com.uipilot.translate' || typeof record.selectionText !== 'string' || !record.selectionText.trim() ||
+        record.selectionText.includes('\0') || new TextEncoder().encode(record.selectionText).length > 8192) return null
+    keys.push('selectionText')
+  }
   if (Object.prototype.hasOwnProperty.call(record, 'inputCapabilities')) keys.push('inputCapabilities')
   if (!exactKeys(record, keys.sort())) return null
   if (Object.prototype.hasOwnProperty.call(record, 'inputCapabilities') &&
@@ -1405,6 +1414,7 @@ export function parsePluginPanelCommandResult(value: unknown): PluginPanelComman
   hostKeys.sort((left, right) => order[left] - order[right])
   return {
     sessionEpoch,
+    ...(typeof record.selectionText === 'string' ? { selectionText: record.selectionText } : {}),
     pluginId: record.pluginId,
     commandLabel: record.commandLabel,
     ...(record.inputPlaceholder === undefined ? {} : { inputPlaceholder: record.inputPlaceholder }),

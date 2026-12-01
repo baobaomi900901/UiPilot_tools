@@ -2987,6 +2987,10 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       void client.closePluginPanel({ sessionEpoch: panelSessionEpoch }).catch(() => undefined)
     }
     transitionView(event.target, event.invocationId, event.notice, 'native')
+    if (event.macSelectionCommand && capabilities.platform === 'macos' && capabilities.macPluginPanels) {
+      void openMacSelection(event.macSelectionCommand)
+      return
+    }
     if (event.selectionTranslation) {
       // A capture outcome owns this show, even when no command can be resolved.
       // Retire the default launcher search queued by transitionView.
@@ -3738,7 +3742,26 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     )
   }
 
-  function openPanel(result: PrivateApplicationResult, pasted?: { id: string; current: () => boolean }): void {
+  async function openMacSelection(label: string): Promise<void> {
+    if (!model.invocationId || !advanceApplicationSequence()) return
+    const owner: ApplicationSearchOwner = { token: ++token, epoch: model.viewEpoch, invocationId: model.invocationId,
+      sequence: model.querySequence, query: model.query, submit: false }
+    searchToken = owner.token
+    try {
+      const response = await client.searchApps({ invocationId: owner.invocationId, query: `/${label}`, querySequence: owner.sequence })
+      if (!ownsSearch(owner)) return
+      const row = response?.items.find(item => item.activation.kind === 'panelActivation' &&
+        item.activation.pluginId === 'com.uipilot.translate' && item.activation.commandId === 'default' && item.activation.initialArgument === '')
+      if (!response || !row) throw new Error()
+      finishSearch(owner, { ...response, items: [row] })
+      const accepted = model.results[0]
+      if (accepted?.activation.kind === 'panelActivation') openPanel(accepted, undefined, true)
+    } catch {
+      if (ownsSearch(owner)) { model.status = '无法打开划词翻译，请检查插件和权限。'; publish(true) }
+    }
+  }
+
+  function openPanel(result: PrivateApplicationResult, pasted?: { id: string; current: () => boolean }, selectionGesture = false): void {
     if (
       destroyed ||
       model.view !== 'launcher' ||
@@ -3773,6 +3796,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     try {
       pending = client.openPluginPanel({
         pluginId: owner.pluginId, commandId: owner.commandId, argument: owner.argument,
+        ...(selectionGesture ? { selectionGesture: true as const } : {}),
         ...(owner.imageId === undefined ? {} : { imageId: owner.imageId }),
         ...(capabilities.platform === 'macos' ? {
           invocationId: owner.invocationId, querySequence: owner.querySequence,
@@ -3811,7 +3835,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
           void client.closePluginPanel({ sessionEpoch: identity.sessionEpoch }).catch(() => undefined)
           return
         }
-        if (identity.pluginId !== owner.pluginId) {
+        if (identity.pluginId !== owner.pluginId || (selectionGesture && !identity.selectionText)) {
           releaseFailedHotkeyOpen()
           model.executePending = false
           model.status = FALLBACK_ERROR
@@ -3834,6 +3858,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         model.query = ''
         model.queryControlValue = ''
         clearResults()
+        const initialArgument = selectionGesture ? identity.selectionText! : owner.argument
         model.panel = {
           commandHotkeyTarget: owner.commandHotkeyTarget,
           pluginId: identity.pluginId,
@@ -3842,7 +3867,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
           ...(identity.inputCapabilities === undefined ? {} : { inputCapabilities: Object.freeze([...identity.inputCapabilities]) }),
           sessionEpoch: identity.sessionEpoch,
           hostKeys: Object.freeze([...identity.hostKeys]),
-          suffix: newTextControl(owner.argument),
+          suffix: newTextControl(initialArgument),
           submitPending: false,
           closePending: false,
         }
@@ -3854,7 +3879,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         }
         pendingPanelFocusRequest = undefined
         publish(true)
-        submitPanel(owner.argument)
+        submitPanel(initialArgument)
         if (capabilities.macPluginShare && !shareTimer && !sharePollInFlight) void pollShare()
       },
       () => {

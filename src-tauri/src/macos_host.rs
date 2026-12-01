@@ -7,6 +7,10 @@ pub(crate) mod command_hotkeys;
 #[path = "macos_hotkey.rs"]
 pub(crate) mod hotkey;
 
+#[cfg(feature="macos-plugin-local-qa")]
+#[path = "macos_selection_hotkey.rs"]
+pub(crate) mod selection_hotkey;
+
 #[path = "macos_window_spaces.rs"]
 mod window_spaces;
 
@@ -174,6 +178,8 @@ pub(crate) fn hide_if_current(app: &AppHandle, id: u64) -> Result<(), ()> {
     crate::macos_plugin_management::hide_page(app);
     window.hide().map_err(|_| ())?;
     state.lock().expect("presentation state").retire(id);
+    #[cfg(feature="macos-plugin-local-qa")]
+    selection_hotkey::discard(app,id);
     crate::macos_apps::end_invocation(app);
     window.emit("launcher://hidden", ()).map_err(|_| ())
 }
@@ -248,6 +254,8 @@ fn present(app: &AppHandle, id: u64) {
             "invocationId": id.to_string(), "target": "launcher", "notice": null
         });
         if let Some(entry) = command_hotkeys::entry_for(app, id) { event["commandEntry"] = serde_json::json!(entry); }
+        #[cfg(feature="macos-plugin-local-qa")]
+        if let Some(label) = selection_hotkey::label_for(app,id) { event["macSelectionCommand"] = label.into(); }
         window.emit("launcher://shown", event)
     });
     if let Err(error) = result {
@@ -454,6 +462,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             return Err("Panel status receiver already registered".into());
         }
     }
+    #[cfg(feature="macos-plugin-local-qa")]
+    app.manage(selection_hotkey::Binding::default());
     crate::macos_apps::setup(app);
     let app_handle=app.handle().clone();
     let notifications=crate::public_plugins::notifications_macos::Notifications::new(messages,move |event,name,text| {

@@ -69,6 +69,38 @@ pub(in crate::public_plugins) struct Capture<T> {
     revision: u64,
     target: T,
 }
+#[cfg(feature="macos-plugin-local-qa")]
+impl LauncherRuntime {
+    pub(crate) fn selection_permission(&self, root: &Path) -> Option<(u64, String, ManagementEpoch)> {
+        if !self.available() { return None; }
+        let epoch = self.management.epoch().ok()?;
+        let revision = self.management.selection_revision(root, &epoch).ok()?;
+        let command = self.management.launcher_panel_command(root, &epoch, "com.uipilot.translate", "default").ok()??;
+        (revision == command.revision).then_some((revision, command.name, epoch))
+    }
+}
+
+#[cfg(feature="macos-plugin-local-qa")]
+pub(crate) fn ax_trusted() -> bool {
+    extern "C" { fn AXIsProcessTrusted() -> bool; }
+    unsafe { AXIsProcessTrusted() }
+}
+
+#[cfg(feature="macos-plugin-local-qa")]
+pub(crate) struct ForegroundSelection(AxTarget);
+#[cfg(feature="macos-plugin-local-qa")]
+impl ForegroundSelection {
+    pub(crate) fn current(&self)->bool { self.0.current() }
+    pub(crate) fn read(&self)->Option<String> {
+        let text=self.0.text().ok()?;
+        (self.current() && !text.trim().is_empty() && !text.contains('\0')).then_some(text)
+    }
+}
+#[cfg(feature="macos-plugin-local-qa")]
+pub(crate) fn bind_foreground() -> Option<ForegroundSelection> {
+    AxTarget::bind().map(ForegroundSelection)
+}
+
 impl LauncherRuntime {
     pub(super) fn expire_selection(&self) {
         *self.selection.lock().unwrap() = Arc::new(());

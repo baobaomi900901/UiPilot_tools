@@ -68,6 +68,9 @@ pub(crate) struct Open {
     request_id: String,
     result_id: String,
     image_id: Option<String>,
+    #[cfg(feature="macos-plugin-local-qa")]
+    #[serde(default)]
+    selection_gesture: bool,
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -156,7 +159,23 @@ pub(crate) async fn open_plugin_panel(
         let owner = owner.ok_or_else(not_ready)?;
         if input.image_id.as_ref().is_some_and(|image| !ticket.accepts_images() || app.state::<crate::macos_launcher_image_session::Images>()
             .confirmed(&input.invocation_id,image).is_none()) { return Err(Error::stale()); }
+        #[cfg(feature="macos-plugin-local-qa")]
+        let selection_delivery = if input.selection_gesture {
+            if input.image_id.is_some() || !input.argument.is_empty() {return Err(Error::stale());}
+            let revision=ticket.translation_revision().ok_or_else(Error::stale)?;
+            Some(crate::macos_host::selection_hotkey::claim(&app,id,revision).ok_or_else(Error::stale)?)
+        } else {None};
         let identity = owner.open(ticket).ok_or_else(not_ready)?;
+        #[cfg(feature="macos-plugin-local-qa")]
+        let identity = {
+            let mut identity = identity;
+            if let Some(deliver)=selection_delivery {
+                let session=number(&identity.session_epoch)?;
+                identity.selection_text=deliver(&app);
+                if identity.selection_text.is_none() || !owner.current(session) {owner.close(session); return Err(Error::stale());}
+            }
+            identity
+        };
         if let Some(image_id) = input.image_id {
             let session = number(&identity.session_epoch)?;
             let image = app.state::<crate::macos_launcher_image_session::Images>().confirmed(&input.invocation_id, &image_id);

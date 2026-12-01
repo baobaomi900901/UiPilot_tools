@@ -13210,6 +13210,29 @@ describe('Mac launcher plugin presentation capabilities', () => {
     } finally { core.destroy() }
   })
 
+  it('opens the installed translation alias on a native selection gesture and submits only the admitted document text', async () => {
+    const fake = fakeClient()
+    const pluginId = 'com.uipilot.translate'
+    const row = { resultId: 'native-row', title: '/tr', hasDefaultAction: false,
+      activation: { kind: 'panelActivation' as const, pluginId, commandId: 'default', initialArgument: '', favorite: false } }
+    const identity = { sessionEpoch: u64('4'), pluginId, commandLabel: 'tr', hostKeys: [] }
+    vi.mocked(fake.client.searchApps).mockImplementation(async ({query}) => ({ requestId: 'real-catalog', items: query === '/tr' ? [row] : [] }))
+    vi.mocked(fake.client.openPluginPanel).mockResolvedValue({...identity, selectionText: '选择 🙂'})
+    vi.mocked(fake.client.submitPluginPanel).mockResolvedValue(identity)
+    const core=createLauncherCore(fake.client,undefined,{...host,macPluginPanels:true})
+    try {
+      await core.start()
+      fake.emit({...shown('91'), macSelectionCommand:'tr'})
+      await vi.waitFor(() => expect(fake.client.submitPluginPanel).toHaveBeenCalledExactlyOnceWith({
+        sessionEpoch:'4',argument:'选择 🙂',uiIntentEpoch:expect.any(Number),
+      }))
+      expect(fake.client.openPluginPanel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        invocationId:'91',requestId:'real-catalog',resultId:'native-row',selectionGesture:true,argument:'',
+      }))
+      expect(fake.client.searchApps).not.toHaveBeenCalledWith(expect.objectContaining({query:expect.stringContaining('选择')}))
+    } finally { core.destroy() }
+  })
+
   it('opens and submits a Mac Panel through the current launcher result identity', async () => {
     const fake = fakeClient()
     vi.mocked(fake.client.searchApps).mockResolvedValue({ requestId: 'mac-panel-catalog', items: [panel], replaceLocalResults: true })

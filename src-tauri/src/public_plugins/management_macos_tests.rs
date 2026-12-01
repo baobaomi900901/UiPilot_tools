@@ -2482,8 +2482,14 @@ fn installed_provider_panels_submit_from_verified_archives_without_credentials()
             if plugin == "com.uipilot.ocr" { assert!(panels.key_receiver(&doc)); }
             assert!(panels.ready(&doc));
         }
-        let (_,id) = runtime.submit_mounted_panel(&temp.0,1,1,"",PluginInvocationTheme::Light).unwrap();
-        assert_eq!(host.panels.lock().unwrap().take_update(&doc).unwrap().request_id,id);
+        let input=if plugin=="com.uipilot.translate" {"划词测试 🙂"} else {""};
+        if plugin=="com.uipilot.translate" {
+            assert_eq!(runtime.selection_permission(&temp.0).unwrap().1,"translate");
+        }
+        let (_,id) = runtime.submit_mounted_panel(&temp.0,1,1,input,PluginInvocationTheme::Light).unwrap();
+        let update=host.panels.lock().unwrap().take_update(&doc).unwrap();
+        assert_eq!(update.request_id,id);
+        if plugin=="com.uipilot.translate" {assert_eq!(update.data["text"],input);}
         assert!(host.panels.lock().unwrap().acknowledge(&doc,"1",&id));
         let (action, denial) = if plugin == "com.uipilot.ocr" {
             let launcher = crate::macos_launcher_image_session::Images::default();
@@ -2499,6 +2505,18 @@ fn installed_provider_panels_submit_from_verified_archives_without_credentials()
         let result = runtime.panel_action(&doc,serde_json::from_value(action).unwrap()).unwrap();
         assert_eq!(result["ok"], false);
         assert_eq!(result["code"], denial, "{result}");
+        if plugin=="com.uipilot.translate" {
+            let revision=runtime.selection_permission(&temp.0).unwrap().0;
+            for granted in [false,true] {
+                host.with(&temp.0, |manager| {
+                    let rev=manager.list()?.revision;
+                    manager.permission(plugin,PublicPermission::SelectionRead,granted,&rev)
+                }).unwrap();
+                let permission=runtime.selection_permission(&temp.0);
+                assert_eq!(permission.is_some(),granted);
+                if let Some((current,_,_))=permission {assert_ne!(current,revision);}
+            }
+        }
 
     }
 }

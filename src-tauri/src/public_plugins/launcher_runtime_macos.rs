@@ -221,7 +221,7 @@ pub(crate) struct LauncherRuntime {
 #[path = "panel_runtime_macos.rs"]
 pub(crate) mod panel;
 #[path="selection_macos.rs"]
-pub(super) mod selection;
+pub(crate) mod selection;
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
 impl LauncherRuntime {
     pub(crate) fn closed(management: Arc<ManagementState>, registry: ResultRegistry) -> Arc<Self> {

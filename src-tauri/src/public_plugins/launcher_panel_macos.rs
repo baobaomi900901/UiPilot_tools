@@ -27,6 +27,9 @@ pub(in crate::public_plugins) struct PanelCommand {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PanelIdentity {
     pub(crate) session_epoch: String,
+    #[cfg(feature="macos-plugin-local-qa")]
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub(crate) selection_text: Option<String>,
     plugin_id: String,
     command_label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -39,6 +42,8 @@ impl PanelCommand {
     pub(in crate::public_plugins) fn identity(&self, session: u64) -> PanelIdentity {
         PanelIdentity {
             session_epoch: session.to_string(),
+            #[cfg(feature="macos-plugin-local-qa")]
+            selection_text: None,
             plugin_id: self.plugin.clone(),
             command_label: self.name.clone(),
             input_placeholder: self.placeholder.clone(),
@@ -54,6 +59,10 @@ pub(crate) struct PanelLaunch {
     source: crate::result_registry::ExecutionTicket,
 }
 impl PanelLaunch {
+    #[cfg(feature="macos-plugin-local-qa")]
+    pub(crate) fn translation_revision(&self) -> Option<u64> {
+        (self.command.plugin=="com.uipilot.translate" && self.command.command=="default").then_some(self.command.revision)
+    }
     pub(crate) fn accepts_images(&self) -> bool { self.command.images }
 }
 impl LauncherRuntime {

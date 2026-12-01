@@ -68,6 +68,12 @@ impl MacApplications {
     }
 }
 
+#[cfg(feature="macos-plugin-local-qa")]
+pub(crate) fn selection_permission(app: &AppHandle) -> Option<(u64,String,crate::public_plugins::management_macos::ManagementEpoch)> {
+    if !panel_presentation_available(app) { return None; }
+    app.try_state::<Arc<MacApplications>>()?.runtime.selection_permission(&app.path().app_data_dir().ok()?)
+}
+
 pub(crate) fn command_runtime_available(app: &AppHandle) -> bool {
     app.try_state::<Arc<MacApplications>>().is_some_and(|service| service.runtime.available())
 }
