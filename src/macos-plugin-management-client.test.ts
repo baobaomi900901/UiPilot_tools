@@ -211,3 +211,14 @@ it('lists a network Window with its approved hosts, excluding unrelated Window p
   expect(parseMacPluginPreview({...preview,plugin:{...candidate,
     permissions:[...permissions,{permission:'notifications.publish',granted:false}]}})).toBeNull()
 })
+
+it('shows the installed OCR MainResult in import and inventory with its approved service', () => {
+  const candidate = {...plugin, availableOutput: 'mainResult', httpsHosts: ['aip.baidubce.com'],
+    permissions: ['clipboard.write','credentials.baiduOcr','network.https'].map(permission => ({permission,granted:false}))}
+  const parse = (patch: object) => parseMacPluginSnapshot({...snapshot,plugins:[{...candidate,...patch}]})
+  expect(parse({})?.plugins[0].availableOutput).toBe('mainResult')
+  expect(parseMacPluginPreview({token:'ocr',expectedRevision:'1',plugin:candidate,requiredPermissions:[]})?.plugin.permissions).toEqual(candidate.permissions)
+  expect(parse({availableOutput:null})?.plugins[0].availableOutput).toBeNull()
+  expect(parse({availableOutput:'window'})).toBeNull()
+  expect(parse({httpsHosts:['unlisted.example']})).toBeNull()
+})
