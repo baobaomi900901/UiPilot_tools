@@ -156,7 +156,9 @@ impl Tree {
             return Err(PublicPackageError::UnsupportedPermission);
         }
         if !self.resources.contains_key(&manifest.runtime.entry)
-            || self.resources.contains_key("assets/sounds/timer-alarm.wav")
+            || (self.resources.contains_key(super::alarm_asset::ALARM_PATH)
+                != (basic == Some(PublicOutputMode::Window)
+                    && manifest.permissions.contains(&super::manifest::PublicPermission::TimerControl)))
         {
             return Err(PublicPackageError::InvalidPackage);
         }

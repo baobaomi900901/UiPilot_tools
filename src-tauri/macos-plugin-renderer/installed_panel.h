@@ -11,10 +11,20 @@ class InstalledPanel final : public TemplatesClient {
   bool leftDown_=false;
   bool mounted_=false;
   bool windowMode_;
+  uint8_t sdkFlags_;
+  uint64_t imageEpoch_;
+  CefRefPtr<CefDictionaryValue> browserInfo(CefRefPtr<CefRequestContext> ctx) override {
+    auto info=TemplatesClient::browserInfo(ctx);
+    if(info && !windowMode_) {
+      info->SetInt("panelFlags",sdkFlags_);
+      info->SetString("imageEpoch",std::to_string(imageEpoch_));
+    }
+    return info;
+  }
   bool nativeFocused_=false;
   bool retiring_=false;
   int lastCall_=0;
-  std::set<int> calls_;
+  std::map<int,size_t> calls_;
   static void arrowKey(CefKeyEvent& key, int code) {
     const int nativeArrows[]={123,126,124,125};
     const char16_t glyphs[]={NSLeftArrowFunctionKey,NSUpArrowFunctionKey,NSRightArrowFunctionKey,NSDownArrowFunctionKey};
@@ -217,9 +227,31 @@ class InstalledPanel final : public TemplatesClient {
       NSString* script=[NSString stringWithFormat:@"window.__UIPILOT_PLUGIN_PANEL_ACTIONS__?.(%@)",json];
       frame->ExecuteJavaScript(script.UTF8String,target(),0);return true;
     }
+    if([op isEqual:@"speechState"] && !windowMode_ && (sdkFlags_&8) && packet.count==3) {
+      NSDictionary* state=packet[@"state"];
+      if(![state isKindOfClass:NSDictionary.class]) return false;
+      NSDictionary* event=@{@"sessionEpoch":@(key_.c_str()),@"state":state};
+      NSData* bytes=[NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
+      if(!bytes || bytes.length>2048) return false;
+      NSString* json=[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+      NSString* script=[NSString stringWithFormat:@"window.__UIPILOT_PLUGIN_PANEL_SPEECH_STATE__?.(%@)",json];
+      frame->ExecuteJavaScript(script.UTF8String,target(),0);return true;
+    }
+    if([op isEqual:@"historyChanged"] && !windowMode_ && packet.count==2) {
+      frame->ExecuteJavaScript("window.__UIPILOT_PANEL_HISTORY_CHANGED__?.()",target(),0);return true;
+    }
     if([op isEqual:@"keys"] && packet.count==3) {
       // AppKit responder transitions own DOM focus. Key delivery never acquires it.
       frame->ExecuteJavaScript("window.__UIPILOT_PANEL_KEYS__?.()",target(),0);return true;
+    }
+    if(windowMode_ && [op isEqual:@"smokeTimerButton"] && packet.count==3) {
+      NSString* button=packet[@"button"];
+      if(![button isEqual:@"start"] && ![button isEqual:@"pause"] && ![button isEqual:@"reset"]) return false;
+      NSString* click=[NSString stringWithFormat:@"document.getElementById('%@')?.click()",button];
+      frame->ExecuteJavaScript(click.UTF8String,target(),0); return true;
+    }
+    if(windowMode_ && [op isEqual:@"timerChanged"] && packet.count==2) {
+      frame->ExecuteJavaScript("window.__UIPILOT_WINDOW_TIMER_CHANGED__?.()",target(),0);return true;
     }
     if([packet[@"op"] isEqual:@"wake"] && packet.count==2) {
       frame->ExecuteJavaScript("window.__UIPILOT_PANEL_TAKE__?.()",target(),0);return true;
@@ -229,7 +261,8 @@ class InstalledPanel final : public TemplatesClient {
     NSString* value=packet[@"value"];
     if(![number isKindOfClass:NSNumber.class] || ![value isKindOfClass:NSString.class] ||
        !packet[@"ok"] || CFGetTypeID((__bridge CFTypeRef)packet[@"ok"])!=CFBooleanGetTypeID() ||
-       [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>SdkWire::replyBytes ||
+       !calls_.contains(number.intValue) ||
+       [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>calls_.at(number.intValue) ||
        !calls_.erase(number.intValue)) return false;
     auto reply=CefProcessMessage::Create("qa.sdk.reply");
     auto args=reply->GetArgumentList();
@@ -239,7 +272,7 @@ class InstalledPanel final : public TemplatesClient {
     return true;
   }
  public:
-  explicit InstalledPanel(std::string cache,bool independent=false):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{},independent),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)),windowMode_(independent) { close(UIP_PANEL_PIXEL_FD); }
+  explicit InstalledPanel(std::string cache,bool independent,uint8_t flags,uint64_t imageEpoch):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{},independent),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)),windowMode_(independent),sdkFlags_(flags),imageEpoch_(imageEpoch) { close(UIP_PANEL_PIXEL_FD); }
   void OnBeforeCommandLineProcessing(const CefString& processType, CefRefPtr<CefCommandLine> line) override {
     TemplatesClient::OnBeforeCommandLineProcessing(processType, line);
     if (!processType.empty()) return;
@@ -275,9 +308,9 @@ class InstalledPanel final : public TemplatesClient {
     if(!page(b,f) || args->GetSize()!=2 || args->GetType(0)!=VTYPE_INT || args->GetType(1)!=VTYPE_STRING) {retire();return true;}
     int id=args->GetInt(0);std::string wire=args->GetString(1);
     if(lastCall_==INT_MAX || id!=lastCall_+1 || calls_.size()>=8 ||
-       wire.size()>SdkWire::requestBytes || !wire.starts_with(key_+"\n")) {retire();return true;}
-    calls_.insert(id);lastCall_=id;
+       !wire.starts_with(key_+"\n") || wire.size()>SdkWire::requestLimit(!windowMode_,wire,key_.size()+1)) {retire();return true;}
     auto body=wire.substr(key_.size()+1);
+    calls_.emplace(id, SdkWire::replyLimit(!windowMode_, body));lastCall_=id;
     NSString* text=[[NSString alloc] initWithBytes:body.data() length:body.size() encoding:NSUTF8StringEncoding];
     if(!text || !channel_.sendObject(@{@"op":@"call",@"origin":@(host_.c_str()),@"id":@(id),@"body":text})) retire();
     return true;

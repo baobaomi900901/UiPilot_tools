@@ -112,6 +112,8 @@ pub(super) fn native_items(
 }
 #[derive(Clone)]
 pub(crate) struct Destination {
+    #[cfg(all(feature="macos-plugin-local-qa",not(test)))]
+    smoke_name: Option<String>,
     #[cfg(test)]
     name: String,
     #[cfg(test)]
@@ -122,14 +124,25 @@ pub(crate) struct Destination {
 }
 impl Destination {
     pub(super) fn board(&self)->objc2::rc::Retained<NSPasteboard>{
+        #[cfg(all(feature="macos-plugin-local-qa",not(test)))]
+        if let Some(name) = &self.smoke_name {
+            return NSPasteboard::pasteboardWithName(&NSString::from_str(name));
+        }
         #[cfg(not(test))] {NSPasteboard::generalPasteboard()}
         #[cfg(test)] {NSPasteboard::pasteboardWithName(&NSString::from_str(&self.name))}
     }
     #[cfg(not(test))]
     pub(super) fn signed_host() -> Self {
         Self {
+            #[cfg(feature="macos-plugin-local-qa")]
+            smoke_name: None,
             lifetime: EffectLease::new(),
         }
+    }
+
+    #[cfg(all(feature="macos-plugin-local-qa",not(test)))]
+    pub(super) fn from_smoke(name: String) -> Self {
+        Self { smoke_name: Some(name), lifetime: EffectLease::new() }
     }
 
     #[cfg(test)]
@@ -204,7 +217,11 @@ impl Destination {
                 #[cfg(not(test))]
                 let board = self.lifetime.with_current(|| self.board()).ok_or(CopyError::PermissionDenied)?;
                 #[cfg(not(test))]
-                let baseline = board.changeCount();
+                let baseline = {
+                    #[cfg(feature="macos-plugin-local-qa")]
+                    let _board_access = self.smoke_name.as_ref().map(|_| crate::local_launcher_smoke::history::access());
+                    board.changeCount()
+                };
                 #[cfg(test)]
                 let (board, baseline) = self.lifetime.with_current(|| {
                     let board = self.board();
@@ -229,6 +246,8 @@ impl Destination {
                 history.with_copy_access(token, |store| {
                     let entry = records(fixture, &store)?.lease(id, &fingerprint)?;
                     let publish = || {
+                        #[cfg(all(feature="macos-plugin-local-qa",not(test)))]
+                        let _board_access = self.smoke_name.as_ref().map(|_| crate::local_launcher_smoke::history::access());
                         #[cfg(test)]
                         let _publication = self.publication.lock().unwrap();
                         if board.changeCount() != baseline {

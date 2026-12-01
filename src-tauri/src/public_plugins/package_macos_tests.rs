@@ -369,6 +369,66 @@ fn basic_panel_and_notification_window_require_candidate_and_mac_declaration() {
         assert_eq!(restore_snapshot(package.encode_snapshot(), &host()).unwrap().digest(), package.digest());
         manifest["permissions"].as_array_mut().unwrap().push(json!("clipboard.write"));
         resources.insert("plugin.json".into(), serde_json::to_vec(&manifest).unwrap());
-        assert!(read_archive_profile(&pack(&resources), &host(), true).is_err());
+        let copy_allowed = cfg!(feature = "macos-plugin-local-qa") && plugin == "com.uipilot.demo-panel";
+        assert_eq!(read_archive_profile(&pack(&resources), &host(), true).is_ok(), copy_allowed);
+    }
+}
+
+#[cfg(feature = "macos-plugin-local-qa")]
+#[test]
+fn offline_runtime_action_panel_keeps_per_document_declarations_and_version_gates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../examples/public-plugins/com.uipilot.demo-templates/package").canonicalize().unwrap();
+    let temp = Temp::new();
+    let mut tree = directory_tree(&root).unwrap().resources;
+    let mut manifest: Value = serde_json::from_slice(&tree["plugin.json"]).unwrap();
+    manifest["supportedPlatforms"] = json!(["windows", "macos"]);
+    for (permissions, minimum, valid) in [
+        (json!(["ui.panel"]), "0.6.0", true),
+        (json!(["ui.panel", "clipboard.write", "speech.speak"]), "0.18.0", true),
+        (json!(["ui.panel", "speech.speak"]), "0.17.0", false),
+        (json!(["ui.panel", "url.open"]), "0.18.0", false),
+    ] {
+        manifest["permissions"] = permissions;
+        manifest["minimumHostVersion"] = json!(minimum);
+        tree.insert("plugin.json".into(), serde_json::to_vec(&manifest).unwrap());
+        let package = archive(&temp, &zip_bytes(&tree.clone().into_iter().collect::<Vec<_>>()));
+        assert!(read_archive(&package, &host()).is_err());
+        let result = read_archive_profile(&package, &host(), true);
+        assert_eq!(result.is_ok(), valid);
+        if let Ok(package) = result {
+            let panel = PanelContent::from_installed(&package).unwrap();
+            assert!(panel.runtime_actions);
+            assert!(!panel.speech_granted && !panel.clipboard_granted);
+        }
+    }
+}
+
+#[cfg(feature = "macos-plugin-local-qa")]
+#[test]
+fn local_pomodoro_fixture_matches_release_assets_and_alarm_requires_all_grants() {
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/launcher-local-qa/pomodoro-1.2.0-local-qa.uipilot-plugin");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../examples/public-plugins/com.uipilot.pomodoro/package").canonicalize().unwrap();
+    assert!(read_archive(&archive, &host()).is_err());
+    assert!(read_directory_profile(&source, &host(), true).is_err());
+    let verified = read_archive_profile(&archive, &host(), true).unwrap();
+    let release = directory_tree(&source).unwrap();
+    assert_eq!(release.resources.keys().collect::<Vec<_>>(), verified.resources.keys().collect::<Vec<_>>());
+    for (path, bytes) in verified.resources() {
+        if path == "plugin.json" {
+            let mut expected: Value = serde_json::from_slice(&release.resources[path]).unwrap();
+            expected["supportedPlatforms"] = json!(["windows", "macos"]);
+            assert_eq!(expected, serde_json::from_slice::<Value>(bytes).unwrap());
+        } else {
+            assert_eq!(bytes, release.resources[path]);
+        }
+    }
+    let restored = restore_snapshot(verified.encode_snapshot(), &host()).unwrap();
+    for granted in [false, true] {
+        let window = WindowContent::from_installed(&restored, false, granted, 1).unwrap();
+        assert_eq!(window.alarm.is_some(), granted);
+        assert!(window.resource(super::super::alarm_asset::ALARM_PATH).is_none());
     }
 }

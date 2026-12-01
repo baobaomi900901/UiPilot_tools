@@ -58,6 +58,9 @@ pub(crate) struct Choice {
 }
 impl Choice {
     pub(super) fn id(&self) -> u64 { self.transfer_id.parse().expect("host-issued transfer id") }
+    pub(super) fn label(&self,plugin:&str,receiver:&str)->Option<&str>{
+        self.receivers.iter().find(|r|r.plugin_id==plugin && r.receiver_id==receiver && r.disabled_reason.is_none()).map(|r|r.plugin_name.as_str())
+    }
     pub(super) fn receiver(&self, index: usize) -> Option<(&str,&str)> {
         let row = self.receivers.get(index)?;
         row.disabled_reason.is_none().then_some((&row.plugin_id,&row.receiver_id))
@@ -285,6 +288,17 @@ impl Shares {
         s.deadline = Some(now.checked_add(Duration::from_secs(30))?);
         s.phase = Phase::Opening(row, authority);
         Some(command)
+    }
+    pub(super) fn source_current(&mut self, ticket:&Opening, revision:u64, current:impl FnOnce(&Document)->bool) -> bool {
+        self.opening_deadline(ticket, revision, Instant::now()).is_some()
+            && self.active.as_ref().is_some_and(|s|current(&s.source))
+    }
+    pub(super) fn current_id(&mut self, id:u64) -> bool {
+        self.expire(Instant::now());
+        self.active.as_ref().is_some_and(|s|s.id == id)
+    }
+    pub(super) fn end(&mut self,id:u64) {
+        if self.active.as_ref().is_some_and(|s|s.id == id) { self.reset(); }
     }
     pub(super) fn opening_deadline(&mut self, opening:&Opening, revision:u64, now:Instant) -> Option<Instant> {
         let state=self.live(opening.id,revision,now)?;

@@ -112,10 +112,46 @@ impl HistoryOwner {
         })
     }
     pub(crate) fn native() -> Option<Self> {
+        #[cfg(all(feature="macos-plugin-local-qa",not(test)))]
+        if crate::local_launcher_smoke::history::selected() {
+            return Self::private_launcher_smoke();
+        }
         Self::with_profile(
             cfg!(feature = "macos-plugin-runtime-acceptance"),
             Box::new(|history| MacHistoryCollector::start(history, |_| {}).map_err(|_| ())),
         )
+    }
+
+    #[cfg(all(feature="macos-plugin-local-qa",not(test)))]
+    fn private_launcher_smoke() -> Option<Self> {
+        use super::macos_observer::{ChangeCount, Content, NativeSource, Source};
+        use crate::local_launcher_smoke::history as fixture;
+        use objc2_app_kit::NSPasteboard;
+        use objc2_foundation::NSString;
+
+        // This fixed archive requires only text in the self-test. Use the native
+        // format classifier under the shared private board access lock.
+        struct Reader(NativeSource);
+        impl Source for Reader {
+            fn change_count(&self) -> Result<ChangeCount, ()> {
+                let _access = fixture::access();
+                self.0.change_count()
+            }
+            fn read_content(&mut self) -> Content {
+                let _access = fixture::access();
+                self.0.read_content()
+            }
+        }
+        let name = fixture::create_board()?;
+        Self::with_profile(true, Box::new(move |history| {
+            history.inject_copy_destination(super::macos_png_copy::Destination::from_smoke(name.clone()));
+            let name = name.clone();
+            MacHistoryCollector::start_with(history,
+                move || Ok(Reader(NativeSource(NSPasteboard::pasteboardWithName(&NSString::from_str(&name))))),
+                || Ok("2026-01-01T00:00:00Z".into()),
+                |_| {},
+            ).map_err(|_| ())
+        }))
     }
 
     #[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]

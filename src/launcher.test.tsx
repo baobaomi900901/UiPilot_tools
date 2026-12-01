@@ -12617,7 +12617,7 @@ describe('single Panel production share flow', () => {
 
 
 describe('single Panel share ownership', () => {
-  async function setup() {
+  async function setup(capabilities = previewCapabilities) {
     const fake = fakeClient()
     let state: import('./protocol').PluginShareView | null = null
     fake.client.getPluginShareState = vi.fn(async () => state)
@@ -12627,13 +12627,24 @@ describe('single Panel share ownership', () => {
     const descriptor = { sessionEpoch: u64('7'), pluginId: 'com.uipilot.ocr', commandLabel: 'ocr', hostKeys: [] }
     vi.mocked(fake.client.openPluginPanel).mockResolvedValue(descriptor)
     vi.mocked(fake.client.submitPluginPanel).mockResolvedValue(descriptor)
-    const core = createLauncherCore(fake.client)
+    const core = createLauncherCore(fake.client, undefined, capabilities)
     await core.start(); fake.emit(shown('share-ownership'))
     await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1)); core.selectResult(0); core.keyDown('Enter', false)
     await vi.waitFor(() => expect(core.getSnapshot().panel?.sessionEpoch).toBe('7'))
     const view: import('./protocol').PluginShareView = { transferId: '1', sourceEpoch: '7', phase: 'choosing', receivers: [{ pluginId: 'com.uipilot.translate', pluginName: '翻译', receiverId: 'translate', commandId: 'default', title: '翻译文字', maxBytes: 8192, disabledReason: null }], target: null, targetLabel: null, error: null }
     return { ...fake, core, view, setState(next: import('./protocol').PluginShareView | null) { state = next } }
   }
+  it('reads the receiver picker from an eligible Mac panel and closes it back to the source', async () => {
+    const a = await setup({ ...previewCapabilities, platform: 'macos', plugins: false,
+      pluginManagement: true, macPluginPanels: true, macPluginShare: true })
+    try {
+      a.setState(a.view)
+      await vi.waitFor(() => expect(a.core.getSnapshot().share?.phase).toBe('choosing'))
+      await a.core.endShare()
+      expect(a.client.endPluginShare).toHaveBeenCalledWith({ transferId: a.view.transferId })
+      expect(a.core.getSnapshot().panel?.sessionEpoch).toBe(a.view.sourceEpoch)
+    } finally { a.core.destroy() }
+  })
   it('target loading/receive error retains target label and blocks ordinary input without source rollback', async () => {
     installMatchMedia(false)
     const a = await setup(); a.setState(a.view)

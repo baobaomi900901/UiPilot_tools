@@ -250,6 +250,8 @@ __marimo__/
 
 # Public plugin install packages (built from package/; source stays in repo)
 *.uipilot-plugin
+!src-tauri/tests/fixtures/launcher-local-qa/pomodoro-1.2.0-local-qa.uipilot-plugin
+!src-tauri/tests/fixtures/launcher-local-qa/com.uipilot.clipboard-history-1.2.1-mac-qa.uipilot-plugin
 
 # Everything runtime data (bundled exe + lock file are tracked)
 /src-tauri/resources/everything/Everything.db

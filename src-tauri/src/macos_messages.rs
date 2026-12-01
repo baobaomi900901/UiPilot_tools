@@ -24,6 +24,12 @@ impl Messages {
     }
 
     #[cfg(feature = "macos-plugin-local-qa")]
+    pub(crate) fn smoke_has_pomodoro_message(&self) -> bool {
+        crate::local_launcher_smoke::pomodoro::selected() && self.store()
+            .and_then(MessageStore::read_snapshot)
+            .is_ok_and(|s| s.messages.iter().filter(|r| r.plugin_id == "com.uipilot.pomodoro" && r.content == "QaPomodoro").count() == 1)
+    }
+    #[cfg(feature = "macos-plugin-local-qa")]
     pub(crate) fn smoke_has_window_message(&self, argument: &str) -> bool {
         crate::local_launcher_smoke::active() && self.store()
             .and_then(MessageStore::read_snapshot)

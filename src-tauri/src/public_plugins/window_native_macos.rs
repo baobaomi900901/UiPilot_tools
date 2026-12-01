@@ -68,7 +68,7 @@ pub(super) fn basic_renderer_call(host:Arc<ManagementState>,doc:Arc<WindowDocume
         fn choose(&self)->Result<Option<PathBuf>,FileOpenError>{Err(FileOpenError::FileOpenFailedError)}
         fn finish(&self,_:bool){}
     }
-    if !matches!(op,3|4|28) || data.len()>WindowEndpoint::limit(op){return None;}
+    if !matches!(op,3|4|28|32) || data.len()>WindowEndpoint::limit(op){return None;}
     let (kind,bytes)=WindowEndpoint{host,doc,picker:Box::new(NoPicker)}.route(op,data)?;
     (kind==1).then(||String::from_utf8(bytes).ok()).flatten()
 }
@@ -867,9 +867,25 @@ mod tests {
         timers.attach_output(Box::new(Speaker(send)));
         assert!(host.register_timers(timers.clone()));
         let runtime=LauncherRuntime::local_service(host.clone());
-        let pkg=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("examples/public-plugins/com.uipilot.pomodoro/package");
-        let sealed=PanelContent::released_fixture(&pkg,false,&PublicPluginHost{platform:PublicPlatform::Windows,version:[0,22,0],api_version:1}).unwrap();
-        host.with(root,|m|{m.seed_candidate_panel(sealed);Ok(())}).unwrap();
+        #[cfg(not(feature = "macos-plugin-local-qa"))]
+        {
+            let pkg=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("examples/public-plugins/com.uipilot.pomodoro/package");
+            let sealed=PanelContent::released_fixture(&pkg,false,&PublicPluginHost{platform:PublicPlatform::Windows,version:[0,22,0],api_version:1}).unwrap();
+            host.with(root,|m|{m.seed_candidate_panel(sealed);Ok(())}).unwrap();
+        }
+        #[cfg(feature = "macos-plugin-local-qa")]
+        {
+            use crate::public_plugins::management_macos::SourceKind;
+            host.enable_signed_network_candidate();
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/launcher-local-qa/pomodoro-1.2.0-local-qa.uipilot-plugin");
+            let preview = host.with(root, |m| {
+                let revision = m.list()?.revision;
+                let selection = m.reserve(SourceKind::Archive, &revision)?;
+                m.selected(selection, Some(&fixture))
+            }).unwrap().unwrap();
+            host.commit_install(root,host.epoch().unwrap(),&preview.token,&preview.expected_revision,preview.required_permissions).unwrap();
+        }
         let authority=Arc::new(WebViewGuardAuthority::default());
         let id="com.uipilot.pomodoro";
         let open=|session|{
@@ -910,6 +926,26 @@ mod tests {
         assert_eq!(timer(&second,&rid,json!({"operation":"getState"}))["data"]["phase"],"fired");
         assert!(second.doc.acknowledge(&rid));
         assert_eq!(timer(&second,&rid,json!({"operation":"reset"}))["data"]["phase"],"idle");
+        #[cfg(feature = "macos-plugin-local-qa")]
+        for (n, permission) in [
+            crate::manifest::PublicPermission::TimerControl,
+            crate::manifest::PublicPermission::NotificationsPublish,
+            crate::manifest::PublicPermission::UiWindow,
+        ].into_iter().enumerate() {
+            let (window, rid) = open(10 + n as u64);
+            assert!(window.doc.acknowledge(&rid));
+            assert_eq!(timer(&window, &rid, json!({"operation":"start","input":{"durationMs":600_000,"completionMessage":"cancelled"}}))["data"]["phase"], "running");
+            host.with(root, |m| {
+                let revision = m.list()?.revision;
+                let disabled = m.permission(id, permission, false, &revision)?;
+                m.permission(id, permission, true, &disabled.revision)?;
+                Ok(())
+            }).unwrap();
+            assert!(!window.doc.current());
+            clock.0.fetch_add(600_001, Ordering::AcqRel);
+            timers.wake_test();
+            assert_eq!(events.lock().unwrap().len(), 1);
+        }
         timers.shutdown();
     }
 

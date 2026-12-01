@@ -217,9 +217,12 @@ int uipilot_renderer_panel_start(const char* executable, const char* dir, int pi
   *detail = NULL;
   if (!leader || pixels<5) return -1;
   *leader = -1;
-  int channel[2], yes = 1;
+  // Fit a fully JSON-escaped, bounded panel SDK request in one nonblocking send.
+  int channel[2], yes = 1, frame_buffer = 512 * 1024;
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, channel)) return -1;
-  if (setsockopt(channel[0], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) ||
+  if (setsockopt(channel[1], SOL_SOCKET, SO_SNDBUF, &frame_buffer, sizeof(frame_buffer)) ||
+      setsockopt(channel[0], SOL_SOCKET, SO_RCVBUF, &frame_buffer, sizeof(frame_buffer)) ||
+      setsockopt(channel[0], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) ||
       fcntl(channel[0], F_SETFD, FD_CLOEXEC) < 0) {
     close(channel[0]); close(channel[1]); return -1;
   }

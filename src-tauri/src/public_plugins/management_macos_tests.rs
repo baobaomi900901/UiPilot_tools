@@ -2355,3 +2355,81 @@ fn command_shortcut_uncertain_native_handle_requires_fresh_registration() {
         Some("Meta+L")
     );
 }
+
+#[cfg(feature = "macos-plugin-local-qa")]
+#[test]
+#[ignore = "acceptance archive, isolated inventory, local QuickJS service and unique named pasteboard"]
+fn installed_clipboard_history_launcher_panel_copies_only_on_private_board() {
+    use crate::clipboard_history::{macos_owner::HistoryOwner, PrivatePngBoard};
+    use crate::public_plugins::{
+        launcher_runtime_macos::LauncherRuntime,
+        panel_native_macos::{history_copy_reply, PanelDestination},
+        request_contract::PluginInvocationTheme,
+        webview_audio_guard::{complete_bootstrap, NativeNavigation, WebViewGuardAuthority,
+            WebViewGuardError, WebViewGuardOwner},
+    };
+
+    struct Navigation;
+    impl NativeNavigation for Navigation {
+        fn navigate(&mut self) -> std::result::Result<(), WebViewGuardError> { Ok(()) }
+    }
+
+    let temp = Temp::new();
+    let archive = PathBuf::from(std::env::var_os("UIPILOT_HISTORY_QA_ARCHIVE").unwrap()).canonicalize().unwrap();
+    let host = Arc::new(ManagementState::default());
+    let board = PrivatePngBoard::new();
+    let (owner, report) = HistoryOwner::candidate_on_private_board(&board);
+    assert!(host.history_owner.set(owner).is_ok());
+    host.enable_signed_network_candidate();
+    let registry = crate::result_registry::ResultRegistries::default().main().clone();
+    let runtime = LauncherRuntime::local_service_with_registry(host.clone(), registry.clone(), std::time::Duration::from_secs(30));
+    let preview = host.with(&temp.0, |manager| {
+        let revision = manager.list()?.revision;
+        let ticket = manager.reserve(SourceKind::Archive, &revision)?;
+        manager.selected(ticket, Some(&archive))?.ok_or(Error::Stale)
+    }).unwrap();
+    assert_eq!(preview.required_permissions, [
+        PublicPermission::UiPanel, PublicPermission::ClipboardHistoryRead, PublicPermission::ClipboardHistoryCopy,
+    ]);
+    let epoch = host.epoch().unwrap();
+    host.commit_install(&temp.0, epoch, &preview.token, &preview.expected_revision, preview.required_permissions).unwrap();
+    let plugin = "com.uipilot.clipboard-history";
+    let query = "/clipboard-history";
+    let (revision, items) = host.launcher_surface_catalog(&temp.0, query, true, true, false).unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(matches!(items[0].activation, crate::model::LauncherResultActivation::PanelActivation { .. }));
+    registry.on_show("1".into());
+    runtime.begin_invocation(1);
+    runtime.route(&temp.0, 1, 1, query, PluginInvocationTheme::Light, false, None).unwrap();
+    let token = registry.begin_query(crate::result_registry::QueryDomain::Application, "1", 1).unwrap();
+    let (request, row) = registry.publish_if_latest(token,
+        items.into_iter().map(|row| crate::macos_apps::catalog_entry(row,revision)).collect(),
+        || true, |request,rows| (request, rows.into_iter().next().unwrap().0)).unwrap();
+    let ticket = runtime.prepare_panel(&temp.0, 1, 1, plugin, "default", "", &request, &row).unwrap();
+    let authority = Arc::new(WebViewGuardAuthority::default());
+    let guard = authority.issue(WebViewGuardOwner::Content {
+        label: "private-history-fixture".into(), plugin_id: plugin.into(), session_generation: 1,
+    }).unwrap();
+    complete_bootstrap(&authority, &guard, &mut Navigation).unwrap();
+    let (document, _) = runtime.mount_panel(&temp.0, ticket, &PanelDestination::for_test(authority, guard, 1)).unwrap();
+    {
+        let mut panels = host.panels.lock().unwrap();
+        assert!(panels.key_receiver(&document) && panels.ready(&document));
+    }
+    let (_, request_id) = runtime.submit_mounted_panel(&temp.0, 1, 1, "", PluginInvocationTheme::Light).unwrap();
+    assert_eq!(host.panels.lock().unwrap().take_update(&document).unwrap().request_id, request_id);
+    assert!(host.history_owner.get().unwrap().drained());
+    assert!(host.history_owner.get().unwrap().current(&temp.0).is_some());
+    assert!(host.panel_history(&document, "").unwrap().entries.is_empty());
+    assert!(board.replace_fixture_text("Private QA sample"));
+    let published = board.count();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (count, _, accepted) = report.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+        if count == published { assert_eq!(accepted, 1); break; }
+    }
+    let snapshot = serde_json::to_value(host.panel_history(&document, "sample").unwrap()).unwrap();
+    let id = snapshot["entries"][0]["id"].as_str().unwrap();
+    assert_eq!(history_copy_reply(&host, &document, id)["outcome"], "copied");
+    assert_eq!(board.copied_text().as_deref(), Some("Private QA sample"));
+}

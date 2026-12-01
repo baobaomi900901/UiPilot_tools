@@ -1,4 +1,4 @@
-((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions, shareMenu, clipboardDeclared,speechDeclared) => {
+((sessionKey, requiresKeys, receivesShares, offersShares, imageEpoch, runtimeActions, shareMenu, clipboardDeclared,speechDeclared, launcherShare = false) => {
   'use strict'
   /*__PANEL_CONTEXT_ACTIONS__*/
   const channel = window.webkit.messageHandlers.uipilotPanel
@@ -225,7 +225,13 @@
       return {id:'host-share',title:'分享',icon:'arrow',
         ...(!sourceSnapshot(id) ? {disabledReason:'没有可分享的有效文字（最多 16 KiB）'} : {}),
         run: async () => {
-          if (active && id === settledRequest && !parse(await post('share.choose\n' + id))) throw historyError('ExpiredPanelSession')
+          if (!active || id !== settledRequest) return
+          const serialized = launcherShare ? sourceSnapshot(id) : null
+          if (launcherShare && !serialized) return
+          const operation = launcherShare
+            ? 'share.begin\n' + stringify({requestId:id, payload:parse(serialized)})
+            : 'share.choose\n' + id
+          if (!parse(await post(operation))) throw historyError('ExpiredPanelSession')
         }}
     } : undefined,
     onHostMenuReady: (epoch, ticket) => {

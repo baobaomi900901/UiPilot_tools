@@ -17,7 +17,7 @@ class PanelChannel {
   void retire() { shutdown(fd_,SHUT_RDWR); }
   bool sendObject(NSDictionary* value) {
     NSData* bytes=[NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
-    if (!bytes || !bytes.length || bytes.length>65536) return false;
+    if (!bytes || !bytes.length || bytes.length>256*1024) return false;
     uint32_t size=htonl(uint32_t(bytes.length));
     struct iovec parts[]={{&size,sizeof(size)},{const_cast<void*>(bytes.bytes),bytes.length}};
     struct msghdr message={};

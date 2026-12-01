@@ -2,6 +2,7 @@ import { Button, Input, Modal, Spin, Switch } from 'antd'
 import type { InputRef } from 'antd'
 import { RefreshCw, Search, ShieldCheck } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { isMacPluginPermission } from './macos-plugin-management-client'
 import { PluginIcon } from './plugin-icon'
 import { compareDecimalRevision, parseU64Decimal } from './protocol'
 import type { LauncherClient, PublicPermission, PublicPluginInventoryItem } from './protocol'
@@ -182,8 +183,8 @@ export function PluginPermissionsPanel({ client, active, mac = false, macWindows
     pending.current.add(plugin.pluginId); setPendingIds(new Set(pending.current)); setRowErrors((errors) => ({ ...errors, [plugin.pluginId]: '' }))
     try {
       if (mac) {
-        if (!client.macPluginManagement || !['notifications.publish','ui.window','files.openText','clipboard.paste','clipboard.history.paste','clipboard.history.copy','ui.panel','clipboard.history.read','clipboard.write','url.open','network.https','credentials.youdaoTranslation'].includes(permission)) throw new Error('unsupported')
-        await client.macPluginManagement.permission({pluginId:plugin.pluginId,permission:permission as import('./macos-plugin-management-client').MacPluginPermission,granted,expectedRevision:revision})
+        if (!client.macPluginManagement || !isMacPluginPermission(permission)) throw new Error('unsupported')
+        await client.macPluginManagement.permission({pluginId:plugin.pluginId,permission,granted,expectedRevision:revision})
       } else await client.setPublicPluginPermissionAccess({ pluginId: plugin.pluginId, permission, granted, expectedInventoryRevision })
     } catch (failure) {
       if (live.current && owner === epoch.current) {

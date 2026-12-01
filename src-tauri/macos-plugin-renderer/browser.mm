@@ -61,6 +61,15 @@ int main(int argc,char** argv) {
     if(installed && !uipilot_runtime_local_renderer_parent()) return 3;
 #endif
     if(!installed && !signedHostParent()) return 3;
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+    uint8_t profile[9]{};
+    uint64_t imageEpoch = 0;
+    if(installed) {
+      if(recv(UIP_RENDER_FD,profile,sizeof(profile),MSG_WAITALL)!=sizeof(profile)) return 3;
+      for(size_t i=1;i<sizeof(profile);++i) imageEpoch=(imageEpoch<<8)|profile[i];
+      if(profile[0]>127 || bool(profile[0]&16)!=(imageEpoch!=0) || (independent && profile[0])) return 3;
+    }
+#endif
     // This endpoint is private to the authenticated browser process, including
     // during CefInitialize when Chromium creates helpers.
     if(fcntl(UIP_RENDER_FD,F_SETFD,FD_CLOEXEC)<0) return 3;
@@ -88,7 +97,7 @@ int main(int argc,char** argv) {
       s.log_severity=LOGSEVERITY_DISABLE;CefString(&s.root_cache_path)=cache;
       CefRefPtr<SmokeClient> blank;
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
-      if(installed) blank=new InstalledPanel(cache,independent);
+      if(installed) blank=new InstalledPanel(cache,independent,profile[0],imageEpoch);
       else
 #endif
       if(live) blank=new TemplatesClient(cache,std::make_unique<SignedTemplatesFirstUpdate>(receipt.nonce));

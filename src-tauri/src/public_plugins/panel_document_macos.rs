@@ -146,6 +146,16 @@ impl PanelDocuments {
         Some(doc)
     }
     #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn adopt_share_target(&mut self, doc:&Document, command:PanelCommand, session:u64) -> bool {
+        if !self.current(doc) || session <= self.last_launcher_session { return false; }
+        let Some(active) = self.active.as_mut() else { return false; };
+        if active.epoch!=session || active.generation!=command.generation || active.revision!=command.revision
+            || active.content.plugin_id!=command.plugin || active.launcher.is_some() { return false; }
+        active.launcher=Some((command,0,Default::default()));
+        self.last_launcher_session=session;
+        true
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
     pub(super) fn reserve_launcher_submission(&mut self,session:u64,intent:u64,input:&str)->Option<Submission>{
         let doc=self.active.as_ref()?.identity.clone();
         if !self.current(&doc){return None;}

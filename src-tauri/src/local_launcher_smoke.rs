@@ -3,6 +3,12 @@ use crate::public_plugins::management_macos::{ManagementState, SourceKind};
 use std::{fs, path::PathBuf, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
+#[path = "local_history_smoke.rs"]
+pub(crate) mod history;
+
+#[path = "local_pomodoro_smoke.rs"]
+pub(crate) mod pomodoro;
+
 static LOCKED_AT_START: OnceLock<bool> = OnceLock::new();
 fn session_locked() -> bool {
     use core_foundation::{base::{CFType, TCFType}, boolean::CFBoolean, dictionary::{CFDictionary, CFDictionaryRef}, string::CFString};
@@ -59,7 +65,12 @@ fn install(app:&AppHandle)->Option<()> {
     let root=ROOT.get()?;
     if app.path().app_data_dir().ok()?.canonicalize().ok()?!=root.canonicalize().ok()? {return None;}
     let host=app.state::<Arc<ManagementState>>();
-    for (plugin,bytes) in PACKAGES {
+    let fixtures: &[(&str, &[u8])] = if history::selected() {
+        &[("com.uipilot.clipboard-history", include_bytes!("../tests/fixtures/launcher-local-qa/com.uipilot.clipboard-history-1.2.1-mac-qa.uipilot-plugin"))]
+    } else if pomodoro::selected() {
+        &[("com.uipilot.pomodoro", include_bytes!("../tests/fixtures/launcher-local-qa/pomodoro-1.2.0-local-qa.uipilot-plugin"))]
+    } else { &PACKAGES };
+    for &(plugin,bytes) in fixtures {
         let path=root.join(format!("{plugin}.uipilot-plugin"));
         fs::write(&path,bytes).ok()?;
         stage(plugin);
@@ -152,6 +163,10 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             main.is_visible().unwrap_or(false) && (main.is_focused().unwrap_or(false) || locked_ipc()) &&
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
+    if history::selected() { return history::drive(app,&main,show); }
+    if pomodoro::selected() {
+        return pomodoro::drive(app, &main, show);
+    }
     let mut panel_hidden_by_escape = false;
     for (name,query) in [("return","demo-return"),("panel","demo-panel"),("window","/demo-win QaWindow")] {
         if !show() { return Err("queryInput"); }
@@ -289,6 +304,7 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
 pub(crate) fn start(app:AppHandle) {
     std::thread::spawn(move ||{
         let result=drive(&app);
+        if history::selected() { history::release(&app); }
         match result { Ok(()) if LOCKED_AT_START.get() == Some(&true) =>
                 println!("{{\"status\":\"launcherSmokePassed\",\"scope\":\"lockedSessionIpc\",\"focusTested\":false}}"),
             Ok(())=>println!("{{\"status\":\"launcherSmokePassed\",\"scope\":\"focusedLauncher\",\"focusTested\":true}}"),

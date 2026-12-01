@@ -693,6 +693,11 @@ pub(in crate::public_plugins) struct PanelDestination {
     pub(in crate::public_plugins) session:u64,
 }
 impl PanelDestination {
+    #[cfg(all(test,feature="macos-plugin-local-qa"))]
+    pub(super) fn for_test(authority: Arc<super::webview_audio_guard::WebViewGuardAuthority>,
+        guard: super::webview_audio_guard::WebViewGuardHandle, session: u64) -> Self {
+        Self { authority, guard, session }
+    }
     pub(in crate::public_plugins) fn binding(&self)->(Arc<super::webview_audio_guard::WebViewGuardAuthority>, super::webview_audio_guard::WebViewGuardHandle) {
         (self.authority.clone(),self.guard.clone())
     }
@@ -893,7 +898,6 @@ mod tests {
             share_macos::{Choice, Payload},
         };
         use serde_json::{json, Value};
-        use std::fs;
         use tokio::sync::oneshot;
         struct Ui;
         impl ShareUi for Ui {
@@ -922,37 +926,14 @@ mod tests {
         let root = temp.root();
         let host = Arc::new(ManagementState::default());
         let _runtime = LauncherRuntime::local_service(host.clone());
-        let fixtures =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/public-plugins");
-        for release in ["ocr", "translate"] {
-            let package = root.join(release);
-            fs::create_dir_all(package.join("dist")).unwrap();
-            fs::copy(
-                fixtures.join(format!("macos-share/{release}.json")),
-                package.join("plugin.json"),
-            )
-            .unwrap();
-            let assets = if release == "ocr" {
-                fixtures.join("macos-ocr")
-            } else {
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../examples/public-plugins/com.uipilot.translate/package/dist")
-            };
-            for item in fs::read_dir(assets).unwrap().flatten() {
-                if item.file_type().unwrap().is_file() {
-                    fs::copy(item.path(), package.join("dist").join(item.file_name())).unwrap();
-                }
-            }
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins");
+        for release in ["com.uipilot.ocr", "com.uipilot.translate"] {
+            let package = examples.join(release).join("package").canonicalize().unwrap();
             let verified = PanelContent::released_fixture(
                 &package,
                 false,
-                &PublicPluginHost {
-                    platform: PublicPlatform::Windows,
-                    version: [0, 22, 0],
-                    api_version: 1,
-                },
-            )
-            .unwrap();
+                &PublicPluginHost::current(PublicPlatform::Windows),
+            ).unwrap();
             host.with(root, |m| {
                 m.seed_candidate_panel(verified);
                 Ok(())

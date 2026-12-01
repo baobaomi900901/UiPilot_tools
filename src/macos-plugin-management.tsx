@@ -75,6 +75,7 @@ function fileWindow(row: MacPluginRow | undefined) {
 function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
   if (permission === 'clipboard.paste') return '将选中的主结果文本写入剪贴板，并粘贴到原窗口'
   if (permission === 'ui.window') return '显示插件独立窗口'
+  if (permission === 'timer.control') return '控制计时器和到期闹铃'
   if (permission === 'notifications.publish') return '发送插件通知'
   if (permission === 'files.openText') return '读取用户在文件选择器中选定的文本文件'
   if (permission === 'url.open') return '允许通过默认浏览器打开 HTTP 或 HTTPS 链接'
@@ -124,8 +125,12 @@ function InstallPermissions({ prepared, installed }: { prepared: MacPluginPrevie
 }
 export function MacPluginManagement({ client, ref, onStatusChange, initialTarget, onTargetHandled, commandShortcuts = false, onRecordingPhase, mainResults = false, panels = false, windows = false }: { panels?: boolean; windows?: boolean; commandShortcuts?: boolean; onRecordingPhase?: (phase:HotkeyRecordingPhase)=>void|Promise<void>; mainResults?: boolean; client?: MacPluginManagementClient; ref?: Ref<MacPluginManagementHandle>; onStatusChange?: (status: MacPluginManagementStatus) => void; initialTarget?: MacPluginCommandTarget; onTargetHandled?: () => void }) {
   function canRun(row: MacPluginRow) {
-    if (fileWindow(row)) return windows && row.permissions.every(p => p.permission === 'ui.window' || p.permission === 'notifications.publish')
-    if (row.permissions.some(p => p.permission === 'ui.panel')) return panels && row.permissions.length === 1
+    if (fileWindow(row)) return windows && row.permissions.every(p => p.permission === 'ui.window' || p.permission === 'notifications.publish' || p.permission === 'timer.control')
+    if (row.permissions.some(p => p.permission === 'ui.panel')) {
+      const historyPanel = row.permissions.some(p => p.permission === 'clipboard.history.read') &&
+        row.permissions.every(p => ['ui.panel', 'clipboard.history.read', 'clipboard.history.copy'].includes(p.permission))
+      return panels && (row.permissions.length === 1 || historyPanel)
+    }
     return mainResults
   }
   const [builtins, setBuiltins] = useState<readonly MacBuiltinRow[]>([])

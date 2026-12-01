@@ -14,13 +14,18 @@ impl Output for NativeOutput {
         extern "C" {
             fn uipilot_timer_audio_start(bytes: *const u8, len: usize) -> bool;
         }
-        unsafe { uipilot_timer_audio_start(bytes.as_ptr(), bytes.len()) }
+        let started = unsafe { uipilot_timer_audio_start(bytes.as_ptr(), bytes.len()) };
+        #[cfg(feature="macos-plugin-local-qa")]
+        if started { crate::local_launcher_smoke::pomodoro::observe_audio(true); }
+        started
     }
     fn stop(&mut self) {
         extern "C" {
             fn uipilot_timer_audio_stop();
         }
         unsafe { uipilot_timer_audio_stop() }
+        #[cfg(feature="macos-plugin-local-qa")]
+        crate::local_launcher_smoke::pomodoro::observe_audio(false);
     }
 }
 #[derive(Default)]

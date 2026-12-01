@@ -782,14 +782,20 @@ pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOut
     if !manifest.supported_platforms.contains(&PublicPlatform::Macos)
         || command.activation_mode != PublicActivationMode::Submit
         || !command.input_capabilities.is_empty()
-        || manifest.runtime.result_actions || manifest.share.is_some() || manifest.network.is_some()
+        || manifest.runtime.result_actions || manifest.network.is_some()
+        || (manifest.share.is_some() && (!cfg!(feature = "macos-plugin-local-qa") || command.output_mode != PublicOutputMode::Panel))
     {
         return None;
     }
     match command.output_mode {
         PublicOutputMode::Panel if manifest.window.is_none()
-            && manifest.panel.as_ref().is_some_and(|panel| !panel.runtime_actions)
-            && manifest.permissions == [PublicPermission::UiPanel] => Some(PublicOutputMode::Panel),
+            && manifest.panel.as_ref().is_some_and(|panel| {
+                !panel.runtime_actions || cfg!(feature = "macos-plugin-local-qa")
+            })
+            && manifest.permissions.contains(&PublicPermission::UiPanel)
+            && manifest.permissions.iter().all(|p| *p == PublicPermission::UiPanel
+                || (cfg!(feature = "macos-plugin-local-qa")
+                    && matches!(p, PublicPermission::ClipboardWrite | PublicPermission::SpeechSpeak))) => Some(PublicOutputMode::Panel),
         PublicOutputMode::Window if manifest.panel.is_none()
             && manifest.window.as_ref().is_some_and(|window| !window.runtime_actions)
             && manifest.permissions.contains(&PublicPermission::UiWindow)
@@ -1021,9 +1027,12 @@ fn validate_manifest(
     }
     let minimum_host = parse_canonical_version(&manifest.minimum_host_version)
         .ok_or(PublicPackageError::InvalidPackage)?;
+    let local_panel = cfg!(feature = "macos-plugin-local-qa") && mac_https_candidate
+        && host.platform == PublicPlatform::Macos
+        && basic_mac_surface(manifest) == Some(PublicOutputMode::Panel);
     if manifest.share.is_some()
         && (minimum_host < SHARE_MIN_HOST
-            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_panel)
             || !manifest.legacy_command().is_some_and(|command| {
                 command.activation_mode == PublicActivationMode::Submit
                     && command.output_mode == PublicOutputMode::Panel
@@ -1087,7 +1096,7 @@ fn validate_manifest(
         .permissions
         .contains(&PublicPermission::SpeechSpeak)
         && (minimum_host < [0, 18, 0]
-            || manifest.supported_platforms != [PublicPlatform::Windows]
+            || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_panel)
             || !manifest.permissions.contains(&PublicPermission::UiPanel)
             || manifest.panel.is_none()
             || !manifest.legacy_command().is_some_and(|c| {
@@ -1156,7 +1165,7 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.panel.as_ref().is_some_and(|p| p.runtime_actions)
-        && (minimum_host < [0, 6, 0] || manifest.supported_platforms != [PublicPlatform::Windows])
+        && (minimum_host < [0, 6, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !local_panel))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1233,7 +1242,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .iter()
-        .any(|permission| !permission.is_available(host.platform) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
+        .any(|permission| !permission.is_available(host.platform) && !(local_panel && *permission == PublicPermission::SpeechSpeak) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }

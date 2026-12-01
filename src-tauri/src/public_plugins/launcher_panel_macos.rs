@@ -16,6 +16,12 @@ pub(in crate::public_plugins) struct PanelCommand {
     pub(in crate::public_plugins) placeholder: Option<String>,
     pub(in crate::public_plugins) keys: Vec<PanelHostKeyDeclaration>,
     pub(in crate::public_plugins) required: bool,
+    pub(in crate::public_plugins) runtime_actions: bool,
+    pub(in crate::public_plugins) clipboard: bool,
+    pub(in crate::public_plugins) speech: bool,
+    pub(in crate::public_plugins) images: bool,
+    pub(in crate::public_plugins) share_source: bool,
+    pub(in crate::public_plugins) share_receiver: bool,
 }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,7 +34,7 @@ pub(crate) struct PanelIdentity {
     host_keys: Vec<PanelHostKeyDeclaration>,
 }
 impl PanelCommand {
-    fn identity(&self, session: u64) -> PanelIdentity {
+    pub(in crate::public_plugins) fn identity(&self, session: u64) -> PanelIdentity {
         PanelIdentity {
             session_epoch: session.to_string(),
             plugin_id: self.plugin.clone(),

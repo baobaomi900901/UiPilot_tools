@@ -646,6 +646,19 @@ it('labels history copy as an explicit clipboard write independent from capture'
   expect(host.textContent).toContain('将选中的历史文本或图片复制到系统剪贴板')
 })
 
+it('shows active history Panel permissions when the installed renderer is available', async () => {
+  const client = fixture()
+  client.list.mockResolvedValue({ ...snapshot, plugins: [{ ...row, enabled: true, permissions: [
+    { permission: 'ui.panel', granted: true }, { permission: 'clipboard.history.read', granted: true },
+    { permission: 'clipboard.history.copy', granted: true },
+  ] }] })
+  await act(async () => root.render(<MacPluginManagement client={client} panels mainResults />))
+  await select()
+  const section = host.querySelector('[aria-label="插件权限"]')!
+  expect(section.textContent).toContain('将选中的历史文本或图片复制到系统剪贴板')
+  expect(section.textContent).not.toContain('运行可用后生效')
+})
+
 it('binds history folder selection to the visible eligible detail and preserves cancellation', async () => {
   const client=fixture()
   const eligible:MacPluginRow={...row,enabled:true,permissions:[{permission:'ui.panel',granted:true},{permission:'clipboard.history.read',granted:true}]}

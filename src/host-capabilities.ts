@@ -12,6 +12,7 @@ export type HostCapabilities = Readonly<{
   macPluginCommandShortcutSettings?: boolean
   macSelectionShortcutSettings?: boolean
   macPluginMainResults?: boolean
+  macPluginShare?: boolean
   macPluginPanels?: boolean
   macPluginWindows?: boolean
   quicklinks?: boolean
@@ -32,6 +33,8 @@ export function parseHostCapabilities(value: unknown): HostCapabilities | null {
   if (snapshot.pluginManagement !== undefined && typeof snapshot.pluginManagement !== 'boolean') return null
   if (snapshot.macPluginMainResults !== undefined && typeof snapshot.macPluginMainResults !== 'boolean') return null
   if (snapshot.macPluginMainResults === true && (snapshot.platform !== 'macos' || snapshot.plugins !== false || snapshot.pluginManagement !== true)) return null
+  if (snapshot.macPluginShare !== undefined && (typeof snapshot.macPluginShare !== 'boolean' ||
+      (snapshot.macPluginShare && (snapshot.platform !== 'macos' || snapshot.macPluginPanels !== true)))) return null
   const presentationFlags = ['macPluginPanels', 'macPluginWindows'] as const
   if (presentationFlags.some(key => snapshot[key] !== undefined && typeof snapshot[key] !== 'boolean')) return null
   if (presentationFlags.some(key => snapshot[key] === true) &&

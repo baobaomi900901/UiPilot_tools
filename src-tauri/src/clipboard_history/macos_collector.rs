@@ -25,7 +25,7 @@ impl MacHistoryCollector {
     pub(super) fn stop(&self) -> StopOutcome { self.observer.stop() }
     pub(super) fn lease(&self) -> ObservationLease { self.observer.lease() }
 
-    #[cfg(test)]
+    #[cfg(any(test,feature="macos-plugin-local-qa"))]
     pub(super) fn start_with<S: super::macos_observer::Source + 'static>(
         history: Arc<MacHistory>,
         factory: impl FnOnce() -> Result<S, StartError> + Send + 'static,

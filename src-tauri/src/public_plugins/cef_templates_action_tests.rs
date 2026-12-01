@@ -373,7 +373,7 @@ fn serve_reference(first_only: bool, demo: bool) {
 
 #[test]
 #[cfg(feature="macos-plugin-local-qa")]
-fn local_renderer_keeps_runtime_action_panels_unavailable() {
+fn local_renderer_requires_mac_declaration_for_runtime_action_panels() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let package = root.join("templates");
@@ -381,7 +381,7 @@ fn local_renderer_keeps_runtime_action_panels_unavailable() {
     let release=PanelContent::released_fixture(&package,false,&PublicPluginHost::current(PublicPlatform::Windows)).unwrap();
     let mut manifest=release.manifest().clone();
     manifest.supported_platforms.push(PublicPlatform::Macos);
-    assert!(crate::public_plugins::manifest::basic_mac_surface(&manifest).is_none());
+    assert_eq!(crate::public_plugins::manifest::basic_mac_surface(&manifest),Some(crate::public_plugins::manifest::PublicOutputMode::Panel));
     let host=ManagementState::default();
     host.with(&root,|state|{state.seed_candidate_panel(release);Ok(())}).unwrap();
     let (_,rows)=host.launcher_surface_catalog(&root,"/templates",true,true,true).unwrap();

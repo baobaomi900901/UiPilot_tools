@@ -1,5 +1,6 @@
 #pragma once
 #include "include/cef_app.h"
+#include <climits>
 #include "include/cef_scheme.h"
 
 inline void registerAssetSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {
@@ -34,5 +35,27 @@ constexpr size_t replyBytes = 65536 + 4096;
 constexpr size_t requestBytes = 4096;
 constexpr size_t replyBytes = 8192;
 #endif
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+constexpr int maxSequence = INT_MAX;
+#else
+constexpr int maxSequence = 128;
+#endif
+inline size_t requestLimit(bool panel, const std::string& wire, size_t prefix) {
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+  if(panel) {
+    if(wire.compare(prefix,12,"share.begin\n")==0) return prefix+12+65536;
+    if(wire.compare(prefix,7,"action\n")==0) return prefix+7+65792;
+    if(wire.compare(prefix,7,"speech\n")==0) return prefix+7+100000;
+    if(wire.compare(prefix,16,"clipboard.write\n")==0) return prefix+16+16384;
+  }
+#endif
+  return requestBytes;
+}
+inline size_t replyLimit(bool panel, const std::string& operation) {
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+  if (panel && operation.starts_with("history.list\n")) return 2 * 1024 * 1024;
+#endif
+  return replyBytes;
+}
 }
 #endif

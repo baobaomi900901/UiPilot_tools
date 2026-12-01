@@ -2,8 +2,8 @@ import { installedMacPluginIcon } from './plugin-icon-url'
 import { parsePublicPluginDiagnostics, parseNetworkCredentials, parsePublicSettingView, parseU64Decimal } from './protocol'
 import type { PublicPluginDiagnosticReport, PluginNetworkCredential, PublicSettingDefinition } from './protocol'
 
-export type MacPluginPermission = 'ui.window' | 'notifications.publish' | 'files.openText' | 'clipboard.paste' | 'clipboard.history.paste' | 'clipboard.history.copy' | 'ui.panel' | 'clipboard.history.read' | 'url.open' | 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation'
-function permission(v: unknown): v is MacPluginPermission { return v === 'ui.window' || v === 'notifications.publish' || v === 'files.openText' || v === 'clipboard.paste' || v === 'clipboard.history.paste' || v === 'clipboard.history.copy' || v === 'ui.panel' || v === 'clipboard.history.read' || v === 'url.open' || v === 'clipboard.write' || v === 'network.https' || v === 'credentials.youdaoTranslation' }
+export type MacPluginPermission = 'ui.window' | 'timer.control' | 'notifications.publish' | 'files.openText' | 'clipboard.paste' | 'clipboard.history.paste' | 'clipboard.history.copy' | 'ui.panel' | 'clipboard.history.read' | 'url.open' | 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation'
+export function isMacPluginPermission(v: unknown): v is MacPluginPermission { return v === 'ui.window' || v === 'timer.control' || v === 'notifications.publish' || v === 'files.openText' || v === 'clipboard.paste' || v === 'clipboard.history.paste' || v === 'clipboard.history.copy' || v === 'ui.panel' || v === 'clipboard.history.read' || v === 'url.open' || v === 'clipboard.write' || v === 'network.https' || v === 'credentials.youdaoTranslation' }
 export type OrdinarySetting = Exclude<PublicSettingDefinition, { type: 'secret' }>
 export type SettingValues = Readonly<Record<string, string | number | boolean>>
 export interface MacPluginRow {
@@ -65,12 +65,13 @@ function row(v: unknown, previewToken?: string): MacPluginRow | null {
     if (!record(c) || !exact(c, ['id', 'name', 'defaultName', 'nameOverride', 'favorite', ...(Object.prototype.hasOwnProperty.call(c,'hotkey') ? ['hotkey'] : []), ...('hotkeyActive' in c ? ['hotkeyActive'] : [])]) || ('hotkeyActive' in c && (typeof c.hotkeyActive !== 'boolean' || typeof c.hotkey !== 'string' || !v.enabled)) || (Object.prototype.hasOwnProperty.call(c,'hotkey') && (typeof c.hotkey !== 'string' || c.hotkey.length>96 || !c.hotkey.length)) || !text(c.id) || !text(c.name) || !text(c.defaultName) || !(c.nameOverride === null || text(c.nameOverride)) || c.name !== (c.nameOverride ?? c.defaultName) || typeof c.favorite !== 'boolean' || commands.has(c.id)) return null
     commands.add(c.id)
   }
-  for (const p of v.permissions) if (!record(p) || !exact(p, ['permission', 'granted']) || !permission(p.permission) || typeof p.granted !== 'boolean' || (v.cleanupPending && p.granted)) return null
+  for (const p of v.permissions) if (!record(p) || !exact(p, ['permission', 'granted']) || !isMacPluginPermission(p.permission) || typeof p.granted !== 'boolean' || (v.cleanupPending && p.granted)) return null
   if (new Set(v.permissions.map(p => p.permission)).size !== v.permissions.length) return null
   const names = v.permissions.map(p => p.permission as MacPluginPermission)
+  if (names.includes('timer.control') && !(names.includes('notifications.publish') && names.includes('ui.window'))) return null
   if ((names.includes('files.openText') || names.includes('notifications.publish')) && !names.includes('ui.window')) return null
   if (names.includes('ui.window')) {
-    const allowed = names.includes('files.openText') ? ['ui.window', 'files.openText'] : ['ui.window', 'notifications.publish']
+    const allowed = names.includes('files.openText') ? ['ui.window', 'files.openText'] : ['ui.window', 'notifications.publish', 'timer.control']
     if (names.some(name => !allowed.includes(name)) || (names.includes('files.openText') && names.length !== 2)) return null
   }
   if (v.permissions.some(p => p.permission === 'clipboard.history.paste') &&
@@ -110,7 +111,7 @@ export function parseMacPluginSnapshot(v: unknown): MacPluginSnapshot | null {
 }
 export function parseMacPluginPreview(v: unknown): MacPluginPreview | null {
   if (!record(v) || !exact(v, ['token', 'expectedRevision', 'plugin', 'requiredPermissions']) || !text(v.token) || parseU64Decimal(v.expectedRevision) === null ||
-      !Array.isArray(v.requiredPermissions) || v.requiredPermissions.length > 4 || new Set(v.requiredPermissions).size !== v.requiredPermissions.length || v.requiredPermissions.some(p => !permission(p))) return null
+      !Array.isArray(v.requiredPermissions) || v.requiredPermissions.length > 4 || new Set(v.requiredPermissions).size !== v.requiredPermissions.length || v.requiredPermissions.some(p => !isMacPluginPermission(p))) return null
   const plugin = row(v.plugin, v.token)
   if (!plugin || v.requiredPermissions.some(p => !plugin.permissions.some(allowed => allowed.permission === p))) return null
   return { token: v.token, expectedRevision: v.expectedRevision as string, plugin, requiredPermissions: v.requiredPermissions as MacPluginPermission[] }

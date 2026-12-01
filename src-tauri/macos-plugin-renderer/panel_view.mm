@@ -33,6 +33,7 @@ typedef bool (*PanelInput)(const void*, const uint8_t*,size_t);
 @property(strong) id keyObserver;
 @property(strong) NSTrackingArea* pointerArea;
 @property BOOL draggingPointer;
+@property BOOL shareHidden;
 @property(copy) NSString* mark;
 @property NSRange selection;
 @property(strong) NSTimer* poller;
@@ -297,7 +298,14 @@ extern "C" bool uipilot_panel_view_bounds(void* handle,double x,double y,double 
   if(!root) return false;
   NSRect r=NSMakeRect(x,root.isFlipped?y:root.bounds.size.height-y-h,w,h);
   if(!NSContainsRect(root.bounds,r)) return false;
-  view.frame=r;view.hidden=NO;return true;
+  view.frame=r;view.hidden=view.shareHidden;return true;
+}
+extern "C" void uipilot_panel_view_share_hidden(void* handle,bool hidden) {
+  if(!NSThread.isMainThread || !handle) return;
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  view.shareHidden=hidden;
+  if(hidden) [view loseContentFocus];
+  view.hidden=hidden || NSIsEmptyRect(view.frame);
 }
 extern "C" void uipilot_panel_view_close(void* handle) {
   if(!NSThread.isMainThread || !handle) return;

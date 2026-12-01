@@ -142,7 +142,7 @@ impl MacHistory {
             }),
         })
     }
-    #[cfg(all(feature = "macos-plugin-runtime-acceptance",test))]
+    #[cfg(all(feature = "macos-plugin-runtime-acceptance",any(test,feature="macos-plugin-local-qa")))]
     pub(super) fn inject_copy_destination(&self, destination: super::macos_png_copy::Destination) {
         assert!(self.inner.candidate && self.inner.destination.set(destination).is_ok());
     }
@@ -154,6 +154,10 @@ impl MacHistory {
     pub(super) fn destination(&self)->Option<&super::macos_png_copy::Destination>{
         if !self.inner.candidate{return None;}
         #[cfg(test)] {self.inner.destination.get()}
+        #[cfg(all(feature="macos-plugin-local-qa",not(test)))]
+        if crate::local_launcher_smoke::history::selected() {
+            return self.inner.destination.get();
+        }
         #[cfg(not(test))] {Some(self.inner.destination.get_or_init(super::macos_png_copy::Destination::signed_host))}
     }
     #[cfg(feature = "macos-plugin-runtime-acceptance")]

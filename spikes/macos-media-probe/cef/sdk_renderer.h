@@ -8,6 +8,17 @@ class RendererPort final : public CefV8Handler {
  public:
   RendererPort(std::string entry, std::string key, bool panel)
       : entry_(std::move(entry)), key_(std::move(key)), panel_(panel) {}
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+  bool configurePanel(int flags, const std::string& epoch) {
+    if(!panel_ || flags<0 || flags>127 || epoch.empty() || epoch.size()>20 ||
+       epoch.find_first_not_of("0123456789")!=std::string::npos ||
+       (epoch.size()>1 && epoch[0]=='0') || (bool(flags&16)!=(epoch!="0"))) return false;
+    auto flag=[flags](int bit) { return (flags&bit) ? "true" : "false"; };
+    panelArgs_ = std::string("',")+flag(1)+","+flag(64)+","+flag(32)+","+
+        ((flags&16) ? "'"+epoch+"'" : "null")+","+flag(2)+","+flag(32)+","+flag(4)+","+flag(8)+",true)";
+    return true;
+  }
+#endif
   bool install(CefRefPtr<CefV8Context> ctx) {
     if (context_ || installed_ || !ctx->GetFrame()->IsMain() || ctx->GetFrame()->GetURL() != entry_)
       return false;
@@ -32,7 +43,7 @@ class RendererPort final : public CefV8Handler {
     // Eval only the repository bootstrap. The host UUID is never installed as a global property.
     const std::string program =
         "(" + std::string(panel_ ? kPanelBootstrap : kWindowBootstrap) + ")('" + key_ +
-        (panel_ ? "',true,false,false,null,true,false,false,false)" : "',false,false)");
+        (panel_ ? panelArgs_ : "',false,false)");
     CefRefPtr<CefV8Value> result;
     CefRefPtr<CefV8Exception> error;
     const bool success = ctx->Eval(program, "", 1, result, error);
@@ -45,12 +56,12 @@ class RendererPort final : public CefV8Handler {
     auto ctx = CefV8Context::GetCurrentContext();
     if (!context_ || !ctx || !ctx->IsSame(context_) || ctx->GetFrame()->GetURL() != entry_ ||
         args.size() != 3 || !args[1]->IsFunction() || !args[2]->IsFunction() || !args[0]->IsString() ||
-        pending_.size() >= 8 || next_ >= 128) {
+        pending_.size() >= 8 || next_ >= SdkWire::maxSequence) {
       exception = "ExpiredDocument";
       return true;
     }
     const std::string text = args[0]->GetStringValue();
-    if (text.size() > SdkWire::requestBytes) {
+    if (!text.starts_with(key_+"\n") || text.size() > SdkWire::requestLimit(panel_,text,key_.size()+1)) {
       exception = "InvalidMessage";
       return true;
     }
@@ -60,7 +71,10 @@ class RendererPort final : public CefV8Handler {
     list->SetInt(0, id);
     list->SetString(1, text);
     result = CefV8Value::CreateUndefined();
-    pending_.emplace(id, std::make_pair(args[1], args[2]));
+    size_t limit = SdkWire::replyBytes;
+    if (text.starts_with(key_ + "\n"))
+      limit = SdkWire::replyLimit(panel_, text.substr(key_.size()+1));
+    pending_.emplace(id, Pending{args[1], args[2], limit});
     ctx->GetFrame()->SendProcessMessage(PID_BROWSER, msg);
 #ifdef UIPILOT_SIGNED_LIVE_PROBE
     // Only the separate QA renderer can inject an out-of-order frame.
@@ -94,8 +108,8 @@ class RendererPort final : public CefV8Handler {
     auto it = pending_.find(args->GetInt(1));
     if (it == pending_.end()) return;
     const std::string value = args->GetString(3);
-    if (value.size() > SdkWire::replyBytes || !context_->Enter()) return;
-    auto cb = args->GetBool(2) ? it->second.first : it->second.second;
+    if (value.size() > it->second.limit || !context_->Enter()) return;
+    auto cb = args->GetBool(2) ? it->second.resolve : it->second.reject;
     pending_.erase(it);
     bool settled = !!cb->ExecuteFunctionWithContext(
         context_, nullptr, {CefV8Value::CreateString(args->GetBool(2) ? value : "ExpiredDocument")});
@@ -108,7 +122,9 @@ class RendererPort final : public CefV8Handler {
   const bool panel_;
   bool installed_ = false;
   CefRefPtr<CefV8Context> context_;
-  std::map<int, std::pair<CefRefPtr<CefV8Value>, CefRefPtr<CefV8Value>>> pending_;
+  struct Pending { CefRefPtr<CefV8Value> resolve, reject; size_t limit; };
+  std::map<int, Pending> pending_;
+  std::string panelArgs_ = "',true,false,false,null,true,false,false,false)";
   int next_ = 0;
   IMPLEMENT_REFCOUNTING(RendererPort);
 };
@@ -128,7 +144,13 @@ class SdkRenderer final : public AssetSchemes, public CefRenderProcessHandler {
 #endif
     if ((!panel && !window) || entry.substr(panel?16:17,36).find_first_not_of("0123456789abcdef-")!=std::string::npos) return;
 #endif
-    ports_.emplace(b->GetIdentifier(), new RendererPort(entry, key, entry.starts_with("uipilot-panel://")));
+    CefRefPtr<RendererPort> port=new RendererPort(entry,key,entry.starts_with("uipilot-panel://"));
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+    if(info->HasKey("panelFlags") && (info->GetType("panelFlags")!=VTYPE_INT ||
+       info->GetType("imageEpoch")!=VTYPE_STRING ||
+       !port->configurePanel(info->GetInt("panelFlags"),info->GetString("imageEpoch").ToString()))) return;
+#endif
+    ports_.emplace(b->GetIdentifier(),port);
   }
   // Destruction of the initial blank browser representation can share the active identifier.
   // Retire only on release of the exact installed V8 context.

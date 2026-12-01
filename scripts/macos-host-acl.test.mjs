@@ -11,6 +11,7 @@ test('Mac production enables only a local main capability and its core commands'
   assert.deepEqual(acl.webviews, ['main']);
   assert.equal(acl.remote, undefined);
   assert.deepEqual(acl.permissions.toSorted(), [
+    'allow-plugin-share-state', 'allow-plugin-share-select', 'allow-plugin-share-end',
     'allow-list-quicklinks', 'allow-save-quicklink', 'allow-delete-quicklink', 'allow-choose-quicklink-icon',
     'allow-get-host-capabilities', 'allow-hide-launcher', 'allow-set-settings-pinned', 'allow-load-settings', 'allow-set-theme-preference',
     'allow-search-apps', 'allow-open-plugin-panel', 'allow-plugin-panel-focus-host-input-ack', 'allow-plugin-panel-host-key-enqueue', 'allow-set-plugin-panel-bounds', 'allow-commit-plugin-window-transfer', 'allow-open-plugin-panel-actions', 'allow-submit-plugin-panel', 'allow-close-plugin-panel', 'allow-execute-result', 'allow-execute-result-action', 'allow-retire-result-actions', 'allow-set-web-search-engine', 'allow-save-hotkey', 'allow-set-hotkey-recording',

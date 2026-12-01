@@ -57,6 +57,8 @@ mod result_registry;
 mod model;
 #[cfg(target_os = "macos")]
 mod macos_apps;
+#[cfg(all(target_os = "macos", feature = "macos-plugin-local-qa"))]
+mod macos_panel_sharing;
 #[cfg(target_os = "macos")]
 mod macos_command_tap;
 #[cfg(target_os = "macos")]

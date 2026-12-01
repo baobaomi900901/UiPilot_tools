@@ -1,5 +1,8 @@
 //! Local acceptance host only. Each installed Panel has a separately attested
 //! browser process, anonymous socket and pixel file. No page chooses a path.
+#[path = "cef_share_macos.rs"]
+mod launcher_share;
+pub(crate) use launcher_share::{share_state, share_select, share_end};
 use super::window::WindowDestination;
 use super::*;
 use crate::macos_apps::launcher_panel::{Bounds, KeyOutcome, PanelPresentation, Presenter};
@@ -68,6 +71,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn uipilot_panel_view_bounds(view: *mut c_void, x: f64, y: f64, w: f64, h: f64) -> bool;
     fn uipilot_panel_view_close(view: *mut c_void);
+    fn uipilot_panel_view_share_hidden(view: *mut c_void, hidden: bool);
     fn uipilot_cef_panel_hide(view:*mut c_void,web:*mut c_void,epoch:u64,commit:bool,
         owner:*const c_void,reply:unsafe extern "C" fn(*const c_void,bool));
     fn uipilot_panel_view_focus(view: *mut c_void, target: *mut c_void) -> bool;
@@ -99,6 +103,9 @@ pub(super) fn peer_live(pipe: &UnixStream) -> bool {
     }
     true
 }
+// The default prewarmed panel declares host keys. Other SDK profiles are
+// sent to a freshly attested blank browser before its renderer is created.
+const PREWARM_KEYS: u8 = 1;
 struct Browser {
     pid: i32,
     pipe: UnixStream,
@@ -129,7 +136,9 @@ fn receive_packet(mut pipe: &UnixStream) -> Result<Value, &'static str> {
     let mut size = [0u8; 4];
     pipe.read_exact(&mut size).map_err(read_error)?;
     let size = u32::from_be_bytes(size) as usize;
-    if !(1..=65536).contains(&size) { return Err("invalidLength"); }
+    // The private JSON envelope escapes the SDK's already bounded message.
+    // The largest request is speech (100,000 bytes), plus JSON encoding.
+    if !(1..=256 * 1024).contains(&size) { return Err("invalidLength"); }
     let mut bytes = vec![0; size];
     pipe.read_exact(&mut bytes).map_err(read_error)?;
     serde_json::from_slice(&bytes).map_err(|_| "invalidJson")
@@ -139,6 +148,9 @@ impl Browser {
         Self::open_checked(executable, independent).ok()
     }
     fn open_checked(executable: &Path, independent: bool) -> Result<Self, &'static str> {
+        Self::open_profile(executable, independent, if independent { 0 } else { PREWARM_KEYS }, 0)
+    }
+    fn open_profile(executable: &Path, independent: bool, flags: u8, image_epoch: u64) -> Result<Self, &'static str> {
         let home = tempfile::tempdir().map_err(|_| "localSetup")?;
         let pixels = tempfile::tempfile_in(home.path()).map_err(|_| "localSetup")?;
         pixels
@@ -188,6 +200,8 @@ impl Browser {
             .pipe
             .set_write_timeout(Some(Duration::from_secs(2)))
             .map_err(|_| "localSetup")?;
+        child.pipe.write_all(&[flags]).and_then(|_| child.pipe.write_all(&image_epoch.to_be_bytes()))
+            .map_err(|_| "sdkProfile")?;
         let blank = receive_packet(&child.pipe)?;
         let origin = blank["origin"].as_str().ok_or("blankMalformed")?;
         if blank.as_object().ok_or("blankMalformed")?.len() != 2
@@ -228,6 +242,7 @@ impl DocumentPort {
                 if let Ok(mut panels) = ep.host.panels.lock() {
                     panels.close_document(&ep.doc);
                 }
+                if let Ok(mut shares)=ep.host.shares.lock(){shares.document_closed(&ep.doc);}
             }
             Self::Window(_, doc) => doc.close(),
         }
@@ -265,8 +280,21 @@ struct Active {
     smoke_menu_ready: AtomicBool,
     smoke_updates: AtomicU64,
     menu_ticket: Mutex<Option<String>>,
+    share_hidden: AtomicBool,
     hide: Mutex<Option<(u64,std::time::Instant,bool)>>,
 }
+fn history_operation(body: &str) -> Option<(u32, &str)> {
+    if body == "history.clear" { return Some((38, "")); }
+    let (name, input) = body.split_once('\n')?;
+    let op = match name {
+        "history.list" => 6,
+        "history.copy" => 12,
+        "history.remove" => 37,
+        _ => return None,
+    };
+    Some((op, input))
+}
+
 impl Active {
     fn current(&self) -> bool {
         !self.stopped.load(Ordering::Acquire)
@@ -297,6 +325,7 @@ impl Active {
         }
         let _ = self.shutdown.shutdown(Shutdown::Both);
         self.endpoint.close();
+        if self.endpoint.shell().is_none() { launcher_share::retired(&self.app,self.epoch); }
         let view = self.view.swap(0, Ordering::SeqCst);
         if view != 0 {
             let _ = self.app.run_on_main_thread(move || unsafe {
@@ -404,6 +433,8 @@ impl Active {
                     (4, id)
                 } else if let Some(call) = body.strip_prefix("storage\n") {
                     (28, call)
+                } else if let Some(call) = body.strip_prefix("timer\n") {
+                    (32, call)
                 } else {
                     return None;
                 };
@@ -415,6 +446,24 @@ impl Active {
                 );
             }
         };
+        if let Some(input) = body.strip_prefix("share.begin\n") {
+            return launcher_share::begin(self,ep,input).map(|ok| ok.to_string());
+        }
+        if let Some(input) = body.strip_prefix("share.received\n") {
+            return launcher_share::received(self,ep,input);
+        }
+        if let Some((op, input)) = history_operation(body) {
+            if input.len() > Endpoint::limit(op) { return None; }
+            let (kind, result) = ep.route(op, input.as_bytes())?;
+            let (scope_kind, scope) = ep.route(7, &[])?;
+            if scope_kind != 1 || !self.current() { return None; }
+            if scope != b"null" {
+                let error: String = serde_json::from_slice(&scope).ok()?;
+                return Some(json!({"error":error}).to_string());
+            }
+            return (kind == 1 && result.len() <= 2 * 1024 * 1024)
+                .then(|| String::from_utf8(result).ok()).flatten();
+        }
         if body.starts_with("host.hide.") {return self.hide_control(body);}
         if let Some(ticket) = body.strip_prefix("actions.ready\n") {
             if self.menu_ticket.lock().ok()?.as_deref() != Some(ticket) { return None; }
@@ -430,6 +479,21 @@ impl Active {
                 json!({"sessionEpoch":self.epoch.to_string(),"ticket":ticket,"restore":body.starts_with("actions.restore\n")})).ok()?;
             return Some("null".into());
         }
+        if let Some(action) = body.strip_prefix("action\n") {
+            if action.len() > Endpoint::limit(22) { return None; }
+            let input: Value = serde_json::from_str(action).ok()?;
+            let scope = json!({"requestId":input.get("requestId")?.as_str()?,
+                "imageId":input.get("imageId")});
+            let (kind, reply) = ep.route(22, action.as_bytes())?;
+            if kind != 1 || !self.current() { return None; }
+            if reply != br#"{"error":"PanelRequestBusyError"}"# {
+                let (_, current) = ep.route(23, &serde_json::to_vec(&scope).ok()?)?;
+                if current != b"true" {
+                    return Some(json!({"error":"PanelRequestCancelledError"}).to_string());
+                }
+            }
+            return String::from_utf8(reply).ok();
+        }
         if body == "host.focus" {
             return self.focus();
         }
@@ -439,6 +503,12 @@ impl Active {
             "take" => (3, body),
             "keys.take" => (10, body),
             s if s.starts_with("keys.done\n") => (26, &s[10..]),
+            s if s.starts_with("share.claim\n") => (14, &s["share.claim\n".len()..]),
+            s if s.starts_with("share.failed\n") => (17, &s["share.failed\n".len()..]),
+            "image.take" => (19, ""),
+            "image.clear" => (20, ""),
+            s if s.starts_with("clipboard.write\n") => (34, &s["clipboard.write\n".len()..]),
+            s if s.starts_with("speech\n") => (36, &s["speech\n".len()..]),
             s if s.starts_with("status\n") => (11, &s[7..]),
             s if s.starts_with("storage\n") => (39, &s[8..]),
             s if s.starts_with('{') => (4, s),
@@ -556,6 +626,7 @@ struct Owner {
     next: AtomicU64,
     warm: Arc<RendererSpare<Browser>>,
     active: Mutex<Option<Arc<Active>>>,
+    share_view: Mutex<Option<launcher_share::TransferView>>,
 }
 impl Owner {
     fn get(&self, id: u64) -> Option<Arc<Active>> {
@@ -588,11 +659,8 @@ impl PanelPresentation for Owner {
             .next
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
             .ok()?;
-        let browser = self
-            .warm
-            .take().ok()?
-            .filter(|browser| peer_live(&browser.pipe))
-            .or_else(|| Browser::open(&self.exe, false))?;
+        let command = &ticket.command;
+        let browser = self.panel_browser(command, epoch)?;
         let opened = self.open_panel_document(epoch, ticket, browser);
         if opened.is_none() {
             let path = self.exe.clone();
@@ -650,6 +718,7 @@ impl PanelPresentation for Owner {
             if view != 0
                 && s.current()
                 && !unsafe {
+                    uipilot_panel_view_share_hidden(view as *mut c_void,s.share_hidden.load(Ordering::Acquire));
                     uipilot_panel_view_bounds(view as *mut c_void, r.x, r.y, r.width, r.height)
                 }
             {
@@ -708,6 +777,21 @@ impl PanelPresentation for Owner {
     }
 }
 impl Owner {
+    fn panel_browser(&self, command:&crate::public_plugins::launcher_runtime_macos::panel::launcher::PanelCommand, epoch:u64) -> Option<Browser> {
+        let flags = u8::from(!command.keys.is_empty())
+            | (u8::from(command.runtime_actions) << 1)
+            | (u8::from(command.clipboard) << 2)
+            | (u8::from(command.speech) << 3)
+            | (u8::from(command.images) << 4)
+            | (u8::from(command.share_source) << 5)
+            | (u8::from(command.share_receiver) << 6);
+        if flags == PREWARM_KEYS {
+            self.warm.take().ok()?.filter(|browser| peer_live(&browser.pipe))
+                .or_else(|| Browser::open(&self.exe, false))
+        } else {
+            Browser::open_profile(&self.exe, false, flags, if command.images { epoch } else { 0 }).ok()
+        }
+    }
     fn open_panel_document(&self, epoch: u64, ticket: PanelLaunch, browser: Browser) -> Option<PanelIdentity> {
         let authority = Arc::new(WebViewGuardAuthority::default());
         let guard = authority
@@ -759,9 +843,20 @@ impl Owner {
             smoke_menu_ready: AtomicBool::new(false),
             smoke_updates: AtomicU64::new(0),
             menu_ticket: Default::default(),
+            share_hidden: AtomicBool::new(launcher_share::initial_hidden(self,epoch)),
             hide: Mutex::new(None),
         });
         let admitted = (|| {
+            if let DocumentPort::Window(_, doc) = &state.endpoint {
+                if doc.content.alarm.is_some() {
+                    let weak = Arc::downgrade(&state);
+                    doc.timer_signal.set(Box::new(move || {
+                        if let Some(active) = weak.upgrade() {
+                            active.send(json!({"op":"timerChanged"}));
+                        }
+                    })).ok()?;
+                }
+            }
             let rows = state.endpoint.assets()?;
             smoke_stage("assets");
             if !state.write(json!({"op":"mount","resources":rows})) {
@@ -839,6 +934,15 @@ impl Owner {
             state.stop();
             return None;
         }
+        if let DocumentPort::Panel(ep) = &state.endpoint {
+            let sender = state.sender.clone();
+            if let Ok(panels) = ep.host.panels.lock() {
+                panels.watch_speech(&ep.doc, Arc::new(move |value| {
+                    // Avoid taking the document lock from a native speech callback.
+                    let _ = sender.try_send(json!({"op":"speechState","state":value}));
+                }));
+            }
+        }
         let worker = Arc::downgrade(&state);
         std::thread::spawn(move || loop {
             let Some(active) = worker.upgrade() else {
@@ -868,6 +972,21 @@ impl Owner {
                     crate::local_window_timing::number(&doc.context.request_id),
                 _ => None,
             };
+            // The watcher only sets a flag. It may run while history locks are
+            // held, so all permission and document checks stay on the IPC reader.
+            let history_changed = Arc::new(AtomicBool::new(false));
+            let dirty = history_changed.clone();
+            let watcher: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                dirty.store(true, Ordering::Release);
+            });
+            if let DocumentPort::Panel(ep) = &state.endpoint {
+                if let Ok(scope) = ep.host.history_scope(&ep.doc) {
+                    scope.watch(&watcher);
+                } else if let Some(pending) = ep.host.panels.lock().ok()
+                    .and_then(|panels| panels.pending_history(&ep.doc)) {
+                    pending.watch(&watcher);
+                }
+            }
             let mut loaded = false;
             let mut acknowledged = false;
             let mut confirmed = Some(confirmed);
@@ -875,6 +994,13 @@ impl Owner {
             loop {
                 if !state.current() {
                     break;
+                }
+                if loaded && history_changed.swap(false, Ordering::AcqRel) {
+                    if let DocumentPort::Panel(ep) = &state.endpoint {
+                        if ep.host.history_scope(&ep.doc).is_ok() && !state.send(json!({"op":"historyChanged"})) {
+                            history_changed.store(true, Ordering::Release);
+                        }
+                    }
                 }
                 let mut poll = libc::pollfd {
                     fd: browser.pipe.as_raw_fd(),
@@ -913,6 +1039,12 @@ impl Owner {
                             crate::local_launcher_smoke::panel_timing(stage);
                         }
                         let value = state.dispatch(body);
+                        if !window && crate::local_launcher_smoke::history::selected() {
+                            crate::local_launcher_smoke::history::observe(body, value.as_deref());
+                        }
+                        if window && body.starts_with("timer\n") && crate::local_launcher_smoke::pomodoro::selected() {
+                            crate::local_launcher_smoke::pomodoro::observe_timer(value.as_deref());
+                        }
                         if crate::local_launcher_smoke::active() {
                             let op = match body { "keys.ready"|"ready"|"take" => body,
                                 s if s.starts_with('{') || s.starts_with("ack\n") => "ack", _ => "other" };
@@ -1044,6 +1176,25 @@ pub(crate) fn smoke_suffix_arrow(app: &AppHandle, epoch: u64, right: bool) -> bo
     }).is_ok() && rx.recv_timeout(Duration::from_secs(2)).ok() == Some(true)
 }
 
+pub(crate) fn smoke_history_key(app: &AppHandle, content_enter: bool) -> bool {
+    if !crate::local_launcher_smoke::history::selected() { return false; }
+    let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade()) else { return false };
+    let Some(main) = app.get_webview_window("main") else { return false };
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    main.with_webview(move |web| {
+        unsafe extern "C" {
+            fn uipilot_smoke_wk_key(web: *mut c_void, code: u16) -> bool;
+            fn uipilot_cef_smoke_panel_key(view: *mut c_void, code: u16) -> bool;
+        }
+        let view = panel.view.load(Ordering::Acquire) as *mut c_void;
+        let sent = panel.current() && !view.is_null() && unsafe {
+            if content_enter { uipilot_cef_smoke_panel_key(view, 36) }
+            else { uipilot_smoke_wk_key(web.inner(), 125) }
+        };
+        let _ = send.try_send(sent);
+    }).is_ok() && receive.recv_timeout(Duration::from_secs(2)).ok() == Some(true)
+}
+
 pub(crate) fn smoke_menu_submit(app: &AppHandle, epoch: u64) -> bool {
     if !crate::local_launcher_smoke::active() { return false; }
     let Some(panel) = SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade()) else { return false };
@@ -1117,6 +1268,13 @@ pub(crate) fn smoke_painted(app:&AppHandle,window:bool)->bool {
     painted
 }
 
+pub(crate) fn smoke_pomodoro_button(button: &str) -> bool {
+    if !crate::local_launcher_smoke::pomodoro::selected() || !matches!(button, "start" | "pause" | "reset") { return false; }
+    let window = SMOKE_ACKS.lock().ok().and_then(|rows| rows[1].as_ref()?.upgrade());
+    window.is_some_and(|s| matches!(&s.endpoint, DocumentPort::Window(_, d) if d.content.plugin_id == "com.uipilot.pomodoro")
+        && s.send(json!({"op":"smokeTimerButton","button":button})))
+}
+
 pub(crate) fn smoke_visible_window(app: &AppHandle, after: u64, close: bool) -> Option<(u64, usize, bool)> {
     if !crate::local_launcher_smoke::active() { return None; }
     let window = SMOKE_ACKS.lock().ok()?[1].as_ref()?.upgrade()?;
@@ -1180,6 +1338,7 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
         next: AtomicU64::new(1),
         warm: RendererSpare::ready(browser),
         active: Mutex::new(None),
+        share_view: Default::default(),
     });
     if let Some(window) = Browser::open(&owner.exe, true) {
         app.manage(Arc::new(WindowTransfers::new(Arc::new(WindowOwner {
@@ -1187,6 +1346,7 @@ pub(crate) fn register(app: &AppHandle, runtime: Arc<LauncherRuntime>, host: Arc
             warm: RendererSpare::ready(window),
         }))));
     }
+    app.manage(owner.clone());
     app.manage(owner as Presenter);
 }
 

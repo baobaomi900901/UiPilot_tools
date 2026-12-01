@@ -16,6 +16,23 @@ The selector defaults to 10 minutes and persists through window reopen, UiPilot 
 
 The timer is process-local. Exiting UiPilot discards active rounds without recovery or replay. Disabling, uninstalling, fault-disabling, or updating the plugin cancels its current generation timer. Hiding the plugin window only revokes that window's control session; it does not cancel the timer.
 
+## macOS local QA
+
+The Windows release package stays in `package/`. Local macOS acceptance uses
+`src-tauri/tests/fixtures/launcher-local-qa/pomodoro-1.2.0-local-qa.uipilot-plugin`
+in a host staged with `macos-plugin-local-qa`. The QA archive adds macOS to the
+manifest and uses the same runtime, window resources and alarm. Install the
+archive through Settings → Plugins, grant the three requested permissions, then
+run `/pomodoro`. The standard CLI's macOS target reports
+`PERMISSION_UNSUPPORTED` for this timer permission bundle.
+
+To run the installed QA app with a disposable plugin inventory, set
+`UIPILOT_POMODORO_SMOKE=1` and launch its executable with
+`--plugin-local-qa-launcher-smoke`. The check uses the real ten-minute timer,
+reads its completion from the message center, checks the native playback
+response and brings the launcher forward to stop playback. Audible output
+requires a listening check on the target Mac.
+
 ## Verify
 
 ```powershell

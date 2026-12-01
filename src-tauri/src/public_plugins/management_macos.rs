@@ -192,6 +192,13 @@ pub(crate) fn revision(value: &str) -> Result<u64> {
 }
 fn presented_surface(manifest:&PublicManifestV1,mode:PublicOutputMode)->bool {
     if !cfg!(feature="macos-plugin-local-qa"){return true;}
+    if mode == PublicOutputMode::Panel && super::manifest::is_mac_history_panel(manifest) {
+        // The installed CEF route supports list/change/copy and mutation. Paste
+        // requires an independently admitted target transfer.
+        return !manifest.permissions.contains(&PublicPermission::ClipboardHistoryPaste)
+            && manifest.legacy_command().is_some_and(|command| command.input_capabilities.is_empty())
+            && manifest.panel.as_ref().is_some_and(|panel| panel.entry == "dist/panel.html");
+    }
     if super::manifest::basic_mac_surface(manifest)!=Some(mode){return false;}
     match mode {
         PublicOutputMode::Panel=>manifest.panel.as_ref().is_some_and(|p|p.entry=="dist/panel.html"),
@@ -1417,9 +1424,12 @@ impl ManagementState {
         self.with_epoch(root, epoch.clone(), |m| {
             let content=self.panel_content_for(m,root,&context.plugin_id,context.plugin_generation,revision,session_epoch,history)?;
             let mut panels = self.panels.lock().map_err(|_| Error::Storage)?;
+            let mut shares = self.shares.lock().map_err(|_|Error::Storage)?;
+            if opening.is_some_and(|ticket| !shares.source_current(ticket, revision,
+                |source| panels.attached_entry(source).is_some())) { return Err(Error::Stale); }
             let doc = panels.attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)?;
             if let Some(opening) = opening {
-                if !self.shares.lock().is_ok_and(|mut shares| shares.attach_target(opening, revision, &doc, &context.request_id, std::time::Instant::now())) {
+                if !shares.attach_target(opening, revision, &doc, &context.request_id, std::time::Instant::now()) {
                     panels.close_document(&doc);
                     return Err(Error::Stale);
                 }
@@ -1457,6 +1467,12 @@ impl ManagementState {
                     plugin:plugin.into(), command:id.into(), public_revision,revision:m.host.authority_revision(), generation:row.generation,
                     name:row.commands.get(id).map_or(c.default_name.as_str(),|p|p.name(&c.default_name)).into(),
                     placeholder:c.input_placeholder.clone(), keys:panel.canonical_host_keys(),required:c.input_required,
+                    share_source:row.manifest.share.as_ref().is_some_and(|s|s.source == Some(true)),
+                    share_receiver:row.manifest.share.as_ref().is_some_and(|s|s.receivers.as_ref().is_some_and(|r|!r.is_empty())),
+                    runtime_actions:panel.runtime_actions,
+                    clipboard:row.manifest.permissions.contains(&PublicPermission::ClipboardWrite),
+                    speech:row.manifest.permissions.contains(&PublicPermission::SpeechSpeak),
+                    images:panel.runtime_actions && c.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr),
                 }));
             }
             Ok(None)

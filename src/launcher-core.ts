@@ -990,9 +990,13 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   let shareTimer: ReturnType<typeof setTimeout> | undefined
   let shareOwner = 0
   let shareSelecting = false
+  let sharePollInFlight = false
   const shareLocked = () => !!model.share && model.share.phase !== 'accepted'
   async function pollShare(): Promise<void> {
-    if (destroyed || !client.getPluginShareState) return
+    shareTimer = undefined
+    if (destroyed || sharePollInFlight || !client.getPluginShareState) return
+    if (capabilities.platform === 'macos' && (!model.panel || !capabilities.macPluginShare)) return
+    sharePollInFlight = true
     const owner = shareOwner, viewEpoch = model.viewEpoch
     try {
       const next = await client.getPluginShareState()
@@ -1020,7 +1024,12 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       }
       publish(true)
     } catch { /* No payload or catalog goes through the general event bus. */ }
-    finally { if (!destroyed) shareTimer = setTimeout(() => { void pollShare() }, 150) }
+    finally {
+      sharePollInFlight = false
+      if (!destroyed && (capabilities.platform === 'windows' || model.panel)) {
+        shareTimer = setTimeout(() => { void pollShare() }, 150)
+      }
+    }
   }
   async function selectShareReceiver(pluginId: string, receiverId: string): Promise<void> {
     const share = model.share
@@ -3817,6 +3826,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         pendingPanelFocusRequest = undefined
         publish(true)
         submitPanel(owner.argument)
+        if (capabilities.macPluginShare && !shareTimer && !sharePollInFlight) void pollShare()
       },
       () => {
         if (!ownsAction()) return
