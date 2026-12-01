@@ -45,7 +45,7 @@
 Mac 运行验收使用带 `macos-plugin-local-qa` 的专用宿主。正式团队签名下的 XPC、数据保护钥匙串和公开分发需单独验收。构建方式及签名条件见[本机 QA 说明](../testing/macos-local-plugin-qa.md)。
 
 1. 按插件的全部必需能力选择 `supportedPlatforms` 和 `minimumHostVersion`。v1 按整个包校验；使用限 Windows 的能力时，即使代码能在 Mac 上避开该调用，也应声明仅 Windows。v1 没有供插件枚举全部宿主能力的通用接口。
-2. 对目标为双平台的同一个归档，分别运行 `uipilot-plugin validate <包路径> --platform windows` 和 `uipilot-plugin validate <包路径> --platform macos`。这一步验证归档声明与资源。运行验收还需记录具体宿主构建及实际执行结果。
+2. 对目标为双平台的同一个归档，分别运行 `uipilot-plugin validate <包路径> --platform windows` 和 `uipilot-plugin validate <包路径> --platform macos --profile macos-signed`。后者验证可安装在签名呈现宿主上的能力组合。普通 Mac 管理构建使用不带 profile 的校验。运行验收还需记录具体宿主构建及实际执行结果。
 3. 开放相应能力后，在两个生产宿主内安装同一哈希的包，记录主要操作、结果与授权拒绝或撤销时的行为。API 合同以 [v1 规范](./public-plugin-v1.md)为准；实机覆盖按[移植验收计划](../superpowers/plans/2026-11-06-macos-port-steps.md#step-9)登记。
 
 ## 1. 选择插件类型
@@ -53,12 +53,12 @@ Mac 运行验收使用带 `macos-plugin-local-qa` 的专用宿主。正式团队
 | 需求 | `activationMode` | `outputMode` | 权限 | 参考 Demo |
 | --- | --- | --- | --- | --- |
 | 按 Enter 后在主界面显示结果 | `submit` | `mainResult` | 复制时使用 `clipboard.write` | `demo-return` |
-| 按 Enter 后打开子窗口并延迟发布消息 | `submit` | `window` | `ui.window`、`notifications.publish`（仅 Windows） | `demo-win` |
-| 子窗口控制宿主持有的单计时器 | `submit` | `window` | `ui.window`、`notifications.publish`、`timer.control`（仅 Windows） | `pomodoro` |
+| 按 Enter 后打开子窗口并延迟发布消息 | `submit` | `window` | `ui.window`、`notifications.publish` | `demo-win` |
+| 子窗口控制宿主持有的单计时器 | `submit` | `window` | `ui.window`、`notifications.publish`、`timer.control` | `pomodoro` |
 | 在启动器内挂载面板并提交参数 | `submit` | `panel` | `ui.panel`（使用基础 `hostKeys` 时 `minimumHostVersion` ≥ `0.3.1`；使用 `Tab` / `Shift+Tab` / `Enter` 或剪贴板历史时 ≥ `0.3.3`） | `demo-panel` |
-| 在面板中显示宿主管理的剪贴板历史摘要并粘贴一次 | `submit` | `panel` | `ui.panel`、`clipboard.history.read`、`clipboard.history.paste`（仅 Windows，`minimumHostVersion` ≥ `0.3.3`） | `tests/fixtures/public-plugins/clipboard-history-host-fixture`，仅作旧粘贴协议夹具 |
-| 在面板中搜索并复制剪贴板历史 | `submit` | `panel` | `ui.panel`、`clipboard.history.read`、`clipboard.history.copy`（仅 Windows，`minimumHostVersion` ≥ `0.17.0`） | `clipboard-history` |
-| 在 Runtime 中请求声明的 HTTPS 服务 | 任意现有模式 | 任意现有输出 | `network.https`（仅 Windows，`minimumHostVersion` ≥ `0.3.2`） | `demo-http` |
+| 在面板中显示宿主管理的剪贴板历史摘要并粘贴一次 | `submit` | `panel` | `ui.panel`、`clipboard.history.read`、`clipboard.history.paste`（Panel 声明 Enter，`minimumHostVersion` ≥ `0.3.3`） | `tests/fixtures/public-plugins/clipboard-history-host-fixture`，仅作旧粘贴协议夹具 |
+| 在面板中搜索并复制剪贴板历史 | `submit` | `panel` | `ui.panel`、`clipboard.history.read`、`clipboard.history.copy`（`minimumHostVersion` ≥ `0.17.0`） | `clipboard-history` |
+| 在 Runtime 中请求声明的 HTTPS 服务 | 双端基础示例为 `submit` | `mainResult`，或已获准的 Panel / Window | `network.https`（限定主机，`minimumHostVersion` ≥ `0.3.2`） | `demo-http` |
 | 输入时立即计算并预览 | `live` | `mainResult` | 按结果动作决定 | `demo-multi`（Host `0.5.0+`） |
 | 一个包提供多条独立搜索、改名和收藏的主结果命令 | 每项 `live` / `submit` | 每项 `mainResult` | 包级共享 | `demo-multi`（Host `0.5.0+`） |
 
@@ -120,7 +120,7 @@ UiPilot 安装时选择的是 `package` 目录，而不是它的父目录。
 - `version` 和 `minimumHostVersion` 必须是 `major.minor.patch`。
 - 旧 `command.defaultName` 不包含 `/`；新 `commands` 每项也使用相同名称规则。`command` / `commands` 必须二选一，显式 null 无效。
 - `runtime.entry` 必须指向包内 JavaScript 文件。
-- 可用权限包括 `clipboard.write`、`ui.window`、`ui.panel`，以及仅 Windows 可用的 `network.https`、`notifications.publish`、`timer.control`、`clipboard.history.read`、`clipboard.history.paste`、`url.open`、`files.openText`、Host 0.14.0+ 的 `clipboard.paste` 和 Host 0.17.0+ 的 `clipboard.history.copy`。每项仍须满足对应输出形态、最低 Host 与组合权限，不能跨形态借用。
+- 可用权限包括 `clipboard.write`、`ui.window`、`ui.panel`，以及按宿主和插件形态开放的 `network.https`、`notifications.publish`、`timer.control`、`clipboard.history.read`、`clipboard.history.paste`、`url.open`、`files.openText`、Host 0.14.0+ 的 `clipboard.paste` 和 Host 0.17.0+ 的 `clipboard.history.copy`。每项仍须满足对应输出形态、最低 Host 与组合权限，不能跨形态借用。
 - Host 0.15.0+ 另有 `credentials.youdaoTranslation`、`credentials.baiduOcr`、`credentials.deepseek` 三项服务授权；有道与 Host 0.20.0+ 百度 OCR 提供公开业务 API，DeepSeek 尚未提供。Host 0.16.0+ 的 `selection.read` 当前只有翻译专用宿主入口，不能视为任意插件的选区 API。细节见文末业务服务章节及 API v1 划词翻译章节。
 - `clipboard.read` 等预留项不代表能力已开放。以 API 合同与目标 Host/CLI 校验为准，不从 Schema 权限枚举推断可用方法。
 - `settings` 是可选字段；教程显式保留 `"settings": []` 只是为了让 Manifest 结构更直观。
@@ -211,7 +211,7 @@ Manifest schemaVersion、Runtime apiVersion 仍为 1；内部 state schema 为 2
 
 ### 分支 C：启动器面板型 Manifest
 
-面板基础模式要求 UiPilot `0.3.0+`；下面示例声明基础 Host 按键，因此要求 `0.3.1+`。如果声明 `Tab`、`Shift+Tab`、`Enter` 或剪贴板历史权限，要求 `0.3.3+`；显式声明 `hostKeyFocus` 要求 `0.3.4+`。面板仅支持 Windows、`submit` 激活和独立的 `panel.entry`：
+面板基础模式要求 UiPilot `0.3.0+`；下面示例声明基础 Host 按键，因此要求 `0.3.1+`。如果声明 `Tab`、`Shift+Tab`、`Enter` 或剪贴板历史权限，要求 `0.3.3+`；显式声明 `hostKeyFocus` 要求 `0.3.4+`。Windows 和 Mac 的面板均使用 `submit` 激活，并声明独立的 `panel.entry`。
 
 ```json
 {
@@ -294,7 +294,9 @@ switch (invocation.commandId) {
 
 `invocation` 和 `api` 都由宿主冻结，并且只在当前请求生命周期内有效。不要保存它们供定时器或后续请求使用。
 
-### 4.1 发起 Host 托管的 HTTPS 请求（仅 Windows）
+### 4.1 发起 Host 托管的 HTTPS 请求
+
+Mac 由 Runtime 代请求已声明、已授权的 HTTPS 主机。已安装的单命令 submit Panel 或 Window 可从命令及已声明的文档动作发起请求，主结果动作使用当前动作的授权。页面本身继续使用宿主的内容安全策略。
 
 只有声明了 `network.https` 的 Runtime 才会收到可选的 `api.network`。调用前检查一次能力；缺失时返回插件自己的可理解失败结果：
 
@@ -464,7 +466,9 @@ export async function onCommand(invocation, _api) {
 
 `data` 必须是可序列化 JSON。Runtime 不创建窗口；它只把数据交给宿主。
 
-### 6.2 发布或安排请求绑定消息（仅 Windows）
+### 6.2 发布或安排请求绑定消息
+
+Mac 的独立窗口和仅申请 `notifications.publish` 的单命令 submit MainResult 可使用宿主消息代理。每个请求最多发布一次，延时期间撤权会使原消息失效。
 
 Manifest 同时声明 `notifications.publish` 且用户授权后，Runtime 可以在当前命令请求中发布一条消息：
 
@@ -581,7 +585,9 @@ p {
 
 图钉、关闭、拖拽、焦点交接、窗口位置和主题切换均由 UiPilot 外层窗口管理。插件页面不要实现自己的标题栏，也不能调用 Tauri 命令控制窗口。
 
-### 6.5 使用宿主持有的窗口计时器（仅 Windows）
+### 6.5 使用宿主持有的窗口计时器
+
+双端番茄钟包在独立窗口中使用此接口。Mac 需要可用的 Window 呈现角色、当前窗口授权和清单声明的闹铃文件。
 
 需要窗口隐藏后继续计时时，Manifest 必须同时声明 `ui.window`、`notifications.publish` 和
 `timer.control`，并使用 `submit + window`。三项权限必须在安装时全部确认；`timer.control` 不能用于
