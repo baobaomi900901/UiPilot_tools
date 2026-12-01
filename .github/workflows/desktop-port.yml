@@ -63,6 +63,8 @@ jobs:
           npm run verify:local
           cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-plugin-local-qa,macos-screenshot-preview
           cargo test --locked --offline --manifest-path src-tauri/macos-plugin-runtime/engine/Cargo.toml
+          cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-plugin-signed-mainresult signed_mainresult
+          cargo build --locked --offline --manifest-path src-tauri/Cargo.toml --bin uipilot --features macos-plugin-signed-mainresult,macos-plugin-signed-installed-acceptance
           cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-find-preview
           cargo check --locked --offline --manifest-path src-tauri/Cargo.toml --lib --features macos-find-system-qa
           node --test scripts/platform-launcher.test.mjs scripts/macos-host-acl.test.mjs scripts/verify-macos-bundle.test.mjs
