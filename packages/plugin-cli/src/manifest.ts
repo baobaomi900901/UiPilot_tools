@@ -488,8 +488,10 @@ function permissionAvailable(permission: PublicPermission, platform: PluginPlatf
 
 // Match the capability shapes shared by Windows and the signed Mac launcher.
 // API/minimum-host checks and resource validation still run for both platforms.
-function sharedDesktopSurface(m: PublicManifestV1): 'panel' | 'timer' | 'history' | 'provider' | 'actions' | 'https' | 'window-actions' | 'file-window' | 'window' | 'return' | undefined {
-  if (m.supportedPlatforms.length !== 2 || !m.supportedPlatforms.includes('windows') || !m.supportedPlatforms.includes('macos')) return
+function sharedDesktopSurface(m: PublicManifestV1, signedMac: boolean): 'panel' | 'timer' | 'history' | 'provider' | 'actions' | 'https' | 'youdao' | 'window-actions' | 'file-window' | 'window' | 'return' | undefined {
+  const dual = m.supportedPlatforms.length === 2 && m.supportedPlatforms.includes('windows') && m.supportedPlatforms.includes('macos')
+  const macOnly = signedMac && m.supportedPlatforms.length === 1 && m.supportedPlatforms[0] === 'macos'
+  if (!dual && !macOnly) return
   const c = m.command
   if (!m.panel && !m.window && !m.share && normalizedCommands(m).every(({ command }) =>
     command.outputMode === 'mainResult' && !command.inputCapabilities?.length)) {
@@ -497,6 +499,10 @@ function sharedDesktopSurface(m: PublicManifestV1): 'panel' | 'timer' | 'history
     if (m.runtime.resultActions && !m.network &&
         m.permissions.every(p => p === 'clipboard.write' || p === 'url.open' || p === 'clipboard.paste') &&
         (!m.permissions.includes('clipboard.paste') || normalizedCommands(m).every(({ command }) => command.activationMode === 'submit'))) return 'actions'
+    if (c?.activationMode === 'submit' && !m.commands && !m.runtime.resultActions && m.network &&
+        !m.network.credentials && m.network.httpsHosts.length === 1 && m.network.httpsHosts[0] === 'openapi.youdao.com' &&
+        m.permissions.includes('network.https') && m.permissions.includes('credentials.youdaoTranslation') &&
+        m.permissions.every(p => p === 'network.https' || p === 'credentials.youdaoTranslation' || p === 'clipboard.write')) return 'youdao'
     if (c?.activationMode === 'submit' && m.network && !m.runtime.resultActions &&
         m.permissions.includes('network.https') && m.permissions.every(p => p === 'network.https' || p === 'clipboard.write')) return 'https'
   }
@@ -591,7 +597,7 @@ function validateParsedManifest(
   }
   const minimumHost = canonicalVersion(manifest.minimumHostVersion)
   const signed = profile === 'macos-signed' && platform === 'macos'
-  const shared = platform === 'windows' || signed ? sharedDesktopSurface(manifest) : undefined
+  const shared = platform === 'windows' || signed ? sharedDesktopSurface(manifest, signed) : undefined
   const windowsOnly = manifest.supportedPlatforms.length === 1 && manifest.supportedPlatforms[0] === 'windows'
   const providerPlatform = windowsOnly || shared === 'provider'
   const panelPlatform = providerPlatform || shared === 'panel'
@@ -608,7 +614,7 @@ function validateParsedManifest(
     (manifest.permissions.includes('speech.speak') && (versionGreater([0, 18, 0], minimumHost) || !panelPlatform || !manifest.permissions.includes('ui.panel') || !manifest.panel || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.commands !== undefined)) ||
     (manifest.permissions.includes('clipboard.history.copy') && (versionGreater([0, 17, 0], minimumHost) || !historyPlatform)) ||
     (manifest.permissions.includes('selection.read') && (versionGreater([0, 16, 0], minimumHost) || !providerPlatform)) ||
-    (manifest.permissions.some(permission => permission.startsWith('credentials.')) && (versionGreater([0, 15, 0], minimumHost) || !providerPlatform)) ||
+    (manifest.permissions.some(permission => permission.startsWith('credentials.')) && (versionGreater([0, 15, 0], minimumHost) || (!providerPlatform && shared !== 'youdao'))) ||
     (manifest.permissions.includes('clipboard.paste') && (versionGreater([0, 14, 0], minimumHost) || !manifest.runtime.resultActions || !manifest.permissions.includes('clipboard.write') || !actionPlatform)) ||
     (manifest.permissions.includes('url.open') && (versionGreater([0, 12, 0], minimumHost) || !manifest.runtime.resultActions || !actionPlatform)) ||
     (manifest.runtime.resultActions === true && (versionGreater([0, 10, 0], minimumHost) || !actionPlatform || normalizedCommands(manifest).some(({ command }) => command.outputMode !== 'mainResult'))) ||

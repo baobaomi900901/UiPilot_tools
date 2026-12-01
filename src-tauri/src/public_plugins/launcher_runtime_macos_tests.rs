@@ -1213,7 +1213,6 @@ fn youdao_fixture(temp: &Temp) -> (Arc<ManagementState>, impl Fn()) {
     fs::write(temp.0.join("package/plugin.json"), include_bytes!("../../../tests/fixtures/public-plugins/macos-youdao/plugin.json")).unwrap();
     fs::write(temp.0.join("package/runtime.js"), include_bytes!("../../../tests/fixtures/public-plugins/macos-youdao/runtime.js")).unwrap();
     let state=Arc::new(ManagementState::default());
-    state.enable_signed_network_candidate();
     let (prepare,disable)=crate::credentials::macos::synthetic_youdao(&temp.0);
     assert!(state.register_youdao(prepare));
     (state,disable)
@@ -1222,10 +1221,38 @@ fn youdao_fixture(temp: &Temp) -> (Arc<ManagementState>, impl Fn()) {
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[test]
 fn host_youdao_uses_only_the_configured_keychain_record_and_retires_derived_actions() {
+    run_installed_youdao(false);
+}
+
+#[cfg(feature = "macos-plugin-signed-mainresult")]
+#[test]
+fn signed_main_result_installs_and_runs_the_original_youdao_plugin_without_a_renderer() {
+    run_installed_youdao(true);
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+fn run_installed_youdao(signed_profile: bool) {
     let temp=Temp::new();
     let (state, disable) = youdao_fixture(&temp);
+    let registry = registry();
+    let budget = Duration::from_secs(5);
+    let runtime = if signed_profile {
+        let roles = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let runtime = LauncherRuntime::local_service_with_roles(state.clone(), registry.clone(), budget, Some(roles));
+        let preview = state.with(&temp.0, |manager| {
+            let revision = manager.list()?.revision;
+            let selection = manager.reserve(SourceKind::Directory, &revision)?;
+            Ok(manager.selected(selection, Some(&temp.0.join("package")))?.unwrap())
+        }).unwrap();
+        state.commit_install(&temp.0, state.epoch().unwrap(), &preview.token,
+            &preview.expected_revision, preview.required_permissions).unwrap();
+        runtime
+    } else {
+        state.enable_signed_network_candidate();
+        temp.install(&state);
+        LauncherRuntime::with_transport(state.clone(), registry.clone(), Arc::new(Fake(xpc::test_engine_port)), budget)
+    };
     let (broker, sent)=super::super::network::macos::offline_broker(vec![(200,br#"{"errorCode":"0","translation":["translated fixture"],"secret":"never expose"}"#.to_vec())]);
-    temp.install(&state);
     state.with(&temp.0,|m|{
         let installed=m.list()?;
         let permission=super::super::manifest::PublicPermission::CredentialsYoudaoTranslation;
@@ -1233,8 +1260,6 @@ fn host_youdao_uses_only_the_configured_keychain_record_and_retires_derived_acti
         m.permission("com.uipilot.qa-macos-youdao",permission,true,&installed.revision)?;
         m.use_test_network(broker); Ok(())
     }).unwrap();
-    let registry=registry();
-    let runtime=LauncherRuntime::with_transport(state.clone(),registry.clone(),Arc::new(Fake(xpc::test_engine_port)),Duration::from_secs(5));
     start(&runtime,&registry);
     let Route::Published(response)=launch(&runtime,&temp.0,1,"/qa-macos-youdao hello",true).unwrap() else {panic!("no result")};
     assert_eq!(response.items[0].title,"translated fixture");
@@ -1258,6 +1283,19 @@ fn host_youdao_uses_only_the_configured_keychain_record_and_retires_derived_acti
     }).unwrap();
     let Route::Published(denied)=launch(&runtime,&temp.0,3,"/qa-macos-youdao hello",true).unwrap() else {panic!("no result")};
     assert_eq!(denied.items[0].title,"ServicePermissionDeniedError");
+    state.with(&temp.0, |manager| {
+        use super::super::manifest::PublicPermission::{CredentialsYoudaoTranslation, NetworkHttps};
+        let id = "com.uipilot.qa-macos-youdao";
+        let revision = manager.list()?.revision;
+        manager.permission(id, CredentialsYoudaoTranslation, true, &revision)?;
+        let revision = manager.list()?.revision;
+        manager.permission(id, NetworkHttps, false, &revision)?;
+        Ok(())
+    }).unwrap();
+    let Route::Published(no_network) = launch(&runtime, &temp.0, 4, "/qa-macos-youdao hello", true).unwrap() else {
+        panic!("missing installed command")
+    };
+    assert_eq!(no_network.items[0].title, "PermissionDeniedError");
     assert!(sent().is_empty());
     drain(&runtime,&state);
 }
@@ -1267,6 +1305,7 @@ fn host_youdao_uses_only_the_configured_keychain_record_and_retires_derived_acti
 fn credential_disable_during_translation_discards_even_a_transport_that_replies_after_cancel() {
     let temp=Temp::new();
     let (state,disable)=youdao_fixture(&temp);
+    state.enable_signed_network_candidate();
     let (broker, slow)=super::super::network::macos::tests::late_broker();
     temp.install(&state);
     state.with(&temp.0,|m|{

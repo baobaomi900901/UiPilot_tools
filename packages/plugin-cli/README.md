@@ -42,8 +42,10 @@ Windows `window.runtimeActions: true` requires legacy `submit + window`, `ui.win
 Windows `files.openText` requires Host 0.13.0+, legacy `submit + window`, a window entry and `ui.window`. It is independent of `window.runtimeActions`; validation never opens files or dialogs.
 
 
-### Shared desktop business candidates
+### Signed Mac and shared desktop candidates
 
-Validate the same archive with `validate <archive> --platform windows --json` and `validate <archive> --platform macos --profile macos-signed --json`. The explicit profile covers dual-platform basic storage Panels, timer Windows, read/copy clipboard history Panels and the installed OCR and translation Panel capability combinations. It checks package resources, manifests and minimum host versions. A signed-profile report includes `target.profile` with the value `macos-signed`. Runtime admission additionally requires a verified Mac host and renderer role, the installed grants and the relevant session and credentials.
+Validate the same archive with `validate <archive> --platform windows --json` and `validate <archive> --platform macos --profile macos-signed --json`. The explicit profile covers dual-platform basic storage Panels, timer Windows, read/copy clipboard history Panels and the installed OCR and translation Panel capability combinations. It checks package resources, manifests and minimum host versions. A signed-profile report includes `target.profile` with the value `macos-signed`. The same profile accepts Mac-only declarations that match these capabilities. Runtime admission requires a verified Mac host, installed grants, and any credentials the service uses. Panel and Window plugins also require their renderer role.
+
+A legacy submit MainResult may call the host's Youdao translation service with `credentials.youdaoTranslation` and `network.https`. Its only destination is `openapi.youdao.com`, and it may also request `clipboard.write`. Use host-owned credentials for this package and omit `network.credentials`, result actions, image inputs, sharing, and presentation roles.
 
 The explicit profile also checks basic submit/live Return (single or named commands), basic Windows with optional notifications, submit-scoped HTTPS/Bearer MainResult, user-invoked result actions (including explicit copy, URL and paste), offline action Panels with optional typed text sharing, action Windows and the file-open Workbench. Clipboard paste actions require submit commands and clipboard.write. These opt-ins apply to the declared surface and current grants.

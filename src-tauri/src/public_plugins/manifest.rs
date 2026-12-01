@@ -657,11 +657,13 @@ impl PublicManifestV1 {
     #[cfg(target_os = "macos")]
     pub(crate) fn signed_main_result_package(&self) -> bool {
         let host = PublicPluginHost::current(PublicPlatform::Macos);
+        let supported_permissions = self.permissions.iter().all(|permission| {
+            matches!(permission, PublicPermission::ClipboardWrite | PublicPermission::ClipboardPaste
+                | PublicPermission::UrlOpen | PublicPermission::NetworkHttps)
+        }) || is_desktop_youdao_main_result(self);
         validate_manifest(self, &host, true).is_ok()
             && self.panel.is_none() && self.window.is_none() && self.share.is_none()
-            && self.permissions.iter().all(|permission| matches!(permission,
-                PublicPermission::ClipboardWrite | PublicPermission::ClipboardPaste |
-                PublicPermission::UrlOpen | PublicPermission::NetworkHttps))
+            && supported_permissions
             && !(self.runtime.result_actions && self.network.is_some())
             && self.normalized_commands().all(|(_, cmd)| {
                 cmd.output_mode == PublicOutputMode::MainResult && cmd.input_capabilities.is_empty()
@@ -829,6 +831,28 @@ pub(super) fn is_signed_translation_panel(manifest: &PublicManifestV1) -> bool {
         && manifest.network.as_ref().is_some_and(|net| net.credentials.is_none() && net.https_hosts == ["openapi.youdao.com"])
         && manifest.share.as_ref().is_some_and(|share| share.version == 1 && share.source == Some(true)
             && matches!(share.receivers.as_deref(), Some([r]) if r.id == "translate" && r.command_id == "default" && r.types == ["text/plain"] && r.max_bytes == 8192))
+}
+
+// A legacy submit command can use the host's registered translation service without
+// a renderer, plugin-owned credentials, or any additional network destination.
+fn is_desktop_youdao_main_result(manifest: &PublicManifestV1) -> bool {
+    use PublicPermission::{ClipboardWrite, CredentialsYoudaoTranslation, NetworkHttps};
+    manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.panel.is_none()
+        && manifest.window.is_none()
+        && manifest.share.is_none()
+        && !manifest.runtime.result_actions
+        && manifest.legacy_command().is_some_and(|command| {
+            command.activation_mode == PublicActivationMode::Submit
+                && command.output_mode == PublicOutputMode::MainResult
+                && command.input_capabilities.is_empty()
+        })
+        && manifest.network.as_ref().is_some_and(|network| {
+            network.https_hosts == ["openapi.youdao.com"] && network.credentials.is_none()
+        })
+        && manifest.permissions.contains(&NetworkHttps)
+        && manifest.permissions.contains(&CredentialsYoudaoTranslation)
+        && manifest.permissions.iter().all(|p| matches!(p, NetworkHttps | CredentialsYoudaoTranslation | ClipboardWrite))
 }
 
 pub(super) fn is_signed_ocr_panel(manifest: &PublicManifestV1) -> bool {
@@ -1263,8 +1287,9 @@ fn validate_manifest(
         && manifest.network.is_some();
     let scoped_youdao = scoped_https && manifest.network.as_ref().is_some_and(|n| n.https_hosts.iter().any(|h| h == "openapi.youdao.com"))
         && manifest.permissions.iter().filter(|p| p.is_host_service()).all(|p| *p == PublicPermission::CredentialsYoudaoTranslation);
+    let shared_youdao = shared_windows_target && is_desktop_youdao_main_result(manifest);
     if manifest.permissions.iter().any(|p| p.is_host_service())
-        && (minimum_host < [0, 15, 0] || (!windows_provider && !scoped_youdao && !local_provider))
+        && (minimum_host < [0, 15, 0] || (!windows_provider && !scoped_youdao && !shared_youdao && !local_provider))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -1952,6 +1977,7 @@ mod schema_tests {
         }
         for case in cases {
             let bytes = match case["source"].as_str().unwrap() {
+                "macos-youdao" => include_bytes!("../../../tests/fixtures/public-plugins/macos-youdao/plugin.json").as_slice(),
                 "notes" => manifest_bytes!("notes"), "pomodoro" => manifest_bytes!("pomodoro"),
                 "clipboard-history" => manifest_bytes!("clipboard-history"), "ocr" => manifest_bytes!("ocr"),
                 "translate" => manifest_bytes!("translate"), "text-snippet" => manifest_bytes!("text-snippet"),
@@ -1974,9 +2000,14 @@ mod schema_tests {
             assert_eq!(parse_manifest(&bytes, &PublicPluginHost::current(PublicPlatform::Windows)).is_ok(), expected, "Windows: {}", case["label"]);
             #[cfg(all(target_os = "macos", feature = "macos-plugin-signed-presentation"))]
             {
-                let admitted = parse_manifest_profile(&bytes, &PublicPluginHost::current(PublicPlatform::Macos), true)
-                    .is_ok_and(|parsed| parsed.signed_surface().is_some() || parsed.signed_main_result_package());
-                assert_eq!(admitted, expected, "Mac signed: {}", case["label"]);
+                let host = PublicPluginHost::current(PublicPlatform::Macos);
+                for platforms in [serde_json::json!(["windows", "macos"]), serde_json::json!(["macos"])] {
+                    manifest["supportedPlatforms"] = platforms;
+                    let signed_bytes = serde_json::to_vec(&manifest).unwrap();
+                    let admitted = parse_manifest_profile(&signed_bytes, &host, true)
+                        .is_ok_and(|parsed| parsed.signed_surface().is_some() || parsed.signed_main_result_package());
+                    assert_eq!(admitted, expected, "Mac signed: {}", case["label"]);
+                }
             }
         }
     }

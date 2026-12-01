@@ -46,7 +46,10 @@ it('enforces the same desktop business contracts for Windows and the explicit si
     label: string; source: string; set?: Record<string, unknown>; valid: boolean; ordinaryMac?: boolean
   }[]
   for (const fixture of cases) {
-    const manifest = JSON.parse(await readFile(join(repository, 'examples/public-plugins/com.uipilot.' + fixture.source, 'package/plugin.json'), 'utf8'))
+    const path = fixture.source === 'macos-youdao'
+      ? join(repository, 'tests/fixtures/public-plugins/macos-youdao/plugin.json')
+      : join(repository, 'examples/public-plugins/com.uipilot.' + fixture.source, 'package/plugin.json')
+    const manifest = JSON.parse(await readFile(path, 'utf8'))
     manifest.supportedPlatforms = ['windows', 'macos']
     for (const [pointer, value] of Object.entries(fixture.set ?? {})) {
       const keys = pointer.slice(1).split('/')
@@ -54,6 +57,9 @@ it('enforces the same desktop business contracts for Windows and the explicit si
       const parent = keys.reduce((node, key) => node[key], manifest)
       parent[field] = value
     }
+    const macOnly = Buffer.from(JSON.stringify({ ...manifest, supportedPlatforms: ['macos'] }))
+    expect(validateManifest(macOnly, 'macos', undefined, 'macos-signed').ok, fixture.label).toBe(fixture.valid)
+    expect(validateManifest(macOnly, 'windows').ok, fixture.label).toBe(false)
     const bytes = Buffer.from(JSON.stringify(manifest))
     expect(validateManifest(bytes, 'windows').ok, fixture.label).toBe(fixture.valid)
     expect(validateManifest(bytes, 'macos', undefined, 'macos-signed').ok, fixture.label).toBe(fixture.valid)

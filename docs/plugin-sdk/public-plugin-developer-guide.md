@@ -1155,13 +1155,17 @@ Windows `mainResult` 插件可声明 `clipboard.paste` 与 `clipboard.write`，�
 Host 0.15.0–0.17.x 的有道业务调用仅支持旧 `command` 形态的 `mainResult` 包，且 `runtime.resultActions` 必须省略或为 `false`。`commands` 多命令包、Panel、子窗口及启用结果动作的包均不能调用有道业务方法；即使权限已授予，也会拒绝 `InvalidServiceRequestError`。其他插件形态仍可声明和管理三项服务授权，以供未来能力使用。`api.services` 随 Runtime 网络能力提供，其存在不代表服务已授权，也不代表插件命令/输出形态兼容。该早期 Host 的百度 OCR 与 DeepSeek 没有公开业务方法；百度 OCR 从 Host 0.20.0 起支持 mainResult，并从 Host 0.21.0 起支持下述图片 Panel，DeepSeek 仍未开放。
 
 
-Windows Runtime 的 `api.services?.youdao.translate({text, from, to})` 使用宿主配置的有道翻译密钥；插件不接收密钥、签名、URL 或认证参数。声明 `credentials.youdaoTranslation`、`network.https`，最低版本 `0.15.0`，并声明 `network.httpsHosts: ["openapi.youdao.com"]`。用户在设置 → 权限单独授权，在设置 → 密钥配置中配置并启用服务；两者独立，关闭配置不会清除授权。
+Windows 以及启用签名插件 Runtime 的 Mac 宿主均可受理下述旧式单命令。
+
+`api.services?.youdao.translate({text, from, to})` 使用宿主配置的有道翻译密钥；插件不接收密钥、签名、URL 或认证参数。声明 `credentials.youdaoTranslation`、`network.https`，最低版本 `0.15.0`，并声明 `network.httpsHosts: ["openapi.youdao.com"]`。用户在设置 → 权限单独授权，在设置 → 密钥配置中配置并启用服务；两者独立，关闭配置不会清除授权。
 
 Host 0.15.0–0.17.x 仅允许 `en` → `zh-CHS` 或反向。text 不 trim，须为 1..8192 UTF-8 字节且不含 NUL。只接受三个自有可枚举数据属性，不执行 getter、不接受额外字段。Host 0.15.0–0.17.x 返回深冻结的 `{translations: string[]}`；facade 与原请求绑定，处理结束后保留的方法拒绝 `ExpiredRequestError`，不能借用后续调用。
 
 固定错误名：`InvalidServiceRequestError`、`ServicePermissionDeniedError`、`CredentialNotConfiguredError`、`CredentialDisabledError`、`CredentialUnavailableError`、`PermissionDeniedError`、`NetworkTargetDeniedError`、`NetworkTimeoutError`、`NetworkFailureError`、`NetworkResponseTooLargeError`、`NetworkResponseInvalidError`、`NetworkLimitExceededError`、`ExpiredRequestError`、`ProviderAuthenticationError`、`ProviderQuotaError`、`ProviderFailureError`。错误不包含真实凭据或供应商原始响应。
 
-`credentials.baiduOcr` 和 `credentials.deepseek` 是独立的默认关闭授权，不能替代有道授权。声明服务权限仅支持 Windows，最低 Host 为 0.15.0；百度 OCR 业务方法从 Host 0.20.0 起提供，DeepSeek 尚无公开业务方法。翻译示例申报三项服务权限，但仅调用有道服务。
+Mac 单平台包和 Windows/Mac 双平台包使用 `command.activationMode: "submit"` 和 `command.outputMode: "mainResult"`。这条路径允许额外声明 `clipboard.write`，服务凭据由宿主管理。请只声明有道这一项 HTTPS 主机，省略 `network.credentials`、图片输入、面板、窗口、分享及 `runtime.resultActions`。用 `validate <包> --platform macos --profile macos-signed` 检查这份清单。
+
+`credentials.baiduOcr` 和 `credentials.deepseek` 是独立的默认关闭授权，不能替代有道授权。服务权限最低 Host 为 0.15.0；百度 OCR 业务方法从 Host 0.20.0 起提供，DeepSeek 尚无公开业务方法。翻译示例申报三项服务权限，但仅调用有道服务。
 
 ## Panel 操作提示
 
