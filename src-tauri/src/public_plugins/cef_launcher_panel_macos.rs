@@ -170,6 +170,25 @@ fn signed_provider_operation(flags: u8, body: &str) -> bool {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn signed_provider_methods_follow_the_authenticated_document_profile() {
+    for op in ["action\n{}", "clipboard.write\ntext", "share.begin\n{}"] {
+        assert!(signed_provider_operation(55, op) && signed_provider_operation(110, op));
+        assert!(!signed_provider_operation(1, op));
+    }
+    assert!(signed_provider_operation(55, "image.take"));
+    assert!(!signed_provider_operation(110, "image.take"));
+    assert!(signed_provider_operation(110, "share.claim\n{}"));
+    assert!(!signed_provider_operation(55, "share.claim\n{}"));
+    assert!(signed_provider_operation(110, "speech\n{}"));
+    assert!(!signed_provider_operation(55, "speech\n{}"));
+    for flags in [0, 1, 55, 110] {
+        assert!(!signed_provider_operation(flags, "action.extra\n{}"));
+        assert!(!signed_provider_operation(flags, "network.fetch\n{}"));
+    }
+}
+
 fn history_operation(body: &str) -> Option<(u32, &str)> {
     if body == "history.clear" { return Some((38, "")); }
     let (name, input) = body.split_once('\n')?;

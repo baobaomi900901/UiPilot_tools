@@ -25,6 +25,13 @@ impl RuntimeTransport for SignedMainResult {
     fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> {
         SignedAcceptance.readiness(frame, active)
     }
+    fn action(&self, input: RuntimeInput<super::super::request_contract::PluginResultActionInvocation>, cancel: Cancellation) -> Result<TerminalResult, Error> {
+        let manifest = input.package.manifest();
+        if !manifest.runtime.result_actions || !admitted(manifest, &input.invocation.command_id) {
+            return Err(Error::Unavailable);
+        }
+        SignedAcceptance.action(input, cancel)
+    }
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error> {
         // The normal product and earlier signed acceptance builds use the same
         // inventory. Recheck the immutable manifest before any plugin reaches XPC.
@@ -67,6 +74,9 @@ impl RuntimeTransport for SignedPresentation {
         SignedMainResult.readiness(frame, active)
     }
 
+    fn action(&self, input: RuntimeInput<super::super::request_contract::PluginResultActionInvocation>, cancel: Cancellation) -> Result<TerminalResult, Error> {
+        SignedMainResult.action(input, cancel)
+    }
     fn run(&self, input: RuntimeInput, cancel: Cancellation) -> Result<TerminalResult, Error> {
         let manifest = input.package.manifest();
         if manifest.signed_main_result_package() {
@@ -238,6 +248,67 @@ mod tests {
         assert!(read_signed_surface_source(&window, &platform, true, 3).is_err());
     }
 
+    #[cfg(feature = "macos-plugin-signed-presentation")]
+    #[test]
+    fn released_ocr_archive_requires_panel_role_and_only_its_declared_baidu_contract() {
+        use crate::public_plugins::{
+            launcher_runtime_macos::LauncherRuntime,
+            management_macos::{ManagementState, SourceKind},
+            manifest::{PublicManifestV1, PublicPermission, PublicPlatform, PublicPluginHost},
+            package_macos::{read_signed_surface_source, SIGNED_PANEL_ROLE, SIGNED_WINDOW_ROLE},
+            PluginTestDirectory,
+        };
+        use std::{path::Path, sync::{Arc, atomic::{AtomicU8, Ordering}}, time::Duration};
+        let temp = PluginTestDirectory::new();
+        let root = temp.root();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/launcher-local-qa/com.uipilot.ocr-1.1.0-mac-qa.uipilot-plugin");
+        let platform = PublicPluginHost::current(PublicPlatform::Macos);
+        for role in [0, SIGNED_WINDOW_ROLE] {
+            assert!(read_signed_surface_source(&path, &platform, false, role).is_err());
+        }
+        let verified = read_signed_surface_source(&path, &platform, false, SIGNED_PANEL_ROLE).unwrap();
+        let original = serde_json::to_value(verified.manifest()).unwrap();
+        for (pointer, value) in [
+            ("/network/httpsHosts/0", serde_json::json!("example.com")),
+            ("/permissions/0", serde_json::json!("clipboard.read")),
+            ("/command/inputCapabilities", serde_json::json!([])),
+            ("/share/source", serde_json::json!(false)),
+        ] {
+            let mut altered = original.clone();
+            *altered.pointer_mut(pointer).unwrap() = value;
+            assert!(serde_json::from_value::<PublicManifestV1>(altered).ok()
+                .is_none_or(|m| !super::super::super::manifest::is_signed_ocr_panel(&m)));
+        }
+        let host = Arc::new(ManagementState::default());
+        let roles = Arc::new(AtomicU8::new(SIGNED_PANEL_ROLE));
+        // Register the real local test engine and a known role verdict. This
+        // exercises installation, readiness and launcher resolution without
+        // conferring an Apple signing identity on the test executable.
+        let _runtime = LauncherRuntime::local_service_with_roles(
+            host.clone(), crate::result_registry::ResultRegistries::default().main().clone(),
+            Duration::from_secs(5), Some(roles.clone()),
+        );
+        let preview = host.with(root, |manager| {
+            let revision = manager.list()?.revision;
+            let selection = manager.reserve(SourceKind::Archive, &revision)?;
+            Ok(manager.selected(selection, Some(&path))?.unwrap())
+        }).unwrap();
+        let epoch = host.epoch().unwrap();
+        host.commit_install(root, epoch.clone(), &preview.token, &preview.expected_revision, preview.required_permissions).unwrap();
+        let resolve = || host.launcher_panel_command(root, &epoch, "com.uipilot.ocr", "default").unwrap();
+        let command = resolve().expect("OCR is available from the installed launcher");
+        assert!(command.images && command.clipboard && command.runtime_actions && command.share_source);
+        assert!(!command.speech && !command.share_receiver);
+        roles.store(SIGNED_WINDOW_ROLE, Ordering::Release);
+        assert!(resolve().is_none());
+        roles.store(SIGNED_PANEL_ROLE, Ordering::Release);
+        host.with(root, |manager| {
+            let revision = manager.list()?.revision;
+            manager.permission("com.uipilot.ocr", PublicPermission::UiPanel, false, &revision)
+        }).unwrap();
+        assert!(resolve().is_none());
+    }
+
     #[test]
     fn only_current_public_main_result_commands_reach_the_product_transport() {
         const RETURN: &[u8] = include_bytes!(
@@ -246,15 +317,19 @@ mod tests {
         let manifest = serde_json::from_slice(RETURN).unwrap();
         assert!(admitted(&manifest, "default"));
         assert!(!admitted(&manifest, "missing"));
-        let mut candidate: serde_json::Value = serde_json::from_slice(include_bytes!(
-            "../../../examples/public-plugins/com.uipilot.demo-http/package/plugin.json"
-        ))
-        .unwrap();
-        candidate["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);
-        assert!(!admitted(
-            &serde_json::from_value(candidate).unwrap(),
-            "default"
-        ));
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins");
+        for package in ["text-snippet", "demo-http", "demo-auth-check", "demo-credentials"] {
+            let bytes = std::fs::read(examples.join(format!("com.uipilot.{package}/package/plugin.json"))).unwrap();
+            let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(!serde_json::from_value::<PublicManifestV1>(json.clone()).unwrap().signed_main_result_package());
+            json["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);
+            let manifest: PublicManifestV1 = serde_json::from_value(json.clone()).unwrap();
+            for (id, _) in manifest.normalized_commands() { assert!(admitted(&manifest, id), "{package}:{id}"); }
+            if package == "demo-auth-check" {
+                json["network"]["credentials"][0]["host"] = serde_json::json!("wrong.example");
+                assert!(!serde_json::from_value::<PublicManifestV1>(json).unwrap().signed_main_result_package());
+            }
+        }
         for bytes in [
             include_bytes!(
                 "../../../examples/public-plugins/com.uipilot.demo-panel/package/plugin.json"
