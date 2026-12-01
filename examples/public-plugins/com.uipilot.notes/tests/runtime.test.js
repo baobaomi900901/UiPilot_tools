@@ -184,7 +184,7 @@ const invocation = Object.freeze({
 test('manifest declares the fixed panel notes contract', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package/plugin.json', import.meta.url), 'utf8'))
   assert.equal(manifest.pluginId, 'com.uipilot.notes')
-  assert.equal(manifest.version, '1.2.12')
+  assert.equal(manifest.version, '1.2.13')
   assert.equal(manifest.minimumHostVersion, '0.16.0')
   assert.equal(manifest.command.defaultName, 'notes')
   assert.equal(manifest.command.activationMode, 'submit')
@@ -284,7 +284,7 @@ test('storage helpers persist through get set and remove contracts', async () =>
   assert.match(logic, /notes\.entries/)
   assert.match(panel, /STORAGE_KEY/)
   assert.match(panel, /uipilotPluginPanel\.storage/)
-  assert.match(panel, /await storage\.set\(STORAGE_KEY, notes\)/)
+  assert.match(panel, /await storage\.set\(STORAGE_KEY, entries\)/)
   assert.match(panel, /await storage\.get\(STORAGE_KEY\)/)
 
   const store = new Map()
@@ -526,7 +526,7 @@ test('host and focused directory arrows wrap the filtered list and scroll the se
   panel.hostKey({ key: 'ArrowDown' })
   await panel.flush()
   assert.equal(panel.dialogOpen('#unsaved-dialog'), true)
-  panel.document.getElementById('unsaved-cancel-btn').click()
+  panel.document.getElementById('unsaved-close-btn').click()
   await panel.flush()
   assert.equal(panel.selectedId(), '2')
   assert.equal(panel.editor().value, 'unsaved')
@@ -774,7 +774,7 @@ test('Escape arbitration covers dialogs, unsaved flows, and clean hide handoff',
   assert.equal(panel.dialogOpen('#unsaved-dialog'), true)
   assert.equal(panel.requestHideCalls(), 0)
 
-  panel.document.querySelector('#unsaved-cancel-btn').click()
+  panel.document.querySelector('#unsaved-close-btn').click()
   await panel.flush()
   assert.equal(panel.dialogOpen('#unsaved-dialog'), false)
   assert.equal(panel.requestHideCalls(), 0)
@@ -790,7 +790,7 @@ test('Escape arbitration covers dialogs, unsaved flows, and clean hide handoff',
   await panel.flush()
   panel.document.querySelector('#unsaved-discard-btn').click()
   await panel.flush()
-  assert.equal(panel.requestHideCalls(), 1)
+  assert.equal(panel.requestHideCalls(), 0)
 
   const cleanPanel = await loadPanel()
   t.after(cleanPanel.cleanup)
@@ -805,7 +805,7 @@ test('Escape arbitration covers dialogs, unsaved flows, and clean hide handoff',
   assert.equal(cleanPanel.requestHideCalls(), 0)
 })
 
-test('Escape save path calls requestHide once after sync preventDefault', async (t) => {
+test('Escape save path keeps Notes open after sync preventDefault', async (t) => {
   const panel = await loadPanel()
   t.after(panel.cleanup)
   await panel.flush()
@@ -832,7 +832,70 @@ test('Escape save path calls requestHide once after sync preventDefault', async 
   await panel.flush()
   panel.document.querySelector('#unsaved-form').requestSubmit()
   await panel.flush()
-  assert.equal(panel.requestHideCalls(), 1)
+  assert.equal(panel.requestHideCalls(), 0)
+})
+
+test('unsaved dialog owns both Tab directions and Enter, and write failure keeps the draft retryable', async (t) => {
+  const panel = await loadPanel()
+  t.after(panel.cleanup)
+  const node = id => panel.document.getElementById(id)
+  const press = (key, options = {}) => panel.document.activeElement.dispatchEvent(
+    new panel.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }),
+  )
+  panel.hostKey({ key: 'ArrowDown' })
+  await panel.flush()
+  const editor = panel.editor()
+  editor.focus()
+  editor.value = 'new body'
+  press('Escape')
+  const discard = node('unsaved-discard-btn')
+  const save = node('unsaved-save-btn')
+  assert.equal(panel.document.activeElement, discard)
+  assert.equal(node('unsaved-close-btn').tabIndex, -1)
+  assert.deepEqual([...node('unsaved-dialog').querySelectorAll('.dialog-actions button')], [discard, save])
+  for (const shiftKey of [true, false]) {
+    press('Tab', { shiftKey })
+    assert.equal(panel.document.activeElement, save)
+    press('Tab', { shiftKey })
+    assert.equal(panel.document.activeElement, discard)
+  }
+  press('Enter', { repeat: true })
+  press('Enter', { isComposing: true })
+  assert.equal(node('unsaved-dialog').open, true)
+  press('Escape')
+  await panel.flush()
+  assert.equal(panel.document.activeElement, editor)
+  assert.equal(editor.value, 'new body')
+  const storage = panel.window.uipilotPluginPanel.storage
+  const set = storage.set
+  storage.set = async () => { throw new Error('test write failure') }
+  panel.hostKey({ key: 'ArrowDown' })
+  press('Tab')
+  press('Enter')
+  await panel.flush()
+  assert.equal(panel.selectedId(), '1')
+  assert.equal(editor.value, 'new body')
+  assert.equal(panel.document.activeElement, editor)
+  assert.deepEqual(panel.storedNotes(), sampleNotes)
+  assert.equal(panel.statuses.at(-1).message, '保存失败')
+  storage.set = set
+  panel.hostKey({ key: 'ArrowDown' })
+  assert.equal(panel.document.activeElement, discard)
+  press('Tab')
+  press('Enter')
+  await panel.flush()
+  assert.equal(panel.selectedId(), '2')
+  assert.equal(panel.storedNotes().find(note => note.id === '1').content, 'new body')
+  assert.equal(panel.document.activeElement, node('note-list'))
+  editor.focus()
+  editor.value = 'discard me'
+  press('Escape')
+  press('Enter')
+  await panel.flush()
+  assert.equal(panel.selectedId(), '2')
+  assert.equal(editor.value, sampleNotes[1].content)
+  assert.equal(panel.document.activeElement, editor)
+  assert.equal(panel.requestHideCalls(), 0)
 })
 
 test('list Enter copies content then requests hide once', async (t) => {

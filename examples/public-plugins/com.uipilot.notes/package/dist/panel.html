@@ -162,14 +162,13 @@
       <form id="unsaved-form" method="dialog" class="dialog-body">
         <div class="dialog-heading">
           <h3 id="unsaved-heading" class="dialog-title">未保存的更改</h3>
-          <button id="unsaved-close-btn" class="btn btn-ghost dialog-close" type="button" aria-label="关闭" title="关闭">
+          <button id="unsaved-close-btn" tabindex="-1" class="btn btn-ghost dialog-close" type="button" aria-label="关闭" title="关闭">
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m18 6-12 12M6 6l12 12" /></svg>
           </button>
         </div>
         <p id="unsaved-message" class="dialog-message">当前笔记有未保存的更改，是否保存？</p>
         <div class="dialog-actions">
           <button id="unsaved-discard-btn" class="btn btn-ghost" type="button">不保存</button>
-          <button id="unsaved-cancel-btn" class="btn btn-ghost" type="button">取消</button>
           <button id="unsaved-save-btn" class="btn btn-primary" type="submit">保存</button>
         </div>
       </form>

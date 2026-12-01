@@ -51,7 +51,7 @@ const deleteCancelBtn = document.querySelector('#delete-cancel-btn')
 const unsavedDialog = document.querySelector('#unsaved-dialog')
 const unsavedForm = document.querySelector('#unsaved-form')
 const unsavedDiscardBtn = document.querySelector('#unsaved-discard-btn')
-const unsavedCancelBtn = document.querySelector('#unsaved-cancel-btn')
+const unsavedSaveBtn = document.querySelector('#unsaved-save-btn')
 
 let sessionToken = 0
 let storage = null
@@ -59,7 +59,6 @@ let notes = []
 let selectedId = null
 let savedContent = ''
 let searchQuery = ''
-let pendingSelectId = null
 let pendingDeleteId = null
 let pendingRenameId = null
 let menuNoteId = null
@@ -67,7 +66,7 @@ let menuOrigin = null
 let unsavedResolver = null
 let listScrollFrame = 0
 let listHasFocus = false
-let escapeHideInFlight = false
+let escapeDecisionPending = false
 
 function isSessionError(error) {
   return (
@@ -397,12 +396,12 @@ function render() {
   renderEditor()
 }
 
-async function persistNotes(token) {
+async function persistNotes(token, entries = notes) {
   if (!storage) {
     return false
   }
   try {
-    await storage.set(STORAGE_KEY, notes)
+    await storage.set(STORAGE_KEY, entries)
     return token === sessionToken
   } catch (error) {
     if (token !== sessionToken || isSessionError(error)) {
@@ -592,24 +591,27 @@ function requestUnsavedDecision() {
   return new Promise((resolve) => {
     unsavedResolver = resolve
     unsavedDialog.showModal()
+    unsavedDiscardBtn.focus()
   })
 }
 
 async function selectNote(noteId, { focusEditor = true } = {}) {
   if (noteId === selectedId) {
-    return
+    return true
   }
   if (isDirty()) {
-    pendingSelectId = noteId
+    const owner = sessionToken
     const decision = await requestUnsavedDecision()
-    pendingSelectId = null
+    if (owner !== sessionToken) return false
     if (decision === 'cancel') {
-      return
+      editorContent.focus()
+      return false
     }
     if (decision === 'save') {
       const saved = await saveCurrentNote()
-      if (!saved) {
-        return
+      if (!saved || owner !== sessionToken || isDirty()) {
+        if (owner === sessionToken) editorContent.focus()
+        return false
       }
     }
   }
@@ -619,6 +621,7 @@ async function selectNote(noteId, { focusEditor = true } = {}) {
   if (focusEditor) {
     editorContent.focus()
   }
+  return true
 }
 
 async function saveCurrentNote() {
@@ -628,15 +631,18 @@ async function saveCurrentNote() {
   }
   const token = sessionToken
   const nextContent = editorContent.value
-  notes = notes.map((item) =>
+  const updated = notes.map((item) =>
     item.id === note.id ? { ...item, content: nextContent } : item,
   )
-  savedContent = nextContent
-  render()
-  const persisted = await persistNotes(token)
+  const persisted = await persistNotes(token, updated)
   if (!persisted) {
     return false
   }
+  notes = notes.map(item => item.id === note.id ? { ...item, content: nextContent } : item)
+  if (selectedId !== note.id) return false
+  savedContent = nextContent
+  updateEditorMeta()
+  renderList()
   clearStatusLater('已保存')
   focusNoteList()
   return true
@@ -784,6 +790,7 @@ function tryCopyFromList(event) {
   }
   event.preventDefault()
   event.stopPropagation()
+  if (event.repeat) return true
   focusNoteList()
   if (copyEditorContent({ preferSync: true })) {
     hidePanelAfterListCopy()
@@ -831,7 +838,7 @@ async function moveListSelection(delta, { focusList = true } = {}) {
 
   listHasFocus = true
   if (nextNote.id !== selectedId) {
-    await selectNote(nextNote.id, { focusEditor: false })
+    if (!await selectNote(nextNote.id, { focusEditor: false })) return
   } else {
     renderList()
     scrollToVisibleIndex(nextIndex)
@@ -931,32 +938,24 @@ function closeOrdinaryDialogsOnEscape() {
     return true
   }
   if (unsavedDialog.open) {
-    unsavedDialog.close()
-    unsavedResolver?.('cancel')
-    unsavedResolver = null
-    pendingSelectId = null
-    escapeHideInFlight = false
+    settleUnsaved('cancel')
     return true
   }
   return false
 }
 
-async function finishEscapeUnsaved(decision) {
-  if (decision === 'cancel') {
-    escapeHideInFlight = false
-    return
+async function decideCurrentDraft() {
+  const owner = sessionToken
+  escapeDecisionPending = true
+  try {
+    const decision = await requestUnsavedDecision()
+    if (owner !== sessionToken) return
+    if (decision === 'save') await saveCurrentNote()
+    else if (decision === 'discard') renderEditor()
+    if (owner === sessionToken) editorContent.focus()
+  } finally {
+    escapeDecisionPending = false
   }
-  if (decision === 'save') {
-    const saved = await saveCurrentNote()
-    if (!saved) {
-      escapeHideInFlight = false
-      return
-    }
-  }
-  escapeHideInFlight = false
-  void window.uipilotPluginPanel.requestHide().catch(() => {
-    setStatus('无法隐藏窗口', 'error')
-  })
 }
 
 function handleEscapeKeydown(event) {
@@ -965,6 +964,10 @@ function handleEscapeKeydown(event) {
     return
   }
 
+  if (event.repeat && (unsavedDialog.open || isDirty())) {
+    event.preventDefault()
+    return
+  }
   if (closeOrdinaryDialogsOnEscape()) {
     event.preventDefault()
     return
@@ -972,17 +975,16 @@ function handleEscapeKeydown(event) {
 
   if (isDirty()) {
     event.preventDefault()
-    if (escapeHideInFlight) {
+    if (escapeDecisionPending) {
       return
     }
-    escapeHideInFlight = true
-    void requestUnsavedDecision().then((decision) => finishEscapeUnsaved(decision))
+    void decideCurrentDraft()
     return
   }
 }
 
 function handleHostKey(event) {
-  if (isDialogOpen() || escapeHideInFlight) {
+  if (isDialogOpen() || escapeDecisionPending) {
     return
   }
 
@@ -1000,7 +1002,7 @@ function handleHostKey(event) {
 window.uipilotPluginPanel.onHostKey(handleHostKey)
 
 window.uipilotPluginPanel.onActions(({ source }) => {
-  if (isDialogOpen() || escapeHideInFlight) return null
+  if (isDialogOpen() || escapeDecisionPending) return null
   const token = sessionToken
   const noteId = selectedId
   const current = (run, needsNote = false) => () => {
@@ -1151,7 +1153,7 @@ noteListViewport.addEventListener('click', async (event) => {
   const selectButton = target.closest('[data-note-id].note-select')
   if (selectButton instanceof HTMLButtonElement) {
     listHasFocus = true
-    await selectNote(selectButton.dataset.noteId, { focusEditor: false })
+    if (!await selectNote(selectButton.dataset.noteId, { focusEditor: false })) return
     focusNoteList()
   }
 })
@@ -1217,23 +1219,39 @@ deleteForm.addEventListener('submit', async (event) => {
   }
 })
 
-unsavedDiscardBtn.addEventListener('click', () => {
-  unsavedDialog.close()
-  unsavedResolver?.('discard')
+function settleUnsaved(decision) {
+  if (!unsavedDialog.open || !unsavedResolver) return
+  const resolve = unsavedResolver
   unsavedResolver = null
-})
-
-unsavedCancelBtn.addEventListener('click', () => {
   unsavedDialog.close()
-  unsavedResolver?.('cancel')
-  unsavedResolver = null
-})
+  resolve(decision)
+}
 
-unsavedForm.addEventListener('submit', (event) => {
+unsavedDialog.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.ctrlKey || event.metaKey || event.altKey) return
+  const focused = document.activeElement
+  if (event.key === 'Tab') {
+    event.preventDefault()
+    const next = focused === unsavedDiscardBtn ? unsavedSaveBtn : unsavedDiscardBtn
+    next.focus()
+  } else if (isEnterKey(event)) {
+    event.preventDefault()
+    if (!event.repeat && !event.shiftKey) {
+      if (focused === unsavedDiscardBtn) settleUnsaved('discard')
+      if (focused === unsavedSaveBtn) settleUnsaved('save')
+    }
+  }
+})
+unsavedDialog.addEventListener('cancel', event => {
   event.preventDefault()
-  unsavedDialog.close()
-  unsavedResolver?.('save')
-  unsavedResolver = null
+  settleUnsaved('cancel')
+})
+document.querySelector('#unsaved-close-btn').addEventListener('click', () => settleUnsaved('cancel'))
+unsavedDiscardBtn.addEventListener('click', () => settleUnsaved('discard'))
+unsavedForm.addEventListener('submit', event => {
+  event.preventDefault()
+  settleUnsaved('save')
 })
 
 copyBtn.addEventListener('click', () => {
@@ -1245,7 +1263,6 @@ for (const [id, cancelButton] of [
   ['new', newCancelBtn],
   ['rename', renameCancelBtn],
   ['delete', deleteCancelBtn],
-  ['unsaved', unsavedCancelBtn],
 ]) {
   document.querySelector('#' + id + '-close-btn').addEventListener('click', () => cancelButton.click())
 }
@@ -1253,6 +1270,7 @@ for (const [id, cancelButton] of [
 window.uipilotPluginPanel.onUpdate(async (update) => {
   document.documentElement.dataset.theme = update.theme
   sessionToken += 1
+  settleUnsaved('cancel')
   setStatus('')
   const token = sessionToken
   storage = window.uipilotPluginPanel.storage
