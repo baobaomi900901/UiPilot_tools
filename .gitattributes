@@ -18,7 +18,8 @@ packages/plugin-cli/schema/uipilot-plugin-v1.schema.json text eol=lf
 examples/public-plugins/com.uipilot.demo-multi/package/plugin.json text eol=lf
 examples/public-plugins/com.uipilot.demo-multi/package/dist/runtime.js text eol=lf
 
-# Preserve the source bytes packaged into the Mac QA archives on either OS.
+# Preserve shared plugin and Mac QA archive bytes on either OS.
+examples/public-plugins/com.uipilot.notes/package/** text=auto eol=lf
 examples/public-plugins/com.uipilot.clipboard-history/package/** text=auto eol=lf
 examples/public-plugins/com.uipilot.ocr/package/** text=auto eol=lf
 examples/public-plugins/com.uipilot.pomodoro/package/** text=auto eol=lf
