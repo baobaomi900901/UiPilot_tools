@@ -484,7 +484,8 @@ impl Management {
                 row.manifest
                     .normalized_commands()
                     .filter(|(_, c)| c.output_mode==PublicOutputMode::MainResult ||
-                        cfg!(feature="macos-plugin-local-qa") && command_surface(&row.manifest,c.output_mode,c.activation_mode,&row.grants).is_some())
+                        (cfg!(feature="macos-plugin-local-qa") || (c.output_mode == PublicOutputMode::Panel && self.signed_surfaces.is_some_and(|roles| signed_package_surface(&row.manifest, roles) == Some(PublicOutputMode::Panel))))
+                            && command_surface(&row.manifest,c.output_mode,c.activation_mode,&row.grants).is_some())
                     .map(|(id, c)| RuntimeCommand {
                         output_mode:c.output_mode,
                         icon_url: row.icon_url.clone(),

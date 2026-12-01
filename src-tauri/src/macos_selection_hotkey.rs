@@ -1,4 +1,4 @@
-//! Local QA selection gestures. Text stays in the host until the installed
+//! Native selection gestures. Text stays in the host until the installed
 //! translation document has mounted under the same inventory authority.
 use super::{hotkey, Presentation};
 use crate::public_plugins::launcher_runtime_macos::selection;
@@ -70,6 +70,7 @@ pub(super) fn refresh(app: &AppHandle) {
 
 pub(super) fn reconcile(app: &AppHandle) -> Option<tokio::sync::oneshot::Receiver<()>> {
     let binding = app.try_state::<Binding>()?;
+    #[cfg(feature="macos-plugin-local-qa")]
     if crate::local_launcher_smoke::active() {
         return None;
     }

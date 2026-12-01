@@ -2531,7 +2531,7 @@ fn exercise_installed_history_archive(archive:PathBuf, roles:Option<Arc<std::syn
     }
 }
 
-#[cfg(feature = "macos-plugin-local-qa")]
+#[cfg(any(feature="macos-plugin-local-qa", feature="macos-plugin-signed-presentation"))]
 #[test]
 #[ignore = "two original provider archives and local QuickJS service"]
 fn installed_provider_panels_submit_from_verified_archives_without_credentials() {
@@ -2545,14 +2545,29 @@ fn installed_provider_panels_submit_from_verified_archives_without_credentials()
     impl NativeNavigation for Navigation {
         fn navigate(&mut self) -> std::result::Result<(), WebViewGuardError> { Ok(()) }
     }
-    let archives = PathBuf::from(std::env::var_os("UIPILOT_PROVIDER_QA_ARCHIVES").unwrap());
+    let archives = std::env::var_os("UIPILOT_PROVIDER_QA_ARCHIVES").map(PathBuf::from).unwrap_or_else(||
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/launcher-local-qa"));
     for (plugin, version, query) in [("com.uipilot.translate","1.5.0","/translate"), ("com.uipilot.ocr","1.1.0","/ocr")] {
         let temp = Temp::new();
         let archive = archives.join(format!("{plugin}-{version}-mac-qa.uipilot-plugin")).canonicalize().unwrap();
         let host = Arc::new(ManagementState::default());
         host.enable_signed_network_candidate();
         let registry = crate::result_registry::ResultRegistries::default().main().clone();
-        let runtime = LauncherRuntime::local_service_with_registry(host.clone(), registry.clone(), std::time::Duration::from_secs(30));
+        let roles = Arc::new(std::sync::atomic::AtomicU8::new(1));
+        let signed = cfg!(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")));
+        let runtime = LauncherRuntime::local_service_with_roles(host.clone(), registry.clone(), std::time::Duration::from_secs(30), signed.then(||roles.clone()));
+        if signed && plugin == "com.uipilot.translate" {
+            use crate::macos_keychain::{Address, Backend, Result as VaultResult, SecretBytes};
+            struct NoSecrets;
+            impl Backend for NoSecrets {
+                fn contains(&self, _: &Address) -> VaultResult<bool> { panic!("unexpected credential lookup") }
+                fn get(&self, _: &Address, _: usize) -> VaultResult<Option<SecretBytes>> { panic!("unexpected credential read") }
+                fn put(&self, _: &Address, _: &SecretBytes) -> VaultResult<()> { panic!("unexpected credential write") }
+                fn delete(&self, _: &Address) -> VaultResult<bool> { panic!("unexpected credential delete") }
+            }
+            let credentials = crate::credentials::macos::Store::new(temp.0.clone(), NoSecrets);
+            assert!(host.register_youdao(Arc::new(move |input, retire| credentials.prepare_youdao(input, retire))));
+        }
         let preview = host.with(&temp.0, |manager| {
             let revision = manager.list()?.revision;
             let ticket = manager.reserve(SourceKind::Archive, &revision)?;
@@ -2561,6 +2576,12 @@ fn installed_provider_panels_submit_from_verified_archives_without_credentials()
         assert!(preview.required_permissions.contains(&PublicPermission::NetworkHttps));
         assert!(!preview.required_permissions.iter().any(|p| p.is_host_service()));
         host.commit_install(&temp.0, host.epoch().unwrap(), &preview.token, &preview.expected_revision, preview.required_permissions).unwrap();
+        if signed && plugin == "com.uipilot.translate" {
+            host.with(&temp.0, |m| {
+                let rev = m.list()?.revision;
+                m.permission(plugin, PublicPermission::CredentialsYoudaoTranslation, true, &rev)
+            }).unwrap();
+        }
         let (revision, rows) = host.launcher_surface_catalog(&temp.0, query, true, true, false).unwrap();
         assert_eq!(rows.len(),1);
         registry.on_show("1".into());
@@ -2569,7 +2590,31 @@ fn installed_provider_panels_submit_from_verified_archives_without_credentials()
         let token = registry.begin_query(crate::result_registry::QueryDomain::Application,"1",1).unwrap();
         let (request,result) = registry.publish_if_latest(token,rows.into_iter().map(|r| crate::macos_apps::catalog_entry(r,revision)).collect(),
             || true, |id,rows| (id,rows.into_iter().next().unwrap().0)).unwrap();
-        let ticket = runtime.prepare_panel(&temp.0,1,1,plugin,"default","",&request,&result).unwrap();
+        let mut ticket = runtime.prepare_panel(&temp.0,1,1,plugin,"default","",&request,&result).unwrap();
+        if signed && plugin == "com.uipilot.translate" {
+            use crate::macos_host::command_hotkeys::{Edit, Registry};
+            let bindings = Arc::new(Registry::default());
+            let rev = host.with(&temp.0, |m| Ok(m.list()?.revision)).unwrap();
+            bindings.save(&host, &temp.0, host.epoch().unwrap(), Edit {plugin, command:"default", key:Some("Meta+J"), revision:&rev},
+                |mode| mode == PublicOutputMode::Panel, |_| true, |_,_| Ok(())).unwrap();
+            // Saving the binding changes inventory authority. Republish the command under the new owner.
+            roles.store(0, Ordering::Release);
+            assert!(host.with(&temp.0, |m| m.hotkey_candidates()).unwrap().is_empty());
+            roles.store(1, Ordering::Release);
+            bindings.present_confirmed_for_test(1,"Meta+J");
+            let entry = bindings.presented_entry(1).unwrap();
+            assert!(host.with(&temp.0, |m| m.hotkey_candidates()).unwrap().iter().any(|(current,_)|current==&entry));
+            assert!(!ticket.bind_hotkey(&entry, || false));
+            let (revision, rows) = host.launcher_surface_catalog(&temp.0, query, true, true, false).unwrap();
+            runtime.route(&temp.0,1,2,query,PluginInvocationTheme::Light,false,None).unwrap();
+            let token = registry.begin_query(crate::result_registry::QueryDomain::Application,"1",2).unwrap();
+            let (request,result) = registry.publish_if_latest(token, rows.into_iter().map(|r| crate::macos_apps::catalog_entry(r,revision)).collect(),
+                || true, |id,rows| (id,rows.into_iter().next().unwrap().0)).unwrap();
+            ticket = runtime.prepare_panel(&temp.0,1,2,plugin,"default","",&request,&result).unwrap();
+            let active = bindings.clone();
+            let receipt = entry.clone();
+            assert!(ticket.bind_hotkey(&entry, move || active.presented_entry(1).as_ref()==Some(&receipt)));
+        }
         let authority = Arc::new(WebViewGuardAuthority::default());
         let guard = authority.issue(WebViewGuardOwner::Content { label:"provider-panel".into(),plugin_id:plugin.into(),session_generation:1 }).unwrap();
         complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
@@ -2582,6 +2627,11 @@ fn installed_provider_panels_submit_from_verified_archives_without_credentials()
         let input=if plugin=="com.uipilot.translate" {"划词测试 🙂"} else {""};
         if plugin=="com.uipilot.translate" {
             assert_eq!(runtime.selection_permission(&temp.0).unwrap().1,"translate");
+            if signed {
+                roles.store(2, Ordering::Release);
+                assert!(runtime.selection_permission(&temp.0).is_none());
+                roles.store(1, Ordering::Release);
+            }
         }
         let (_,id) = runtime.submit_mounted_panel(&temp.0,1,1,input,PluginInvocationTheme::Light).unwrap();
         let update=host.panels.lock().unwrap().take_update(&doc).unwrap();
@@ -2597,7 +2647,7 @@ fn installed_provider_panels_submit_from_verified_archives_without_credentials()
                 "ServicePermissionDeniedError")
         } else {
             (json!({"requestId":id,"action":"translate","payload":{"providerId":"youdao","sourceLanguage":"auto","targetLanguage":"en","text":"sample"}}),
-                "SERVICE_PERMISSION_DENIED")
+                if signed { "CREDENTIAL_NOT_CONFIGURED" } else { "SERVICE_PERMISSION_DENIED" })
         };
         let result = runtime.panel_action(&doc,serde_json::from_value(action).unwrap()).unwrap();
         assert_eq!(result["ok"], false);

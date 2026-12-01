@@ -68,10 +68,10 @@ pub(crate) struct Open {
     request_id: String,
     result_id: String,
     image_id: Option<String>,
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     #[serde(default)]
     selection_gesture: bool,
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     stable_command_target: Option<crate::macos_host::command_hotkeys::Entry>,
 }
 #[derive(serde::Deserialize)]
@@ -158,7 +158,7 @@ pub(crate) async fn open_plugin_panel(
                 &input.result_id,
             )
             .ok_or_else(Error::stale)?;
-        #[cfg(feature="macos-plugin-local-qa")]
+        #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
         let ticket = {
             let mut ticket=ticket;
             if let Some(entry)=input.stable_command_target {
@@ -174,14 +174,14 @@ pub(crate) async fn open_plugin_panel(
         let owner = owner.ok_or_else(not_ready)?;
         if input.image_id.as_ref().is_some_and(|image| !ticket.accepts_images() || app.state::<crate::macos_launcher_image_session::Images>()
             .confirmed(&input.invocation_id,image).is_none()) { return Err(Error::stale()); }
-        #[cfg(feature="macos-plugin-local-qa")]
+        #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
         let selection_delivery = if input.selection_gesture {
             if input.image_id.is_some() || !input.argument.is_empty() {return Err(Error::stale());}
             let revision=ticket.translation_revision().ok_or_else(Error::stale)?;
             Some(crate::macos_host::selection_hotkey::claim(&app,id,revision).ok_or_else(Error::stale)?)
         } else {None};
         let identity = owner.open(ticket).ok_or_else(not_ready)?;
-        #[cfg(feature="macos-plugin-local-qa")]
+        #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
         let identity = {
             let mut identity = identity;
             if let Some(deliver)=selection_delivery {

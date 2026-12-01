@@ -68,7 +68,7 @@ impl MacApplications {
     }
 }
 
-#[cfg(feature="macos-plugin-local-qa")]
+#[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
 pub(crate) fn selection_permission(app: &AppHandle) -> Option<(u64,String,crate::public_plugins::management_macos::ManagementEpoch)> {
     if !panel_presentation_available(app) { return None; }
     app.try_state::<Arc<MacApplications>>()?.runtime.selection_permission(&app.path().app_data_dir().ok()?)

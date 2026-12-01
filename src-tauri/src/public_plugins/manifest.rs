@@ -667,6 +667,7 @@ impl PublicManifestV1 {
     // Product CEF currently provides storage, host keys and basic Window updates.
     #[cfg(target_os="macos")]
     pub(crate) fn signed_surface(&self) -> Option<PublicOutputMode> {
+        if is_signed_translation_panel(self) { return Some(PublicOutputMode::Panel); }
         let command=self.legacy_command()?;
         if !self.supported_platforms.contains(&PublicPlatform::Macos)
             || command.activation_mode!=PublicActivationMode::Submit || !command.input_capabilities.is_empty()
@@ -808,8 +809,26 @@ fn valid_command(command: &PublicCommandV1) -> bool {
                 )))
 }
 
+pub(super) fn is_signed_translation_panel(manifest: &PublicManifestV1) -> bool {
+    use PublicPermission::*;
+    let permissions = [UiPanel, SelectionRead, ClipboardWrite, SpeechSpeak, NetworkHttps,
+        CredentialsYoudaoTranslation, CredentialsBaiduOcr, CredentialsDeepseek];
+    manifest.plugin_id == "com.uipilot.translate"
+        && manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && parse_canonical_version(&manifest.minimum_host_version).is_some_and(|v| v >= SHARE_MIN_HOST)
+        && manifest.window.is_none() && !manifest.runtime.result_actions
+        && manifest.panel.as_ref().is_some_and(|panel| panel.runtime_actions && panel.entry == "dist/panel.html" && panel.host_keys.is_empty())
+        && manifest.legacy_command().is_some_and(|command| command.activation_mode == PublicActivationMode::Submit &&
+            command.output_mode == PublicOutputMode::Panel && command.input_capabilities.is_empty())
+        && manifest.permissions.len() == permissions.len() && permissions.iter().all(|p| manifest.permissions.contains(p))
+        && manifest.network.as_ref().is_some_and(|net| net.credentials.is_none() && net.https_hosts == ["openapi.youdao.com"])
+        && manifest.share.as_ref().is_some_and(|share| share.version == 1 && share.source == Some(true)
+            && matches!(share.receivers.as_deref(), Some([r]) if r.id == "translate" && r.command_id == "default" && r.types == ["text/plain"] && r.max_bytes == 8192))
+}
+
 pub(super) fn mac_provider_panel(manifest: &PublicManifestV1) -> bool {
     use PublicPermission::*;
+    if cfg!(feature="macos-plugin-signed-presentation") && is_signed_translation_panel(manifest) {return true;}
     if !cfg!(feature = "macos-plugin-local-qa")
         || !manifest.supported_platforms.contains(&PublicPlatform::Macos)
         || manifest.runtime.result_actions || manifest.window.is_some()
@@ -1086,7 +1105,9 @@ fn validate_manifest(
     }
     let minimum_host = parse_canonical_version(&manifest.minimum_host_version)
         .ok_or(PublicPackageError::InvalidPackage)?;
-    let local_panel = cfg!(feature = "macos-plugin-local-qa") && mac_https_candidate
+    let presentation_candidate = cfg!(feature = "macos-plugin-local-qa")
+        || (cfg!(feature = "macos-plugin-signed-presentation") && is_signed_translation_panel(manifest));
+    let local_panel = presentation_candidate && mac_https_candidate
         && host.platform == PublicPlatform::Macos
         && basic_mac_surface(manifest) == Some(PublicOutputMode::Panel);
     let local_provider = local_panel && mac_provider_panel(manifest);

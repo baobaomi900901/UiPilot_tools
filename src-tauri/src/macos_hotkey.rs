@@ -119,9 +119,9 @@ fn selection_settings(hotkey: Option<String>) -> SelectionSettings {
 pub(super) async fn get_translation_selection_settings(window: WebviewWindow) -> Result<SelectionSettings, HotkeyError> {
     require_main(&window).map_err(|code| HotkeyError { code })?;
     let key = window.state::<SettingsStore>().snapshot().translation_selection_hotkey;
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     { if let Some(wait)=super::selection_hotkey::reconcile(window.app_handle()) {let _=wait.await;} return Ok(super::selection_hotkey::status(window.app_handle(),key)); }
-    #[cfg(not(feature="macos-plugin-local-qa"))]
+    #[cfg(not(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation")))]
     Ok(selection_settings(key))
 }
 
@@ -151,13 +151,13 @@ pub(super) async fn set_translation_selection_hotkey(window: WebviewWindow, hotk
     store.set_translation_selection_hotkey(hotkey.clone()).map_err(|_| FAILED)?;
     Ok(selection_settings(hotkey.clone()))
     })?;
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     {
         let app=window.app_handle();
         if let Some(wait)=super::selection_hotkey::reconcile(app) {let _=wait.await;}
         return Ok(super::selection_hotkey::status(app,hotkey));
     }
-    #[cfg(not(feature="macos-plugin-local-qa"))]
+    #[cfg(not(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation")))]
     Ok(selection_settings(hotkey))
 }
 
@@ -354,7 +354,7 @@ impl LauncherHotkey {
 }
 
 pub(super) fn on_pressed(app: &AppHandle, shortcut: &Shortcut, event: ShortcutState) {
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     if super::selection_hotkey::pressed(app,shortcut,event) { return; }
     let Some(state) = app.try_state::<LauncherHotkey>() else { return; };
     let owner = app.state::<Mutex<super::Presentation>>().lock().expect("presentation state").recording_owner();

@@ -1035,6 +1035,7 @@ fn register_presenters(
     let window = renderer.open(true).filter(Browser::checkout_valid);
     if panel.is_none() && window.is_none() { return 0; }
     let panel_ready = panel.is_some();
+                if let Some(refresh) = host.hotkeys_changed.get() { refresh(); }
     let owner = Arc::new(Owner {
         app: app.clone(),
         root,

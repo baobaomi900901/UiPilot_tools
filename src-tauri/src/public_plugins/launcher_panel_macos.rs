@@ -27,7 +27,7 @@ pub(in crate::public_plugins) struct PanelCommand {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PanelIdentity {
     pub(crate) session_epoch: String,
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     #[serde(skip_serializing_if="Option::is_none")]
     pub(crate) selection_text: Option<String>,
     plugin_id: String,
@@ -42,7 +42,7 @@ impl PanelCommand {
     pub(in crate::public_plugins) fn identity(&self, session: u64) -> PanelIdentity {
         PanelIdentity {
             session_epoch: session.to_string(),
-            #[cfg(feature="macos-plugin-local-qa")]
+            #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
             selection_text: None,
             plugin_id: self.plugin.clone(),
             command_label: self.name.clone(),
@@ -66,7 +66,7 @@ impl PanelLaunch {
         self.hotkey_current=Some(Box::new(current));
         true
     }
-    #[cfg(feature="macos-plugin-local-qa")]
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     pub(crate) fn translation_revision(&self) -> Option<u64> {
         (self.command.plugin=="com.uipilot.translate" && self.command.command=="default").then_some(self.command.revision)
     }

@@ -454,3 +454,25 @@ fn real_cef_share_archives_require_local_profile_and_only_panel_grant() {
         assert!(PanelContent::from_installed(&package).is_ok());
     }
 }
+
+#[cfg(feature="macos-plugin-signed-presentation")]
+#[test]
+fn signed_translation_accepts_only_the_frozen_provider_host_and_share_receiver() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.translate/package").canonicalize().unwrap();
+    assert!(read_signed_surface_source(&source, &host(), true, 1).is_err());
+    let temp = Temp::new();
+    let mut files = directory_tree(&source).unwrap().resources;
+    let mut manifest: Value = serde_json::from_slice(&files["plugin.json"]).unwrap();
+    manifest["supportedPlatforms"] = json!(["windows","macos"]);
+    let mut pack = |manifest: &Value| {
+        files.insert("plugin.json".into(),serde_json::to_vec(manifest).unwrap());
+        archive(&temp,&zip_bytes(&files.clone().into_iter().collect::<Vec<_>>()))
+    };
+    assert!(read_signed_surface_source(&pack(&manifest), &host(), false, 1).is_ok());
+    assert!(read_signed_surface_source(&pack(&manifest), &host(), false, 2).is_err());
+    let mut wrong = manifest.clone();
+    wrong["network"]["httpsHosts"] = json!(["example.com"]);
+    assert!(read_signed_surface_source(&pack(&wrong), &host(), false, 1).is_err());
+    manifest["share"]["receivers"][0]["maxBytes"] = json!(16384);
+    assert!(read_signed_surface_source(&pack(&manifest), &host(), false, 1).is_err());
+}
