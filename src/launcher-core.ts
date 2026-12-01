@@ -2242,7 +2242,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
           } : {}),
         }]
       })
-      if (capabilities.platform === 'macos' && !model.mainResultCommand && !captured.query.startsWith('/')) {
+      if (capabilities.platform === 'macos' && !model.mainResultCommand) {
         const hasQuery = captured.query !== ''
         applications.sort((left, right) => launcherResultGroup(left, hasQuery) - launcherResultGroup(right, hasQuery))
       }

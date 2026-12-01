@@ -1455,6 +1455,23 @@ describe('shown and search ownership', () => {
     }
   })
 
+  it('executes the explicit Mac slash submit ID even when another group sorts first', async () => {
+    const { core, client, emit } = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos' })
+    vi.mocked(client.searchApps).mockResolvedValue({
+      requestId: 'submitted', autoExecuteResultId: 'chosen',
+      items: [
+        { resultId: 'chosen', title: 'Chosen', iconKind: 'webSearch', activation: executeActivation },
+        { resultId: 'other', title: 'App', activation: executeActivation },
+      ],
+    })
+    emit(shown('submit-grouped'))
+    core.text({ kind: 'ordinaryInput', control: core.getSnapshot().queryControl, value: '/lookup term', inputType: 'insertText' })
+    core.keyDown('Enter', false)
+    await vi.waitFor(() => expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'submitted', resultId: 'chosen' }))
+    expect(client.executeResult).toHaveBeenCalledTimes(1)
+    expect(core.getSnapshot().results.map(row => row.title)).toEqual(['App', 'Chosen'])
+  })
+
   it('auto-executes the submitted result selected by the backend response', async () => {
     const fake = fakeClient()
     vi.useFakeTimers()
@@ -6650,7 +6667,7 @@ describe('execute and hide continuation', () => {
 })
 
 describe('React view and accessibility', () => {
-  it.each(['', 'note'])('cycles Mac arrows in displayed group order and preserves row identity (%j)', async query => {
+  it.each(['', 'note', '/', '/no'])('cycles Mac arrows in displayed group order and preserves row identity (%j)', async query => {
     installMatchMedia(false)
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
     const fake = fakeClient()
