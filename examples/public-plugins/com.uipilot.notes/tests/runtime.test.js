@@ -50,7 +50,7 @@ function installDialogPolyfill(window) {
   }
 }
 
-async function loadPanel({ notes = sampleNotes } = {}) {
+async function loadPanel({ notes = sampleNotes, input = '' } = {}) {
   const html = await readFile(panelHtmlUrl, 'utf8')
   const dom = new JSDOM(html, {
     url: 'https://notes.uipilot.invalid/',
@@ -88,7 +88,7 @@ async function loadPanel({ notes = sampleNotes } = {}) {
       panelReady = Promise.resolve().then(() =>
         handler({
           requestId: 'notes-request-1',
-          input: '',
+          input,
           platform: 'windows',
           theme: 'dark',
           invokedAt: '2026-08-26T12:00:00Z',
@@ -184,7 +184,7 @@ const invocation = Object.freeze({
 test('manifest declares the fixed panel notes contract', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package/plugin.json', import.meta.url), 'utf8'))
   assert.equal(manifest.pluginId, 'com.uipilot.notes')
-  assert.equal(manifest.version, '1.2.11')
+  assert.equal(manifest.version, '1.2.12')
   assert.equal(manifest.minimumHostVersion, '0.16.0')
   assert.equal(manifest.command.defaultName, 'notes')
   assert.equal(manifest.command.activationMode, 'submit')
@@ -495,6 +495,61 @@ test('registers exactly one onHostKey handler and routes host keys', async (t) =
   await panel.flush()
   assert.equal(panel.selectedId(), '1')
   assert.equal(panel.dialogOpen('#new-dialog'), true)
+})
+
+test('host and focused directory arrows wrap the filtered list and scroll the selected edge into view', async (t) => {
+  const other = { ...sampleNotes[0], id: 'hidden', title: 'Hidden', content: '' }
+  const notes = [other, ...sampleNotes.map(note => ({ ...note, title: 'Match ' + note.title }))]
+  const panel = await loadPanel({ notes, input: 'match' })
+  t.after(panel.cleanup)
+  const list = panel.document.getElementById('note-list')
+  Object.defineProperty(list, 'clientHeight', { value: 20 })
+  const local = (key, target = list) => target.dispatchEvent(new panel.window.KeyboardEvent('keydown', {
+    key, bubbles: true, cancelable: true,
+  }))
+  panel.hostKey({ key: 'ArrowUp' })
+  await panel.flush()
+  assert.equal(panel.selectedId(), '2')
+  assert.equal(panel.document.activeElement, list)
+  assert.equal(local('ArrowDown'), false)
+  await panel.flush()
+  assert.equal(panel.selectedId(), '1')
+  assert.equal(list.scrollTop, 0)
+  assert.equal(local('ArrowUp'), false)
+  await panel.flush()
+  assert.equal(panel.selectedId(), '2')
+  assert.ok(list.scrollTop > 0)
+  panel.editor().focus()
+  panel.editor().value = 'unsaved'
+  assert.equal(local('ArrowDown', panel.editor()), true)
+  assert.equal(panel.document.activeElement, panel.editor())
+  panel.hostKey({ key: 'ArrowDown' })
+  await panel.flush()
+  assert.equal(panel.dialogOpen('#unsaved-dialog'), true)
+  panel.document.getElementById('unsaved-cancel-btn').click()
+  await panel.flush()
+  assert.equal(panel.selectedId(), '2')
+  assert.equal(panel.editor().value, 'unsaved')
+  panel.editor().value = sampleNotes[1].content
+  panel.hostKey({ key: 'ArrowDown' })
+  await panel.flush()
+  assert.equal(panel.selectedId(), '1')
+})
+
+test('zero and one filtered rows do not create a selection or dirty transition on wrap', async (t) => {
+  for (const [input, selected] of [['no match', null], ['project', '1']]) {
+    const panel = await loadPanel({ input })
+    try {
+      panel.hostKey({ key: 'ArrowDown' })
+      await panel.flush()
+      if (selected) panel.editor().value = 'unsaved'
+      panel.hostKey({ key: 'ArrowUp' })
+      await panel.flush()
+      assert.equal(panel.selectedId(), selected)
+      assert.equal(panel.dialogOpen('#unsaved-dialog'), false)
+      if (selected) assert.equal(panel.editor().value, 'unsaved')
+    } finally { panel.cleanup() }
+  }
 })
 
 test('new-note dialog is concise and places cancel before save', async (t) => {

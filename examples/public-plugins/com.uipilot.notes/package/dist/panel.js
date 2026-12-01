@@ -816,12 +816,12 @@ async function moveListSelection(delta, { focusList = true } = {}) {
     return
   }
 
-  const currentIndex = getVisibleIndex()
+  const currentIndex = visibleNotes.findIndex(note => note.id === selectedId)
   let nextIndex = currentIndex
   if (currentIndex === -1) {
     nextIndex = delta > 0 ? 0 : visibleNotes.length - 1
   } else {
-    nextIndex = Math.max(0, Math.min(visibleNotes.length - 1, currentIndex + delta))
+    nextIndex = (currentIndex + delta + visibleNotes.length) % visibleNotes.length
   }
 
   const nextNote = visibleNotes[nextIndex]
