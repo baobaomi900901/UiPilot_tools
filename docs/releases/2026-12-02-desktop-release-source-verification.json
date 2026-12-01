@@ -1,0 +1,282 @@
+{
+  "hostSourceCommit": "9cac02996e3d699bd25ef365acc196ca4f302bc0",
+  "windowsMainReviewed": "bccecb134ed06e9692a8322be9d8a9b39e03c4a3",
+  "hostVersion": "0.22.0",
+  "date": "2026-12-02",
+  "artifactPathsRelativeTo": "evidence/unified-0.22.0",
+  "artifacts": [
+    {
+      "file": "UiPilot-9cac0299-QA.app/Contents/MacOS/UiPilot_tools",
+      "size": 29457584,
+      "sha256": "9b713f85faa2abb6a07b000733ff719492e28960571fa53a17b9c082cc917ba7"
+    },
+    {
+      "file": "UiPilot-Windows-x64-9cac0299-QA.zip",
+      "size": 53437850,
+      "sha256": "33dabaf248f08e6f01b2d9bca9e60fbff611df08e1d34a9014d172848cb262d0"
+    },
+    {
+      "file": "UiPilot-Desktop-Plugins-9cac0299.zip",
+      "size": 1567726,
+      "sha256": "1c7265c7467f6bab794f646fc2fdc223aa524179f0330516908c4358e02bb9ea"
+    },
+    {
+      "file": "UiPilot-9cac0299-arm64-internal.dmg",
+      "size": 8926423,
+      "sha256": "c68d3e90bc86eab6ba16a8d89a8acc983c5fa151b826f8829801f79c9a4c4379"
+    },
+    {
+      "file": "signed-final-9cac0299/UiPilot-0.22.0-arm64-signed-control.dmg",
+      "size": 183241741,
+      "sha256": "b3b420ef036f03241bda68ea3d128f2d1420dc411a37d2d31494cc231bddb566"
+    }
+  ],
+  "plugins": [
+    {
+      "id": "com.uipilot.clipboard-history",
+      "version": "1.2.2",
+      "sha256": "4b7fab9c48775fc71310dd829d63858d3fb477df73fa98fbc8ec16f2a28aa096"
+    },
+    {
+      "id": "com.uipilot.notes",
+      "version": "1.2.13",
+      "sha256": "7829eae621fb1d7bf183431d6933eefc738d340954bf9e59a8d8542bd282dc21"
+    },
+    {
+      "id": "com.uipilot.ocr",
+      "version": "1.1.1",
+      "sha256": "7f7bc291e49de95181518d4d21ae42723227997289da6d7edf894c790c2fd1b8"
+    },
+    {
+      "id": "com.uipilot.pomodoro",
+      "version": "1.2.1",
+      "sha256": "43f82291a7ae22b24d6142a6ddd68db9151c7b01c78c8b8463fc1c3ff6d5f118"
+    },
+    {
+      "id": "com.uipilot.translate",
+      "version": "1.5.1",
+      "sha256": "5d90305f72e170b1754a8df41988b1911f3c4f05c012bced8d88c885f10404b6"
+    }
+  ],
+  "macLauncher": {
+    "launcher": {
+      "log": "9cac0299-focused-ci/launcher.log",
+      "stages": [
+        "com.uipilot.demo-return",
+        "com.uipilot.demo-panel",
+        "com.uipilot.demo-win",
+        "installed",
+        "mainQueryArrows",
+        "returnCapsule",
+        "returnTextEntry",
+        "returnSubmit",
+        "return",
+        "panelMount",
+        "panelCommandFFocusedSuffix",
+        "panelSuffixArrows",
+        "panelMenuSubmit",
+        "panel",
+        "panelEscapeHideAndReopen",
+        "windowNotificationDelivered",
+        "windowReuseAndReopen",
+        "window"
+      ],
+      "installedBusinessPlugins": {}
+    },
+    "history": {
+      "log": "9cac0299-focused-ci/history.log",
+      "stages": [
+        "com.uipilot.clipboard-history",
+        "installed",
+        "historyOriginalPanelListAndPaint",
+        "historyFocusedEnterCopiedOnPrivateBoard"
+      ],
+      "installedBusinessPlugins": {
+        "com.uipilot.clipboard-history": "4b7fab9c48775fc71310dd829d63858d3fb477df73fa98fbc8ec16f2a28aa096"
+      }
+    },
+    "share": {
+      "log": "9cac0299-focused-ci/share.log",
+      "stages": [
+        "com.uipilot.qa.share-source",
+        "com.uipilot.qa.share-receiver",
+        "installed",
+        "shareSourceMenu",
+        "shareCancelAndRetry",
+        "shareExactTextReceived"
+      ],
+      "installedBusinessPlugins": {}
+    },
+    "providers": {
+      "log": "9cac0299-focused-ci/providers.log",
+      "stages": [
+        "com.uipilot.qa.share-source",
+        "com.uipilot.ocr",
+        "com.uipilot.translate",
+        "installed",
+        "ocrOriginalImageDeniedReadonly",
+        "translateOriginalSharePrefillAndDenial"
+      ],
+      "installedBusinessPlugins": {
+        "com.uipilot.ocr": "7f7bc291e49de95181518d4d21ae42723227997289da6d7edf894c790c2fd1b8",
+        "com.uipilot.translate": "5d90305f72e170b1754a8df41988b1911f3c4f05c012bced8d88c885f10404b6"
+      }
+    },
+    "storage": {
+      "log": "9cac0299-focused-ci/storage.log",
+      "stages": [
+        "com.uipilot.notes",
+        "com.uipilot.demo-win",
+        "installed",
+        "QaNotesLargeEdit",
+        "QaStoreNearQuota",
+        "QaStoreQuotaRecovery",
+        "QaNotesReopened",
+        "QaWindowStorageRequestBound"
+      ],
+      "installedBusinessPlugins": {
+        "com.uipilot.notes": "7829eae621fb1d7bf183431d6933eefc738d340954bf9e59a8d8542bd282dc21"
+      }
+    },
+    "custom-entry": {
+      "log": "9cac0299-focused-ci/custom-entry.log",
+      "stages": [
+        "customPanelEntryArchive",
+        "com.uipilot.notes",
+        "customWindowEntryArchive",
+        "com.uipilot.demo-win",
+        "installed",
+        "QaNotesLargeEdit",
+        "QaStoreNearQuota",
+        "QaStoreQuotaRecovery",
+        "QaNotesReopened",
+        "QaWindowStorageRequestBound"
+      ],
+      "installedBusinessPlugins": {
+        "com.uipilot.notes": "da8035352aaf3261116351a830d469ecbf216a4f57c31f826bbf225107507f04"
+      }
+    },
+    "workbench": {
+      "log": "9cac0299-focused-ci/workbench.log",
+      "stages": [
+        "com.uipilot.json-workbench",
+        "installed",
+        "workbenchOriginalFormatSaveLoadPlusFileDenial",
+        "workbenchSystemOpenPanelCancelled",
+        "workbenchReopenedDraftAndCancelledSystemSheet"
+      ],
+      "installedBusinessPlugins": {}
+    },
+    "pomodoro": {
+      "log": "9cac0299-focused-ci/pomodoro.log",
+      "stages": [
+        "com.uipilot.pomodoro",
+        "installed",
+        "running",
+        "paused",
+        "idle",
+        "running",
+        "pomodoroWaitingThreeSeconds",
+        "pomodoroMessageAndNativePlayback",
+        "pomodoroNativePlaybackStopped"
+      ],
+      "installedBusinessPlugins": {
+        "com.uipilot.pomodoro": "43f82291a7ae22b24d6142a6ddd68db9151c7b01c78c8b8463fc1c3ff6d5f118"
+      }
+    }
+  },
+  "automatedRegression": {
+    "verifyLocal": {
+      "frontendPassed": 1082,
+      "frontendSkipped": 18,
+      "rustPassed": 833,
+      "rustIgnored": 30,
+      "pluginCliPassed": 275,
+      "pluginSourcePassed": 362,
+      "log": "9cac0299-verify-local.log"
+    },
+    "localQaWithScreenshot": {
+      "rustPassed": 902,
+      "rustIgnored": 45,
+      "log": "9cac0299-qa-lib.log"
+    },
+    "signedPresentation": {
+      "rustPassed": 923,
+      "rustIgnoredByDefault": 49,
+      "binaryTestsPassed": 4,
+      "explicitPublishedArchiveAndUpgradeTestsPassed": 2,
+      "macReferencesValidatedByWindowsManifestAndMacReader": 17,
+      "logs": [
+        "signed-final-9cac0299/signed-lib.log",
+        "signed-final-9cac0299/signed-bin.log",
+        "signed-final-9cac0299/five.log"
+      ]
+    }
+  },
+  "windows": {
+    "target": "x86_64-pc-windows-gnu",
+    "linkedTestGroups": 14,
+    "linkedCases": 113,
+    "signedMacCliAndWindowsCliValidatedArchives": 5,
+    "nativeDeviceLogPending": true,
+    "command": "tests\\run-windows-plugin-tests.cmd",
+    "returnLog": "tests\\windows-execution.log",
+    "portableBuildVerification": "windows-x64-9cac0299/verification.json"
+  },
+  "macReleaseIdentityControl": {
+    "distribution": "ad-hoc negative control",
+    "readOnlyDmg": true,
+    "verifiedHelpers": [
+      "alerts",
+      "gpu",
+      "plugin",
+      "renderer",
+      "base"
+    ],
+    "rejections": {
+      "--plugin-runtime-preflight": {
+        "exitCode": 3,
+        "status": "blockedSigningIdentity",
+        "connectionsCreated": 0
+      },
+      "--plugin-runtime-signed-smoke": {
+        "exitCode": 3,
+        "status": "blockedSigningIdentity",
+        "connectionsCreated": 0
+      },
+      "--plugin-renderer-preflight": {
+        "exitCode": 3,
+        "status": "blockedSigningIdentity",
+        "rendererStarts": 0
+      },
+      "--plugin-renderer-signed-installed-smoke": {
+        "exitCode": 3,
+        "status": "blockedSigningIdentity",
+        "rendererStarts": 0
+      }
+    },
+    "evidence": "signed-final-9cac0299/readonly-image-controls.json"
+  },
+  "manualOutstanding": [
+    "Windows x64 native test execution and MSVC/NSIS installer verification",
+    "Same-team Developer ID runtime/XPC/CEF positive paths, keychain save/restart/clear, notarization and Gatekeeper",
+    "Credentialed live OCR and translation, authorized real selection, cross-app paste and system file selection",
+    "Screen Recording permission, multi-display drag, clipboard and PNG through the screenshot reviewer"
+  ],
+  "realTimePomodoro": {
+    "version": "1.2.1",
+    "pluginArchiveSha256": "43f82291a7ae22b24d6142a6ddd68db9151c7b01c78c8b8463fc1c3ff6d5f118",
+    "tenMinuteCountdown": true,
+    "nativePlaybackAndNotification": true,
+    "stopReceipt": {
+      "focused": true,
+      "locked": false,
+      "nativeStopped": true,
+      "shown": true,
+      "trigger": "focus",
+      "visible": true
+    },
+    "log": "9cac0299-real-pomodoro.log",
+    "logSha256": "5f9dc19908c80450847398fc311e0775b19e06a3de0eb5456290ff9e8c81790b"
+  }
+}
