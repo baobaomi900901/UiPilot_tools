@@ -11,7 +11,7 @@
 | Mac 插件运行验收包 | 启用 `macos-plugin-local-qa`，使用固定路径组装宿主、XPC 和 CEF | 分别跑身份预检和启动器验收。[操作说明](testing/macos-local-plugin-qa.md) |
 | 五个业务插件 | `node scripts/desktop-business-archives.mjs pack <新目录>` 从业务源码打包，使用已构建的插件 CLI | 两端核对五份归档的 SHA-256，再按清单声明的平台运行 CLI 校验 |
 
-手动触发 [Desktop port verification](../.github/workflows/desktop-port.yml) 会从选定的同一 Git 提交打出 Notes、剪贴板历史、OCR、番茄钟和翻译的标准归档。Windows 和 Mac 任务下载同一组文件。当前 Windows 校验五个插件，Mac 校验 Notes。四个仍仅声明 Windows 的插件会另行检查本机 Mac 启动器实际内嵌的 QA 归档。工作流比较全部业务资源和清单，唯一允许的清单变化是增加 macOS 平台；检查通过后将这四份 QA 归档和原版 Notes 一起上传到 mac-business-plugins-local-qa 制品。两端随后运行各自的宿主回归和构建。共享插件、通过原生检查的 Windows x64 安装程序和 Mac arm64 内测 DMG 均可从该次运行下载；文件由产物名中的同一提交号关联，摘要记录在运行汇总中。Windows 原生任务需要预置 Provider 的 x64 runner，Mac 任务需要 Apple Silicon runner。发布记录可按 Git 提交、宿主版本、插件 ID 和版本、文件 SHA-256 对应到构建和实机结果。普通内部包、本机 QA 包和 Developer ID 分发包各自使用对应的签名与验收记录。
+[Desktop port verification](../.github/workflows/desktop-port.yml) 从选定提交生成两组制品。`shared-plugins` 收录按当前发布清单打出的标准归档。`desktop-business-candidates` 收录五个供两端用同一文件验收的候选归档。Notes 沿用标准包，另外四个增加 macOS 平台声明；脚本核对每个业务资源的内容和其余清单字段。Mac 和 Windows 原生任务均下载同一组候选及 SHA-256 清单。Windows 原生任务使用预置 Provider 的 x64 runner，Mac 使用 Apple Silicon runner。运行成功后可按 Git 提交号找到 Windows NSIS 安装包、Mac arm64 内测 DMG、插件制品和执行回执。对外发布时，已发布过且内容发生变化的插件应从新的插件版本发布，保留先前版本及其校验值。
 
 本地复验时，先执行 `npm run build --workspace @uipilot/plugin-cli`。对打包输出目录分别执行 `node scripts/desktop-business-archives.mjs verify <目录> windows` 和 `node scripts/desktop-business-archives.mjs verify <目录> macos`，即可核对文件集合、哈希和对应平台的包清单。要导出本机 Mac 验收包，运行 `python3 scripts/package-macos-business-qa.py <标准归档目录> <新的验收目录>`，随后用固定路径 QA App 的 `--plugin-local-qa-validate` 逐包核对宿主准入。
 
