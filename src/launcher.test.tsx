@@ -5155,6 +5155,38 @@ describe('execute and hide ownership', () => {
 })
 
 describe('IME ownership', () => {
+  it.each([
+    { original: '', ending: 'boundary' },
+    { original: '原有', ending: 'boundary' },
+    { original: 'ordinary', ending: 'ordinary' },
+  ])('refreshes Mac search ownership on IME rollback: $original/$ending', async ({ original, ending }) => {
+    const { core, client, emit } = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos' })
+    const retired = deferred<SearchResponse | null>()
+    vi.mocked(client.searchApps).mockReturnValueOnce(retired.promise).mockResolvedValueOnce({
+      requestId: 'current', items: [{ resultId: 'fresh', title: 'Fresh', activation: executeActivation }],
+    })
+    emit(shown('ime-cancel'))
+    const control = core.getSnapshot().queryControl
+    if (original) core.text({ kind: 'ordinaryInput', control, value: original, inputType: 'insertText' })
+    await vi.waitFor(() => expect(client.searchApps).toHaveBeenCalledTimes(1))
+    const sequence = core.getSnapshot().querySequence
+    core.text({ kind: 'compositionStart', control })
+    core.text({ kind: 'compositionInput', control, value: original + 'H', inputType: 'insertCompositionText' })
+    if (ending === 'boundary') {
+      // WK's last trusted input precedes compositionend; there is no ordinary input.
+      core.text({ kind: 'compositionInput', control, value: original, inputType: 'deleteCompositionText' })
+    } else {
+      core.text({ kind: 'ordinaryInput', control, value: original, inputType: 'deleteContentBackward' })
+    }
+    core.text({ kind: 'compositionBoundary', control })
+    retired.resolve({ requestId: 'old', items: [] })
+    await vi.waitFor(() => expect(core.getSnapshot().results.map(row => row.title)).toEqual(['Fresh']))
+    expect(client.searchApps).toHaveBeenCalledTimes(2)
+    expect(core.getSnapshot()).toMatchObject({ query: original, queryControlValue: original, selectedIndex: 0, querySequence: sequence + 1 })
+    core.keyDown('Enter', false)
+    expect(client.executeResult).toHaveBeenCalledWith({ requestId: 'current', resultId: 'fresh' })
+  })
+
   it('permanently retires the pre-composition search even when draft text returns', async () => {
     const { core, client, emit } = await startedCore()
     const old = deferred<SearchResponse | null>()

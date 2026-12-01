@@ -2782,6 +2782,19 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     if (key === 'messages') void messageCenter.enter()
   }
 
+  function finishComposition(control: ControlKey, value: string): void {
+    composition = undefined
+    // Composition start retired the current result IDs, even when WK ends
+    // editing at exactly the original value. Fetch fresh IDs for Enter.
+    if (capabilities.platform === 'macos' && model.view === 'launcher' &&
+      model.launcherMode === 'applications' && control === model.queryControl && !model.mainResultCommand &&
+      model.query === value) {
+      applyEdit(value)
+      return
+    }
+    commitControl(control, value)
+  }
+
   function text(record: ClassifiedTextRecord): void {
     if (destroyed) return
     const queryControl = record.control === model.queryControl
@@ -2799,8 +2812,8 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       if (capabilities.plugins) void client.cancelTranslationSelection?.().catch(() => {})
     }
     if (record.kind === 'ordinaryInput') {
-      if (ownsComposition(composition, record.control)) composition = undefined
-      commitControl(record.control, record.value)
+      if (ownsComposition(composition, record.control)) finishComposition(record.control, record.value)
+      else commitControl(record.control, record.value)
       return
     }
     if (record.kind === 'compositionStart') {
@@ -2840,9 +2853,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       return
     }
     if (ownsComposition(composition, record.control)) {
-      const value = composition.lastTrustedDraft
-      composition = undefined
-      commitControl(record.control, value)
+      finishComposition(record.control, composition.lastTrustedDraft)
     }
   }
 
