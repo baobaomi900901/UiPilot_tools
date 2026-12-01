@@ -7,6 +7,10 @@
 #ifdef UIPILOT_SIGNED_INSTALLED
 // The parent supplies this profile over its authenticated private socket.
 // OCR requires an image epoch, Translate is the text-only sharing profile.
+constexpr bool signedWindowProfile(int flags) {
+  return flags == 0 || flags == 2 || flags == 3; // basic, actions, actions with file selection
+}
+static_assert(signedWindowProfile(2) && !signedWindowProfile(1));
 constexpr bool signedPanelProfile(int flags, bool hasImageEpoch) {
   constexpr int offlinePanel = 1 | 2 | 32 | 64; // host keys, Runtime actions, share source/receiver
   return hasImageEpoch ? flags == 55 : flags == 110 || (flags >= 0 && (flags & ~offlinePanel) == 0);

@@ -141,7 +141,7 @@
       ],
       "settings": []
     },
-    "valid": false
+    "valid": true
   },
   {
     "name": "missing-window-declaration",

@@ -356,7 +356,7 @@ mod tests {
         assert!(accepts(&manifest));
         let mut actions_only = manifest.clone();
         actions_only["permissions"] = json!(["ui.window"]);
-        assert_eq!(accepts(&actions_only), cfg!(feature="macos-plugin-local-qa"));
+        assert_eq!(accepts(&actions_only), cfg!(any(feature="macos-plugin-local-qa", feature="macos-plugin-signed-presentation")));
         for (pointer, replacement) in [
             ("/supportedPlatforms", json!(["windows"])),
             (

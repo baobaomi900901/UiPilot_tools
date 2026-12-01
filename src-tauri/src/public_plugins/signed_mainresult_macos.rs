@@ -107,8 +107,8 @@ impl RuntimeTransport for SignedPresentation {
 
     fn window(&self, input: RuntimeInput<super::super::request_contract::PluginPanelActionInvocation>, cancel: Cancellation) -> Result<TerminalResult, Error> {
         let manifest = input.package.manifest();
-        if input.invocation.image.is_some() || !super::super::manifest::is_mac_file_window(manifest)
-            || super::super::package_macos::signed_package_surface(manifest, self.roles()).is_none() {
+        if input.invocation.image.is_some() || !manifest.window.as_ref().is_some_and(|w| w.runtime_actions)
+            || super::super::package_macos::signed_package_surface(manifest, self.roles()) != Some(super::super::manifest::PublicOutputMode::Window) {
             return Err(Error::Unavailable);
         }
         SignedAcceptance.window(input, cancel)

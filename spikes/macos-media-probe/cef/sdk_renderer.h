@@ -180,7 +180,7 @@ class SdkRenderer final : public AssetSchemes, public CefRenderProcessHandler {
           !port->configurePanel(info->GetInt("panelFlags"), info->GetString("imageEpoch").ToString())) return;
     }
     if (info->HasKey("windowFlags") && (!window || info->GetType("windowFlags")!=VTYPE_INT ||
-        (info->GetInt("windowFlags")!=0 && info->GetInt("windowFlags")!=3) ||
+        !signedWindowProfile(info->GetInt("windowFlags")) ||
         !port->configureWindow(info->GetInt("windowFlags")))) return;
 #endif
     ports_.emplace(b->GetIdentifier(),port);

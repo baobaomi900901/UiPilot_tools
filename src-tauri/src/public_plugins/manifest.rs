@@ -668,10 +668,11 @@ impl PublicManifestV1 {
             })
     }
 
-    // Product CEF currently provides storage, host keys and basic Window updates.
+    // Only return a role implemented by the installed-document presenter.
     #[cfg(target_os="macos")]
     pub(crate) fn signed_surface(&self) -> Option<PublicOutputMode> {
         if is_signed_provider_panel(self) || is_offline_sdk_panel(self) { return Some(PublicOutputMode::Panel); }
+        if is_mac_offline_action_window(self) { return Some(PublicOutputMode::Window); }
         let command=self.legacy_command()?;
         if !self.supported_platforms.contains(&PublicPlatform::Macos)
             || command.activation_mode!=PublicActivationMode::Submit || !command.input_capabilities.is_empty()
@@ -910,7 +911,7 @@ pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOut
     if mac_provider_panel(manifest) || (cfg!(feature = "macos-plugin-signed-presentation") && is_offline_sdk_panel(manifest)) {
         return Some(PublicOutputMode::Panel);
     }
-    if cfg!(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation")) && is_mac_file_window(manifest) { return Some(PublicOutputMode::Window); }
+    if cfg!(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation")) && (is_mac_file_window(manifest) || is_mac_offline_action_window(manifest)) { return Some(PublicOutputMode::Window); }
     if !manifest.supported_platforms.contains(&PublicPlatform::Macos)
         || command.activation_mode != PublicActivationMode::Submit
         || !command.input_capabilities.is_empty()
@@ -942,18 +943,26 @@ pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOut
     }
 }
 
+fn is_mac_offline_action_window(manifest: &PublicManifestV1) -> bool {
+    mac_window_actions(manifest) && manifest.permissions == [PublicPermission::UiWindow]
+}
+
 pub(super) fn is_mac_file_window(manifest: &PublicManifestV1) -> bool {
+    mac_window_actions(manifest)
+        && manifest.permissions.len() == 2
+        && [PublicPermission::UiWindow, PublicPermission::FilesOpenText].iter()
+            .all(|p| manifest.permissions.contains(p))
+}
+
+fn mac_window_actions(manifest: &PublicManifestV1) -> bool {
     manifest.supported_platforms.contains(&PublicPlatform::Macos)
         && manifest.legacy_command().is_some_and(|c| {
             c.activation_mode == PublicActivationMode::Submit
                 && c.output_mode == PublicOutputMode::Window && c.input_capabilities.is_empty()
         })
-        && manifest.window.as_ref().is_some_and(|window| window.runtime_actions)
+        && manifest.window.as_ref().is_some_and(|window| window.runtime_actions && valid_entry(&window.entry, "html"))
         && manifest.panel.is_none() && manifest.share.is_none() && manifest.network.is_none()
         && !manifest.runtime.result_actions
-        && manifest.permissions.len() == 2
-        && [PublicPermission::UiWindow, PublicPermission::FilesOpenText].iter()
-            .all(|p| manifest.permissions.contains(p))
 }
 
 fn is_signed_history_panel(manifest: &PublicManifestV1) -> bool {
@@ -1212,7 +1221,12 @@ fn validate_manifest(
     }
     let basic_window = mac_https_candidate && host.platform == PublicPlatform::Macos
         && basic_mac_surface(manifest) == Some(PublicOutputMode::Window);
-    let scoped_file_window = mac_https_candidate && host.platform == PublicPlatform::Macos && is_mac_file_window(manifest);
+    let desktop_file_window = shared_windows_target && is_mac_file_window(manifest)
+        && manifest.window.as_ref().is_some_and(|window| window.entry == "dist/window.html");
+    let scoped_file_window = (mac_https_candidate && host.platform == PublicPlatform::Macos && is_mac_file_window(manifest))
+        || desktop_file_window;
+    let scoped_window_actions = scoped_file_window || (is_mac_offline_action_window(manifest)
+        && (shared_windows_target || (basic_window && cfg!(any(feature="macos-plugin-local-qa", feature="macos-plugin-signed-presentation")))));
     let scoped_history=mac_https_candidate && host.platform==PublicPlatform::Macos && is_mac_history_panel(manifest);
     let has_result_paste = manifest.permissions.contains(&PublicPermission::ClipboardPaste);
     let scoped_actions = mac_https_candidate
@@ -1309,7 +1323,7 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.window.as_ref().is_some_and(|p| p.runtime_actions)
-        && (minimum_host < [0, 9, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_file_window && !(basic_window && cfg!(feature="macos-plugin-local-qa"))))
+        && (minimum_host < [0, 9, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_window_actions && !(basic_window && cfg!(feature="macos-plugin-local-qa"))))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }
@@ -2013,6 +2027,8 @@ mod schema_tests {
         assert!(parse(&value).is_err());
         value["minimumHostVersion"] = serde_json::json!("0.9.0");
         value["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);
+        assert!(parse(&value).is_ok());
+        value["permissions"] = serde_json::json!(["ui.window", "notifications.publish"]);
         assert!(parse(&value).is_err());
     }
 

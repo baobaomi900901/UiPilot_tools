@@ -75,7 +75,7 @@ pub(super) fn launcher() -> Option<RendererLauncher> {
 impl RendererAuthority for SignedAuthority {
     fn permits_profile(&self, window: bool, flags: u8, image_epoch: u64) -> bool {
         if window {
-            return image_epoch == 0 && matches!(flags, 0 | 3);
+            return image_epoch == 0 && matches!(flags, 0 | 2 | 3);
         }
         match flags {
             110 => image_epoch == 0,
