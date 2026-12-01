@@ -531,3 +531,32 @@ fn signed_offline_templates_actions_and_typed_share_require_the_panel_role() {
     manifest["permissions"] = serde_json::json!(["ui.panel", "network.https"]);
     assert!(inspect(&manifest, SIGNED_PANEL_ROLE).is_err());
 }
+
+#[cfg(feature = "macos-plugin-signed-presentation")]
+#[test]
+fn windows_022_reference_archives_match_windows_manifests_and_signed_mac_admission() {
+    use super::super::manifest::{parse_manifest, PublicPlatform};
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins");
+    let temp = Temp::new();
+    let windows = PublicPluginHost::current(PublicPlatform::Windows);
+    for name in [
+        "clipboard-history", "demo-auth-check", "demo-credentials", "demo-http", "demo-json-workbench",
+        "demo-multi", "demo-panel", "demo-recovery", "demo-return", "demo-settings", "demo-templates",
+        "demo-win", "notes", "ocr", "pomodoro", "text-snippet", "translate",
+    ] {
+        let source = examples.join(format!("com.uipilot.{name}/package")).canonicalize().unwrap();
+        let mut files = directory_tree(&source).unwrap().resources;
+        let mut manifest: Value = serde_json::from_slice(&files["plugin.json"]).unwrap();
+        manifest["supportedPlatforms"] = json!(["windows", "macos"]);
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let reference = parse_manifest(&bytes, &windows).unwrap_or_else(|e| panic!("{name} on Windows: {e:?}"));
+        files.insert("plugin.json".into(), bytes);
+        let zip = archive(&temp, &zip_bytes(&files.into_iter().collect::<Vec<_>>()));
+        let candidate = read_signed_surface_source(&zip, &host(), false, SIGNED_PANEL_ROLE | SIGNED_WINDOW_ROLE)
+            .unwrap_or_else(|e| panic!("{name} on signed Mac: {e:?}"));
+        assert_eq!(candidate.manifest().plugin_id, reference.plugin_id);
+        assert_eq!(candidate.manifest().version, reference.version);
+        assert!(candidate.manifest().signed_main_result_package() || candidate.manifest().signed_surface().is_some(), "{name}");
+        candidate.runtime_modules().unwrap_or_else(|e| panic!("{name} module graph: {e:?}"));
+    }
+}
