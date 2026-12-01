@@ -1,4 +1,5 @@
 #pragma once
+#include "notes_storage_smoke.h"
 #include "panel_channel.h"
 #include "panel_pixels.h"
 
@@ -246,6 +247,9 @@ class InstalledPanel final : public TemplatesClient {
     if([op isEqual:@"keys"] && packet.count==3) {
       // AppKit responder transitions own DOM focus. Key delivery never acquires it.
       frame->ExecuteJavaScript("window.__UIPILOT_PANEL_KEYS__?.()",target(),0);return true;
+    }
+    if ([op isEqual:@"smokeNotesStorage"] && packet.count==2) {
+      frame->ExecuteJavaScript(windowMode_ ? kWindowStorageCheck : kNotesStorageCheck,target(),0);return true;
     }
     if(!windowMode_ && [op isEqual:@"smokeProviderDom"] && packet.count==3 &&
         packet[@"translate"] && CFGetTypeID((__bridge CFTypeRef)packet[@"translate"])==CFBooleanGetTypeID()) {

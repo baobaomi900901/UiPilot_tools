@@ -1,5 +1,7 @@
 //! Local acceptance host only. Each installed Panel has a separately attested
 //! browser process, anonymous socket and pixel file. No page chooses a path.
+#[path = "cef_storage_macos.rs"]
+mod storage_wire;
 #[path = "cef_share_macos.rs"]
 mod launcher_share;
 pub(crate) use launcher_share::{share_state, share_select, share_end};
@@ -271,6 +273,7 @@ struct Active {
     view: AtomicUsize,
     origin: String,
     writer: Mutex<UnixStream>,
+    storage: Mutex<storage_wire::Transfers>,
     shutdown: UnixStream,
     stopped: AtomicBool,
     sender: std::sync::mpsc::SyncSender<Value>,
@@ -425,6 +428,17 @@ impl Active {
         if !self.current() {
             return None;
         }
+        if body.starts_with("storage\n") || body.starts_with("storage.") {
+            let result = self.storage.lock().ok()?.handle(body, |bytes| match &self.endpoint {
+                DocumentPort::Panel(ep) => {
+                    let (kind, value) = ep.route(39, bytes)?;
+                    (kind == 1).then(|| String::from_utf8(value).ok()).flatten()
+                }
+                DocumentPort::Window(host, doc) =>
+                    window::basic_renderer_call(host.clone(), doc.clone(), 28, bytes),
+            });
+            return self.current().then_some(result).flatten();
+        }
         let ep = match &self.endpoint {
             DocumentPort::Panel(ep) => ep,
             DocumentPort::Window(host, doc) => {
@@ -432,8 +446,6 @@ impl Active {
                     (3, "")
                 } else if let Some(id) = body.strip_prefix("ack\n") {
                     (4, id)
-                } else if let Some(call) = body.strip_prefix("storage\n") {
-                    (28, call)
                 } else if let Some(call) = body.strip_prefix("timer\n") {
                     (32, call)
                 } else {
@@ -511,7 +523,6 @@ impl Active {
             s if s.starts_with("clipboard.write\n") => (34, &s["clipboard.write\n".len()..]),
             s if s.starts_with("speech\n") => (36, &s["speech\n".len()..]),
             s if s.starts_with("status\n") => (11, &s[7..]),
-            s if s.starts_with("storage\n") => (39, &s[8..]),
             s if s.starts_with('{') => (4, s),
             _ => return None,
         };
@@ -854,6 +865,7 @@ impl Owner {
             view: AtomicUsize::new(0),
             origin: browser.origin.clone(),
             writer: Mutex::new(browser.pipe.try_clone().ok()?),
+            storage: Default::default(),
             shutdown: browser.pipe.try_clone().ok()?,
             stopped: AtomicBool::new(false),
             sender: tx,
@@ -1070,6 +1082,9 @@ impl Owner {
                                     println!("{{\"shareRendererOperation\":\"{operation}\",\"completed\":{}}}", value.is_some());
                                 }
                             }
+                        }
+                        if crate::local_launcher_smoke::storage::selected() {
+                            crate::local_launcher_smoke::storage::observe(window, body, value.as_deref());
                         }
                         if !window && crate::local_launcher_smoke::providers::selected() { crate::local_launcher_smoke::providers::observe(body,value.as_deref()); }
                         if !window && crate::local_launcher_smoke::history::selected() {
@@ -1327,6 +1342,12 @@ pub(crate) fn smoke_painted(app:&AppHandle,window:bool)->bool {
 
 // Business panels can draw a sidebar or border at the top-left. Their page
 // callback proves which data arrived; check the native layer for varied pixels.
+pub(crate) fn smoke_notes_storage(window: bool) -> bool {
+    if !crate::local_launcher_smoke::storage::selected() { return false; }
+    SMOKE_ACKS.lock().ok().and_then(|rows| rows[window as usize].as_ref()?.upgrade())
+        .is_some_and(|doc| doc.send(json!({"op":"smokeNotesStorage"})))
+}
+
 pub(crate) fn smoke_provider_dom(translate: bool) -> bool {
     if !crate::local_launcher_smoke::providers::selected() { return false; }
     SMOKE_ACKS.lock().ok().and_then(|rows| rows[0].as_ref()?.upgrade())

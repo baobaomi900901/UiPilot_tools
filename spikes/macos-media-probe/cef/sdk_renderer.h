@@ -3,6 +3,9 @@
 #include "include/cef_v8.h"
 #include "sdk.inc"
 #include <map>
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#include "sdk_storage.h"
+#endif
 
 class RendererPort final : public CefV8Handler {
  public:
@@ -31,10 +34,17 @@ class RendererPort final : public CefV8Handler {
                                                               V8_PROPERTY_ATTRIBUTE_DONTDELETE);
     CefRefPtr<CefV8Value> make;
     CefRefPtr<CefV8Exception> wrapError;
-    if (!ctx->Eval("(send => body => new Promise((resolve,reject) => send(body,resolve,reject)))", "", 1,
+
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
+    const char* makePost = kStoragePost;
+#else
+    const char* makePost = "(send => body => new Promise((resolve,reject) => send(body,resolve,reject)))";
+#endif
+    if (!ctx->Eval(makePost, "", 1,
                    make, wrapError))
       return false;
-    auto post = make->ExecuteFunction(nullptr, {CefV8Value::CreateFunction("enqueue", this)});
+    auto post = make->ExecuteFunction(nullptr, {CefV8Value::CreateFunction("enqueue", this),
+        CefV8Value::CreateInt(static_cast<int>(key_.size() + 1))});
     if (!post || !channel->SetValue("postMessage", post, prop) ||
         !handlers->SetValue(panel_ ? "uipilotPanel" : "uipilotWindow", channel, prop) ||
         !webkit->SetValue("messageHandlers", handlers, prop) || ctx->GetGlobal()->HasValue("webkit") ||

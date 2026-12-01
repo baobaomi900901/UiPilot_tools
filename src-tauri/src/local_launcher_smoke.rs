@@ -11,6 +11,8 @@ pub(crate) mod pomodoro;
 
 #[path = "local_provider_smoke.rs"]
 pub(crate) mod providers;
+#[path = "local_storage_smoke.rs"]
+pub(crate) mod storage;
 #[path = "local_share_smoke.rs"]
 pub(crate) mod share;
 
@@ -69,6 +71,11 @@ const PACKAGES:[(&str,&[u8]);3]=[
 fn install(app:&AppHandle)->Option<()> {
     let root=ROOT.get()?;
     if app.path().app_data_dir().ok()?.canonicalize().ok()?!=root.canonicalize().ok()? {return None;}
+    if storage::selected() {
+        install_archive(app,root,"com.uipilot.notes",&storage::notes_archive()?)?;
+        let (plugin, archive) = PACKAGES[2];
+        return install_archive(app,root,plugin,archive);
+    }
     if share::selected() {
         for (plugin, archive) in share::archives()? { install_archive(app, root, plugin, &archive)?; }
         return Some(());
@@ -180,6 +187,7 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
     if providers::selected() { return providers::drive(app,&main,show); }
+    if storage::selected() { return storage::drive(app, &main, show); }
     if share::selected() { return share::drive(app, &main, show); }
     if history::selected() { return history::drive(app,&main,show); }
     if pomodoro::selected() {
