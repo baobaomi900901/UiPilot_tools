@@ -2679,13 +2679,17 @@ fn installed_panel_and_window_hotkeys_use_the_registered_binding_and_catalog_ide
     let catalog=crate::result_registry::ResultRegistries::default().main().clone();
     let runtime=LauncherRuntime::local_service_with_registry(host.clone(),catalog.clone(),std::time::Duration::from_secs(30));
     let keys=Registry::default();
-    for (n, (short, version, key, mode)) in [
-        ("demo-panel","1.0.5","Meta+J",Panel),
-        ("demo-win","1.0.4","Meta+Y",Window),
+    for (n, (short, key, mode)) in [
+        ("demo-panel","Meta+J",Panel),
+        ("demo-win","Meta+Y",Window),
     ].into_iter().enumerate() {
         let plugin=format!("com.uipilot.{short}");
         let query=format!("/{short} sample");
-        let archive=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/launcher-local-qa")
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source = root.join("../examples/public-plugins").join(&plugin).join("package/plugin.json");
+        let manifest: Value = serde_json::from_slice(&fs::read(source).unwrap()).unwrap();
+        let version = manifest["version"].as_str().unwrap();
+        let archive = root.join("tests/fixtures/launcher-local-qa")
             .join(format!("{plugin}-{version}-mac-qa.uipilot-plugin")).canonicalize().unwrap();
         let prepared=host.with(&temp.0,|manager|{
             let rev=manager.list()?.revision;
