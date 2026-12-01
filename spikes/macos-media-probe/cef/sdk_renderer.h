@@ -12,6 +12,12 @@ class RendererPort final : public CefV8Handler {
   RendererPort(std::string entry, std::string key, bool panel)
       : entry_(std::move(entry)), key_(std::move(key)), panel_(panel) {}
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
+  bool configureWindow(int flags) {
+    if (panel_ || flags < 0 || flags > 3) return false;
+    windowArgs_ = std::string("',") + ((flags&1) ? "true" : "false") +
+        "," + ((flags&2) ? "true)" : "false)");
+    return true;
+  }
   bool configurePanel(int flags, const std::string& epoch) {
     if(!panel_ || flags<0 || flags>127 || epoch.empty() || epoch.size()>20 ||
        epoch.find_first_not_of("0123456789")!=std::string::npos ||
@@ -21,6 +27,9 @@ class RendererPort final : public CefV8Handler {
         ((flags&16) ? "'"+epoch+"'" : "null")+","+flag(2)+","+flag(32)+","+flag(4)+","+flag(8)+",true)";
     return true;
   }
+#endif
+#ifdef UIPILOT_SIGNED_INSTALLED
+  void configureBasicInstalledPanel() { panelArgs_ = "',false,false,false,null,false,false,false,false)"; }
 #endif
   bool install(CefRefPtr<CefV8Context> ctx) {
     if (context_ || installed_ || !ctx->GetFrame()->IsMain() || ctx->GetFrame()->GetURL() != entry_)
@@ -53,7 +62,7 @@ class RendererPort final : public CefV8Handler {
     // Eval only the repository bootstrap. The host UUID is never installed as a global property.
     const std::string program =
         "(" + std::string(panel_ ? kPanelBootstrap : kWindowBootstrap) + ")('" + key_ +
-        (panel_ ? panelArgs_ : "',false,false)");
+        (panel_ ? panelArgs_ : windowArgs_);
     CefRefPtr<CefV8Value> result;
     CefRefPtr<CefV8Exception> error;
     const bool success = ctx->Eval(program, "", 1, result, error);
@@ -134,6 +143,7 @@ class RendererPort final : public CefV8Handler {
   CefRefPtr<CefV8Context> context_;
   struct Pending { CefRefPtr<CefV8Value> resolve, reject; size_t limit; };
   std::map<int, Pending> pending_;
+  std::string windowArgs_ = "',false,false)";
   std::string panelArgs_ = "',true,false,false,null,true,false,false,false)";
   int next_ = 0;
   IMPLEMENT_REFCOUNTING(RendererPort);
@@ -149,16 +159,27 @@ class SdkRenderer final : public AssetSchemes, public CefRenderProcessHandler {
 #ifdef UIPILOT_SIGNED_TEMPLATES
     const bool panel=entry.starts_with("uipilot-panel://") && entry.ends_with("/dist/panel.html") && entry.size()==16+36+16;
     bool window=false;
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
     window=entry.starts_with("uipilot-window://") && entry.ends_with("/dist/window.html") && entry.size()==17+36+17;
 #endif
     if ((!panel && !window) || entry.substr(panel?16:17,36).find_first_not_of("0123456789abcdef-")!=std::string::npos) return;
 #endif
     CefRefPtr<RendererPort> port=new RendererPort(entry,key,entry.starts_with("uipilot-panel://"));
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
+    if(info->HasKey("windowFlags") && (info->GetType("windowFlags")!=VTYPE_INT ||
+       !port->configureWindow(info->GetInt("windowFlags")))) return;
     if(info->HasKey("panelFlags") && (info->GetType("panelFlags")!=VTYPE_INT ||
        info->GetType("imageEpoch")!=VTYPE_STRING ||
        !port->configurePanel(info->GetInt("panelFlags"),info->GetString("imageEpoch").ToString()))) return;
+#endif
+#ifdef UIPILOT_SIGNED_INSTALLED
+    if (info->HasKey("panelFlags")) {
+      if (!panel || info->GetType("panelFlags")!=VTYPE_INT || info->GetInt("panelFlags")!=0 ||
+          info->GetType("imageEpoch")!=VTYPE_STRING || info->GetString("imageEpoch")!="0") return;
+      port->configureBasicInstalledPanel();
+    }
+    if (info->HasKey("windowFlags") && (!window || info->GetType("windowFlags")!=VTYPE_INT ||
+        info->GetInt("windowFlags")!=0)) return;
 #endif
     ports_.emplace(b->GetIdentifier(),port);
   }

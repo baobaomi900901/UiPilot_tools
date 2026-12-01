@@ -74,6 +74,19 @@ fn main() {
         }
     }
     #[cfg(target_os = "macos")]
+    if std::env::args_os().skip(1).any(|a| a == "--plugin-renderer-signed-installed-smoke") {
+        let (status, starts, code) = if std::env::args_os().count() != 2 {
+            ("invalidArguments", 0, 2)
+        } else {
+            #[cfg(feature = "macos-plugin-signed-installed-acceptance")]
+            { renderer_smoke::installed::probe() }
+            #[cfg(not(feature = "macos-plugin-signed-installed-acceptance"))]
+            { ("acceptanceBuildRequired", 0, 2) }
+        };
+        println!(r#"{{"status":"{status}","rendererStarts":{starts}}}"#);
+        std::process::exit(code);
+    }
+    #[cfg(target_os = "macos")]
     if std::env::args_os().skip(1).any(|arg| arg == "--plugin-renderer-signed-smoke" || arg == "--plugin-renderer-signed-media-smoke" || arg == "--plugin-renderer-signed-templates-smoke" || arg == "--plugin-renderer-signed-templates-runtime-smoke") {
         let (status, starts, code) = if std::env::args_os().count() != 2 {
             ("invalidArguments",0,2)
@@ -132,8 +145,9 @@ fn main() {
     #[cfg(target_os = "macos")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-runtime-acceptance")) {
         if std::env::args_os().count() != 2 { std::process::exit(2); }
-        if !cfg!(feature = "macos-plugin-runtime-acceptance") {
-            eprintln!("plugin runtime acceptance transport is absent from this build");
+        if !cfg!(feature = "macos-plugin-runtime-acceptance")
+            || cfg!(all(feature = "macos-plugin-signed-mainresult", not(feature = "macos-plugin-local-qa"))) {
+            eprintln!("this build does not accept the interactive runtime acceptance option");
             std::process::exit(2);
         }
         if !uipilot_lib::plugin_runtime_preflight() {

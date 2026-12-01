@@ -30,7 +30,7 @@ def run(*args):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE).stdout
 
 
-def build_marker(exe):
+def build_marker(exe, section=b'__uiprqa', marker=b'UIPILOT-CEF-QA06'):
     # Read the feature-specific Mach-O section. An older app ignores unknown CLI
     # arguments and would start its GUI, so do not execute it to detect features.
     with exe.open('rb') as f:
@@ -47,9 +47,9 @@ def build_marker(exe):
                 require(72+80*sections<=length,'invalid Mach-O sections')
                 for i in range(sections):
                     name,segment,_,cap,off=struct.unpack_from('<16s16sQQI',data,72+80*i)
-                    if name.rstrip(b'\0')==b'__uiprqa' and segment.rstrip(b'\0')==b'__TEXT' and cap==16:
+                    if name.rstrip(b'\0')==section and segment.rstrip(b'\0')==b'__TEXT' and cap==16:
                         f.seek(off)
-                        return f.read(16)==b'UIPILOT-CEF-QA06'
+                        return f.read(16)==marker
             data=data[length:]
     return False
 
@@ -78,7 +78,7 @@ def require_real(path):
     require(path==path.resolve(strict=True),'unexpected link in protected bundle layout')
 
 
-def stage(source, destination, archive, cmake, identity):
+def stage(source, destination, archive, cmake, identity, installed_documents=False):
     source=source.resolve(strict=True)
     dest=destination.parent.resolve(strict=True)/destination.name
     require(dest.suffix=='.app' and not os.path.lexists(dest) and source not in dest.parents,'expected new app outside input')
@@ -93,6 +93,8 @@ def stage(source, destination, archive, cmake, identity):
         info=plistlib.loads((contents/'Info.plist').read_bytes())
         require(info.get('CFBundleIdentifier')=='com.uipilot.launcher' and info.get('CFBundleExecutable')==exe.name,'unexpected host')
         require(build_marker(exe),'renderer acceptance host feature missing')
+        if installed_documents:
+            require(build_marker(exe,b'__uiprdoc',b'UIPILOT-DOC-0001'),'signed installed acceptance host feature missing')
         run('/usr/bin/codesign','--verify','--deep','--strict',app)
         details=subprocess.run(['/usr/bin/codesign','-dvvv',app],check=True,capture_output=True,text=True).stderr
         runtime=re.search(r'^Runtime Version=([0-9]+(?:\.[0-9]+){0,2})$',details,re.MULTILINE)
@@ -134,6 +136,8 @@ def stage(source, destination, archive, cmake, identity):
         require(resources.is_dir() and not resources.is_symlink(),'invalid app resources')
         generate(work,resources/'UiPilotTemplatesAcceptance.bin')
         cxx.extend(['-I',work,'-DUIPILOT_SIGNED_TEMPLATES','-DUIPILOT_CEF_SDK','-DUIPILOT_CEF_ASSETS'])
+        if installed_documents:
+            cxx.append('-DUIPILOT_SIGNED_INSTALLED')
         browser=manifest(component,name,identifier)
         run(*cxx,COMPONENT/'browser.mm',wrapper,'-framework','Cocoa','-framework','Security','-o',browser)
         subprocess_bin=work/'cef-child'
@@ -158,15 +162,25 @@ def stage(source, destination, archive, cmake, identity):
         sign(component,identity,identifier,{},work)
         sign(app,identity,'com.uipilot.launcher',rights,work,runtime.group(1) if runtime else None)
         run('/usr/bin/codesign','--verify','--deep','--strict',app)
-        report=subprocess.run([exe,'--plugin-renderer-preflight'],capture_output=True,timeout=90,
-                              env={'HOME':str(work),'TMPDIR':str(work),'PATH':'/usr/bin:/bin'})
+        preflight_env={'HOME':str(work),'TMPDIR':str(work),'PATH':'/usr/bin:/bin'}
+        report=subprocess.run([exe,'--plugin-renderer-preflight'],capture_output=True,timeout=90,env=preflight_env)
         expected=(3,'blockedSigningIdentity') if identity=='-' else (0,'eligibleNotStarted')
         require(report.returncode==expected[0] and json.loads(report.stdout)=={'status':expected[1],'rendererStarts':0},
                 'staged host did not confirm the expected signing preflight')
+        if os.path.lexists(contents/'XPCServices'):
+            runtime=subprocess.run([exe,'--plugin-runtime-preflight'],capture_output=True,timeout=90,env=preflight_env)
+            runtime_status='blockedSigningIdentity' if identity=='-' else 'eligibleNotConnected'
+            require(runtime.returncode==expected[0] and json.loads(runtime.stdout)=={'status':runtime_status,'connectionsCreated':0},
+                    'final host did not confirm the embedded Runtime signing profile')
+            print(runtime.stdout.decode().strip())
         for mode in (('--plugin-renderer-signed-smoke','--plugin-renderer-signed-media-smoke','--plugin-renderer-signed-templates-smoke') if identity=='-' else ()):
             denied=subprocess.run([exe,mode],capture_output=True,timeout=90)
             require(denied.returncode==3 and json.loads(denied.stdout)=={'status':'blockedSigningIdentity','rendererStarts':0},
                     'ad-hoc smoke should have rejected before process creation')
+        if identity=='-' and installed_documents:
+            denied=subprocess.run([exe,'--plugin-renderer-signed-installed-smoke'],capture_output=True,timeout=90,env=preflight_env)
+            require(denied.returncode==3 and json.loads(denied.stdout)=={'status':'blockedSigningIdentity','rendererStarts':0},
+                    'installed document acceptance must reject the ad-hoc host before spawn')
         if identity=='-':
             live=subprocess.run([exe,'--plugin-renderer-signed-templates-runtime-smoke'],capture_output=True,timeout=90)
             status=json.loads(live.stdout)
@@ -184,8 +198,9 @@ if __name__=='__main__':
     for arg in ['source_app','new_app','official_cef_archive','cmake']:
         parser.add_argument(arg,type=Path)
     parser.add_argument('--identity',required=True,help='certificate SHA-1 or - for a blocked ad-hoc control')
+    parser.add_argument('--installed-documents',action='store_true',help='compile the Apple Team basic installed Panel/Window transport in the staged browser')
     args=parser.parse_args()
     try:
-        stage(args.source_app,args.new_app,args.official_cef_archive,args.cmake,args.identity.upper())
+        stage(args.source_app,args.new_app,args.official_cef_archive,args.cmake,args.identity.upper(),args.installed_documents)
     except (ValueError,OSError,subprocess.SubprocessError,struct.error) as error:
         parser.exit(1,f'{error}\n')

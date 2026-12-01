@@ -71,6 +71,8 @@ pub(crate) struct Open {
     #[cfg(feature="macos-plugin-local-qa")]
     #[serde(default)]
     selection_gesture: bool,
+    #[cfg(feature="macos-plugin-local-qa")]
+    stable_command_target: Option<crate::macos_host::command_hotkeys::Entry>,
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -156,6 +158,19 @@ pub(crate) async fn open_plugin_panel(
                 &input.result_id,
             )
             .ok_or_else(Error::stale)?;
+        #[cfg(feature="macos-plugin-local-qa")]
+        let ticket = {
+            let mut ticket=ticket;
+            if let Some(entry)=input.stable_command_target {
+                let host=app.clone();
+                let original=entry.clone();
+                if input.image_id.is_some() || input.selection_gesture ||
+                    !ticket.bind_hotkey(&entry,move ||crate::macos_host::command_hotkeys::entry_for(&host,id).as_ref()==Some(&original)) {
+                    return Err(Error::stale());
+                }
+            }
+            ticket
+        };
         let owner = owner.ok_or_else(not_ready)?;
         if input.image_id.as_ref().is_some_and(|image| !ticket.accepts_images() || app.state::<crate::macos_launcher_image_session::Images>()
             .confirmed(&input.invocation_id,image).is_none()) { return Err(Error::stale()); }

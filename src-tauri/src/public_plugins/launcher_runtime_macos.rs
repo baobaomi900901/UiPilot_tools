@@ -90,6 +90,7 @@ struct RuntimeInput<I = PluginInvocation> {
     deadline: Instant,
 }
 trait RuntimeTransport: Send + Sync {
+    fn supports_presentation_services(&self) -> bool { true }
     fn timeout_proof(&self) -> bool { false }
     fn readiness(&self, _: &[u8], _: &AtomicBool) -> Option<Vec<u8>> { None }
     fn action(&self, _:RuntimeInput<super::request_contract::PluginResultActionInvocation>,_:Cancellation)->Result<TerminalResult,Error>{Err(Error::Unavailable)}
@@ -100,6 +101,9 @@ trait RuntimeTransport: Send + Sync {
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[path = "xpc_runtime_macos.rs"]
 mod xpc;
+#[cfg(all(feature = "macos-plugin-signed-mainresult", not(feature = "macos-plugin-local-qa")))]
+#[path = "signed_mainresult_macos.rs"]
+mod signed_mainresult;
 #[cfg(feature = "macos-plugin-runtime-acceptance")]
 #[path = "signed_smoke_macos.rs"]
 pub(crate) mod signed_smoke;
@@ -235,7 +239,12 @@ impl LauncherRuntime {
             return Self::construct(management, registry, Some(Arc::new(xpc::SignedAcceptance)),
                                    PublicActivationMode::Submit.request_timeout());
         }
-        #[cfg(all(feature = "macos-plugin-runtime-acceptance", not(feature = "macos-plugin-local-qa")))]
+        #[cfg(all(feature = "macos-plugin-signed-mainresult", not(feature = "macos-plugin-local-qa")))]
+        if signed_mainresult::normal_startup(std::env::args_os().count(), crate::plugin_runtime_preflight) {
+            return Self::construct(management, registry, Some(Arc::new(signed_mainresult::SignedMainResult)),
+                                   PublicActivationMode::Submit.request_timeout());
+        }
+        #[cfg(all(feature = "macos-plugin-runtime-acceptance", not(any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-mainresult"))))]
         if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-runtime-acceptance"))
             && std::env::args_os().count() == 2 && crate::plugin_runtime_preflight() {
             management.enable_signed_network_candidate();
@@ -308,10 +317,17 @@ impl LauncherRuntime {
     }
     pub(super) fn check_staged(&self, token: &str, graph: &super::runtime_modules::RuntimeModuleGraph, profile: (bool,bool,bool), active: &AtomicBool) -> bool {
         let Some(transport) = self.transport.as_ref().filter(|_| self.available() && active.load(Ordering::Acquire)) else { return false };
+        if !transport.supports_presentation_services() && profile != (false, false, false) { return false; }
         let Ok(frame) = serde_json::to_vec(&serde_json::json!({"version":1,"readiness":token,"graph":graph,"panelActions":profile.0,"windowActions":profile.1,"resultActions":profile.2,"remainingMs":5000})) else { return false };
         let deadline = Instant::now() + Duration::from_secs(5);
         frame.len() <= super::runtime_modules::MAX_MODULE_INIT_BYTES && transport.readiness(&frame, active)
             .is_some_and(|bytes| bytes == serde_json::json!({"ready":token}).to_string().as_bytes()) && active.load(Ordering::Acquire) && Instant::now() < deadline
+    }
+    pub(crate) fn main_results_only(&self) -> bool {
+        self.transport.as_ref().is_some_and(|transport| !transport.supports_presentation_services())
+    }
+    pub(crate) fn presentation_services_available(&self) -> bool {
+        self.available() && !self.main_results_only()
     }
     pub(crate) fn available(&self) -> bool {
         self.transport.is_some() && self.registered.load(Ordering::Acquire)
@@ -516,15 +532,18 @@ impl LauncherRuntime {
         };
         // Discovery must be published with Quicklinks and other launcher entries.
         let Some(command) = command else {
-            if submit && target.is_none() {
-                if let Some((plugin, id, revision, required)) = self.management
+            if submit && !self.main_results_only() {
+                if let Some((plugin, id, revision, required, binding_revision, window_flags)) = self.management
                     .launcher_window_command(appdata, &epoch, name).map_err(|_| Error::Storage)? {
+                    if target.is_some_and(|entry|entry.plugin_id!=plugin || entry.command_id!=id || entry.binding_revision!=binding_revision || !current_binding(entry)) {
+                        return Ok(Route::Stale);
+                    }
                     if required && input.is_empty() || origin.as_ref().is_some_and(|o|
                         o.phase != CompletionPhase::Commit || o.plugin_id != plugin ||
                         o.command_id.as_deref().unwrap_or("default") != id) || !self.current(&admission, &epoch) {
                         return Ok(Route::Stale);
                     }
-                    return Ok(Route::Window(panel::WindowLaunch::new(epoch, admission, plugin, id, revision, input, theme)));
+                    return Ok(Route::Window(panel::WindowLaunch::new(epoch, admission, plugin, id, revision, input, theme, window_flags)));
                 }
             }
             return Ok(if origin.is_some() || target.is_some() {

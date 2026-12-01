@@ -654,6 +654,16 @@ pub(crate) struct PublicManifestV1 {
 }
 
 impl PublicManifestV1 {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn signed_main_result_package(&self) -> bool {
+        let host = PublicPluginHost::current(PublicPlatform::Macos);
+        validate_manifest(self, &host, false).is_ok()
+            && !self.runtime.result_actions && self.share.is_none() && self.network.is_none()
+            && self.normalized_commands().all(|(_, cmd)| {
+                cmd.output_mode == PublicOutputMode::MainResult && cmd.input_capabilities.is_empty()
+            })
+    }
+
     /// A legacy boundary: never projects a new commands package to one scalar command.
     pub(crate) fn legacy_command(&self) -> Option<&PublicCommandV1> {
         if self.commands.is_none() {
@@ -806,6 +816,7 @@ pub(super) fn mac_provider_panel(manifest: &PublicManifestV1) -> bool {
 pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOutputMode> {
     let command = manifest.legacy_command()?;
     if mac_provider_panel(manifest) { return Some(PublicOutputMode::Panel); }
+    if cfg!(feature="macos-plugin-local-qa") && is_mac_file_window(manifest) { return Some(PublicOutputMode::Window); }
     if !manifest.supported_platforms.contains(&PublicPlatform::Macos)
         || command.activation_mode != PublicActivationMode::Submit
         || !command.input_capabilities.is_empty()
@@ -824,7 +835,7 @@ pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOut
                 || (cfg!(feature = "macos-plugin-local-qa")
                     && matches!(p, PublicPermission::ClipboardWrite | PublicPermission::SpeechSpeak))) => Some(PublicOutputMode::Panel),
         PublicOutputMode::Window if manifest.panel.is_none()
-            && manifest.window.as_ref().is_some_and(|window| !window.runtime_actions)
+            && manifest.window.as_ref().is_some_and(|window| !window.runtime_actions || cfg!(feature="macos-plugin-local-qa"))
             && manifest.permissions.contains(&PublicPermission::UiWindow)
             && manifest.permissions.iter().all(|p| {
                 matches!(p, PublicPermission::UiWindow | PublicPermission::NotificationsPublish)
@@ -1188,7 +1199,7 @@ fn validate_manifest(
         return Err(PublicPackageError::IncompatibleApi);
     }
     if manifest.window.as_ref().is_some_and(|p| p.runtime_actions)
-        && (minimum_host < [0, 9, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_file_window))
+        && (minimum_host < [0, 9, 0] || (manifest.supported_platforms != [PublicPlatform::Windows] && !scoped_file_window && !(basic_window && cfg!(feature="macos-plugin-local-qa"))))
     {
         return Err(PublicPackageError::IncompatibleApi);
     }

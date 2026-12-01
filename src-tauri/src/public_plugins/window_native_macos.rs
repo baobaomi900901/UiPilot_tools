@@ -18,7 +18,7 @@ extern "C" {
     ) -> bool;
     fn uipilot_window_finish_picker(signal: *mut c_void, focus: bool);
 }
-trait Picker: Send + Sync {
+pub(super) trait Picker: Send + Sync {
     fn choose(&self) -> Result<Option<PathBuf>, FileOpenError>;
     fn finish(&self, focus: bool);
 }
@@ -68,8 +68,14 @@ pub(super) fn basic_renderer_call(host:Arc<ManagementState>,doc:Arc<WindowDocume
         fn choose(&self)->Result<Option<PathBuf>,FileOpenError>{Err(FileOpenError::FileOpenFailedError)}
         fn finish(&self,_:bool){}
     }
-    if !matches!(op,3|4|28|32) || data.len()>WindowEndpoint::limit(op){return None;}
+    if !matches!(op,3|4|28|30|32) || data.len()>WindowEndpoint::limit(op){return None;}
     let (kind,bytes)=WindowEndpoint{host,doc,picker:Box::new(NoPicker)}.route(op,data)?;
+    (kind==1).then(||String::from_utf8(bytes).ok()).flatten()
+}
+#[cfg(feature="macos-plugin-local-qa")]
+pub(super) fn renderer_open_file(host:Arc<ManagementState>,doc:Arc<WindowDocument>,request:&str,picker:Box<dyn Picker>) -> Option<String> {
+    if request.len()>WindowEndpoint::limit(29) {return None;}
+    let (kind,bytes) = WindowEndpoint {host,doc,picker}.route(29,request.as_bytes())?;
     (kind==1).then(||String::from_utf8(bytes).ok()).flatten()
 }
 impl PrivateEndpoint for WindowEndpoint {
@@ -327,7 +333,7 @@ mod tests {
     }
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
     #[test]
-    fn signed_file_window_archive_requires_consent_and_remains_unavailable_in_launcher() {
+    fn file_window_requires_consent_and_keeps_the_request_bound_to_its_document() {
         use crate::public_plugins::{
             launcher_runtime_macos::LauncherRuntime,
             management_macos::SourceKind,
@@ -348,9 +354,11 @@ mod tests {
             crate::manifest::parse_manifest_profile(&serde_json::to_vec(m).unwrap(), &os, true).is_ok()
         };
         assert!(accepts(&manifest));
+        let mut actions_only = manifest.clone();
+        actions_only["permissions"] = json!(["ui.window"]);
+        assert_eq!(accepts(&actions_only), cfg!(feature="macos-plugin-local-qa"));
         for (pointer, replacement) in [
             ("/supportedPlatforms", json!(["windows"])),
-            ("/permissions", json!(["ui.window"])),
             (
                 "/permissions",
                 json!(["ui.window", "files.openText", "notifications.publish"]),
@@ -467,13 +475,6 @@ mod tests {
         assert!(host
             .exact_runtime_command(root, &host.epoch().unwrap(), "json-workbench")
             .unwrap().is_none());
-        // The persistent CEF candidate supports basic Window documents only.
-        // Retain the extended Window bridge checks under its original native renderer.
-        if cfg!(feature="macos-plugin-local-qa") {
-            assert!(matches!(runtime.route(root,1,1,"/json-workbench",PluginInvocationTheme::Light,true,None).unwrap(),
-                crate::public_plugins::launcher_runtime_macos::Route::NotHandled));
-            return;
-        }
         let sequence = std::cell::Cell::new(0);
         let ticket = || {
             sequence.set(sequence.get()+1);

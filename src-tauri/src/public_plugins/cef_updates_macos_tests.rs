@@ -163,7 +163,7 @@ pub(super) fn demo_window_updates(package: &VerifiedPackage, root: &Path) {
     struct Renderer(Arc<Sink>);
     impl WindowRenderer for Renderer {
         fn ready(&self) -> bool { self.0.ready.load(Ordering::Acquire) }
-        fn reserve(&self, plugin: &str) -> Option<Box<dyn ReservedWindow>> {
+        fn reserve(&self, plugin: &str, _: u8) -> Option<Box<dyn ReservedWindow>> {
             let session = self.0.session.fetch_add(1, Ordering::AcqRel) + 1;
             let authority = Arc::new(WebViewGuardAuthority::default());
             let guard = authority.issue(WebViewGuardOwner::Content {

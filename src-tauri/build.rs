@@ -44,6 +44,10 @@ fn main() {
                 println!("cargo:rerun-if-changed=macos-plugin-renderer/{path}");
             }
             let mut smoke = cc::Build::new();
+            if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_SIGNED_INSTALLED_ACCEPTANCE").is_some() {
+                assert!(!local_qa, "signed installed acceptance and local QA are separate build profiles");
+                smoke.define("UIPILOT_SIGNED_INSTALLED", None);
+            }
             if local_qa { smoke.define("UIPILOT_RUNTIME_LOCAL_QA", None); }
             smoke.file("macos-plugin-renderer/smoke.c").compile("uipilot_renderer_smoke");
             cc::Build::new().file("macos-plugin-renderer/peer.m").flag("-fobjc-arc").compile("uipilot_renderer_peer");

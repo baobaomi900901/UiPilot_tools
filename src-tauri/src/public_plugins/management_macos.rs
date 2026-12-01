@@ -207,6 +207,15 @@ fn presented_surface(manifest:&PublicManifestV1,mode:PublicOutputMode)->bool {
     }
 }
 
+fn command_surface(manifest:&PublicManifestV1,mode:PublicOutputMode,activation:PublicActivationMode,grants:&BTreeSet<PublicPermission>)->Option<PublicOutputMode> {
+    let permission=match mode {
+        PublicOutputMode::Panel if manifest.panel.is_some() && !manifest.is_multi_command()=>PublicPermission::UiPanel,
+        PublicOutputMode::Window if manifest.window.is_some()=>PublicPermission::UiWindow,
+        _=>return None,
+    };
+    (activation==PublicActivationMode::Submit && grants.contains(&permission) && presented_surface(manifest,mode)).then_some(mode)
+}
+
 fn row(
     manifest: &PublicManifestV1,
     enabled: bool,
@@ -242,17 +251,7 @@ fn row(
         commands: manifest
             .normalized_commands()
             .map(|(id, cmd)| CommandRow {
-                surface: if cmd.activation_mode != PublicActivationMode::Submit { None } else {
-                    match cmd.output_mode {
-                        PublicOutputMode::Panel if manifest.panel.is_some() && !manifest.is_multi_command()
-                            && presented_surface(manifest,PublicOutputMode::Panel)
-                            && grants.contains(&PublicPermission::UiPanel) => Some(PublicOutputMode::Panel),
-                        PublicOutputMode::Window if manifest.window.is_some()
-                            && presented_surface(manifest,PublicOutputMode::Window)
-                            && grants.contains(&PublicPermission::UiWindow) => Some(PublicOutputMode::Window),
-                        _ => None,
-                    }
-                },
+                surface: command_surface(manifest,cmd.output_mode,cmd.activation_mode,grants),
                 summary: cmd.summary.clone(),
                 hotkey_active: None,
                 hotkey: None,
@@ -312,6 +311,7 @@ pub(crate) struct Selection {
 }
 #[derive(Clone)]
 pub(crate) struct RuntimeCommand {
+    pub(crate) output_mode: PublicOutputMode,
     pub(crate) icon_url: Option<String>,
     pub(crate) plugin_id: String,
     pub(crate) command_id: String,
@@ -379,12 +379,14 @@ pub(crate) struct Management {
     registered_shortcut: Option<RegisteredShortcut>,
     observations: Arc<super::diagnostics::Observations>,
     network_candidate: bool,
+    main_results_only: bool,
     secret_write_pending: Arc<AtomicBool>,
     epoch: Arc<()>,
     host: MacPluginLifecycle,
     appdata: PathBuf,
     pub(crate) quicklinks: Arc<crate::quicklinks::QuicklinksStore>,
     runtime_catalog: Vec<RuntimeCommand>,
+    shortcut_catalog: Vec<RuntimeCommand>,
     runtime_owner: Option<Arc<()>>,
     pending: Option<Pending>,
     selection: Option<Selection>,
@@ -419,10 +421,12 @@ impl Management {
             registered_shortcut: None,
             observations: Default::default(),
             network_candidate: false,
+            main_results_only: false,
             host: MacPluginLifecycle::load(&inventory, &storage, &settings)?,
             appdata: appdata.to_owned(),
             quicklinks: Arc::new(crate::quicklinks::QuicklinksStore::new(appdata.to_owned())),
             runtime_catalog: Vec::new(),
+            shortcut_catalog: Vec::new(),
             runtime_owner: None,
             pending: None,
             selection: None,
@@ -446,14 +450,17 @@ impl Management {
         }
         let (revision, rows) = self.host.management_snapshot()?;
         let authority_revision = self.host.authority_revision().to_string();
-        self.runtime_catalog = rows
+        self.shortcut_catalog = rows
             .iter()
-            .filter(|row| row.enabled)
+            .filter(|row| row.enabled && !row.cleanup_pending && row.fault.is_none())
+            .filter(|row| !self.main_results_only || row.manifest.signed_main_result_package())
             .flat_map(|row| {
                 row.manifest
                     .normalized_commands()
-                    .filter(|(_, c)| c.output_mode == PublicOutputMode::MainResult)
+                    .filter(|(_, c)| c.output_mode==PublicOutputMode::MainResult ||
+                        cfg!(feature="macos-plugin-local-qa") && command_surface(&row.manifest,c.output_mode,c.activation_mode,&row.grants).is_some())
                     .map(|(id, c)| RuntimeCommand {
+                        output_mode:c.output_mode,
                         icon_url: row.icon_url.clone(),
                         plugin_id: row.manifest.plugin_id.clone(),
                         command_id: id.into(),
@@ -472,6 +479,7 @@ impl Management {
                     .collect::<Vec<_>>()
             })
             .collect();
+        self.runtime_catalog=self.shortcut_catalog.iter().filter(|c| c.output_mode==PublicOutputMode::MainResult).cloned().collect();
         Ok(Snapshot {
             authority_revision: authority_revision.clone(),
             revision: revision.to_string(),
@@ -492,7 +500,7 @@ impl Management {
         for plugin in snapshot.plugins.into_iter().filter(|p| p.enabled && !p.cleanup_pending) {
             for command in plugin.commands {
                 let Some(hotkey) = command.hotkey else { continue };
-                if let Some(target) = self.runtime_catalog.iter().find(|c| c.plugin_id == plugin.plugin_id && c.command_id == command.id) {
+                if let Some(target) = self.shortcut_catalog.iter().find(|c| c.plugin_id == plugin.plugin_id && c.command_id == command.id) {
                     result.push((crate::macos_host::command_hotkeys::Entry {
                         plugin_id: plugin.plugin_id.clone(), command_id: command.id, hotkey, binding_revision: target.revision.clone(),
                     }, target.clone()));
@@ -765,7 +773,7 @@ impl Management {
         cmd: &str,
         hotkey: Option<&str>,
         expected: &str,
-    ) -> Result<(CommandPreference, bool)> {
+    ) -> Result<(CommandPreference, Option<PublicOutputMode>)> {
         let current = self.expected(expected)?;
         let row = current
             .plugins
@@ -791,10 +799,7 @@ impl Management {
                 return Err(Error::Conflict);
             }
         }
-        let runnable = self
-            .runtime_catalog
-            .iter()
-            .any(|c| c.plugin_id == id && c.command_id == cmd);
+        let runnable = self.shortcut_catalog.iter().find(|c| c.plugin_id == id && c.command_id == cmd).map(|c|c.output_mode);
         Ok((
             CommandPreference {
                 hotkey: command.hotkey.clone(),
@@ -1237,6 +1242,8 @@ impl ManagementState {
         let manager = state.as_mut().unwrap();
         manager.registered_shortcut = self.registered_shortcut.get().cloned();
         manager.network_candidate = self.network_candidate.load(Ordering::Acquire);
+        manager.main_results_only = self.panel_runtime.get().and_then(std::sync::Weak::upgrade)
+            .is_some_and(|runtime| runtime.main_results_only());
         if !Arc::ptr_eq(&manager.epoch, &epoch.0) {
             manager.reset();
             manager.epoch = epoch.0.clone();
@@ -1607,7 +1614,7 @@ impl ManagementState {
     }
     pub(super) fn launcher_window_command(
         &self, root: &Path, epoch: &ManagementEpoch, name: &str,
-    ) -> Result<Option<(String, String, u64, bool)>> {
+    ) -> Result<Option<(String, String, u64, bool, String, u8)>> {
         self.with_epoch(root, epoch.clone(), |manager| {
             let (revision, rows) = manager.host.management_snapshot()?;
             for row in rows {
@@ -1619,7 +1626,9 @@ impl ManagementState {
                         |preference| preference.name(&command.default_name));
                     if effective == name && command.output_mode == PublicOutputMode::Window
                         && command.activation_mode == PublicActivationMode::Submit {
-                        return Ok(Some((row.manifest.plugin_id.clone(), id.into(), revision, command.input_required)));
+                        let flags = u8::from(row.manifest.permissions.contains(&PublicPermission::FilesOpenText))
+                            | (u8::from(row.manifest.window.as_ref().is_some_and(|w| w.runtime_actions)) << 1);
+                        return Ok(Some((row.manifest.plugin_id.clone(), id.into(), revision, command.input_required, manager.host.authority_revision().to_string(), flags)));
                     }
                 }
             }

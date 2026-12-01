@@ -2245,7 +2245,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function beginSearch(submit = false, showPending = true, quietRefresh = false): void {
-    if (stableCommandTarget && stableCommandOutputMode === 'panel') { model.searchPending = false; return }
+    if (stableCommandTarget && (stableCommandOutputMode === 'panel' || (capabilities.platform === 'macos' && stableCommandOutputMode === 'window' && !submit))) { model.searchPending = false; return }
     retireResultActionSource()
     if (!quietRefresh) cancelMinuteRefresh()
     const invocationId = model.invocationId
@@ -2911,7 +2911,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     const owns = () => owner.compositionGeneration === compositionGeneration && !destroyed && owner.token === commandEntryToken && owner.epoch === model.viewEpoch && owner.invocation === model.invocationId
     void client.resolvePublicPluginCommandEntry({ entry }).then((value) => {
       const resolved = parseCommandEntryResolution(value)
-      if (!owns() || !resolved || (macCommand && resolved.outputMode !== 'mainResult') || resolved.pluginId !== entry.pluginId || resolved.commandId !== entry.commandId) return
+      if (!owns() || !resolved || (macCommand && ((resolved.outputMode === 'panel' && !capabilities.macPluginPanels) || (resolved.outputMode === 'window' && !capabilities.macPluginWindows))) || resolved.pluginId !== entry.pluginId || resolved.commandId !== entry.commandId) return
       if (model.view !== 'launcher' || model.launcherMode !== 'applications') {
         const session = model.panel?.sessionEpoch
         discardPanelUi(); discardQuicklinksUi()
@@ -2926,6 +2926,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       const base = { key, resultId: `command-hotkey-${key}`, kind: 'application' as const, title: `/${resolved.commandLabel}`, hasDefaultAction: false }
       if (resolved.outputMode === 'panel' && selectionError === undefined && (selectionText !== undefined || !resolved.inputRequired)) {
         const argument = selectionText ?? ''
+        if (macCommand) { void openMacCatalogPanel(resolved.commandLabel, argument, entry); return }
         clearResults()
         activateMainResultCommand({ pluginId: entry.pluginId, commandId: entry.commandId, commandLabel: resolved.commandLabel, argument })
         const result: PrivateApplicationResult = { ...base, transientPanelEntry: true, activation: { kind: 'panelActivation', pluginId: entry.pluginId, commandId: entry.commandId, initialArgument: argument, favorite: false } }
@@ -2988,7 +2989,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     }
     transitionView(event.target, event.invocationId, event.notice, 'native')
     if (event.macSelectionCommand && capabilities.platform === 'macos' && capabilities.macPluginPanels) {
-      void openMacSelection(event.macSelectionCommand)
+      void openMacCatalogPanel(event.macSelectionCommand, '')
       return
     }
     if (event.selectionTranslation) {
@@ -3742,22 +3743,22 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     )
   }
 
-  async function openMacSelection(label: string): Promise<void> {
+  async function openMacCatalogPanel(label: string, argument: string, binding?: CommandHotkeyEntry): Promise<void> {
     if (!model.invocationId || !advanceApplicationSequence()) return
     const owner: ApplicationSearchOwner = { token: ++token, epoch: model.viewEpoch, invocationId: model.invocationId,
       sequence: model.querySequence, query: model.query, submit: false }
     searchToken = owner.token
     try {
-      const response = await client.searchApps({ invocationId: owner.invocationId, query: `/${label}`, querySequence: owner.sequence })
+      const response = await client.searchApps({ invocationId: owner.invocationId, query: argument ? `/${label} ${argument}` : `/${label}`, querySequence: owner.sequence })
       if (!ownsSearch(owner)) return
       const row = response?.items.find(item => item.activation.kind === 'panelActivation' &&
-        item.activation.pluginId === 'com.uipilot.translate' && item.activation.commandId === 'default' && item.activation.initialArgument === '')
+        item.activation.pluginId === (binding?.pluginId ?? 'com.uipilot.translate') && item.activation.commandId === (binding?.commandId ?? 'default') && item.activation.initialArgument === argument)
       if (!response || !row) throw new Error()
       finishSearch(owner, { ...response, items: [row] })
       const accepted = model.results[0]
-      if (accepted?.activation.kind === 'panelActivation') openPanel(accepted, undefined, true)
+      if (accepted?.activation.kind === 'panelActivation') openPanel(accepted, undefined, !binding)
     } catch {
-      if (ownsSearch(owner)) { model.status = '无法打开划词翻译，请检查插件和权限。'; publish(true) }
+      if (ownsSearch(owner)) { model.status = binding ? '插件命令快捷键不可用。' : '无法打开划词翻译，请检查插件和权限。'; publish(true) }
     }
   }
 
@@ -3769,7 +3770,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       model.executePending ||
       imageImportPending ||
       result.activation.kind !== 'panelActivation' ||
-      (capabilities.platform === 'macos' && (!model.requestId || !!stableCommandTarget)) ||
+      (capabilities.platform === 'macos' && (!model.requestId || (stableCommandTarget && stableCommandOutputMode !== 'panel'))) ||
       !model.invocationId
     ) return
     const owner = {
@@ -3801,6 +3802,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         ...(capabilities.platform === 'macos' ? {
           invocationId: owner.invocationId, querySequence: owner.querySequence,
           requestId: owner.requestId, resultId: owner.resultId,
+          ...(owner.commandHotkeyTarget ? {stableCommandTarget:{...owner.commandHotkeyTarget}} : {}),
         } : stableCommandTarget ? { stableCommandTarget: { ...stableCommandTarget } } : {}),
       })
     } catch (error) {
@@ -4583,6 +4585,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         if (model.executePending) return
         const argument = model.mainResultCommand.suffix.value.trim()
         if (!argument) return
+        if (capabilities.platform === 'macos') { void openMacCatalogPanel(model.mainResultCommand.commandLabel, argument, stableCommandTarget); return }
         const key = resultKey++
         const result: PrivateApplicationResult = { key, resultId: `command-hotkey-${key}`, kind: 'application', title: model.mainResultCommand.commandLabel, hasDefaultAction: false, transientPanelEntry: true, activation: { kind: 'panelActivation', pluginId: stableCommandTarget.pluginId, commandId: stableCommandTarget.commandId, initialArgument: argument, favorite: false } }
         clearResults()

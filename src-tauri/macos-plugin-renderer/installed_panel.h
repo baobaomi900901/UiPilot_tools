@@ -1,5 +1,8 @@
 #pragma once
+#ifndef UIPILOT_SIGNED_INSTALLED
 #include "notes_storage_smoke.h"
+#include "workbench_smoke.h"
+#endif
 #include "panel_channel.h"
 #include "panel_pixels.h"
 
@@ -16,6 +19,7 @@ class InstalledPanel final : public TemplatesClient {
   uint64_t imageEpoch_;
   CefRefPtr<CefDictionaryValue> browserInfo(CefRefPtr<CefRequestContext> ctx) override {
     auto info=TemplatesClient::browserInfo(ctx);
+    if(info && windowMode_) info->SetInt("windowFlags",sdkFlags_);
     if(info && !windowMode_) {
       info->SetInt("panelFlags",sdkFlags_);
       info->SetString("imageEpoch",std::to_string(imageEpoch_));
@@ -248,6 +252,13 @@ class InstalledPanel final : public TemplatesClient {
       // AppKit responder transitions own DOM focus. Key delivery never acquires it.
       frame->ExecuteJavaScript("window.__UIPILOT_PANEL_KEYS__?.()",target(),0);return true;
     }
+#ifndef UIPILOT_SIGNED_INSTALLED
+    if (windowMode_ && sdkFlags_==3 && [op isEqual:@"smokeWorkbench"] && packet.count==3) {
+      if ([packet[@"case"] isEqual:@"actions"]) frame->ExecuteJavaScript(kWorkbenchActions,target(),0);
+      else if ([packet[@"case"] isEqual:@"import"]) frame->ExecuteJavaScript(kWorkbenchImport,target(),0);
+      else return false;
+      return true;
+    }
     if ([op isEqual:@"smokeNotesStorage"] && packet.count==2) {
       frame->ExecuteJavaScript(windowMode_ ? kWindowStorageCheck : kNotesStorageCheck,target(),0);return true;
     }
@@ -268,6 +279,7 @@ class InstalledPanel final : public TemplatesClient {
       NSString* click=[NSString stringWithFormat:@"document.getElementById('%@')?.click()",button];
       frame->ExecuteJavaScript(click.UTF8String,target(),0); return true;
     }
+#endif
     if(windowMode_ && [op isEqual:@"timerChanged"] && packet.count==2) {
       frame->ExecuteJavaScript("window.__UIPILOT_WINDOW_TIMER_CHANGED__?.()",target(),0);return true;
     }
@@ -291,6 +303,7 @@ class InstalledPanel final : public TemplatesClient {
   }
  public:
   explicit InstalledPanel(std::string cache,bool independent,uint8_t flags,uint64_t imageEpoch):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{},independent),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)),windowMode_(independent),sdkFlags_(flags),imageEpoch_(imageEpoch) { close(UIP_PANEL_PIXEL_FD); }
+#ifndef UIPILOT_SIGNED_INSTALLED
   void OnBeforeCommandLineProcessing(const CefString& processType, CefRefPtr<CefCommandLine> line) override {
     TemplatesClient::OnBeforeCommandLineProcessing(processType, line);
     if (!processType.empty()) return;
@@ -300,6 +313,7 @@ class InstalledPanel final : public TemplatesClient {
     if (!disabled.empty()) disabled += ",";
     line->AppendSwitchWithValue("disable-features", disabled + "MacAppCodeSignClone");
   }
+#endif
   ~InstalledPanel() override {if(pixels_) munmap(pixels_,sizeof(*pixels_));}
   void OnLoadEnd(CefRefPtr<CefBrowser> b,CefRefPtr<CefFrame> f,int) override {
     if(!pixels_ || !current(b) || !f->IsMain() || b->GetMainFrame()->GetIdentifier()!=f->GetIdentifier()) {retire();return;}

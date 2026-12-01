@@ -165,3 +165,7 @@ extern "C" fn first_update(
         .unwrap_or(0)
     }
 }
+
+#[cfg(feature = "macos-plugin-signed-installed-acceptance")]
+#[path = "renderer_installed_acceptance.rs"]
+pub(super) mod installed;

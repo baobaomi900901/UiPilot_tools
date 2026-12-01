@@ -11720,6 +11720,41 @@ describe('command hotkey entry', () => {
     } finally { core.destroy(); vi.useRealTimers() }
   })
 
+  it.each([['panel',false],['panel',true],['window',false],['window',true]] as const)('opens a Mac %s with a real bound entry, input required %s', async (outputMode,inputRequired) => {
+    const argument=inputRequired?'sample':''
+    const fake = await startedCore(emptySettings, { ...previewCapabilities, platform:'macos', plugins:false, pluginManagement:true,
+      macPluginMainResults:true, macPluginCommandShortcutSettings:true, macPluginPanels:true, macPluginWindows:true })
+    const identity={sessionEpoch:u64('72'),pluginId:entry.pluginId,commandLabel:'alias',hostKeys:[]}
+    try {
+      vi.mocked(fake.client.resolvePublicPluginCommandEntry).mockResolvedValue({pluginId:entry.pluginId, commandLabel:identity.commandLabel, commandId:entry.commandId,
+        inputPlaceholder:'参数',inputRequired,outputMode,activationMode:'submit'})
+      vi.mocked(fake.client.searchApps).mockImplementation(async ({query,submit})=>({
+        requestId:'native-catalog',
+        ...(outputMode==='window' && submit ? {windowTransferToken:'transfer'} : {}),
+        items: query===(argument?'/alias sample':'/alias') && outputMode==='panel' ? [{resultId:'row',title:'Alias',hasDefaultAction:false,
+          activation:{kind:'panelActivation',pluginId:entry.pluginId,commandId:entry.commandId,initialArgument:argument,favorite:false}}] : [],
+      }))
+      vi.mocked(fake.client.openPluginPanel).mockResolvedValue(identity)
+      vi.mocked(fake.client.submitPluginPanel).mockResolvedValue(identity)
+      fake.emit({...shown('9'),commandEntry:entry})
+      if(inputRequired) {
+        await vi.waitFor(()=>expect(fake.core.getSnapshot().mainResultCommand).toBeDefined())
+        expect(fake.client.openPluginPanel).not.toHaveBeenCalled()
+        expect(fake.client.commitPluginWindowTransfer).not.toHaveBeenCalled()
+        fake.core.text({kind:'ordinaryInput',control:fake.core.getSnapshot().mainResultCommand!.suffixControl,value:'sample',inputType:'insertText'})
+        fake.core.keyDown('Enter',false)
+      }
+      if(outputMode==='panel') {
+        await vi.waitFor(()=>expect(fake.client.openPluginPanel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          stableCommandTarget:entry,requestId:'native-catalog',resultId:'row',argument,
+        })))
+        await vi.waitFor(()=>expect(fake.client.submitPluginPanel).toHaveBeenCalledOnce())
+      } else {
+        await vi.waitFor(()=>expect(fake.client.commitPluginWindowTransfer).toHaveBeenCalledExactlyOnceWith({transferToken:'transfer'}))
+        expect(fake.client.searchApps).toHaveBeenCalledWith(expect.objectContaining({query:argument?'/alias sample':'/alias',submit:true,stableCommandTarget:entry}))
+      }
+    } finally {fake.core.destroy()}
+  })
   it('routes a signed Mac main-result shortcut with its binding and rejects Window resolutions', async () => {
     const fake = await startedCore(emptySettings, { ...previewCapabilities, platform: 'macos', plugins: false,
       commandHotkeys: false, pluginManagement: true, macPluginMainResults: true, macPluginCommandShortcutSettings: true })

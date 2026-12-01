@@ -1,5 +1,7 @@
 //! Local acceptance host only. Each installed Panel has a separately attested
 //! browser process, anonymous socket and pixel file. No page chooses a path.
+#[path = "cef_window_picker_macos.rs"]
+mod window_picker;
 #[path = "cef_storage_macos.rs"]
 mod storage_wire;
 #[path = "cef_share_macos.rs"]
@@ -109,6 +111,7 @@ pub(super) fn peer_live(pipe: &UnixStream) -> bool {
 // sent to a freshly attested blank browser before its renderer is created.
 const PREWARM_KEYS: u8 = 1;
 struct Browser {
+    flags: u8,
     pid: i32,
     pipe: UnixStream,
     origin: String,
@@ -188,6 +191,7 @@ impl Browser {
             });
         }
         let mut child = Self {
+            flags,
             pid,
             pipe: unsafe { UnixStream::from_raw_fd(fd) },
             origin: String::new(),
@@ -274,6 +278,7 @@ struct Active {
     origin: String,
     writer: Mutex<UnixStream>,
     storage: Mutex<storage_wire::Transfers>,
+    file_pending: AtomicBool,
     shutdown: UnixStream,
     stopped: AtomicBool,
     sender: std::sync::mpsc::SyncSender<Value>,
@@ -446,6 +451,8 @@ impl Active {
                     (3, "")
                 } else if let Some(id) = body.strip_prefix("ack\n") {
                     (4, id)
+                } else if let Some(call) = body.strip_prefix("action\n") {
+                    (30, call)
                 } else if let Some(call) = body.strip_prefix("timer\n") {
                     (32, call)
                 } else {
@@ -866,6 +873,7 @@ impl Owner {
             origin: browser.origin.clone(),
             writer: Mutex::new(browser.pipe.try_clone().ok()?),
             storage: Default::default(),
+            file_pending: AtomicBool::new(false),
             shutdown: browser.pipe.try_clone().ok()?,
             stopped: AtomicBool::new(false),
             sender: tx,
@@ -1066,6 +1074,10 @@ impl Owner {
                         let Some(body) = packet["body"].as_str() else {
                             break;
                         };
+                        if window && body.starts_with("file\n") {
+                            if !window_picker::enqueue(&state, sequence, &body[5..]) { break; }
+                            continue;
+                        }
                         if window && body == "close" {
                             break;
                         }
@@ -1082,6 +1094,9 @@ impl Owner {
                                     println!("{{\"shareRendererOperation\":\"{operation}\",\"completed\":{}}}", value.is_some());
                                 }
                             }
+                        }
+                        if window && crate::local_launcher_smoke::workbench::selected() {
+                            crate::local_launcher_smoke::workbench::observe(body, value.as_deref());
                         }
                         if crate::local_launcher_smoke::storage::selected() {
                             crate::local_launcher_smoke::storage::observe(window, body, value.as_deref());
@@ -1342,6 +1357,22 @@ pub(crate) fn smoke_painted(app:&AppHandle,window:bool)->bool {
 
 // Business panels can draw a sidebar or border at the top-left. Their page
 // callback proves which data arrived; check the native layer for varied pixels.
+pub(crate) fn smoke_workbench(app:&AppHandle,case:&str) -> bool {
+    if !crate::local_launcher_smoke::workbench::selected() {return false;}
+    let Some(state)=SMOKE_ACKS.lock().ok().and_then(|rows| rows[1].as_ref()?.upgrade()) else {return false;};
+    if !matches!(&state.endpoint, DocumentPort::Window(_,doc) if doc.content.plugin_id=="com.uipilot.json-workbench") {return false;}
+    if case=="cancel" {
+        let (tx,rx)=std::sync::mpsc::sync_channel(1);
+        return app.run_on_main_thread(move || {
+            unsafe extern "C" {fn uipilot_cef_smoke_cancel_sheet(view:*mut c_void)->bool;}
+            let view=state.view.load(Ordering::Acquire) as *mut c_void;
+            let ok=state.current() && !view.is_null() && unsafe{uipilot_cef_smoke_cancel_sheet(view)};
+            let _=tx.try_send(ok);
+        }).is_ok() && rx.recv_timeout(Duration::from_secs(2)).ok()==Some(true);
+    }
+    matches!(case,"actions"|"import") && state.send(json!({"op":"smokeWorkbench","case":case}))
+}
+
 pub(crate) fn smoke_notes_storage(window: bool) -> bool {
     if !crate::local_launcher_smoke::storage::selected() { return false; }
     SMOKE_ACKS.lock().ok().and_then(|rows| rows[window as usize].as_ref()?.upgrade())
@@ -1486,12 +1517,16 @@ impl WindowRenderer for WindowOwner {
     fn ready(&self) -> bool {
         self.owner.runtime.available()
     }
-    fn reserve(&self, plugin: &str) -> Option<Box<dyn ReservedWindow>> {
+    fn reserve(&self, plugin: &str, window_flags: u8) -> Option<Box<dyn ReservedWindow>> {
         // A rapid reopen may arrive before the preceding reservation has
         // finished. Join the existing producer instead of starting a second one.
         let executable = self.owner.exe.clone();
-        self.warm.replenish(move || Browser::open(&executable, true));
-        let browser = self.warm.take().ok()??;
+        let browser = if window_flags == 0 {
+            self.warm.replenish(move || Browser::open(&executable, true));
+            self.warm.take().ok()??
+        } else {
+            Browser::open_profile(&executable, true, window_flags, 0).ok()?
+        };
         let refill = RefillWindowBlank {
             pool: Arc::downgrade(&self.warm),
             executable: self.owner.exe.clone(),
@@ -1563,6 +1598,8 @@ impl ReservedWindow for WindowReservation {
         else {
             return false;
         };
+        let expected_flags = u8::from(doc.content.files_declared) | (u8::from(doc.content.actions) << 1);
+        if self.browser.flags != expected_flags { doc.close(); return false; }
         self.owner
             .attach_browser(
                 self.session,

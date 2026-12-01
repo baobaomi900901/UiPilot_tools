@@ -209,10 +209,20 @@ int uipilot_renderer_smoke(const char* exe,const char* dir,const char* team,cons
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
 extern const char *uipilot_runtime_local_renderer_mismatch(pid_t, const char*);
 
+#endif
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
 // Called on a blocking host worker. A successful caller owns both the socket
 // and the unreaped group leader. No plugin code runs before the host transmits
 // the mounted document following the browser's isolated blank-page handshake.
+#ifdef UIPILOT_SIGNED_INSTALLED
+int uipilot_renderer_signed_document_start(const char* executable, const char* dir,
+    int pixels, bool independent, pid_t* leader, const char* team, const char* hash) {
+  const char* unused = NULL;
+  const char** detail = &unused;
+  if (!team || !hash || strlen(team) != 10 || strlen(hash) != 40) return -4;
+#else
 int uipilot_renderer_panel_start(const char* executable, const char* dir, int pixels, bool independent, pid_t* leader, const char **detail) {
+#endif
   if (!detail) return -1;
   *detail = NULL;
   if (!leader || pixels<5) return -1;
@@ -231,7 +241,11 @@ int uipilot_renderer_panel_start(const char* executable, const char* dir, int pi
   if (child < 1) { close(channel[0]); return -2; }
   int failure;
   if (getpgid(child) != child) failure = -3;
+#ifdef UIPILOT_SIGNED_INSTALLED
+  else if (authorize_before(child, executable, team, hash, millis()+5000) != 0) failure = -4;
+#else
   else if ((*detail = uipilot_runtime_local_renderer_mismatch(child, executable))) failure = -4;
+#endif
   else if (kill(child, SIGCONT) != 0) failure = -5;
   else {
     *leader = child;

@@ -11,7 +11,39 @@
 #include <sys/socket.h>
 #include "smoke.h"
 
-static bool signedHostParent() {
+// Installed roles must also pin the running parent to the sealed enclosing app.
+static bool enclosingHostMatches(SecCodeRef parent, SecRequirementRef requirement) {
+  NSURL* role = NSBundle.mainBundle.bundleURL;
+  NSURL* host = role.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+  NSURL* expectedRole = [host URLByAppendingPathComponent:@"Contents/Helpers/UiPilot Plugin Renderer.app"];
+  if (![role.URLByResolvingSymlinksInPath isEqual:expectedRole.URLByResolvingSymlinksInPath]) return false;
+  SecStaticCodeRef disk = nullptr, live = nullptr;
+  CFDictionaryRef diskInfo = nullptr, liveInfo = nullptr;
+  CFURLRef livePath = nullptr;
+  bool ok = SecStaticCodeCreateWithPath((__bridge CFURLRef)host, 0, &disk) == errSecSuccess &&
+      SecStaticCodeCheckValidity(disk, kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSNoNetworkAccess, requirement) == errSecSuccess &&
+      SecCodeCopyStaticCode(parent, 0, &live) == errSecSuccess &&
+      SecCodeCopyPath(live, 0, &livePath) == errSecSuccess &&
+      SecCodeCopySigningInformation(live, kSecCSSigningInformation, &liveInfo) == errSecSuccess &&
+      SecCodeCopySigningInformation(disk, kSecCSSigningInformation, &diskInfo) == errSecSuccess;
+  if (ok) {
+    NSURL* observed = (__bridge NSURL*)livePath;
+    NSString* executable = [NSBundle bundleWithURL:observed].executablePath ?: observed.path;
+    NSString* expected = [host.path stringByAppendingPathComponent:@"Contents/MacOS/UiPilot_tools"];
+    NSData* a = ((__bridge NSDictionary*)diskInfo)[(__bridge NSString*)kSecCodeInfoUnique];
+    NSData* b = ((__bridge NSDictionary*)liveInfo)[(__bridge NSString*)kSecCodeInfoUnique];
+    ok = a.length == 20 && [a isEqualToData:b] &&
+        [executable.stringByResolvingSymlinksInPath isEqual:expected.stringByResolvingSymlinksInPath];
+  }
+  if (livePath) CFRelease(livePath);
+  if (diskInfo) CFRelease(diskInfo);
+  if (liveInfo) CFRelease(liveInfo);
+  if (disk) CFRelease(disk);
+  if (live) CFRelease(live);
+  return ok;
+}
+
+static bool signedHostParent(bool installed) {
   SecCodeRef self=nullptr,parent=nullptr;SecStaticCodeRef own=nullptr;
   CFDictionaryRef info=nullptr;SecRequirementRef requirement=nullptr;
   pid_t pid=getppid();
@@ -27,7 +59,7 @@ static bool signedHostParent() {
        [team rangeOfCharacterFromSet:allowed.invertedSet].location==NSNotFound) {
       NSString* expression=[NSString stringWithFormat:@"anchor apple generic and identifier \"com.uipilot.launcher\" and certificate leaf[subject.OU] = \"%@\"",team];
       valid=SecRequirementCreateWithString((__bridge CFStringRef)expression,kSecCSDefaultFlags,&requirement)==errSecSuccess &&
-            SecCodeCheckValidity(parent,kSecCSDefaultFlags,requirement)==errSecSuccess && getppid()==pid;
+            SecCodeCheckValidity(parent,kSecCSDefaultFlags,requirement)==errSecSuccess && (!installed || enclosingHostMatches(parent,requirement)) && getppid()==pid;
     }
   }
   if(requirement)CFRelease(requirement);
@@ -40,15 +72,20 @@ static bool signedHostParent() {
 
 #include "templates_live.h"
 
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) && defined(UIPILOT_SIGNED_INSTALLED)
+#error Conflicting installed renderer authorities
+#endif
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
 #include "installed_panel.h"
+#endif
+#ifdef UIPILOT_RUNTIME_LOCAL_QA
 extern "C" bool uipilot_runtime_local_renderer_parent(void);
 #endif
 
 int main(int argc,char** argv) {
   if(argc!=2) return 2;
   bool installed=false,independent=false;
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
   independent=!strcmp(argv[1],"--uipilot-internal-installed-window");
   installed=independent || !strcmp(argv[1],"--uipilot-internal-installed-panel");
 #endif
@@ -59,15 +96,20 @@ int main(int argc,char** argv) {
   @autoreleasepool {
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
     if(installed && !uipilot_runtime_local_renderer_parent()) return 3;
+    if(!installed && !signedHostParent(false)) return 3;
+#else
+    if(!signedHostParent(installed)) return 3;
 #endif
-    if(!installed && !signedHostParent()) return 3;
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
     uint8_t profile[9]{};
     uint64_t imageEpoch = 0;
     if(installed) {
       if(recv(UIP_RENDER_FD,profile,sizeof(profile),MSG_WAITALL)!=sizeof(profile)) return 3;
       for(size_t i=1;i<sizeof(profile);++i) imageEpoch=(imageEpoch<<8)|profile[i];
-      if(profile[0]>127 || bool(profile[0]&16)!=(imageEpoch!=0) || (independent && profile[0])) return 3;
+#ifdef UIPILOT_SIGNED_INSTALLED
+      if(profile[0] || imageEpoch) return 3;
+#endif
+      if(profile[0]>127 || bool(profile[0]&16)!=(imageEpoch!=0) || (independent && profile[0] > 3)) return 3;
     }
 #endif
     // This endpoint is private to the authenticated browser process, including
@@ -96,7 +138,7 @@ int main(int argc,char** argv) {
           stringByAppendingPathComponent:@"Chromium Embedded Framework.framework"].UTF8String;
       s.log_severity=LOGSEVERITY_DISABLE;CefString(&s.root_cache_path)=cache;
       CefRefPtr<SmokeClient> blank;
-#ifdef UIPILOT_RUNTIME_LOCAL_QA
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
       if(installed) blank=new InstalledPanel(cache,independent,profile[0],imageEpoch);
       else
 #endif

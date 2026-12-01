@@ -99,7 +99,7 @@ pub(crate) fn setup(app: &mut tauri::App) {
     let service = Arc::new(MacApplications::new(AppCache::new(), registries.main().clone(), management));
     app.manage(registries);
     app.manage(Arc::clone(&service));
-    if service.runtime.available() {
+    if service.runtime.presentation_services_available() {
         #[cfg(feature="macos-plugin-local-qa")]
         crate::public_plugins::panel_native_macos::cef_launcher::register(app.handle(),service.runtime.clone(),service.management.clone());
         let _ = service.management.history_paste.set(Arc::new(paste::PanelPaste(app.handle().clone())));
@@ -192,7 +192,7 @@ pub(crate) async fn search_apps(
     }
     if image_id.is_some() || image_command.is_some() {
         let (Some(display), Some(target)) = (image_id, image_command) else { return Err(Error::stale()); };
-        if submit != Some(true) || completion_origin.is_some() || !service.runtime.available() { return Err(Error::stale()); }
+        if submit != Some(true) || completion_origin.is_some() || !service.runtime.presentation_services_available() { return Err(Error::stale()); }
         let id = invocation_id.parse::<u64>().map_err(|_| Error::stale())?;
         if id.to_string() != invocation_id { return Err(Error::stale()); }
         let root = app.path().app_data_dir().map_err(|_| Error::unavailable())?;
@@ -219,6 +219,8 @@ pub(crate) async fn search_apps(
         let verify_return=crate::local_launcher_smoke::active() && query=="/demo-return QaReturn";
         #[cfg(feature="macos-plugin-local-qa")]
         if verify_return {println!("{{\"returnSearch\":true,\"submit\":{},\"origin\":{}}}",submit==Some(true),completion_origin.is_some());}
+        #[cfg(feature="macos-plugin-local-qa")]
+        let window_binding=stable_command_target.clone();
         let runtime_query = query.clone();
         let host = app.clone();
         let route = tauri::async_runtime::spawn_blocking(move || runtime.route_bound(&root, id, query_sequence, &runtime_query, theme, submit.unwrap_or(false), completion_origin, stable_command_target.as_ref(),
@@ -237,7 +239,14 @@ pub(crate) async fn search_apps(
             #[cfg(feature="macos-plugin-runtime-acceptance")]
             Route::Window(ticket) => {
                 #[cfg(feature="macos-plugin-local-qa")]
-                let ticket = ticket.with_timing(received,id,query_sequence);
+                let ticket = {
+                    let mut ticket=ticket.with_timing(received,id,query_sequence);
+                    if let Some(entry)=window_binding {
+                        let app=app.clone();
+                        ticket.hotkey_current=Some(Box::new(move ||crate::macos_host::command_hotkeys::entry_for(&app,id).as_ref()==Some(&entry)));
+                    }
+                    ticket
+                };
                 return launcher_panel::prepare_window(app, ticket, id).await.map(Some);
             }
             #[cfg(not(feature="macos-plugin-runtime-acceptance"))]

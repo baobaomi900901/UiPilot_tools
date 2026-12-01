@@ -23,7 +23,7 @@ pub(in crate::public_plugins) trait ReservedWindow: Send {
 
 pub(in crate::public_plugins) trait WindowRenderer: Send + Sync {
     fn ready(&self) -> bool;
-    fn reserve(&self, plugin: &str) -> Option<Box<dyn ReservedWindow>>;
+    fn reserve(&self, plugin: &str, window_flags: u8) -> Option<Box<dyn ReservedWindow>>;
 }
 
 struct Pending {
@@ -57,7 +57,7 @@ impl WindowTransfers {
         };
         #[cfg(feature="macos-plugin-local-qa")]
         stage("reserveStart");
-        let view = self.renderer.reserve(&ticket.plugin)?;
+        let view = self.renderer.reserve(&ticket.plugin, ticket.window_flags)?;
         #[cfg(feature = "macos-plugin-local-qa")]
         { stage("reserveReady"); smoke_timing("reserved", start); }
         let init = ticket.initialize(runtime, root, view.destination())?;

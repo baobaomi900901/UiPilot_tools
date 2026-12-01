@@ -475,14 +475,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let _=tauri::Emitter::emit_to(&app_handle,"main","message-center://state-changed",event);
     });
     let plugins=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>();
-    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.available()) && notifications.start() {
+    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r|r.presentation_services_available()) && notifications.start() {
         if let Some(timers)=crate::public_plugins::timer_macos::Timers::native(notifications.clone()){
             let _=plugins.inner().register_timers(timers);
         }
         let _=plugins.notifications.set(notifications);
     }
     #[cfg(feature = "macos-plugin-runtime-acceptance")]
-    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r| r.available()) {
+    if plugins.panel_runtime.get().and_then(std::sync::Weak::upgrade).is_some_and(|r| r.presentation_services_available()) {
         // Capture eligibility must be known before the first launcher steals focus.
         // A locked or invalid inventory leaves that invocation without a paste target.
         if let Ok(root) = app.path().app_data_dir() {

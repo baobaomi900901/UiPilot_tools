@@ -32,11 +32,19 @@ pub(crate) struct Registry {
     presented: Mutex<Option<(u64, u64, Entry)>>,
 }
 
+use crate::public_plugins::manifest::PublicOutputMode;
+fn ready(app:&AppHandle, mode:PublicOutputMode)->bool {
+    match mode {
+        PublicOutputMode::MainResult=>crate::macos_apps::command_runtime_available(app),
+        PublicOutputMode::Panel=>crate::macos_apps::panel_presentation_available(app),
+        PublicOutputMode::Window=>crate::macos_apps::window_presentation_available(app),
+    }
+}
 fn candidates(app: &AppHandle) -> Vec<(Entry, RuntimeCommand)> {
     if !crate::macos_apps::command_runtime_available(app) { return Vec::new(); }
     let Some(state) = app.try_state::<Arc<ManagementState>>() else { return Vec::new(); };
     let Ok(root) = app.path().app_data_dir() else { return Vec::new(); };
-    state.with(&root, |manager| manager.hotkey_candidates()).unwrap_or_default()
+    state.with(&root, |manager| manager.hotkey_candidates()).unwrap_or_default().into_iter().filter(|(_,c)|ready(app,c.output_mode)).collect()
 }
 
 fn refresh(app: AppHandle) {
@@ -142,7 +150,7 @@ pub(crate) fn save(
         root,
         epoch,
         edit,
-        || crate::macos_apps::command_runtime_available(app),
+        |mode| ready(app,mode),
         |key| super::hotkey::command_key_available(app, key),
         |chord, add| {
             on_main(app, move |app| {
@@ -200,7 +208,7 @@ impl Registry {
         root: &Path,
         epoch: ManagementEpoch,
         edit: Edit<'_>,
-        runtime_live: impl Fn() -> bool,
+        surface_ready: impl Fn(PublicOutputMode) -> bool,
         free: impl Fn(&str) -> bool,
         mut native: impl FnMut(Shortcut, bool) -> Result<(), Error>,
     ) -> Result<Snapshot, Error> {
@@ -222,6 +230,7 @@ impl Registry {
             validate()?;
             m.shortcut_target(plugin, command, key, revision)
         })?;
+        let runtime_live=|| runnable.is_some_and(&surface_ready);
         let persist = |needs_live: bool| {
             state.with_epoch(root, epoch.clone(), |m| {
                 validate()?;
@@ -230,7 +239,7 @@ impl Registry {
                 })
             })
         };
-        if !runnable || !runtime_live() {
+        if !runtime_live() {
             return persist(false);
         }
 
@@ -450,7 +459,7 @@ pub(crate) async fn resolve_public_plugin_command_entry(window: WebviewWindow, e
             || entry_for(&app, invocation).as_ref() != Some(&entry) { return Err("commandUnavailable"); }
         Ok(serde_json::json!({"pluginId":entry.plugin_id, "commandId":entry.command_id,
             "commandLabel": command.name, "inputPlaceholder": command.input_placeholder,
-            "inputRequired": command.input_required, "outputMode": "mainResult", "activationMode":command.mode}))
+            "inputRequired": command.input_required, "outputMode": command.output_mode, "activationMode":command.mode}))
     }).await.map_err(|_| "commandUnavailable")?
 }
 

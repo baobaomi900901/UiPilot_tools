@@ -6,7 +6,7 @@
 
 inline void registerAssetSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {
   constexpr int options=CEF_SCHEME_OPTION_STANDARD | CEF_SCHEME_OPTION_SECURE | CEF_SCHEME_OPTION_CORS_ENABLED;
-#if defined(UIPILOT_SIGNED_TEMPLATES) && !defined(UIPILOT_RUNTIME_LOCAL_QA)
+#if defined(UIPILOT_SIGNED_TEMPLATES) && !defined(UIPILOT_RUNTIME_LOCAL_QA) && !defined(UIPILOT_SIGNED_INSTALLED)
   constexpr const char* schemes[]={"uipilot-panel"};
 #else
   constexpr const char* schemes[]={"uipilot-panel","uipilot-window"};
@@ -45,9 +45,9 @@ constexpr size_t requestLimit(bool panel, std::string_view wire, size_t prefix) 
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
   constexpr std::string_view storageChunk = "storage.chunk\n";
   if (wire.substr(prefix).starts_with(storageChunk)) return prefix + storageChunk.size() + 48 + 32768;
+  if (wire.substr(prefix).starts_with("action\n")) return prefix+7+65792;
   if(panel) {
     if(wire.compare(prefix,12,"share.begin\n")==0) return prefix+12+65536;
-    if(wire.compare(prefix,7,"action\n")==0) return prefix+7+65792;
     if(wire.compare(prefix,7,"speech\n")==0) return prefix+7+100000;
     if(wire.compare(prefix,16,"clipboard.write\n")==0) return prefix+16+16384;
   }
@@ -56,6 +56,8 @@ constexpr size_t requestLimit(bool panel, std::string_view wire, size_t prefix) 
 }
 constexpr size_t replyLimit(bool panel, std::string_view operation) {
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
+  if (!panel && operation.starts_with("file\n")) return 6 * 8192 + 4096; // Escaped JSON and basename.
+  if (!panel && operation.starts_with("action\n")) return 65536 + 4096;
   if (operation.starts_with("storage.read\n")) return 32768;
   if (panel && operation == "speech\n{\"operation\":\"voices\"}") return 2 * 1024 * 1024; // Same bound as the native voice catalog.
   if (panel && operation == "image.take") return 65536; // 40 KiB encoded preview plus bounded descriptor.

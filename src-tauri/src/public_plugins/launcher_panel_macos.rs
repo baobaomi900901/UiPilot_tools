@@ -53,12 +53,19 @@ impl PanelCommand {
     }
 }
 pub(crate) struct PanelLaunch {
+    hotkey_current: Option<Box<dyn Fn()->bool + Send + Sync>>,
     pub(in crate::public_plugins) command: PanelCommand,
     admission: Arc<()>,
     epoch: ManagementEpoch,
     source: crate::result_registry::ExecutionTicket,
 }
 impl PanelLaunch {
+    pub(crate) fn bind_hotkey(&mut self, entry:&crate::macos_host::command_hotkeys::Entry,current:impl Fn()->bool+Send+Sync+'static)->bool {
+        if entry.plugin_id!=self.command.plugin || entry.command_id!=self.command.command ||
+            entry.binding_revision!=self.command.revision.to_string() || !current() {return false}
+        self.hotkey_current=Some(Box::new(current));
+        true
+    }
     #[cfg(feature="macos-plugin-local-qa")]
     pub(crate) fn translation_revision(&self) -> Option<u64> {
         (self.command.plugin=="com.uipilot.translate" && self.command.command=="default").then_some(self.command.revision)
@@ -122,6 +129,7 @@ impl LauncherRuntime {
             return None;
         }
         Some(PanelLaunch {
+            hotkey_current:None,
             command,
             admission,
             epoch,
@@ -156,7 +164,7 @@ impl LauncherRuntime {
                     };
                     if !Arc::ptr_eq(&lane.admission, &ticket.admission)
                         || !self.management.runtime_epoch_current(&ticket.epoch)
-                        || !destination.current(&command.plugin)
+                        || !destination.current(&command.plugin) || ticket.hotkey_current.as_ref().is_some_and(|current|!current())
                     {
                         return false;
                     }

@@ -123,6 +123,9 @@ pub(super) enum CommandDocument<'a> {
 }
 /// One explicit Window submission. The browser cannot construct or serialize this ticket.
 pub(crate) struct WindowLaunch {
+    window_flags: u8,
+    #[cfg(feature="macos-plugin-local-qa")]
+    pub(crate) hotkey_current:Option<Box<dyn Fn()->bool+Send+Sync>>,
     #[cfg(feature="macos-plugin-local-qa")]
     pub(super) timing: Option<(u64,u64)>,
     epoch: ManagementEpoch,
@@ -138,8 +141,9 @@ impl std::fmt::Debug for WindowLaunch {
 }
 impl WindowLaunch {
     pub(super) fn new(epoch: ManagementEpoch, admission: Arc<()>, plugin: String, command: String,
-        revision: u64, input: &str, theme: InvocationTheme) -> Self {
-        Self { epoch, admission, plugin, command, revision, input: input.into(), theme,
+        revision: u64, input: &str, theme: InvocationTheme, window_flags: u8) -> Self {
+        Self { epoch, admission, plugin, command, revision, input: input.into(), theme, window_flags,
+            #[cfg(feature="macos-plugin-local-qa")] hotkey_current:None,
             #[cfg(feature="macos-plugin-local-qa")] timing: None }
     }
     #[cfg(feature="macos-plugin-local-qa")]
@@ -161,6 +165,8 @@ impl WindowLaunch {
                 lane.invocation.is_some(), Arc::ptr_eq(&lane.admission, &self.admission),
                 runtime.management.runtime_epoch_current(&self.epoch), destination.current(&self.plugin));
         }
+        #[cfg(feature="macos-plugin-local-qa")]
+        if self.hotkey_current.as_ref().is_some_and(|current| !current()) {return None;}
         if !destination.current(&self.plugin) || !runtime.current(&self.admission, &self.epoch) { return None; }
         let (context, revision, invoked_at, data) = runtime.run_content_command(root, &self.epoch,
             CommandDocument::LauncherWindow(&self, destination), &self.input, self.theme)?;
@@ -177,10 +183,13 @@ impl WindowLaunch {
             theme:self.theme, invoked_at, instance_number:1, data,
         };
         Some(WindowInitialization { host:runtime.management.clone(), root:root.into(),
+            #[cfg(feature="macos-plugin-local-qa")] hotkey_current:self.hotkey_current,
             epoch:self.epoch, context, revision, update, origin: Some((Arc::downgrade(runtime),self.admission,destination.clone())) })
     }
 }
 pub(in crate::public_plugins) struct WindowInitialization {
+    #[cfg(feature="macos-plugin-local-qa")]
+    hotkey_current:Option<Box<dyn Fn()->bool+Send+Sync>>,
     host: Arc<ManagementState>,
     root: std::path::PathBuf,
     epoch: ManagementEpoch,
@@ -202,6 +211,8 @@ impl WindowInitialization {
             if let Some((runtime, owner, destination)) = &self.origin {
                 let Some(runtime) = runtime.upgrade() else { return false };
                 let Ok(lane) = runtime.lane.lock() else { return false };
+                #[cfg(feature="macos-plugin-local-qa")]
+                if self.hotkey_current.as_ref().is_some_and(|current| !current()) {return false;}
                 if !Arc::ptr_eq(&lane.admission, owner) || !runtime.management.runtime_epoch_current(&self.epoch)
                     || !destination.current(&self.context.plugin_id) || !destination.matches(session,&authority,&guard) { return false; }
                 swap();
@@ -333,6 +344,8 @@ impl LauncherRuntime {
             let execute = || {
                 #[cfg(feature="macos-plugin-runtime-acceptance")]
                 if let CommandDocument::LauncherWindow(ticket, destination) = target {
+                    #[cfg(feature="macos-plugin-local-qa")]
+                    if ticket.hotkey_current.as_ref().is_some_and(|current| !current()) {return None;}
                     if !self.current(&ticket.admission, epoch) || !destination.current(&ticket.plugin) { return None; }
                 }
                 {
@@ -433,7 +446,7 @@ impl LauncherRuntime {
         let update = super::super::window_document_macos::WindowUpdate {
             request_id:context.request_id.clone(), input:input.to_owned(), platform:"macos", theme, invoked_at, instance_number, data,
         };
-        Some(WindowInitialization {host:self.management.clone(),root:root.to_owned(),epoch:epoch.clone(),context,revision,update, #[cfg(feature="macos-plugin-runtime-acceptance")] origin:None})
+        Some(WindowInitialization {host:self.management.clone(),root:root.to_owned(),epoch:epoch.clone(),context,revision,update, #[cfg(feature="macos-plugin-local-qa")] hotkey_current:None, #[cfg(feature="macos-plugin-runtime-acceptance")] origin:None})
     }
     pub(in crate::public_plugins) fn panel_action(
         &self,

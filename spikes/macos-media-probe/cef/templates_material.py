@@ -57,4 +57,4 @@ def generate(out, package=None):
         data.append(f'constexpr char {name}[]='+json.dumps(value,ensure_ascii=False)+';')
     (out/'templates-assets.inc').write_text('\n'.join(data)+'\n')
     panel,window=bootstrap_sources(ROOT)
-    (out/'sdk.inc').write_text('#pragma once\nconstexpr char kPanelBootstrap[]='+json.dumps(panel,ensure_ascii=False)+';\n#ifdef UIPILOT_RUNTIME_LOCAL_QA\nconstexpr char kWindowBootstrap[]='+json.dumps(window,ensure_ascii=False)+';\n#else\nconstexpr char kWindowBootstrap[]="";\n#endif\n')
+    (out/'sdk.inc').write_text('#pragma once\nconstexpr char kPanelBootstrap[]='+json.dumps(panel,ensure_ascii=False)+';\n#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)\nconstexpr char kWindowBootstrap[]='+json.dumps(window,ensure_ascii=False)+';\n#else\nconstexpr char kWindowBootstrap[]="";\n#endif\n')

@@ -774,6 +774,30 @@ fn invalid_or_conflicting_command_changes_never_mutate_the_inventory() {
     assert_eq!(m.list().unwrap().revision, current.revision);
 }
 
+#[cfg(all(feature = "macos-plugin-signed-mainresult", not(feature = "macos-plugin-local-qa")))]
+#[test]
+fn signed_mainresult_catalog_excludes_older_candidate_permissions_after_reopen() {
+    let temp = Temp::new();
+    let path = temp.0.join("package/plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["minimumHostVersion"] = json!("0.4.0");
+    manifest["permissions"] = json!(["network.https"]);
+    manifest["network"] = json!({"httpsHosts":["httpbin.org"]});
+    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    {
+        let mut manager = Management::load(&temp.0).unwrap();
+        manager.network_candidate = true;
+        temp.install(&mut manager);
+        assert!(manager.runtime_catalog.iter().any(|command| command.plugin_id == ID));
+    }
+    let mut manager = Management::load(&temp.0).unwrap();
+    manager.main_results_only = true;
+    let snapshot = manager.list().unwrap();
+    assert!(snapshot.plugins.iter().any(|plugin| plugin.plugin_id == ID));
+    assert!(manager.runtime_catalog.is_empty());
+    assert!(manager.shortcut_catalog.is_empty());
+}
+
 #[test]
 fn closed_runtime_catalog_reflects_installed_command_favorites_renames_and_disable_on_reopen() {
     let temp = Temp::new();
@@ -2186,7 +2210,7 @@ fn command_shortcut_native_rejection_rollback_and_retry_preserve_the_durable_own
                     key: Some(key),
                     revision,
                 },
-                || true,
+                |_| true,
                 |_| true,
                 native,
             )
@@ -2278,7 +2302,7 @@ fn command_shortcut_uncertain_native_handle_requires_fresh_registration() {
                     key: Some(key),
                     revision,
                 },
-                || true,
+                |_| true,
                 |_| true,
                 native,
             )
@@ -2518,5 +2542,77 @@ fn installed_provider_panels_submit_from_verified_archives_without_credentials()
             }
         }
 
+    }
+}
+
+#[cfg(feature="macos-plugin-local-qa")]
+#[test]
+fn installed_panel_and_window_hotkeys_use_the_registered_binding_and_catalog_identity() {
+    use crate::macos_host::command_hotkeys::{Edit,Registry};
+    use crate::public_plugins::{launcher_runtime_macos::{InvocationTheme,LauncherRuntime,Route}, manifest::PublicOutputMode::*};
+    let temp=Temp::new();
+    let host=Arc::new(ManagementState::default());
+    host.enable_signed_network_candidate();
+    let catalog=crate::result_registry::ResultRegistries::default().main().clone();
+    let runtime=LauncherRuntime::local_service_with_registry(host.clone(),catalog.clone(),std::time::Duration::from_secs(30));
+    let keys=Registry::default();
+    for (n, (short, version, key, mode)) in [
+        ("demo-panel","1.0.5","Meta+J",Panel),
+        ("demo-win","1.0.4","Meta+Y",Window),
+    ].into_iter().enumerate() {
+        let plugin=format!("com.uipilot.{short}");
+        let query=format!("/{short} sample");
+        let archive=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/launcher-local-qa")
+            .join(format!("{plugin}-{version}-mac-qa.uipilot-plugin")).canonicalize().unwrap();
+        let prepared=host.with(&temp.0,|manager|{
+            let rev=manager.list()?.revision;
+            let ticket=manager.reserve(SourceKind::Archive,&rev)?;
+            manager.selected(ticket,Some(&archive))?.ok_or(Error::Stale)
+        }).unwrap();
+        host.commit_install(&temp.0,host.epoch().unwrap(),&prepared.token,&prepared.expected_revision,prepared.required_permissions).unwrap();
+        let rev=host.with(&temp.0,|m|Ok(m.list()?.revision)).unwrap();
+        let mut registration=None;
+        keys.save(&host,&temp.0,host.epoch().unwrap(),Edit{plugin:&plugin,command:"default",key:Some(key),revision:&rev},
+            |candidate|candidate==mode, |_|true, |k,add| {assert!(add);registration=Some(k);Ok(())}).unwrap();
+        assert!(registration.is_some());
+        let invocation=n as u64+1;
+        keys.present_confirmed_for_test(invocation,key);
+        let entry=keys.presented_entry(invocation).unwrap();
+        let current=|e:&crate::macos_host::command_hotkeys::Entry|keys.presented_entry(invocation).as_ref()==Some(e);
+        let enabled=host.with(&temp.0,|m|m.hotkey_candidates()).unwrap();
+        assert!(enabled.iter().any(|(e,c)|e==&entry && c.output_mode==mode));
+        catalog.on_show(invocation.to_string());
+        runtime.begin_invocation(invocation);
+        if mode==Window {
+            assert!(matches!(runtime.route_bound(&temp.0,invocation,1,&query,InvocationTheme::Light,true,None,Some(&entry),|_|false).unwrap(),Route::Stale));
+            let mut old=entry.clone();
+            old.binding_revision="0".into();
+            assert!(matches!(runtime.route_bound(&temp.0,invocation,2,&query,InvocationTheme::Light,true,None,Some(&old),|_|true).unwrap(),Route::Stale));
+            assert!(matches!(runtime.route_bound(&temp.0,invocation,3,&query,InvocationTheme::Light,true,None,Some(&entry),current).unwrap(),Route::Window(_)));
+        } else {
+            assert!(matches!(runtime.route(&temp.0,invocation,1,&query,InvocationTheme::Light,false,None).unwrap(),Route::NotHandled));
+            let (revision,rows)=host.launcher_surface_catalog(&temp.0,&query,true,true,true).unwrap();
+            let token=catalog.begin_query(crate::result_registry::QueryDomain::Application,&invocation.to_string(),1).unwrap();
+            let (request,result)=catalog.publish_if_latest(token,rows.into_iter().map(|r|crate::macos_apps::catalog_entry(r,revision)).collect(),
+                ||true,|id,rows|(id,rows.into_iter().next().unwrap().0)).unwrap();
+            let mut ticket=runtime.prepare_panel(&temp.0,invocation,1,&plugin,"default","sample",&request,&result).unwrap();
+            let mut wrong=entry.clone();
+            wrong.command_id="other".into();
+            assert!(!ticket.bind_hotkey(&wrong,||true));
+            assert!(!ticket.bind_hotkey(&entry,||false));
+            assert!(current(&entry) && ticket.bind_hotkey(&entry,||true));
+        }
+        // The saved gesture stays visible in settings after the structural
+        // permission is withdrawn, but is no longer a registration candidate.
+        host.with(&temp.0, |m|{
+            let snapshot=m.list()?;
+            let permission=if mode==Panel {PublicPermission::UiPanel} else {PublicPermission::UiWindow};
+            m.permission(&plugin,permission,false,&snapshot.revision)?;
+            assert!(!m.hotkey_candidates()?.iter().any(|(e,_)|e.plugin_id==plugin));
+            let snapshot=m.list()?;
+            let command=&snapshot.plugins.iter().find(|row|row.plugin_id==plugin).unwrap().commands[0];
+            assert_eq!(command.hotkey.as_deref(),Some(key));
+            Ok(())
+        }).unwrap();
     }
 }

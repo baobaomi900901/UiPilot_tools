@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #include "panel_pixels.h"
@@ -37,6 +38,8 @@ typedef bool (*PanelInput)(const void*, const uint8_t*,size_t);
 @property(copy) NSString* mark;
 @property NSRange selection;
 @property(strong) NSTimer* poller;
+@property(strong) NSOpenPanel* filePicker;
+@property(strong) NSURL* selectedScope;
 @end
 static NSMapTable<NSString*,UiPluginShell*>* shells() {
   static NSMapTable* table=[NSMapTable strongToWeakObjectsMapTable];return table;
@@ -307,9 +310,52 @@ extern "C" void uipilot_panel_view_share_hidden(void* handle,bool hidden) {
   if(hidden) [view loseContentFocus];
   view.hidden=hidden || NSIsEmptyRect(view.frame);
 }
+// The plugin never receives a path. Only this view's attached system sheet
+// can grant transient read access, which ends after the bounded native read.
+extern "C" bool uipilot_cef_pick_text(void* handle,void* context,
+    void (*complete)(void*,int32_t,const uint8_t*,size_t)) {
+  if(!NSThread.isMainThread || !handle || !context || !complete) return false;
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  UiPluginShell* shell=view.shell;
+  if(!shell || shell.active!=view || shell.retired || !shell.isVisible || !shell.isKeyWindow ||
+     shell.attachedSheet || view.filePicker || !view->input) return false;
+  NSOpenPanel* picker=[NSOpenPanel openPanel];
+  picker.canChooseFiles=YES;picker.canChooseDirectories=NO;picker.allowsMultipleSelection=NO;
+  picker.resolvesAliases=NO;picker.allowedContentTypes=@[UTTypePlainText,UTTypeJSON,UTTypeData];
+  picker.prompt=@"导入";picker.title=@"选择文本文件";
+  view.filePicker=picker;
+  [picker beginSheetModalForWindow:shell completionHandler:^(NSModalResponse response) {
+    view.filePicker=nil;
+    if(view.shell!=shell || shell.active!=view || shell.retired || !view->input) {
+      complete(context,-1,nullptr,0);return;
+    }
+    if(response==NSModalResponseCancel) { complete(context,0,nullptr,0);return; }
+    NSURL* url=picker.URL;
+    const char* path=response==NSModalResponseOK && url.isFileURL ? url.fileSystemRepresentation : nullptr;
+    if(!path) { complete(context,-1,nullptr,0);return; }
+    if([url startAccessingSecurityScopedResource]) view.selectedScope=url;
+    complete(context,1,(const uint8_t*)path,strlen(path));
+  }];
+  return true;
+}
+extern "C" bool uipilot_cef_smoke_cancel_sheet(void* handle) {
+  if(!NSThread.isMainThread || !handle) return false;
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  if(!view.filePicker || view.shell.active!=view || view.shell.attachedSheet!=view.filePicker) return false;
+  [view.filePicker cancel:nil];return true;
+}
+extern "C" void uipilot_cef_finish_picker(void* handle,bool focus) {
+  if(!NSThread.isMainThread || !handle) return;
+  UiInstalledPanelView* view=(__bridge UiInstalledPanelView*)handle;
+  [view.selectedScope stopAccessingSecurityScopedResource];view.selectedScope=nil;
+  if(focus && view.shell.active==view && view.shell.visible && view->input)
+    [view.shell makeFirstResponder:view];
+}
 extern "C" void uipilot_panel_view_close(void* handle) {
   if(!NSThread.isMainThread || !handle) return;
   UiInstalledPanelView* view=(__bridge_transfer UiInstalledPanelView*)handle;
+  [view.filePicker cancel:nil];
+  uipilot_cef_finish_picker(handle,false);
   [view cancelPointer];
   [NSNotificationCenter.defaultCenter removeObserver:view.blurObserver];
   view.blurObserver=nil;

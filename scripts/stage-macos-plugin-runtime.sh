@@ -63,12 +63,21 @@ else
     codesign --force --preserve-metadata=flags,runtime --sign "$identity" "$app"
 fi
 codesign --verify --strict --deep "$app"
+# Check the running host against the service after signing. codesign verification
+# alone does not exercise the product identifier, entitlements or same-team policy.
+expected_code=0
+expected_report='{"status":"eligibleNotConnected","connectionsCreated":0}'
 if [[ "$identity" = - ]]; then
-    code=0
-    "$app/Contents/MacOS/$exe" --plugin-runtime-preflight > "$stage/report" || code=$?
-    test "$code" = 3
-    grep -Fxq '{"status":"blockedSigningIdentity","connectionsCreated":0}' "$stage/report"
+    expected_code=3
+    expected_report='{"status":"blockedSigningIdentity","connectionsCreated":0}'
 fi
+code=0
+"$app/Contents/MacOS/$exe" --plugin-runtime-preflight > "$stage/report" || code=$?
+if [[ "$code" != "$expected_code" || "$(cat "$stage/report")" != "$expected_report" ]]; then
+    echo 'Staged host rejected the expected Runtime signing profile' >&2
+    exit 1
+fi
+cat "$stage/report"
 # Darwin renamex_np with RENAME_EXCL makes publication atomic even if another
 # process creates the destination between our initial check and this step.
 python3 - "$app" "$destination" <<'PYCODE'
