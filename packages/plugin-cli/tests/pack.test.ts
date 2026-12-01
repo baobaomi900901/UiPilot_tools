@@ -212,3 +212,29 @@ it.each([false, true])('production Host 0.6 packs complete commands arrays (sing
   expect(await readFile(join(request.root, 'second.uipilot-plugin'))).toEqual(bytes)
   expect(second.output.sha256).toBe(result.output.sha256)
 })
+
+it.each(['panel','window','mainResult'])('validates the same scoped HTTPS %s action archive on both desktop hosts', async role => {
+  const request = await setup()
+  const path = join(request.source, 'plugin.json')
+  const manifest = JSON.parse(await readFile(path, 'utf8'))
+  manifest.minimumHostVersion = '0.22.0'
+  manifest.command.outputMode = role
+  manifest.permissions = ['network.https']
+  manifest.network = { httpsHosts:['api.example.com'], credentials:[
+    { id:'account', type:'bearer', settingKey:'token', host:'api.example.com' },
+  ] }
+  manifest.settings = [{type:'secret',key:'token',label:'Fixture'}]
+  if (role === 'mainResult') manifest.runtime.resultActions = true
+  else {
+    manifest.permissions.push('ui.' + role)
+    manifest[role] = {entry:'dist/view.html',runtimeActions:true}
+    await writeFile(join(request.source,'dist/view.html'),'<!doctype html><title>Fixture</title>')
+  }
+  await writeFile(path, JSON.stringify(manifest))
+  const built = await packPackage(request, options)
+  expect(built).toMatchObject({created:true,validation:{valid:true}})
+  const archive = readArchiveSnapshot(await readFile(request.output))
+  expect(validateSnapshot(archive,request.output,'windows').valid).toBe(true)
+  expect(validateSnapshot(archive,request.output,'macos','macos-signed').valid).toBe(true)
+  expect(validateSnapshot(archive,request.output,'macos').valid).toBe(false)
+})

@@ -77,8 +77,12 @@ function row(v: unknown, previewToken?: string): MacPluginRow | null {
   if (names.includes('timer.control') && !(names.includes('notifications.publish') && names.includes('ui.window'))) return null
   if ((names.includes('files.openText') || names.includes('notifications.publish')) && !names.includes('ui.window')) return null
   if (names.includes('ui.window')) {
-    const allowed = names.includes('files.openText') ? ['ui.window', 'files.openText'] : ['ui.window', 'notifications.publish', 'timer.control']
-    if (names.some(name => !allowed.includes(name)) || (names.includes('files.openText') && names.length !== 2)) return null
+    const scopes = [
+      ['ui.window', 'network.https'],
+      ['ui.window', 'files.openText'],
+      ['ui.window', 'notifications.publish', 'timer.control'],
+    ]
+    if (!scopes.some(scope => names.every(name => scope.includes(name)))) return null
   }
   if (v.permissions.some(p => p.permission === 'clipboard.history.paste') &&
       !['ui.panel','clipboard.history.read'].every(required => (v.permissions as {permission:string}[]).some(p => p.permission === required))) return null

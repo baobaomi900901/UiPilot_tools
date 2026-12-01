@@ -664,7 +664,7 @@ impl PublicManifestV1 {
         validate_manifest(self, &host, true).is_ok()
             && self.panel.is_none() && self.window.is_none() && self.share.is_none()
             && supported_permissions
-            && !(self.runtime.result_actions && self.network.is_some())
+            && (self.network.is_none() || !self.runtime.result_actions || is_network_result_action(self))
             && self.normalized_commands().all(|(_, cmd)| {
                 cmd.output_mode == PublicOutputMode::MainResult && cmd.input_capabilities.is_empty()
             })
@@ -673,6 +673,7 @@ impl PublicManifestV1 {
     // Only return a role implemented by the installed-document presenter.
     #[cfg(target_os="macos")]
     pub(crate) fn signed_surface(&self) -> Option<PublicOutputMode> {
+        if let Some(surface) = runtime_https_surface(self) { return Some(surface); }
         if is_signed_provider_panel(self) || is_offline_sdk_panel(self) { return Some(PublicOutputMode::Panel); }
         if is_mac_offline_action_window(self) { return Some(PublicOutputMode::Window); }
         let command=self.legacy_command()?;
@@ -914,6 +915,66 @@ pub(super) fn mac_provider_panel(manifest: &PublicManifestV1) -> bool {
         && permissions.iter().all(|permission| manifest.permissions.contains(permission))
 }
 
+// HTTPS belongs to the Runtime request. No renderer flag, share capability,
+// provider credential, or file access follows from this declaration.
+fn runtime_https_surface(manifest: &PublicManifestV1) -> Option<PublicOutputMode> {
+    use PublicPermission::{NetworkHttps, UiPanel, UiWindow};
+    let command = manifest.legacy_command()?;
+    if !manifest
+        .supported_platforms
+        .contains(&PublicPlatform::Macos)
+        || command.activation_mode != PublicActivationMode::Submit
+        || !command.input_capabilities.is_empty()
+        || manifest.runtime.result_actions
+        || manifest.network.is_none()
+        || manifest.share.is_some()
+        || manifest.permissions.len() != 2
+        || !manifest.permissions.contains(&NetworkHttps)
+    {
+        return None;
+    }
+    match command.output_mode {
+        PublicOutputMode::Panel
+            if manifest.permissions.contains(&UiPanel)
+                && manifest.window.is_none()
+                && manifest
+                    .panel
+                    .as_ref()
+                    .is_some_and(|p| valid_entry(&p.entry, "html")) =>
+        {
+            Some(PublicOutputMode::Panel)
+        }
+        PublicOutputMode::Window
+            if manifest.permissions.contains(&UiWindow)
+                && manifest.panel.is_none()
+                && manifest
+                    .window
+                    .as_ref()
+                    .is_some_and(|w| valid_entry(&w.entry, "html")) =>
+        {
+            Some(PublicOutputMode::Window)
+        }
+        _ => None,
+    }
+}
+
+fn is_network_result_action(manifest: &PublicManifestV1) -> bool {
+    use PublicPermission::{ClipboardWrite, NetworkHttps, UrlOpen};
+    manifest.network.is_some()
+        && manifest.share.is_none()
+        && manifest.runtime.result_actions
+        && manifest.panel.is_none()
+        && manifest.window.is_none()
+        && manifest.permissions.contains(&NetworkHttps)
+        && manifest
+            .permissions
+            .iter()
+            .all(|p| matches!(p, NetworkHttps | ClipboardWrite | UrlOpen))
+        && manifest.normalized_commands().all(|(_, c)| {
+            c.output_mode == PublicOutputMode::MainResult && c.input_capabilities.is_empty()
+        })
+}
+
 /// An offline Panel can request independent text effects without acquiring network or provider access.
 pub(super) fn is_offline_sdk_panel(manifest: &PublicManifestV1) -> bool {
     manifest.supported_platforms.contains(&PublicPlatform::Macos)
@@ -932,6 +993,9 @@ pub(super) fn is_offline_sdk_panel(manifest: &PublicManifestV1) -> bool {
 
 pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOutputMode> {
     let command = manifest.legacy_command()?;
+    if cfg!(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation")) {
+        if let Some(surface) = runtime_https_surface(manifest) { return Some(surface); }
+    }
     if mac_provider_panel(manifest) || (cfg!(feature = "macos-plugin-signed-presentation") && is_offline_sdk_panel(manifest)) {
         return Some(PublicOutputMode::Panel);
     }
@@ -1211,7 +1275,7 @@ fn validate_manifest(
     let minimum_host = parse_canonical_version(&manifest.minimum_host_version)
         .ok_or(PublicPackageError::InvalidPackage)?;
     let presentation_candidate = cfg!(feature = "macos-plugin-local-qa")
-        || (cfg!(feature = "macos-plugin-signed-presentation") && (is_signed_provider_panel(manifest) || is_offline_sdk_panel(manifest)));
+        || (cfg!(feature = "macos-plugin-signed-presentation") && (is_signed_provider_panel(manifest) || is_offline_sdk_panel(manifest) || runtime_https_surface(manifest).is_some()));
     let local_panel = presentation_candidate && mac_https_candidate
         && host.platform == PublicPlatform::Macos
         && basic_mac_surface(manifest) == Some(PublicOutputMode::Panel);
@@ -1222,7 +1286,8 @@ fn validate_manifest(
     let shared_windows_target = host.platform == PublicPlatform::Windows
         && manifest.supported_platforms.contains(&PublicPlatform::Macos);
     let windows_provider = windows_only || (shared_windows_target && is_signed_provider_panel(manifest));
-    let windows_panel = windows_provider || (shared_windows_target && is_offline_sdk_panel(manifest));
+    let https_surface = runtime_https_surface(manifest);
+    let windows_panel = windows_provider || (shared_windows_target && (is_offline_sdk_panel(manifest) || https_surface == Some(PublicOutputMode::Panel)));
     let windows_history = windows_only || (shared_windows_target && is_signed_history_panel(manifest));
     if manifest.share.is_some()
         && (minimum_host < SHARE_MIN_HOST
@@ -1261,7 +1326,7 @@ fn validate_manifest(
         && manifest.window.as_ref().is_some_and(|window| window.entry == "dist/window.html");
     let scoped_file_window = (mac_https_candidate && host.platform == PublicPlatform::Macos && is_mac_file_window(manifest))
         || desktop_file_window;
-    let scoped_window_actions = scoped_file_window || (is_mac_offline_action_window(manifest)
+    let scoped_window_actions = scoped_file_window || ((is_mac_offline_action_window(manifest) || https_surface == Some(PublicOutputMode::Window))
         && (shared_windows_target || (basic_window && cfg!(any(feature="macos-plugin-local-qa", feature="macos-plugin-signed-presentation")))));
     let scoped_history=mac_https_candidate && host.platform==PublicPlatform::Macos && is_mac_history_panel(manifest);
     let has_result_paste = manifest.permissions.contains(&PublicPermission::ClipboardPaste);
@@ -1279,7 +1344,9 @@ fn validate_manifest(
                 && (!has_result_paste || (command.activation_mode == PublicActivationMode::Submit
                     && command.input_capabilities.is_empty()))
         });
-    let windows_actions = windows_only || (shared_windows_target && is_shared_result_action_package(manifest));
+    let scoped_network_action = mac_https_candidate && host.platform == PublicPlatform::Macos && is_network_result_action(manifest);
+    let scoped_actions = scoped_actions || scoped_network_action;
+    let windows_actions = windows_only || (shared_windows_target && (is_shared_result_action_package(manifest) || is_network_result_action(manifest)));
     let scoped_https = mac_https_candidate && host.platform == PublicPlatform::Macos
         && manifest.supported_platforms.contains(&PublicPlatform::Macos)
         && manifest.legacy_command().is_some_and(|c| c.activation_mode == PublicActivationMode::Submit && c.output_mode == PublicOutputMode::MainResult)
@@ -1288,6 +1355,7 @@ fn validate_manifest(
     let scoped_youdao = scoped_https && manifest.network.as_ref().is_some_and(|n| n.https_hosts.iter().any(|h| h == "openapi.youdao.com"))
         && manifest.permissions.iter().filter(|p| p.is_host_service()).all(|p| *p == PublicPermission::CredentialsYoudaoTranslation);
     let shared_youdao = shared_windows_target && is_desktop_youdao_main_result(manifest);
+    let scoped_https = scoped_https || scoped_network_action || (mac_https_candidate && (local_panel || basic_window) && https_surface.is_some());
     if manifest.permissions.iter().any(|p| p.is_host_service())
         && (minimum_host < [0, 15, 0] || (!windows_provider && !scoped_youdao && !shared_youdao && !local_provider))
     {

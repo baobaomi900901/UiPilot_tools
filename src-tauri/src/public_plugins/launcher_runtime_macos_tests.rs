@@ -1900,3 +1900,7 @@ fn three_demo_return_frozen_service_and_copy() {
         Ok(HostCopyOutcome::Accepted)
     }).unwrap();
 }
+
+#[cfg(feature = "macos-plugin-signed-presentation")]
+#[path = "runtime_https_surface_tests.rs"]
+mod runtime_https_surface;

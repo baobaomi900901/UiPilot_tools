@@ -496,6 +496,8 @@ function sharedDesktopSurface(m: PublicManifestV1, signedMac: boolean): 'panel' 
   if (!m.panel && !m.window && !m.share && normalizedCommands(m).every(({ command }) =>
     command.outputMode === 'mainResult' && !command.inputCapabilities?.length)) {
     if (!m.runtime.resultActions && !m.network && m.permissions.every(p => p === 'clipboard.write')) return 'return'
+    if (m.runtime.resultActions && m.network && m.permissions.includes('network.https') &&
+        m.permissions.every(p => p === 'network.https' || p === 'clipboard.write' || p === 'url.open')) return 'actions'
     if (m.runtime.resultActions && !m.network &&
         m.permissions.every(p => p === 'clipboard.write' || p === 'url.open' || p === 'clipboard.paste') &&
         (!m.permissions.includes('clipboard.paste') || normalizedCommands(m).every(({ command }) => command.activationMode === 'submit'))) return 'actions'
@@ -510,6 +512,12 @@ function sharedDesktopSurface(m: PublicManifestV1, signedMac: boolean): 'panel' 
   const same = (actual: readonly string[], expected: readonly string[]) =>
     actual.length === expected.length && expected.every(value => actual.includes(value))
   const inputs = c.inputCapabilities ?? []
+  if (m.network && !m.share && !inputs.length) {
+    if (c.outputMode === 'panel' && m.panel && !m.window && validEntry(m.panel.entry, 'html') &&
+        same(m.permissions, ['ui.panel', 'network.https'])) return 'panel'
+    if (c.outputMode === 'window' && m.window && !m.panel && validEntry(m.window.entry, 'html') &&
+        same(m.permissions, ['ui.window', 'network.https'])) return m.window.runtimeActions ? 'window-actions' : 'window'
+  }
   const plain = !m.network && !m.share && !inputs.length
   if (c.outputMode === 'window' && plain && !m.panel && m.window?.runtimeActions && validEntry(m.window.entry, 'html')) {
     if (same(m.permissions, ['ui.window'])) return 'window-actions'

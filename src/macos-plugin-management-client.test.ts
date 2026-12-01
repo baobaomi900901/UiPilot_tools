@@ -202,3 +202,12 @@ it.each([
   expect(parse({pluginId:'com.test.other'})).toBeNull()
   expect(parse({permissions:row.permissions.filter(p=>p.permission !== 'ui.panel')})).toBeNull()
 })
+
+it('lists a network Window with its approved hosts, excluding unrelated Window privileges', () => {
+  const permissions=['ui.window','network.https'].map(permission => ({permission,granted:false}))
+  const candidate={...plugin,permissions,httpsHosts:['api.example.com']}
+  const preview={token:'scoped',expectedRevision:'1',plugin:candidate,requiredPermissions:['network.https']}
+  expect(parseMacPluginPreview(preview)?.plugin.httpsHosts).toEqual(candidate.httpsHosts)
+  expect(parseMacPluginPreview({...preview,plugin:{...candidate,
+    permissions:[...permissions,{permission:'notifications.publish',granted:false}]}})).toBeNull()
+})
