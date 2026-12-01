@@ -218,10 +218,25 @@
     "linkedTestGroups": 14,
     "linkedCases": 113,
     "signedMacCliAndWindowsCliValidatedArchives": 5,
-    "nativeDeviceLogPending": true,
+    "nativeDeviceLogPending": false,
     "command": "tests\\run-windows-plugin-tests.cmd",
     "returnLog": "tests\\windows-execution.log",
-    "portableBuildVerification": "windows-x64-9cac0299/verification.json"
+    "portableBuildVerification": "windows-x64-9cac0299/verification.json",
+    "nativeExecution": {
+      "testProgramSource": "88459483",
+      "hostSource": "9cac0299",
+      "osBuild": "10.0.26300.0",
+      "powerShellVersion": "5.1.26100.9974",
+      "startedUtc": "2026-12-01T21:33:59.4868395Z",
+      "passedGroups": 14,
+      "passedSelectedTests": 113,
+      "failedSelectedTests": 0,
+      "additionalArchiveStagingTestsPassed": 1,
+      "stagedAndUpgradedOrReplaced": 5,
+      "testExecutableSha256": "ef53b77d02e3931db52333836681995a68b95f64b8b8054b51365da01973425b",
+      "evidence": "windows-native-88459483/windows-execution.log",
+      "logSha256": "24735d64f891e2c75ca8f2d54170652e1146fab14bd53ed0e011d4a85f43250b"
+    }
   },
   "macReleaseIdentityControl": {
     "distribution": "ad-hoc negative control",
@@ -258,7 +273,7 @@
     "evidence": "signed-final-9cac0299/readonly-image-controls.json"
   },
   "manualOutstanding": [
-    "Windows x64 native test execution and MSVC/NSIS installer verification",
+    "Windows visible desktop launcher and native MSVC/NSIS installer verification",
     "Same-team Developer ID runtime/XPC/CEF positive paths, keychain save/restart/clear, notarization and Gatekeeper",
     "Credentialed live OCR and translation, authorized real selection, cross-app paste and system file selection",
     "Screen Recording permission, multi-display drag, clipboard and PNG through the screenshot reviewer"
