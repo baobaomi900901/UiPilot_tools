@@ -261,3 +261,9 @@ pub(crate) fn frozen_templates_first(
 ) -> Option<Vec<u8>> {
     super::xpc::frozen_templates_first(store, module, request, peer, deadline)
 }
+
+#[cfg(feature = "macos-plugin-signed-installed-acceptance")]
+pub(crate) fn frozen_workbench_first(store: FixedStore, request: &str, peer: std::os::fd::OwnedFd,
+    deadline: std::time::Instant) -> Option<Vec<u8>> {
+    super::xpc::frozen_workbench_first(store, request, peer, deadline)
+}

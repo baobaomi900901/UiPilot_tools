@@ -17,6 +17,7 @@ pub(super) struct SignedAcceptance;
 
 #[cfg(feature="macos-plugin-renderer-acceptance")]
 struct FirstRead {
+    key: &'static str,
     peer: std::os::fd::OwnedFd,
     used: AtomicBool,
 }
@@ -46,7 +47,7 @@ impl Port {
             serde_json::from_slice(bytes).ok()?;
         #[cfg(feature="macos-plugin-renderer-acceptance")]
         if let Some(first)=&self.first_read {
-            if !matches!(&call.request,DataOperation::StorageGet{key} if key=="templates.catalog-v1") ||
+            if !matches!(&call.request,DataOperation::StorageGet{key} if key==first.key) ||
                first.used.swap(true,Ordering::AcqRel) {return None;}
         }
         let (request_limit, reply_limit) = match &call.request {
@@ -335,7 +336,8 @@ pub(super) fn frozen_templates_first(
     peer: std::os::fd::OwnedFd,
     deadline: Instant,
 ) -> Option<Vec<u8>> {
-    frozen_templates_with(
+    frozen_first_with(
+        FixedDocument::Templates,
         data,
         module,
         id,
@@ -346,7 +348,25 @@ pub(super) fn frozen_templates_first(
 }
 
 #[cfg(feature = "macos-plugin-renderer-acceptance")]
-fn frozen_templates_with(
+#[derive(Clone, Copy)]
+enum FixedDocument {
+    Templates,
+    #[cfg(feature = "macos-plugin-signed-installed-acceptance")]
+    Workbench,
+}
+
+#[cfg(feature = "macos-plugin-signed-installed-acceptance")]
+pub(super) fn frozen_workbench_first(
+    data: super::super::runtime_data_macos::RuntimeDataHost, id: &str, peer: std::os::fd::OwnedFd, deadline: Instant,
+) -> Option<Vec<u8>> {
+    frozen_first_with(FixedDocument::Workbench, data,
+        include_bytes!("../../../examples/public-plugins/com.uipilot.demo-json-workbench/package/dist/runtime.js"),
+        id, peer, deadline, |frame, remaining, end, port| SignedAcceptance.submit_port(frame, remaining, end, port))
+}
+
+#[cfg(feature = "macos-plugin-renderer-acceptance")]
+fn frozen_first_with(
+    document: FixedDocument,
     mut data: super::super::runtime_data_macos::RuntimeDataHost,
     module: &[u8],
     id: &str,
@@ -360,13 +380,16 @@ fn frozen_templates_with(
     use super::super::runtime_data_macos::{NetworkAccess, ServiceAccess};
     use sha2::{Digest, Sha256};
     // This function is a fixed-fixture contract, not a module submission API.
-    if format!("{:x}", Sha256::digest(module))
-        != "93bc233c75db3e65cdf6781710e13a041c6abc95f933b1e152a9384f86e76194"
-    {
+    let (plugin, key, digest) = match document {
+        FixedDocument::Templates => ("com.uipilot.templates", "templates.catalog-v1", "93bc233c75db3e65cdf6781710e13a041c6abc95f933b1e152a9384f86e76194"),
+        #[cfg(feature = "macos-plugin-signed-installed-acceptance")]
+        FixedDocument::Workbench => ("com.uipilot.json-workbench", "workbench.draft", "5b49ea0b8d17d5c26047b72bf2276a50c646f4cf7a3bf0ef78a01a57db450bde"),
+    };
+    if format!("{:x}", Sha256::digest(module)) != digest {
         return None;
     }
     let owner = PluginRequestContext {
-        plugin_id: "com.uipilot.templates".into(),
+        plugin_id: plugin.into(),
         plugin_generation: 1,
         request_id: id.into(),
     };
@@ -394,7 +417,7 @@ fn frozen_templates_with(
         deadline,
         cancel: Cancellation(Arc::default()),
         first_read: Some(FirstRead {
-            peer,
+            key, peer,
             used: AtomicBool::new(false),
         }),
     });
@@ -410,11 +433,23 @@ fn frozen_templates_with(
             "remainingMs":remaining,"deadlineUptimeNs":end})).ok()?;
         let response = submit(&frame, remaining, end, &port).ok()?;
         let terminal: serde_json::Value = serde_json::from_slice(&response.raw).ok()?;
-        if terminal != json!({"requestId":id,"data":{"ok":true,"filter":input,"templates":[]}})
+        let expected = match document {
+            FixedDocument::Templates => json!({"ok":true,"filter":input,"templates":[]}),
+            #[cfg(feature = "macos-plugin-signed-installed-acceptance")]
+            FixedDocument::Workbench => json!({"ok":true,"revision":0,"text":"","hasSaved":false}),
+        };
+        if terminal != json!({"requestId":id,"data":expected})
             || !port.first_read.as_ref()?.used.load(Ordering::Acquire)
             || !port.current()
         {
             return None;
+        }
+        #[cfg(feature = "macos-plugin-signed-installed-acceptance")]
+        if matches!(document, FixedDocument::Workbench) {
+            return serde_json::to_vec(&super::super::window_document_macos::WindowUpdate {
+                request_id: id.into(), input: input.into(), platform:"macos", theme:PluginInvocationTheme::Light,
+                invoked_at:time, instance_number:1, data:terminal.get("data")?.clone(),
+            }).ok();
         }
         serde_json::to_vec(&PluginPanelUpdate {
             request_id: id.into(),
@@ -460,7 +495,8 @@ fn signed_templates_fixed_command_uses_exact_quickjs_read_and_current_peer() {
         }
         let mut browser = Some(browser);
         let mut submissions = 0;
-        let dto = frozen_templates_with(
+        let dto = frozen_first_with(
+            FixedDocument::Templates,
             prepare_fixed_store(root.path()).unwrap(),
             module,
             "public-request-1234567890abcdef",
@@ -494,6 +530,36 @@ fn signed_templates_fixed_command_uses_exact_quickjs_read_and_current_peer() {
     assert_eq!(run("extra", &module.stdout), (0, None));
     assert_eq!(run("retired", &module.stdout), (1, None));
     assert_eq!(run("current", b"wrong module"), (0, None));
+}
+
+#[cfg(all(test, feature = "macos-plugin-signed-installed-acceptance"))]
+#[test]
+fn signed_window_first_runs_original_workbench_and_rejects_stale_owner() {
+    use std::os::unix::net::UnixStream;
+    let module = include_bytes!("../../../examples/public-plugins/com.uipilot.demo-json-workbench/package/dist/runtime.js");
+    for retired in [false,true] {
+        let root=tempfile::tempdir_in("/private/tmp").unwrap();
+        let (host, renderer)=UnixStream::pair().unwrap();
+        let request="public-request-9876543210abcdef";
+        let dto=frozen_first_with(FixedDocument::Workbench,prepare_fixed_store(root.path()).unwrap(),
+            module,request,host.into(),Instant::now()+Duration::from_secs(5),|frame,_,_,port|{
+                let owner=port.binding.context();
+                assert_eq!(owner.plugin_id,"com.uipilot.json-workbench");
+                assert_eq!(owner.plugin_generation,1);
+                assert_eq!(owner.request_id,request);
+                let invalid=json!({"context":owner,"callId":1,"request":{"operation":"storageGet","key":"templates.catalog-v1"}});
+                assert!(port.call(&serde_json::to_vec(&invalid).unwrap(), |_|panic!("wrong key admitted")).is_none());
+                let result=frozen_local_submit(frame,port);
+                if retired { renderer.shutdown(std::net::Shutdown::Both).unwrap(); }
+                result
+            });
+        if retired { assert!(dto.is_none()); } else {
+            let dto:serde_json::Value=serde_json::from_slice(&dto.unwrap()).unwrap();
+            assert_eq!(dto["requestId"],request);
+            assert_eq!(dto["instanceNumber"],1);
+            assert_eq!(dto["data"],json!({"ok":true,"revision":0,"text":"","hasSaved":false}));
+        }
+    }
 }
 
 #[cfg(all(test, feature = "macos-plugin-renderer-acceptance"))]
@@ -552,7 +618,8 @@ fn frozen_templates_abi_dto_for_owned_renderer() {
     assert!(material.status.success());
     let (peer, _browser) = UnixStream::pair().unwrap();
     let root = tempfile::tempdir_in("/private/tmp").unwrap();
-    let dto = frozen_templates_with(
+    let dto = frozen_first_with(
+        FixedDocument::Templates,
         prepare_fixed_store(root.path()).unwrap(),
         &material.stdout,
         &format!("public-request-{suffix}"),
@@ -561,6 +628,22 @@ fn frozen_templates_abi_dto_for_owned_renderer() {
         |f, _, _, p| frozen_local_submit(f, p),
     )
     .unwrap();
+    println!("FIXED_RUNTIME_DTO {}", std::str::from_utf8(&dto).unwrap());
+}
+
+#[cfg(all(test, feature = "macos-plugin-signed-installed-acceptance"))]
+#[test]
+#[ignore = "exports the exact local engine result for an owned offline Window renderer"]
+fn frozen_workbench_abi_dto_for_owned_renderer() {
+    use std::os::unix::net::UnixStream;
+    let suffix = std::env::var("UIPILOT_QA_FIRST_REQUEST").unwrap();
+    assert!(suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (peer, _renderer) = UnixStream::pair().unwrap();
+    let root = tempfile::tempdir_in("/private/tmp").unwrap();
+    let module = include_bytes!("../../../examples/public-plugins/com.uipilot.demo-json-workbench/package/dist/runtime.js");
+    let dto = frozen_first_with(FixedDocument::Workbench, prepare_fixed_store(root.path()).unwrap(),
+        module, &format!("public-request-{suffix}"), peer.into(), Instant::now()+Duration::from_secs(5),
+        |frame,_,_,port| frozen_local_submit(frame,port)).unwrap();
     println!("FIXED_RUNTIME_DTO {}", std::str::from_utf8(&dto).unwrap());
 }
 
@@ -577,7 +660,8 @@ fn expired_fixed_worker_cannot_recreate_retired_temporary_storage() {
     let (send, release) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
         let deadline = release.recv().unwrap();
-        frozen_templates_with(
+        frozen_first_with(
+            FixedDocument::Templates,
             store,
             &module.stdout,
             "public-request-0000000000000001",

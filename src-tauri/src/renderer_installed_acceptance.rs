@@ -19,6 +19,12 @@ extern "C" {
         team: *const libc::c_char,
         hash: *const libc::c_char,
     ) -> i32;
+    fn uipilot_renderer_signed_document_current(
+        leader: libc::pid_t,
+        executable: *const libc::c_char,
+        team: *const libc::c_char,
+        hash: *const libc::c_char,
+    ) -> bool;
     fn uipilot_renderer_panel_stop(pid: libc::pid_t) -> i32;
 }
 
@@ -66,6 +72,7 @@ pub(crate) fn probe() -> (&'static str, u32, i32) {
     let exe = CString::new(candidate.browser.as_os_str().as_bytes()).unwrap();
     let team = CString::new(candidate.team).unwrap();
     let hash = CString::new(candidate.hash).unwrap();
+    let mut panel_origin = None;
     let mut starts = 0;
     for independent in [false, true] {
         let Ok(home) = tempfile::Builder::new()
@@ -108,11 +115,24 @@ pub(crate) fn probe() -> (&'static str, u32, i32) {
         let ready = blank(&mut socket, !independent)
             .and_then(|origin| {
                 if independent {
-                    return Some(());
+                    if panel_origin.as_deref() == Some(origin.as_str()) {
+                        return None;
+                    }
+                    return workbench(&mut socket, &origin, home.path());
                 }
-                panel(&mut socket, &origin, &candidate.material, home.path())
+                panel(&mut socket, &origin, &candidate.material, home.path())?;
+                panel_origin = Some(origin);
+                Some(())
             })
-            .is_some();
+            .is_some()
+            && unsafe {
+                uipilot_renderer_signed_document_current(
+                    leader,
+                    exe.as_ptr(),
+                    team.as_ptr(),
+                    hash.as_ptr(),
+                )
+            };
         drop(socket);
         if unsafe { uipilot_renderer_panel_stop(leader) } != 0 || home.close().is_err() {
             return ("rendererCleanupFailed", starts, 3);
@@ -121,11 +141,7 @@ pub(crate) fn probe() -> (&'static str, u32, i32) {
             return ("installedDocumentRejected", starts, 3);
         }
     }
-    (
-        "signedInstalledPanelAcknowledgedWindowBlankReady",
-        starts,
-        0,
-    )
+    ("signedInstalledPanelAndWindowAcknowledged", starts, 0)
 }
 
 fn send(socket: &mut UnixStream, packet: serde_json::Value) -> Option<()> {
@@ -195,17 +211,98 @@ fn panel(
         socket,
         json!({"op":"mount","origin":origin,"resources":rows}),
     )?;
-    first_update(socket, origin, deadline, |socket, request| {
-        store.first(
-            material.get("dist/runtime.js")?,
-            request,
-            socket.as_fd().try_clone_to_owned().ok()?,
-            deadline.min(Instant::now() + Duration::from_secs(5)),
-        )
-    })
+    first_update(
+        Surface::Panel,
+        socket,
+        origin,
+        deadline,
+        |socket, request| {
+            store.first(
+                material.get("dist/runtime.js")?,
+                request,
+                socket.as_fd().try_clone_to_owned().ok()?,
+                deadline.min(Instant::now() + Duration::from_secs(5)),
+            )
+        },
+    )
+}
+
+fn workbench(socket: &mut UnixStream, origin: &str, root: &std::path::Path) -> Option<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::os::fd::AsFd;
+    use std::time::Instant;
+    use uipilot_lib::FixedRendererTemplatesStore;
+    macro_rules! asset {
+        ($name:literal, $mime:literal, $digest:literal) => {
+            (
+                concat!("dist/", $name),
+                $mime,
+                include_bytes!(concat!(
+                    "../../examples/public-plugins/com.uipilot.demo-json-workbench/package/dist/",
+                    $name
+                ))
+                .as_slice(),
+                $digest,
+            )
+        };
+    }
+    let mut rows = Vec::new();
+    for (path, mime, bytes, digest) in [
+        asset!(
+            "window.html",
+            "text/html",
+            "7d182bdcfda5dabae4c1fbdf52c6f5b6680ae6cc92e667452a7b1f884afbcd7e"
+        ),
+        asset!(
+            "window.js",
+            "text/javascript",
+            "e0280ba6bb6ee1b63d3aad89c081c9822ad5e46f07d9f32276f2cf0eab514faf"
+        ),
+        asset!(
+            "window.css",
+            "text/css",
+            "ed77558a6dd141d8dfa1e8ba9d4505b820458fa186b9e257f1f7d762d9b4354d"
+        ),
+    ] {
+        if format!("{:x}", Sha256::digest(bytes)) != digest {
+            return None;
+        }
+        rows.push(
+            json!({"path":path,"mime":mime,"policy":FixedRendererTemplatesStore::PANEL_POLICY,
+            "cache":"no-store","options":"nosniff","content":STANDARD.encode(bytes)}),
+        );
+    }
+    let store = FixedRendererTemplatesStore::prepare(root)?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    send(
+        socket,
+        json!({"op":"mount","origin":origin,"resources":rows}),
+    )?;
+    first_update(
+        Surface::Window,
+        socket,
+        origin,
+        deadline,
+        |socket, request| {
+            store.workbench_first(
+                request,
+                socket.as_fd().try_clone_to_owned().ok()?,
+                deadline.min(Instant::now() + Duration::from_secs(5)),
+            )
+        },
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Surface {
+    Panel,
+    Window,
 }
 
 fn first_update(
+    surface: Surface,
     socket: &mut UnixStream,
     origin: &str,
     deadline: std::time::Instant,
@@ -221,6 +318,7 @@ fn first_update(
         .collect();
     let request = format!("public-request-{nonce}");
     let mut loaded = false;
+    let take_id = if surface == Surface::Panel { 3 } else { 1 };
     let mut step = 1;
     let mut pending_take = false;
     loop {
@@ -235,26 +333,31 @@ fn first_update(
                 return None;
             }
             let body = message["body"].as_str()?;
-            match (step, body) {
-                (1, "keys.ready") | (2, "ready") => {
-                    send(
-                        socket,
-                        json!({"op":"reply","origin":origin,"id":step,"ok":true,"value":"true"}),
-                    )?;
-                }
-                (3, "take") => pending_take = true,
-                (4, ack) if loaded && !pending_take && run.is_none() => {
-                    if serde_json::from_str::<serde_json::Value>(ack).ok()?
-                        != json!({"requestId":request,"sessionEpoch":"1"})
-                    {
-                        return None;
+            if surface == Surface::Panel && matches!((step, body), (1, "keys.ready") | (2, "ready"))
+            {
+                send(
+                    socket,
+                    json!({"op":"reply","origin":origin,"id":step,"ok":true,"value":"true"}),
+                )?;
+            } else if step == take_id && body == "take" {
+                pending_take = true;
+            } else if step == take_id + 1 && loaded && !pending_take && run.is_none() {
+                let matched = match surface {
+                    Surface::Panel => {
+                        serde_json::from_str::<serde_json::Value>(body).ok()?
+                            == json!({"requestId":request,"sessionEpoch":"1"})
                     }
-                    return send(
-                        socket,
-                        json!({"op":"reply","origin":origin,"id":step,"ok":true,"value":"true"}),
-                    );
+                    Surface::Window => body.strip_prefix("ack\n") == Some(request.as_str()),
+                };
+                if !matched {
+                    return None;
                 }
-                _ => return None,
+                return send(
+                    socket,
+                    json!({"op":"reply","origin":origin,"id":step,"ok":true,"value":"true"}),
+                );
+            } else {
+                return None;
             }
             step += 1;
         }
@@ -263,7 +366,7 @@ fn first_update(
             let update = run.take()?(socket, &request)?;
             send(
                 socket,
-                json!({"op":"reply","origin":origin,"id":3,"ok":true,"value":std::str::from_utf8(&update).ok()?}),
+                json!({"op":"reply","origin":origin,"id":take_id,"ok":true,"value":std::str::from_utf8(&update).ok()?}),
             )?;
         }
     }
@@ -274,6 +377,72 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Instant;
+
+    #[test]
+    fn signed_window_update_requires_live_document_take_and_exact_ack() {
+        let origin = "12345678-1234-1234-1234-123456789abc";
+        let request = "public-request-1234567812341234";
+        let deadline = || Instant::now() + Duration::from_secs(2);
+        for (take_first, ack_origin, ack_request, ack_sequence, ok) in [
+            (true, origin, request, 2, true),
+            (false, origin, request, 2, true),
+            (false, "stale-document", request, 2, false),
+            (false, origin, "public-request-0000000000000001", 2, false),
+            (false, origin, request, 1, false),
+        ] {
+            let (mut host, mut renderer) = UnixStream::pair().unwrap();
+            let peer = std::thread::spawn(move || {
+                let take = json!({"op":"call","origin":origin,"id":1,"body":"take"});
+                let loaded = json!({"op":"loaded","origin":origin});
+                let messages = if take_first {
+                    [take, loaded]
+                } else {
+                    [loaded, take]
+                };
+                for message in messages {
+                    send(&mut renderer, message).unwrap();
+                }
+                let reply = packet(&mut renderer, deadline()).unwrap();
+                assert_eq!(reply["id"], 1);
+                assert_eq!(reply["origin"], origin);
+                assert_eq!(reply["value"], "{}");
+                send(
+                    &mut renderer,
+                    json!({"op":"call","origin":ack_origin,"id":ack_sequence,
+                    "body":format!("ack\n{ack_request}")}),
+                )
+                .unwrap();
+                if ok {
+                    assert_eq!(packet(&mut renderer, deadline()).unwrap()["value"], "true");
+                }
+            });
+            let mut ran = false;
+            let result = first_update(Surface::Window, &mut host, origin, deadline(), |_, id| {
+                assert_eq!(id, request);
+                ran = true;
+                Some(b"{}".to_vec())
+            });
+            assert!(ran);
+            assert_eq!(result.is_some(), ok);
+            peer.join().unwrap();
+        }
+
+        let (mut host, mut renderer) = UnixStream::pair().unwrap();
+        send(&mut renderer, json!({"op":"loaded","origin":origin})).unwrap();
+        send(
+            &mut renderer,
+            json!({"op":"call","origin":"retired","id":1,"body":"take"}),
+        )
+        .unwrap();
+        assert!(first_update(
+            Surface::Window,
+            &mut host,
+            origin,
+            deadline(),
+            |_, _| panic!("stale take ran Runtime")
+        )
+        .is_none());
+    }
 
     #[test]
     fn signed_installed_first_update_binds_doc_order_and_ack() {
@@ -309,6 +478,7 @@ mod tests {
             }
             let mut ran = false;
             let result = first_update(
+                Surface::Panel,
                 &mut host,
                 origin,
                 Instant::now() + Duration::from_secs(1),

@@ -200,6 +200,12 @@ impl FixedRendererTemplatesStore {
         }
         public_plugins::launcher_runtime_macos::signed_smoke::prepare_fixed_store(root).map(Self)
     }
+    #[cfg(feature = "macos-plugin-signed-installed-acceptance")]
+    pub fn workbench_first(self, request: &str, peer: std::os::fd::OwnedFd, deadline: std::time::Instant) -> Option<Vec<u8>> {
+        if !std::env::args_os().skip(1).eq([std::ffi::OsString::from("--plugin-renderer-signed-installed-smoke")]) { return None; }
+        public_plugins::launcher_runtime_macos::signed_smoke::frozen_workbench_first(self.0, request, peer, deadline)
+    }
+
     pub fn first(
         self,
         module: &[u8],

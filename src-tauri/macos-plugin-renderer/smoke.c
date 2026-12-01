@@ -215,6 +215,10 @@ extern const char *uipilot_runtime_local_renderer_mismatch(pid_t, const char*);
 // and the unreaped group leader. No plugin code runs before the host transmits
 // the mounted document following the browser's isolated blank-page handshake.
 #ifdef UIPILOT_SIGNED_INSTALLED
+bool uipilot_renderer_signed_document_current(pid_t leader, const char* executable, const char* team, const char* hash) {
+  return leader > 1 && getpgid(leader) == leader && !exited(leader) &&
+      authorize_before(leader, executable, team, hash, millis()+5000) == 0 && !exited(leader);
+}
 int uipilot_renderer_signed_document_start(const char* executable, const char* dir,
     int pixels, bool independent, pid_t* leader, const char* team, const char* hash) {
   const char* unused = NULL;
