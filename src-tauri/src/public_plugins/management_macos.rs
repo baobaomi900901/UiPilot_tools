@@ -200,11 +200,7 @@ fn presented_surface(manifest:&PublicManifestV1,mode:PublicOutputMode)->bool {
             && manifest.panel.as_ref().is_some_and(|panel| panel.entry == "dist/panel.html");
     }
     if super::manifest::basic_mac_surface(manifest)!=Some(mode){return false;}
-    match mode {
-        PublicOutputMode::Panel=>manifest.panel.as_ref().is_some_and(|p|p.entry=="dist/panel.html"),
-        PublicOutputMode::Window=>manifest.window.as_ref().is_some_and(|w|w.entry=="dist/window.html"),
-        _=>false,
-    }
+    matches!(mode, PublicOutputMode::Panel | PublicOutputMode::Window)
 }
 
 fn command_surface(manifest:&PublicManifestV1,mode:PublicOutputMode,activation:PublicActivationMode,grants:&BTreeSet<PublicPermission>)->Option<PublicOutputMode> {
@@ -1548,6 +1544,18 @@ impl ManagementState {
                 }));
             }
             Ok(None)
+        })
+    }
+    #[cfg(feature="macos-plugin-runtime-acceptance")]
+    pub(super) fn renderer_entry(&self, root: &Path, plugin: &str, mode: PublicOutputMode) -> Result<String> {
+        self.with(root, |manager| {
+            let manifest = manager.host.package_manifest(plugin).ok_or(Error::Stale)?;
+            if !manager.allows_surface(manifest, mode) { return Err(Error::Stale); }
+            match mode {
+                PublicOutputMode::Panel => manifest.panel.as_ref().map(|panel| panel.entry.clone()),
+                PublicOutputMode::Window => manifest.window.as_ref().map(|window| window.entry.clone()),
+                _ => None,
+            }.ok_or(Error::Stale)
         })
     }
     #[cfg(feature="macos-plugin-runtime-acceptance")]

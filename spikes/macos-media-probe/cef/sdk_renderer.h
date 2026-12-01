@@ -159,12 +159,14 @@ class SdkRenderer final : public AssetSchemes, public CefRenderProcessHandler {
     const std::string key = info->GetString("key"), entry = info->GetString("entry");
     if (key.size() != 36 || key.find_first_not_of("0123456789abcdef-") != std::string::npos) return;
 #ifdef UIPILOT_SIGNED_TEMPLATES
-    const bool panel=entry.starts_with("uipilot-panel://") && entry.ends_with("/dist/panel.html") && entry.size()==16+36+16;
-    bool window=false;
 #if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
-    window=entry.starts_with("uipilot-window://") && entry.ends_with("/dist/window.html") && entry.size()==17+36+17;
+    const bool panel = installedEntryURL(entry, "uipilot-panel://");
+    const bool window = installedEntryURL(entry, "uipilot-window://");
+    if (!panel && !window) return;
+#else
+    const bool panel=entry.starts_with("uipilot-panel://") && entry.ends_with("/dist/panel.html") && entry.size()==16+36+16;
+    if(!panel || entry.substr(16,36).find_first_not_of("0123456789abcdef-")!=std::string::npos) return;
 #endif
-    if ((!panel && !window) || entry.substr(panel?16:17,36).find_first_not_of("0123456789abcdef-")!=std::string::npos) return;
 #endif
     CefRefPtr<RendererPort> port=new RendererPort(entry,key,entry.starts_with("uipilot-panel://"));
 #ifdef UIPILOT_RUNTIME_LOCAL_QA

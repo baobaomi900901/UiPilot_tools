@@ -44,7 +44,10 @@ impl VerifiedPackage {
     pub(super) fn runtime_modules(&self) -> Result<super::runtime_modules::RuntimeModuleGraph> {
         super::runtime_modules::RuntimeModuleGraph::new(
             &self.manifest.runtime.entry,
-            self.resources().filter(|(path, _)| path.ends_with(".js")),
+            // These URI characters cannot occur in Runtime module specifiers.
+            // A Panel/Window asset with such a package name stays on its own
+            // document origin and must not invalidate an unrelated Runtime graph.
+            self.resources().filter(|(path, _)| path.ends_with(".js") && !path.contains(['%', '#', '?'])),
         ).map_err(|_| PublicPackageError::InvalidPackage)
     }
     pub(super) fn manifest(&self) -> &PublicManifestV1 {

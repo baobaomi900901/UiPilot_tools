@@ -86,11 +86,9 @@ class InstalledPanel final : public TemplatesClient {
            ![row[@"policy"] isEqual:@(kPolicy)] || ![row[@"cache"] isEqual:@"no-store"] ||
            ![row[@"options"] isEqual:@"nosniff"]) return false;
         NSString *path=row[@"path"],*mime=row[@"mime"],*encoded=row[@"content"];
-        if(![path isKindOfClass:NSString.class] || !path.length || path.length>512 ||
+        if(![path isKindOfClass:NSString.class] || !path.length || path.length>3*240 ||
            ![mime isKindOfClass:NSString.class] || ![encoded isKindOfClass:NSString.class]) return false;
-        for(NSString* part in [path componentsSeparatedByString:@"/"])
-          if(!part.length || [part isEqual:@"."] || [part isEqual:@".."]) return false;
-        if([path rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"\\?#:%"]].location!=NSNotFound) return false;
+        if (!installedAssetPath(path.UTF8String)) return false;
         if(![mime isEqual:@"text/html"] && ![mime isEqual:@"text/javascript"] && ![mime isEqual:@"text/css"]) return false;
         NSData* data=[[NSData alloc] initWithBase64EncodedString:encoded options:0];
         if(!data || (total+=data.length)>5*1024*1024) return false;
@@ -277,7 +275,7 @@ class InstalledPanel final : public TemplatesClient {
     return true;
   }
  public:
-  explicit InstalledPanel(std::string cache,bool independent,uint8_t flags,uint64_t imageEpoch):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{},independent),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)),windowMode_(independent),sdkFlags_(flags),imageEpoch_(imageEpoch) { close(UIP_PANEL_PIXEL_FD); }
+  explicit InstalledPanel(std::string cache,bool independent,uint8_t flags,uint64_t imageEpoch,std::string entry):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{},independent,std::move(entry)),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)),windowMode_(independent),sdkFlags_(flags),imageEpoch_(imageEpoch) { close(UIP_PANEL_PIXEL_FD); }
 #ifndef UIPILOT_SIGNED_INSTALLED
   void OnBeforeCommandLineProcessing(const CefString& processType, CefRefPtr<CefCommandLine> line) override {
     TemplatesClient::OnBeforeCommandLineProcessing(processType, line);

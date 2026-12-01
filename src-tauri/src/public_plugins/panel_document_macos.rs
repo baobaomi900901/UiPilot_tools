@@ -472,7 +472,7 @@ impl PanelDocuments {
 
     #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     pub(super) fn renderer_assets(&self, doc:&Document) -> Option<Vec<serde_json::Value>> {
-        if self.attached_entry(doc)? != "dist/panel.html" { return None; }
+        self.attached_entry(doc)?;
         self.active.as_ref()?.content.renderer_paths().map(|p| self.renderer_resource(doc,p)).collect()
     }
     #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]

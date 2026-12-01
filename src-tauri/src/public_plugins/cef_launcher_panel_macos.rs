@@ -109,6 +109,12 @@ impl DocumentPort {
             Self::Window(_, doc) => doc.close(),
         }
     }
+    fn entry(&self) -> Option<String> {
+        match self {
+            Self::Panel(endpoint) => endpoint.host.panels.lock().ok()?.attached_entry(&endpoint.doc).map(str::to_owned),
+            Self::Window(_, document) => Some(document.content.entry.clone()),
+        }
+    }
     fn assets(&self) -> Option<Vec<Value>> {
         match self {
         Self::Panel(ep)=>ep.host.panels.lock().ok()?.renderer_assets(&ep.doc),
@@ -696,6 +702,10 @@ impl Owner {
             | (u8::from(command.images) << 4)
             | (u8::from(command.share_source) << 5)
             | (u8::from(command.share_receiver) << 6);
+        let entry = self.host.renderer_entry(&self.root, &command.plugin, crate::public_plugins::manifest::PublicOutputMode::Panel).ok()?;
+        if entry != crate::public_plugins::cef_renderer_macos::default_entry(false) {
+            return self.renderer.open_entry(false, flags, if command.images { epoch } else { 0 }, &entry).ok();
+        }
         if flags == PREWARM_KEYS {
             self.warm.take().ok()?.filter(|browser| peer_live(browser.pipe()))
                 .or_else(|| self.renderer.open(false))
@@ -773,7 +783,12 @@ impl Owner {
                     })).ok()?;
                 }
             }
-            let rows = state.endpoint.assets()?;
+            if state.endpoint.entry()?.as_str() != browser.entry { return None; }
+            let mut rows = state.endpoint.assets()?;
+            for row in &mut rows {
+                let path = crate::public_plugins::cef_renderer_macos::wire_asset_path(row.get("path")?.as_str()?)?;
+                row["path"] = Value::String(path);
+            }
             smoke_stage("assets");
             if !browser.checkout_valid() || !state.write(json!({"op":"mount","resources":rows})) {
                 return None;
@@ -1158,7 +1173,10 @@ impl WindowRenderer for WindowOwner {
         // A rapid reopen may arrive before the preceding reservation has
         // finished. Join the existing producer instead of starting a second one.
         let launcher = self.owner.renderer.clone();
-        let browser = if window_flags == 0 {
+        let entry = self.owner.host.renderer_entry(&self.owner.root, plugin, crate::public_plugins::manifest::PublicOutputMode::Window).ok()?;
+        let browser = if entry != crate::public_plugins::cef_renderer_macos::default_entry(true) {
+            launcher.open_entry(true, window_flags, 0, &entry).ok()?
+        } else if window_flags == 0 {
             self.warm.replenish(move || launcher.open(true));
             self.warm.take().ok()??
         } else {

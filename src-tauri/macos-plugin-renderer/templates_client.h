@@ -68,8 +68,8 @@ class TemplatesClient : public SmokeClient, public CefResourceRequestHandler {
     b->GetMainFrame()->ExecuteJavaScript(endpoint_->verifyScript(),target(),0);
   }
  public:
-  explicit TemplatesClient(std::string cache,std::unique_ptr<TemplatesFirstUpdate> endpoint=std::make_unique<TemplatesFirstUpdate>(),const Assets& assets=kPanel,bool independent=false)
-      :SmokeClient(std::move(cache),false),doc_(std::make_shared<Session>(assets,(independent?"uipilot-window://":"uipilot-panel://")+host_+"/",independent?"dist/window.html":"dist/panel.html")),endpoint_(std::move(endpoint)){}
+  explicit TemplatesClient(std::string cache,std::unique_ptr<TemplatesFirstUpdate> endpoint=std::make_unique<TemplatesFirstUpdate>(),const Assets& assets=kPanel,bool independent=false,std::string entry={})
+      :SmokeClient(std::move(cache),false),doc_(std::make_shared<Session>(assets,(independent?"uipilot-window://":"uipilot-panel://")+host_+"/",entry.empty() ? (independent?"dist/window.html":"dist/panel.html") : std::move(entry))),endpoint_(std::move(endpoint)){}
   void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
     SmokeClient::OnAfterCreated(b);
     std::lock_guard lock(doc_->gate);

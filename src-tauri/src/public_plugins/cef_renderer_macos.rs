@@ -71,9 +71,24 @@ impl Drop for VerifiedPeer {
 pub(super) struct RendererLauncher(Arc<dyn RendererAuthority>);
 pub(super) const PREWARM_KEYS: u8 = 1;
 
+pub(super) fn default_entry(window: bool) -> &'static str {
+    if window { "dist/window.html" } else { "dist/panel.html" }
+}
+
+/// Encode each validated package-name component as a URL path segment.
+/// This preserves a literal percent, hash, space or non-ASCII filename without
+/// treating it as a new URL, authority, fragment or escaped directory.
+pub(super) fn wire_asset_path(path: &str) -> Option<String> {
+    super::package_rules::canonical_relative_path(path).ok()?;
+    let mut url = url::Url::parse("https://package.invalid/").ok()?;
+    url.path_segments_mut().ok()?.extend(path.split('/'));
+    Some(url.path().strip_prefix('/')?.to_owned())
+}
+
 pub(super) struct Browser {
     process: VerifiedPeer,
     pub(super) flags: u8,
+    pub(super) entry: String,
     pub(super) origin: String,
     pub(super) pixels: File,
     _home: tempfile::TempDir,
@@ -111,6 +126,17 @@ impl RendererLauncher {
         flags: u8,
         image_epoch: u64,
     ) -> Result<Browser, &'static str> {
+        self.open_entry(independent, flags, image_epoch, default_entry(independent))
+    }
+
+    pub(super) fn open_entry(
+        &self, independent: bool, flags: u8, image_epoch: u64, entry: &str,
+    ) -> Result<Browser, &'static str> {
+        if super::package_rules::validate_package_resource_path(entry) != Ok("text/html") {
+            return Err("documentEntry");
+        }
+        let path = wire_asset_path(entry).ok_or("documentEntry")?;
+        let custom_entry = entry != default_entry(independent);
         if flags > 127
             || ((flags & 16) != 0) != (image_epoch != 0)
             || (independent && flags > 3)
@@ -142,9 +168,14 @@ impl RendererLauncher {
             .set_write_timeout(Some(Duration::from_secs(2)))
             .map_err(|_| "localSetup")?;
         socket
-            .write_all(&[flags])
+            .write_all(&[flags | if custom_entry { 128 } else { 0 }])
             .and_then(|_| socket.write_all(&image_epoch.to_be_bytes()))
             .map_err(|_| "sdkProfile")?;
+        if custom_entry {
+            let length = u16::try_from(path.len()).map_err(|_| "documentEntry")?;
+            socket.write_all(&length.to_be_bytes()).and_then(|_| socket.write_all(path.as_bytes()))
+                .map_err(|_| "documentEntry")?;
+        }
         let blank = receive_packet(socket)?;
         let origin = blank["origin"].as_str().ok_or("blankMalformed")?;
         if blank.as_object().ok_or("blankMalformed")?.len() != 2
@@ -163,6 +194,7 @@ impl RendererLauncher {
         Ok(Browser {
             flags,
             origin: origin.into(),
+            entry: entry.to_owned(),
             pixels,
             process,
             _home: home,
@@ -387,6 +419,7 @@ mod renderer_process_tests {
             process,
             flags: 0,
             origin: "fixture".into(),
+            entry: default_entry(false).to_owned(),
             pixels: tempfile::tempfile_in(home.path()).unwrap(),
             _home: home,
         };
@@ -398,6 +431,19 @@ mod renderer_process_tests {
         assert!(!browser.checkout_valid());
         drop(browser);
         assert_eq!(reaped.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn installed_document_paths_remain_on_the_attested_origin() {
+        assert_eq!(wire_asset_path("dist/panel.html").as_deref(), Some("dist/panel.html"));
+        assert_eq!(
+            wire_asset_path("screens/验收 #1%/panel.html").as_deref(),
+            Some("screens/%E9%AA%8C%E6%94%B6%20%231%25/panel.html")
+        );
+        assert_eq!(wire_asset_path("screens/%2F.js").as_deref(), Some("screens/%252F.js"));
+        for path in ["../outside.html", "x/../outside.html", "/absolute.html", "https://other.test/a.html", "x//a.html"] {
+            assert!(wire_asset_path(path).is_none());
+        }
     }
 
     #[test]

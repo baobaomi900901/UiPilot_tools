@@ -4,7 +4,7 @@ use crate::public_plugins::panel_native_macos::cef_launcher::{
     smoke_business_panel_painted, smoke_notes_storage, smoke_painted,
 };
 use std::{
-    io::{Cursor, Write},
+    io::{Cursor, Read, Write},
     sync::atomic::{AtomicU8, Ordering},
     time::{Duration, Instant},
 };
@@ -13,6 +13,42 @@ use zip::{write::SimpleFileOptions, ZipWriter};
 
 pub(crate) fn selected() -> bool {
     super::active() && std::env::var("UIPILOT_STORAGE_SMOKE").as_deref() == Ok("1")
+}
+
+pub(super) fn custom_entry_archive(bytes: &[u8], role: &str) -> Option<Vec<u8>> {
+    if std::env::var("UIPILOT_CUSTOM_ENTRY_SMOKE").as_deref() != Ok("1") {
+        return Some(bytes.to_vec());
+    }
+    let mut source = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let old = format!("dist/{role}.html");
+    let folder = "screens/验收 #1%";
+    let entry = format!("{folder}/{role}-custom.html");
+    for index in 0..source.len() {
+        let mut file = source.by_index(index).ok()?;
+        if file.is_dir() { continue; }
+        let name = file.name().to_owned();
+        let mut body = Vec::new();
+        file.read_to_end(&mut body).ok()?;
+        if name == "plugin.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&body).ok()?;
+            if manifest[role]["entry"].as_str()? != old { return None; }
+            manifest[role]["entry"] = entry.clone().into();
+            body = serde_json::to_vec(&manifest).ok()?;
+        }
+        let dest = if name == old { &entry } else { &name };
+        out.start_file(dest, options).ok()?;
+        out.write_all(&body).ok()?;
+        if let Some(relative) = name.strip_prefix("dist/") {
+            if name != old && relative != "runtime.js" {
+                out.start_file(format!("{folder}/{relative}"), options).ok()?;
+                out.write_all(&body).ok()?;
+            }
+        }
+    }
+    stage(if role == "panel" { "customPanelEntryArchive" } else { "customWindowEntryArchive" });
+    Some(out.finish().ok()?.into_inner())
 }
 
 pub(super) fn notes_archive() -> Option<Vec<u8>> {

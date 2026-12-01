@@ -78,9 +78,10 @@ fn install(app:&AppHandle)->Option<()> {
         return workbench::grant_file(app, false);
     }
     if storage::selected() {
-        install_archive(app,root,"com.uipilot.notes",&storage::notes_archive()?)?;
+        let notes = storage::custom_entry_archive(&storage::notes_archive()?, "panel")?;
+        install_archive(app,root,"com.uipilot.notes",&notes)?;
         let (plugin, archive) = PACKAGES[2];
-        return install_archive(app,root,plugin,archive);
+        return install_archive(app,root,plugin,&storage::custom_entry_archive(archive, "window")?);
     }
     if share::selected() {
         for (plugin, archive) in share::archives()? { install_archive(app, root, plugin, &archive)?; }

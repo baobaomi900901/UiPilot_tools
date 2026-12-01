@@ -101,11 +101,22 @@ int main(int argc,char** argv) {
     if(!signedHostParent(installed)) return 3;
 #endif
 #if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
+    std::string entryPath = independent ? "dist/window.html" : "dist/panel.html";
     uint8_t profile[9]{};
     uint64_t imageEpoch = 0;
     if(installed) {
       if(recv(UIP_RENDER_FD,profile,sizeof(profile),MSG_WAITALL)!=sizeof(profile)) return 3;
       for(size_t i=1;i<sizeof(profile);++i) imageEpoch=(imageEpoch<<8)|profile[i];
+      if (profile[0] & 0x80) {
+        profile[0] &= 0x7f;
+        uint8_t size[2]{};
+        if (recv(UIP_RENDER_FD,size,2,MSG_WAITALL) != 2) return 3;
+        size_t count = (size[0] << 8) | size[1];
+        if (count == 0 || count > 3 * 240) return 3;
+        entryPath.resize(count);
+        if (recv(UIP_RENDER_FD,entryPath.data(),count,MSG_WAITALL) != static_cast<ssize_t>(count)
+            || !entryPath.ends_with(".html") || !installedAssetPath(entryPath)) return 3;
+      }
 #ifdef UIPILOT_SIGNED_INSTALLED
       if (independent) {
         if (imageEpoch || !signedWindowProfile(profile[0])) return 3;
@@ -141,7 +152,7 @@ int main(int argc,char** argv) {
       s.log_severity=LOGSEVERITY_DISABLE;CefString(&s.root_cache_path)=cache;
       CefRefPtr<SmokeClient> blank;
 #if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
-      if(installed) blank=new InstalledPanel(cache,independent,profile[0],imageEpoch);
+      if(installed) blank=new InstalledPanel(cache,independent,profile[0],imageEpoch,entryPath);
       else
 #endif
       if(live) blank=new TemplatesClient(cache,std::make_unique<SignedTemplatesFirstUpdate>(receipt.nonce));
