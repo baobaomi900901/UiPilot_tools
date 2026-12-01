@@ -309,6 +309,9 @@ mod tests {
         path::Path,
         sync::atomic::{AtomicU64, Ordering},
     };
+    #[cfg(all(feature="macos-plugin-signed-presentation", not(feature="macos-plugin-local-qa")))]
+    mod action_only { include!("window_action_only_signed_tests.rs"); }
+
     struct Navigation;
     impl NativeNavigation for Navigation {
         fn navigate(&mut self) -> Result<(), WebViewGuardError> {
