@@ -12,7 +12,7 @@ const onCommand: PluginHandler = async (invocation, api) => ({
   data: await api.storage.get('workbench.draft'),
 })
 const onWindowAction: PluginWindowActionHandler = async (invocation, api) => {
-  const platform: 'windows' = invocation.context.platform
+  const platform: 'windows' | 'macos' = invocation.context.platform
   const payload: JsonValue = invocation.payload
   await api.storage.get('workbench.draft')
   if (invocation.action === 'save') await api.storage.set('workbench.draft', { schemaVersion: 1, revision: 1, text: '' })

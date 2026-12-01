@@ -11,7 +11,7 @@ const onAction: PluginActionHandler = async (invocation, api) => {
   const commandId: string = invocation.commandId
   const resultId: string = invocation.resultId
   const actionId: string = invocation.actionId
-  const platform: 'windows' = invocation.context.platform
+  const platform: 'windows' | 'macos' = invocation.context.platform
   await api.storage.get('snippet.latest')
   const reply: MainResultResponse = { requestId: invocation.requestId, results: [row] }
   void [commandId, resultId, actionId, platform]

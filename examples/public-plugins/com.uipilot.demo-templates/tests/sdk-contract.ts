@@ -12,7 +12,7 @@ const onCommand: PluginHandler = async (invocation) => ({
 })
 const onPanelAction: PluginPanelActionHandler = async (invocation, api) => {
   const action: string = invocation.action
-  const platform: 'windows' = invocation.context.platform
+  const platform: 'windows' | 'macos' = invocation.context.platform
   const payload: JsonValue = invocation.payload
   await api.storage.get('templates.catalog-v1')
   void action
