@@ -46,13 +46,17 @@ if (action === 'pack') {
   if (readFileSync(sumsFile, 'utf8') !== sums) throw new Error('Business plugin SHA256SUMS mismatch');
   for (const { filename, source } of archives) {
     const { pluginId, version, supportedPlatforms } = JSON.parse(readFileSync(path.join(source, 'plugin.json'), 'utf8'));
-    if (supportedPlatforms.includes(platform)) {
-      const args = [cli, 'validate', path.join(output, filename), '--platform', platform, '--json'];
-      const { plugin } = JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8' }));
-      if (plugin.pluginId !== pluginId || plugin.version !== version) {
-        throw new Error(filename + ' does not match the source plugin ID and version');
+    if (!supportedPlatforms.includes(platform)) {
+      if (platform === 'windows' || filename === 'notes.uipilot-plugin') {
+        throw new Error(filename + ' is missing expected ' + platform + ' support');
       }
-      console.log(`Verified ${pluginId}@${version} (${platform})`);
+      continue;
     }
+    const args = [cli, 'validate', path.join(output, filename), '--platform', platform, '--json'];
+    const { plugin } = JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8' }));
+    if (plugin.pluginId !== pluginId || plugin.version !== version) {
+      throw new Error(filename + ' does not match the source plugin ID and version');
+    }
+    console.log(`Verified ${pluginId}@${version} (${platform})`);
   }
 }
