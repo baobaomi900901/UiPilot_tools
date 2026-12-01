@@ -11,9 +11,7 @@
 | Mac 插件运行验收包 | 启用 `macos-plugin-local-qa`，使用固定路径组装宿主、XPC 和 CEF | 分别跑身份预检和启动器验收。[操作说明](testing/macos-local-plugin-qa.md) |
 | 五个业务插件 | `node scripts/desktop-business-archives.mjs pack <新目录>` 从业务源码打包，使用已构建的插件 CLI | 两端核对五份归档的 SHA-256，再按清单声明的平台运行 CLI 校验 |
 
-[Desktop port verification](../.github/workflows/desktop-port.yml) 从选定提交生成两组制品。`shared-plugins` 收录按当前发布清单打出的标准归档。`desktop-business-candidates` 收录五个供两端用同一文件验收的候选归档。Notes 沿用标准包，另外四个增加 macOS 平台声明；脚本核对每个业务资源的内容和其余清单字段。Mac 和 Windows 原生任务均下载同一组候选及 SHA-256 清单。Windows 原生任务使用预置 Provider 的 x64 runner，Mac 使用 Apple Silicon runner。运行成功后可按 Git 提交号找到 Windows NSIS 安装包、Mac arm64 内测 DMG、插件制品和执行回执。对外发布时，已发布过且内容发生变化的插件应从新的插件版本发布，保留先前版本及其校验值。
-
-本地复验时，先执行 `npm run build --workspace @uipilot/plugin-cli`。对打包输出目录分别执行 `node scripts/desktop-business-archives.mjs verify <目录> windows` 和 `node scripts/desktop-business-archives.mjs verify <目录> macos`，即可核对文件集合、哈希和对应平台的包清单。要导出本机 Mac 验收包，运行 `python3 scripts/package-macos-business-qa.py <标准归档目录> <新的验收目录>`，随后用固定路径 QA App 的 `--plugin-local-qa-validate` 逐包核对宿主准入。
+五个业务插件直接从仓库中各自的 `package/` 目录生成，清单同时声明 Windows 和 macOS。[桌面验证工作流](../.github/workflows/desktop-port.yml) 发布对应宿主源码提交的候选归档及校验值。Windows 和 Mac 的原生任务下载同一份候选，Windows 使用 x64 runner，Mac 使用 Apple Silicon runner。
 
 ### 生成同一份双平台业务候选
 
@@ -24,7 +22,17 @@ node scripts/desktop-business-archives.mjs pack shared-plugins
 python3 scripts/package-macos-business-qa.py shared-plugins desktop-candidates --desktop-candidates
 ```
 
-`desktop-candidates/` 包含五份以 `-desktop-candidate.uipilot-plugin` 结尾的归档和一份 SHA-256 清单。Windows 与 Mac 使用清单中的同一文件。普通发布归档继续按各业务插件现有版本的发布清单生成。脚本逐包运行 Windows CLI 校验和显式的 `--platform macos --profile macos-signed` 静态校验。工作流还用 Windows 原生安装准备流程、Mac 签名构建的归档读取器分别核对同一清单。Apple 签名、渲染器身份、权限及真实服务调用仍需使用对应构建实测。
+`desktop-candidates/` 包含五份以 `-desktop-candidate.uipilot-plugin` 结尾的归档和一份 SHA-256 清单。Windows 与 Mac 使用清单中的同一文件。两种命名使用相同的归档字节。脚本逐包运行 Windows CLI 校验和显式的 `--platform macos --profile macos-signed` 静态校验。工作流还用 Windows 原生安装准备流程、Mac 签名构建的归档读取器分别核对同一清单。工作流还校验 [0.22.0 候选校验清单](releases/desktop-business-0.22.0.SHA256SUMS) 并在临时库存测试替换后保留用户配置。Apple 签名、渲染器身份和真实服务调用仍需使用对应构建实测。
+
+本轮随宿主 0.22.0 验收的插件版本如下。四个补丁版在源清单增加 macOS 声明，继续使用上一版的命令、业务资源和权限。Notes 已有双平台声明，本次用于同版本替换回归。
+
+| 插件 | 上一版 | 本轮双平台候选 |
+| --- | --- | --- |
+| 剪贴板历史 | 1.2.1 | 1.2.2 |
+| Notes | 1.2.13 | 1.2.13 |
+| OCR | 1.1.0 | 1.1.1 |
+| 番茄钟 | 1.2.0 | 1.2.1 |
+| 翻译 | 1.5.0 | 1.5.1 |
 
 ### 包含插件 Runtime、渲染器与钥匙串的 Mac 分发候选
 

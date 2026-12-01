@@ -39,6 +39,7 @@ jobs:
         id: qa_inventory
         run: |
           python3 scripts/package-macos-business-qa.py shared-plugins desktop-candidates --desktop-candidates
+          cmp docs/releases/desktop-business-0.22.0.SHA256SUMS desktop-candidates/SHA256SUMS
           echo "sha256=$(sha256sum desktop-candidates/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           cat desktop-candidates/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -87,6 +88,8 @@ jobs:
           set -o pipefail
           cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --features macos-plugin-signed-presentation --lib signed_mac_admits_published_desktop_candidates -- --ignored --show-output | tee "$RUNNER_TEMP/signed-mac-candidate-check.log"
           grep -Eq '^test .*::signed_mac_admits_published_desktop_candidates \.\.\. ok$' "$RUNNER_TEMP/signed-mac-candidate-check.log"
+          cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --features macos-plugin-signed-presentation --lib signed_mac_upgrades_published_desktop_candidates -- --ignored --show-output | tee "$RUNNER_TEMP/signed-mac-upgrade-check.log"
+          grep -Eq '^test .*::signed_mac_upgrades_published_desktop_candidates_preserving_preferences_and_grants \.\.\. ok$' "$RUNNER_TEMP/signed-mac-upgrade-check.log"
       - name: Verify shared business archives and validate Mac-compatible plugins
         env:
           EXPECTED_SUMS_SHA256: ${{ needs.shared_plugin.outputs.shared_sums_sha256 }}

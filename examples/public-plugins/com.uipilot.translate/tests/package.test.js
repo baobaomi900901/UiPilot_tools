@@ -6,9 +6,9 @@ import { getProvider } from '../package/dist/providers.js'
 const root = new URL('../package/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('plugin.json', root), 'utf8'))
 
-test('1.5.0 keeps legacy identity and declares single-Panel text sharing', () => {
+test('1.5.1 keeps legacy identity and declares single-Panel text sharing', () => {
   assert.equal(manifest.pluginId, 'com.uipilot.translate')
-  assert.equal(manifest.version, '1.5.0')
+  assert.equal(manifest.version, '1.5.1')
   assert.equal(manifest.minimumHostVersion, '0.22.0')
   assert.deepEqual(manifest.share, { version: 1, source: true, receivers: [{ id: 'translate', title: '翻译文字', commandId: 'default', types: ['text/plain'], maxBytes: 8192 }] })
   assert.equal(manifest.command.defaultName, 'translate')

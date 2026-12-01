@@ -64,12 +64,12 @@ const fakeTimer = (initialState = idle()) => {
 test('manifest declares the host-owned Pomodoro contract', async () => {
   const manifest = JSON.parse(await readFile(new URL('plugin.json', packageRoot), 'utf8'))
   assert.equal(manifest.pluginId, 'com.uipilot.pomodoro')
-  assert.equal(manifest.version, '1.2.0')
+  assert.equal(manifest.version, '1.2.1')
   assert.equal(manifest.command.defaultName, 'pomodoro')
   assert.equal(manifest.command.activationMode, 'submit')
   assert.equal(manifest.command.outputMode, 'window')
   assert.equal(manifest.command.inputRequired, false)
-  assert.deepEqual(manifest.supportedPlatforms, ['windows'])
+  assert.deepEqual(manifest.supportedPlatforms, ['windows', 'macos'])
   assert.deepEqual(manifest.permissions, [
     'ui.window',
     'notifications.publish',

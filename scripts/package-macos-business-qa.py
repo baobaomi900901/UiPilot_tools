@@ -1,4 +1,4 @@
-"""Publish the business plugin bytes exercised by the local Mac launcher, with a source parity check."""
+"""Give validated release-source archives versioned desktop filenames without changing their bytes."""
 
 import argparse
 import hashlib
@@ -10,7 +10,6 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "src-tauri/tests/fixtures/launcher-local-qa"
 BUSINESS = ("clipboard-history", "notes", "ocr", "pomodoro", "translate")
 
 
@@ -34,14 +33,6 @@ def main():
     output = args.new_output_directory.resolve()
     subprocess.run(["node", ROOT / "scripts/desktop-business-archives.mjs", "verify", shared, "windows"], check=True)
     subprocess.run(["node", ROOT / "scripts/desktop-business-archives.mjs", "verify", shared, "macos"], check=True)
-    fixtures = {}
-    for path in FIXTURES.glob("*.uipilot-plugin"):
-        with zipfile.ZipFile(path) as archive:
-            plugin = json.loads(archive.read("plugin.json"))["pluginId"]
-        if plugin in fixtures:
-            raise ValueError(f"Ambiguous launcher fixture for {plugin}")
-        fixtures[plugin] = path
-
     packages = []
     for name in BUSINESS:
         standard = shared / f"{name}.uipilot-plugin"
@@ -52,16 +43,10 @@ def main():
         source_manifest = json.loads(resources.pop("plugin.json"))
         if manifest != source_manifest or payload != resources:
             raise ValueError(f"Standard archive differs from maintained package for {plugin}")
-        mac_qa = fixtures.get(plugin, standard)
-        expected = dict(manifest, supportedPlatforms=list(dict.fromkeys([*manifest["supportedPlatforms"], "macos"])))
-        qa_manifest, qa_payload = read_package(mac_qa)
-        if qa_manifest != expected or qa_payload != payload:
-            raise ValueError(f"Launcher fixture differs from current standard package for {plugin}")
-        candidate = standard if "macos" in manifest["supportedPlatforms"] else mac_qa
-        suffix = "" if candidate == standard else "-mac-qa"
-        if args.desktop_candidates:
-            suffix = "-desktop-candidate"
-        packages.append((candidate, f"{plugin}-{manifest['version']}{suffix}.uipilot-plugin"))
+        if manifest["pluginId"] != plugin or set(manifest["supportedPlatforms"]) != {"windows", "macos"}:
+            raise ValueError(f"Unexpected desktop source declaration for {plugin}")
+        suffix = "-desktop-candidate" if args.desktop_candidates else ""
+        packages.append((standard, f"{plugin}-{manifest['version']}{suffix}.uipilot-plugin"))
 
     output.mkdir()
     try:
@@ -69,13 +54,8 @@ def main():
         for source, name in packages:
             published = output / name
             shutil.copyfile(source, published)
-            if args.desktop_candidates:
-                cli = ["node", ROOT / "packages/plugin-cli/dist/cli.mjs", "validate", published]
-                for profile in (["--platform", "windows"], ["--platform", "macos", "--profile", "macos-signed"]):
-                    report = json.loads(subprocess.check_output([*cli, *profile, "--json"]))
-                    identity = report["plugin"]
-                    if (not report["valid"] or name != f"{identity['pluginId']}-{identity['version']}-desktop-candidate.uipilot-plugin"):
-                        raise ValueError(f"Unexpected candidate identity: {published}")
+            if published.read_bytes() != source.read_bytes():
+                raise ValueError(f"Renamed archive differs from release-source bytes for {name}")
             sums.append(f"{hashlib.sha256((output / name).read_bytes()).hexdigest()}  {name}\n")
         (output / "SHA256SUMS").write_bytes("".join(sums).encode("utf-8"))
     except BaseException:

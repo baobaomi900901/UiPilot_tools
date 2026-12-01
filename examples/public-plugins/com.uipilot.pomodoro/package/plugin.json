@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "pluginId": "com.uipilot.pomodoro",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "apiVersion": 1,
   "minimumHostVersion": "0.2.0",
   "name": "Pomodoro Timer",
   "description": "Host-owned Pomodoro timer reference plugin.",
-  "supportedPlatforms": ["windows"],
+  "supportedPlatforms": ["windows", "macos"],
   "command": {
     "defaultName": "pomodoro",
     "summary": "打开番茄钟",

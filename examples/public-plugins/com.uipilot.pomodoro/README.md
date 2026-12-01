@@ -16,26 +16,9 @@ The selector defaults to 10 minutes and persists through window reopen, UiPilot 
 
 The timer is process-local. Exiting UiPilot discards active rounds without recovery or replay. Disabling, uninstalling, fault-disabling, or updating the plugin cancels its current generation timer. Hiding the plugin window only revokes that window's control session; it does not cancel the timer.
 
-## macOS local QA
+## Desktop release candidate
 
-The Windows release package stays in `package/`. Local macOS acceptance uses
-`src-tauri/tests/fixtures/launcher-local-qa/pomodoro-1.2.0-local-qa.uipilot-plugin`
-in a host staged with `macos-plugin-local-qa`. The QA archive adds macOS to the
-manifest and uses the same runtime, window resources and alarm. Install the
-archive through Settings → Plugins, grant the three requested permissions, then
-run `/pomodoro`. The standard CLI's macOS target reports
-`PERMISSION_UNSUPPORTED` for this timer permission bundle.
-
-To run the installed QA app with a disposable plugin inventory, set
-`UIPILOT_POMODORO_SMOKE=1` and launch its executable with
-`--plugin-local-qa-launcher-smoke`. The check uses the real ten-minute timer,
-reads its completion from the message center, checks the native playback
-response and brings the launcher forward to stop playback. Audible output
-requires a listening check on the target Mac. A locked session uses Reset to
-verify native playback cancellation and records that the physical focus step
-remains pending. For a quick diagnostic, set `UIPILOT_POMODORO_SMOKE=quick`.
-This starts the final round through the public Window SDK with a three-second
-duration, while the full test starts ten minutes using the plugin UI.
+Version 1.2.1 packages the same Window, alarm and duration preferences from this directory for Windows and Mac. The older 1.2.0 Mac QA archive is retained for upgrade regression. The signed Mac Window role and current notification and timer grants are required for use.
 
 ## Verify
 

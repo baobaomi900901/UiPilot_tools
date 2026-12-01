@@ -4576,6 +4576,8 @@ process.stdin.on('end', async () => {
 
 #[path = "desktop_archive_test_support.rs"]
 mod desktop_archive_test_support;
+#[path = "business_upgrade_windows_tests.rs"]
+mod business_upgrade_windows_tests;
 
 #[test]
 #[ignore = "requires published desktop candidate artifacts"]
@@ -4584,6 +4586,7 @@ fn windows_admits_published_desktop_candidates() {
     desktop_archive_test_support::verify_published_candidates(|path| {
         let package = super::package::stage(super::PublicPackageSource::Archive(path.to_owned()), &root.0.join("staging"),
             &PublicPluginHost::current(PublicPlatform::Windows)).unwrap();
+        business_upgrade_windows_tests::exercise(path, &package.manifest.plugin_id);
         (package.manifest.plugin_id.clone(), package.manifest.version.clone())
     });
 }

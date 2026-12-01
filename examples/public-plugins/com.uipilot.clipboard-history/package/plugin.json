@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "pluginId": "com.uipilot.clipboard-history",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "apiVersion": 1,
   "minimumHostVersion": "0.17.0",
   "name": "剪贴板历史",
   "description": "查询并复制最近 50 条剪贴板记录。",
   "supportedPlatforms": [
-    "windows"
+    "windows", "macos"
   ],
   "command": {
     "defaultName": "clipboard-history",

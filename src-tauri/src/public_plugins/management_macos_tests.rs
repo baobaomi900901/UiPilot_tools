@@ -2875,3 +2875,138 @@ fn signed_window_demo_notification_uses_current_install_and_ten_second_schedule(
     assert_eq!(entries.len(), 2);
     assert!(entries[1].1.starts_with("replacement "));
 }
+
+#[cfg(all(
+    feature = "macos-plugin-signed-presentation",
+    not(feature = "macos-plugin-local-qa")
+))]
+#[test]
+#[ignore = "requires the five release-source desktop candidates"]
+fn signed_mac_upgrades_published_desktop_candidates_preserving_preferences_and_grants() {
+    use super::super::launcher_runtime_macos::LauncherRuntime;
+    let directory =
+        PathBuf::from(std::env::var_os("UIPILOT_DESKTOP_CANDIDATES").expect("candidate directory"));
+    let previous = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/launcher-local-qa");
+    let cases = [
+        (
+            "clipboard-history",
+            "com.uipilot.clipboard-history-1.2.1-mac-qa.uipilot-plugin",
+            PublicPermission::ClipboardHistoryCopy,
+        ),
+        (
+            "ocr",
+            "com.uipilot.ocr-1.1.0-mac-qa.uipilot-plugin",
+            PublicPermission::ClipboardWrite,
+        ),
+        (
+            "pomodoro",
+            "pomodoro-1.2.0-local-qa.uipilot-plugin",
+            PublicPermission::NotificationsPublish,
+        ),
+        (
+            "translate",
+            "com.uipilot.translate-1.5.0-mac-qa.uipilot-plugin",
+            PublicPermission::SpeechSpeak,
+        ),
+        ("notes", "", PublicPermission::UiPanel),
+    ];
+    for (slug, original, grant) in cases {
+        let root = Temp::new();
+        let id = format!("com.uipilot.{slug}");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/public-plugins")
+            .join(&id)
+            .join("package/plugin.json");
+        let current: Value = serde_json::from_slice(&fs::read(source).unwrap()).unwrap();
+        let version = current["version"].as_str().unwrap();
+        let candidate = directory.join(format!("{id}-{version}-desktop-candidate.uipilot-plugin"));
+        let baseline = if original.is_empty() {
+            candidate.clone()
+        } else {
+            previous.join(original)
+        };
+        let host = Arc::new(ManagementState::default());
+        let _runtime = LauncherRuntime::local_service_with_roles(
+            host.clone(),
+            crate::result_registry::ResultRegistries::default()
+                .main()
+                .clone(),
+            std::time::Duration::from_secs(30),
+            Some(Arc::new(std::sync::atomic::AtomicU8::new(3))),
+        );
+        let preview = |path: &Path| {
+            host.with(&root.0, |manager| {
+                let revision = manager.list()?.revision;
+                let selection = manager.reserve(SourceKind::Archive, &revision)?;
+                manager.selected(selection, Some(path))?.ok_or(Error::Stale)
+            })
+            .unwrap()
+        };
+        let commit = |p: Preview| {
+            host.commit_install(
+                &root.0,
+                host.epoch().unwrap(),
+                &p.token,
+                &p.expected_revision,
+                p.required_permissions,
+            )
+            .unwrap()
+        };
+        let installed = commit(preview(&baseline));
+        let old = &installed.plugins[0];
+        let name = format!("saved-{slug}");
+        let configured = host
+            .with(&root.0, |manager| {
+                let first = manager.command_preference(
+                    &id,
+                    "default",
+                    CommandPreference {
+                        hotkey: None,
+                        name_override: Some(name.clone()),
+                        favorite: true,
+                    },
+                    &installed.revision,
+                )?;
+                manager.permission(&id, grant, false, &first.revision)
+            })
+            .unwrap();
+        let proposal = preview(&candidate);
+        assert!(
+            proposal.required_permissions.is_empty(),
+            "{id} replacement must retain prior decisions"
+        );
+        host.with(&root.0, |m| m.cancel(&proposal.token)).unwrap();
+        let after_cancel = host.with(&root.0, |m| m.list()).unwrap();
+        assert_eq!(
+            after_cancel.plugins[0].version, old.version,
+            "{id} cancelled replacement"
+        );
+        let updated = commit(preview(&candidate));
+        assert_eq!(updated.plugins.len(), 1);
+        let row = &updated.plugins[0];
+        assert_eq!(row.version, version);
+        assert_eq!(row.plugin_id, id);
+        assert_eq!(
+            row.commands[0].name_override.as_deref(),
+            Some(name.as_str())
+        );
+        assert!(row.commands[0].favorite);
+        assert!(
+            !row.permissions
+                .iter()
+                .find(|p| p.permission == grant)
+                .unwrap()
+                .granted
+        );
+        assert_eq!(
+            serde_json::to_value(&row.permissions).unwrap(),
+            serde_json::to_value(&configured.plugins[0].permissions).unwrap()
+        );
+        assert_eq!(row.values, configured.plugins[0].values);
+        println!(
+            "{id} {} -> {version}, saved command, favorite and {} grant decisions retained",
+            old.version,
+            row.permissions.len()
+        );
+    }
+}

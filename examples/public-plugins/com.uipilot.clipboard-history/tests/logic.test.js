@@ -75,13 +75,13 @@ test('manifest declares the Windows clipboard history Panel contract', async () 
   const manifest = JSON.parse(await readFile(manifestUrl, 'utf8'))
 
   assert.equal(manifest.pluginId, 'com.uipilot.clipboard-history')
-  assert.equal(manifest.version, '1.2.1')
+  assert.equal(manifest.version, '1.2.2')
   assert.match(manifest.description, /最近 50 条/)
   assert.equal(manifest.minimumHostVersion, '0.17.0')
   assert.equal(manifest.command.activationMode, 'submit')
   assert.equal(manifest.command.outputMode, 'panel')
   assert.equal(manifest.command.inputRequired, false)
-  assert.deepEqual(manifest.supportedPlatforms, ['windows'])
+  assert.deepEqual(manifest.supportedPlatforms, ['windows', 'macos'])
   assert.deepEqual(manifest.panel, {
     entry: 'dist/panel.html',
     hostKeys: ['ArrowDown', 'ArrowUp', 'Tab', 'Shift+Tab', 'Delete'],

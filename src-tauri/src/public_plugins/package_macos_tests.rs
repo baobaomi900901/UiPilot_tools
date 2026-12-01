@@ -413,25 +413,15 @@ fn local_pomodoro_fixture_matches_release_assets_and_alarm_requires_all_grants()
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../examples/public-plugins/com.uipilot.pomodoro/package").canonicalize().unwrap();
     assert!(read_archive(&archive, &host()).is_err());
-    assert!(read_directory_profile(&source, &host(), true).is_err());
+    assert!(read_directory_profile(&source, &host(), true).is_ok());
     let verified = read_archive_profile(&archive, &host(), true).unwrap();
     #[cfg(feature = "macos-plugin-signed-presentation")]
     {
         assert!(read_signed_surface_source(&archive, &host(), false, 1).is_err());
-        assert!(read_signed_surface_source(&source, &host(), true, 2).is_err());
+        assert!(read_signed_surface_source(&source, &host(), true, 2).is_ok());
         assert_eq!(read_signed_surface_source(&archive, &host(), false, 2).unwrap().digest(), verified.digest());
     }
-    let release = directory_tree(&source).unwrap();
-    assert_eq!(release.resources.keys().collect::<Vec<_>>(), verified.resources.keys().collect::<Vec<_>>());
-    for (path, bytes) in verified.resources() {
-        if path == "plugin.json" {
-            let mut expected: Value = serde_json::from_slice(&release.resources[path]).unwrap();
-            expected["supportedPlatforms"] = json!(["windows", "macos"]);
-            assert_eq!(expected, serde_json::from_slice::<Value>(bytes).unwrap());
-        } else {
-            assert_eq!(bytes, release.resources[path]);
-        }
-    }
+    assert_eq!(verified.manifest().version, "1.2.0"); // Frozen pre-promotion QA package.
     let restored = restore_snapshot(verified.encode_snapshot(), &host()).unwrap();
     for granted in [false, true] {
         let window = WindowContent::from_installed(&restored, false, granted, 1).unwrap();
@@ -460,7 +450,7 @@ fn real_cef_share_archives_require_local_profile_and_only_panel_grant() {
 #[test]
 fn signed_translation_accepts_only_the_frozen_provider_host_and_share_receiver() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.translate/package").canonicalize().unwrap();
-    assert!(read_signed_surface_source(&source, &host(), true, 1).is_err());
+    assert!(read_signed_surface_source(&source, &host(), true, 1).is_ok());
     let temp = Temp::new();
     let mut files = directory_tree(&source).unwrap().resources;
     let mut manifest: Value = serde_json::from_slice(&files["plugin.json"]).unwrap();

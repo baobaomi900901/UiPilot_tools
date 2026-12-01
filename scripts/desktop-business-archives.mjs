@@ -52,17 +52,16 @@ if (action === 'pack') {
   }
   for (const { filename, source } of archives) {
     const { pluginId, version, supportedPlatforms } = JSON.parse(readFileSync(path.join(source, 'plugin.json'), 'utf8'));
-    if (pluginId !== path.basename(path.dirname(source)) || !supportedPlatforms.includes('windows') ||
-        (filename === 'notes.uipilot-plugin' && !supportedPlatforms.includes('macos'))) {
+    if (pluginId !== path.basename(path.dirname(source)) || supportedPlatforms.length !== 2 ||
+        !['windows', 'macos'].every(p => supportedPlatforms.includes(p))) {
       throw new Error('Unexpected business plugin ID or supportedPlatforms in ' + source);
     }
-    // Windows-only business archives still need an identity check on the Mac job.
-    const target = supportedPlatforms.includes(platform) ? platform : 'windows';
-    const args = [cli, 'validate', path.join(output, filename), '--platform', target, '--json'];
+    const args = [cli, 'validate', path.join(output, filename), '--platform', platform, '--json'];
+    if (platform === 'macos') args.push('--profile', 'macos-signed');
     const { plugin } = JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8' }));
     if (plugin.pluginId !== pluginId || plugin.version !== version) {
       throw new Error(filename + ' does not match the source plugin ID and version');
     }
-    console.log(`Verified ${pluginId}@${version} (${target})`);
+    console.log(`Verified ${pluginId}@${version} (${platform})`);
   }
 }

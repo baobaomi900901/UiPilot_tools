@@ -6,7 +6,7 @@ const invocation = { requestId: 'r1', action: 'recognize', payload: { providerId
 const service = fn => ({ services: { baidu: { ocr: fn } } })
 test('new identity declares minimal image Panel contract', async () => {
  const m = JSON.parse(await readFile(new URL('../package/plugin.json', import.meta.url)))
- assert.equal(m.pluginId, 'com.uipilot.ocr'); assert.equal(m.name, 'ocr'); assert.equal(m.version, '1.1.0')
+ assert.equal(m.pluginId, 'com.uipilot.ocr'); assert.equal(m.name, 'ocr'); assert.equal(m.version, '1.1.1')
  assert.equal(m.minimumHostVersion, '0.22.0'); assert.equal(m.command.defaultName, 'ocr')
  assert.equal(m.command.outputMode, 'panel'); assert.equal(m.command.inputRequired, false); assert.equal(m.command.inputPlaceholder, '粘贴图片')
  assert.deepEqual(m.command.inputCapabilities, ['image.ocr'])

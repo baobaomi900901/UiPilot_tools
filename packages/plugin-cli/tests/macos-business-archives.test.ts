@@ -1,4 +1,5 @@
-import { readFile, readdir } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
@@ -10,35 +11,30 @@ import { parseStrictJson } from '../src/strict-json.js'
 const repository = fileURLToPath(new URL('../../../', import.meta.url))
 const fixtures = join(repository, 'src-tauri/tests/fixtures/launcher-local-qa')
 
-it.each(['clipboard-history', 'pomodoro', 'ocr', 'translate'])(
-  'keeps the Mac QA archive for %s in sync with its business package',
-  async slug => {
-    const id = `com.uipilot.${slug}`
-    const source = await readDirectorySnapshot(join(repository, 'examples/public-plugins', id, 'package'))
-    const manifest = parseStrictJson(source.files.get('plugin.json')!) as Record<string, unknown>
-    expect(manifest.pluginId).toBe(id)
-    expect(manifest.supportedPlatforms).toEqual(['windows'])
+const frozen = [
+  ['clipboard-history', 'com.uipilot.clipboard-history-1.2.1-mac-qa.uipilot-plugin', '5da883a7470499f3d61d24fe37c450182fb5fc2574e0dea32d1445e89050a465', '1.2.2'],
+  ['ocr', 'com.uipilot.ocr-1.1.0-mac-qa.uipilot-plugin', '5ed56783ceacaefaa75e297bd60ccdaa4aa152bec8daec186429e79397deab36', '1.1.1'],
+  ['pomodoro', 'pomodoro-1.2.0-local-qa.uipilot-plugin', '189165c904fda7eda558bb77bb40a617a1ddd71f970ad18264aa0e35171cce3c', '1.2.1'],
+  ['translate', 'com.uipilot.translate-1.5.0-mac-qa.uipilot-plugin', '77299376f8c3c51b6a1953652eb904773fe5048a482351591da746140fff380f', '1.5.1'],
+] as const
 
-    const prefix = slug === 'pomodoro' ? slug : id
-    const suffix = slug === 'pomodoro' ? 'local-qa' : 'mac-qa'
-    const name = `${prefix}-${manifest.version}-${suffix}.uipilot-plugin`
-    const matching = (await readdir(fixtures)).filter(file => file.startsWith(prefix + '-') && file.endsWith('.uipilot-plugin'))
-    expect(matching).toEqual([name])
-
-    const archive = readArchiveSnapshot(await readFile(join(fixtures, name)))
-    expect(archive.directories).toEqual(source.directories)
-    expect([...archive.files.keys()]).toEqual([...source.files.keys()])
-    expect(parseStrictJson(archive.files.get('plugin.json')!)).toEqual({
-      ...manifest,
-      supportedPlatforms: ['windows', 'macos'],
-    })
-    for (const [path, bytes] of source.files) {
-      if (path !== 'plugin.json') {
-        expect(archive.files.get(path)!.equals(bytes), `${name}: ${path}`).toBe(true)
-      }
+it.each(frozen)('preserves the historical %s archive and checks its desktop promotion', async (slug, filename, digest, promotedVersion) => {
+  const bytes = await readFile(join(fixtures, filename))
+  expect(createHash('sha256').update(bytes).digest('hex')).toBe(digest)
+  const previous = readArchiveSnapshot(bytes)
+  const current = await readDirectorySnapshot(join(repository, 'examples/public-plugins', 'com.uipilot.' + slug, 'package'))
+  const manifest = parseStrictJson(current.files.get('plugin.json')!) as Record<string, unknown>
+  expect(manifest.supportedPlatforms).toEqual(['windows', 'macos'])
+  // The first dual-platform release keeps its predecessor's exact business payload.
+  // Later versions can change their files without altering the retained regression archive.
+  if (manifest.version === promotedVersion) {
+    expect({ ...parseStrictJson(previous.files.get('plugin.json')!) as object, version: promotedVersion }).toEqual(manifest)
+    expect([...previous.files.keys()]).toEqual([...current.files.keys()])
+    for (const [name, data] of current.files) {
+      if (name !== 'plugin.json') expect(previous.files.get(name)?.equals(data), name).toBe(true)
     }
-  },
-)
+  }
+})
 
 it('enforces the same desktop business contracts for Windows and the explicit signed Mac profile', async () => {
   const { validateManifest } = await import('../src/manifest.js')

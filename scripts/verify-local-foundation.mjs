@@ -89,7 +89,7 @@ export function buildStages(root, found, { npmCli = resolveNpmCli() } = {}) {
     {
       name: 'reference package validation',
       commands: found.packages.flatMap(pkg => {
-        const { supportedPlatforms } = JSON.parse(readFileSync(path.join(pkg, 'plugin.json'), 'utf8'));
+        const { pluginId, supportedPlatforms } = JSON.parse(readFileSync(path.join(pkg, 'plugin.json'), 'utf8'));
         if (!Array.isArray(supportedPlatforms) || supportedPlatforms.length === 0 ||
             !supportedPlatforms.every(platform => ['windows','macos'].includes(platform))) {
           throw new Error('Invalid supportedPlatforms in ' + pkg);
@@ -98,6 +98,10 @@ export function buildStages(root, found, { npmCli = resolveNpmCli() } = {}) {
           const item = node(pkg + ' (' + platform + ')', [
             path.join(root, 'packages/plugin-cli/dist/cli.mjs'), 'validate', pkg, '--platform', platform,
           ]);
+          if (platform === 'macos' && supportedPlatforms.includes(platform) &&
+              ['com.uipilot.clipboard-history', 'com.uipilot.ocr', 'com.uipilot.pomodoro', 'com.uipilot.translate'].includes(pluginId)) {
+            item.args.push('--profile', 'macos-signed');
+          }
           if (!supportedPlatforms.includes(platform)) {
             item.args.push('--json');
             item.expectIncompatible = platform;
