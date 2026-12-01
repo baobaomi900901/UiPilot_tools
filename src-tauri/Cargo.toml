@@ -33,6 +33,11 @@ macos-plugin-runtime-acceptance = ["dep:tiff", "dep:tempfile", "objc2-app-kit/NS
 # Fixed-path, ad-hoc-signed developer bundle with exact-code peer authentication.
 macos-plugin-local-qa = ["macos-plugin-runtime-acceptance"]
 macos-g0-validator = ["dep:objc2-screen-capture-kit", "dep:objc2-core-graphics"]
+macos-screenshot-preview = [
+    "dep:objc2-screen-capture-kit", "dep:objc2-core-graphics",
+    "objc2-app-kit/NSImageView", "objc2-app-kit/NSControl", "objc2-app-kit/NSCell",
+    "objc2-app-kit/NSView",
+]
 macos-find-system-qa = ["macos-find-preview"]
 macos-find-qa-probe = ["macos-find-system-qa"]
 fault-injection = []

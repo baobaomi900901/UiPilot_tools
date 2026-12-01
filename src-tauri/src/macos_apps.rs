@@ -366,6 +366,21 @@ fn publish_catalog_with_links(service: &MacApplications, settings: &SettingsStor
             entries.push((crate::model::find_item(argument.into(), subtitle, favorite), None));
         }
     }
+    if crate::host_capabilities::mac_screenshot_enabled() && ("/screenshot".starts_with(query) || query == "截图") {
+        use crate::{model::{LauncherResultActivation, ResultFavorite, ResultIconKind, ResultItem},
+            settings::{BuiltinFeature, ManagedBuiltinFeature}};
+        let snapshot = settings.snapshot();
+        if snapshot.builtin_feature_enabled(ManagedBuiltinFeature::Screenshot) {
+            entries.push((ResultItem {
+                result_id: String::new(), title: "/screenshot".into(), subtitle: Some("区域截图".into()),
+                activation: LauncherResultActivation::OpenScreenshot, result_actions: None,
+                icon: None, plugin_icon_url: None, icon_kind: Some(ResultIconKind::Screenshot), detail: None,
+                favorite: Some(ResultFavorite::builtin(BuiltinFeature::Screenshot,
+                    snapshot.favorite_builtin_features.contains(&BuiltinFeature::Screenshot))),
+                has_default_action: true,
+            }, None));
+        }
+    }
     entries.extend(crate::macos_quicklinks::entries(&settings.snapshot(), query, links));
     if let Some(entry) = web_command_entry(settings, query) { entries.push(entry); }
     entries.extend(plugins.into_iter().map(|item| catalog_entry(item, _revision)));

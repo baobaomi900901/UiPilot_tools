@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mac-shot-ready"
+description = "Enables the mac_shot_ready command without any pre-configured scope."
+commands.allow = ["mac_shot_ready"]
+
+[[permission]]
+identifier = "deny-mac-shot-ready"
+description = "Denies the mac_shot_ready command without any pre-configured scope."
+commands.deny = ["mac_shot_ready"]

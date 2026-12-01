@@ -242,6 +242,7 @@ fn main() {
             "set_file_preview_preference",
             "set_theme_preference",
             "start_screenshot",
+            "mac_shot_info", "mac_shot_ready", "mac_shot_select", "mac_shot_output", "mac_shot_cancel",
             "get_screenshot_state",
             "read_screenshot_image",
             "release_screenshot_image",

@@ -2423,7 +2423,10 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
           ...(item.hasDefaultAction === undefined ? {} : { hasDefaultAction: item.hasDefaultAction }),
           ...(actionMetadata === undefined ? {} : actionMetadata),
           ...(activation.kind === 'openScreenshot' ? {
-            actions: [{ actionId: 'screenshot-region', title: '区域截图' }, { actionId: 'screenshot-window', title: '窗口截图' }],
+            actions: [
+              { actionId: 'screenshot-region', title: '区域截图' },
+              ...(capabilities.platform === 'windows' ? [{ actionId: 'screenshot-window', title: '窗口截图' }] : []),
+            ],
             defaultActionId: 'screenshot-region',
           } : {}),
         }]
@@ -4069,18 +4072,19 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     model.resultActionMenu = undefined
     model.status = ''
     publish(true)
-    const finish = (failed: boolean): void => {
+    const finish = (failed: boolean, error?: unknown): void => {
       if (destroyed || executeToken !== owner.token || model.viewEpoch !== owner.epoch ||
           model.invocationId !== owner.invocationId || model.querySequence !== owner.sequence) return
       model.executePending = false
       screenshotExecutionToken = undefined
-      if (failed) model.status = '截图未能启动，请重试'
+      if (failed) model.status = capabilities.platform === 'macos' && typeof error === 'string' && error.length <= 160
+        ? error : '截图未能启动，请重试'
       publish(true)
     }
     let pending: Promise<void>
     try { pending = client.startScreenshot({ mode, invocationId: owner.invocationId, querySequence: owner.sequence }) }
     catch (error) { pending = Promise.reject(error) }
-    void pending.then(() => finish(false), () => finish(true))
+    void pending.then(() => finish(false), (error) => finish(true, error))
   }
 
   function executeResultAction(index: number, actionId: string): void {

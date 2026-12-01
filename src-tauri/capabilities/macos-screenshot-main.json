@@ -1,0 +1,7 @@
+{
+  "identifier": "macos-screenshot-main",
+  "description": "Start an internal Mac region capture from the local launcher",
+  "platforms": ["macOS"],
+  "webviews": ["main"],
+  "permissions": ["allow-start-screenshot"]
+}

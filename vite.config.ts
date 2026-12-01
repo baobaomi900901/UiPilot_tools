@@ -20,6 +20,8 @@ export default defineConfig(({ mode }) => ({
     rollupOptions:
       mode === 'g0-validator'
         ? { input: { main: resolve(import.meta.dirname, 'index.html'), g0: resolve(import.meta.dirname, 'g0.html'), g0Overlay: resolve(import.meta.dirname, 'g0-overlay.html') } as Record<string, string> }
+        : mode === 'macos-screenshot'
+        ? { input: { main: resolve(import.meta.dirname, 'index.html'), macScreenshot: resolve(import.meta.dirname, 'macos-screenshot.html') } as Record<string, string> }
         : mode === 'security-probe'
         ? {
             input: {

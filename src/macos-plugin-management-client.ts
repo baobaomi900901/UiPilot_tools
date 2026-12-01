@@ -20,7 +20,7 @@ export interface MacPluginRow {
 }
 export interface MacPluginSnapshot { revision: string; plugins: readonly MacPluginRow[] }
 export interface MacPluginPreview { token: string; expectedRevision: string; plugin: MacPluginRow; requiredPermissions: readonly MacPluginPermission[] }
-export type MacBuiltinFeature = 'webSearch' | 'quicklinks'
+export type MacBuiltinFeature = 'webSearch' | 'quicklinks' | 'screenshot'
 export interface MacBuiltinRow { feature: MacBuiltinFeature; name: string; command: string; enabled: boolean }
 export type FolderEffect = {action:'status'|'choose'|'revoke'} | {action:'confirm'|'discard';receipt:string}
 export type FolderReply = {kind:'active'|'inactive'|'unavailable'|'cancelled'} | {kind:'selected';receipt:string}
@@ -116,16 +116,18 @@ export function parseMacPluginPreview(v: unknown): MacPluginPreview | null {
   return { token: v.token, expectedRevision: v.expectedRevision as string, plugin, requiredPermissions: v.requiredPermissions as MacPluginPermission[] }
 }
 export function parseMacBuiltinRows(value: unknown): readonly MacBuiltinRow[] | null {
-  if (!Array.isArray(value) || value.length !== 2) return null
-  const names = { webSearch: ['网页搜索', '/web-search'], quicklinks: ['快速链接', '/quicklinks'] } as const
+  if (!Array.isArray(value) || (value.length !== 2 && value.length !== 3)) return null
+  const names = {
+    webSearch: ['网页搜索', '/web-search'], quicklinks: ['快速链接', '/quicklinks'], screenshot: ['区域截图', '/screenshot'],
+  } as const
   const seen = new Set<string>()
   for (const item of value) {
     if (!record(item) || !exact(item, ['feature', 'name', 'command', 'enabled']) ||
-        (item.feature !== 'webSearch' && item.feature !== 'quicklinks') || seen.has(item.feature) ||
+        (item.feature !== 'webSearch' && item.feature !== 'quicklinks' && item.feature !== 'screenshot') || seen.has(item.feature) ||
         item.name !== names[item.feature][0] || item.command !== names[item.feature][1] || typeof item.enabled !== 'boolean') return null
     seen.add(item.feature)
   }
-  return value as MacBuiltinRow[]
+  return seen.has('webSearch') && seen.has('quicklinks') ? value as MacBuiltinRow[] : null
 }
 export function createMacPluginManagementClient(invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>): MacPluginManagementClient {
   // Shared by mounted pages. A new inventory read waits for an earlier write,

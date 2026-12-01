@@ -104,6 +104,8 @@ impl Presentation {
 }
 
 pub(crate) fn show(app: &AppHandle) {
+    #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+    if crate::macos_screenshot::busy(app) { return; }
     let state = app.state::<Mutex<Presentation>>();
     let id = state.lock().expect("presentation state").request_show();
     if let Some(id) = id { schedule_show(app, id); }
@@ -176,6 +178,15 @@ pub(crate) fn hide_if_current(app: &AppHandle, id: u64) -> Result<(), ()> {
     window.emit("launcher://hidden", ()).map_err(|_| ())
 }
 
+#[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+pub(crate) fn restore_launcher(app: &AppHandle, id: u64) {
+    if main_invocation_current(app, id) {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show().and_then(|_| window.set_focus());
+        }
+    }
+}
+
 pub(crate) fn after_management_dialog(app: &AppHandle) {
     let owner = app.state::<Mutex<Presentation>>().lock().expect("presentation state").focused;
     if let Some(id) = owner { recheck_focus(app, id, Duration::from_millis(70)); }
@@ -187,6 +198,8 @@ fn recheck_focus(app: &AppHandle, id: u64, delay: Duration) {
         tokio::time::sleep(delay).await;
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
+            #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+            if crate::macos_screenshot::busy(&handle) { return; }
             let state = handle.state::<Mutex<Presentation>>();
             if !state.lock().expect("presentation state").owns(id) { return; }
             let Some(window) = handle.get_webview_window("main") else { return; };
@@ -391,7 +404,9 @@ fn set_builtin_feature_favorite(window: WebviewWindow, input: FavoriteInput) -> 
 
 fn favorite_feature_available(feature: crate::settings::BuiltinFeature) -> bool {
     use crate::settings::BuiltinFeature;
-    matches!(feature, BuiltinFeature::WebSearch | BuiltinFeature::Quicklinks) || (feature == BuiltinFeature::Find && crate::host_capabilities::mac_find_enabled())
+    matches!(feature, BuiltinFeature::WebSearch | BuiltinFeature::Quicklinks)
+        || (feature == BuiltinFeature::Find && crate::host_capabilities::mac_find_enabled())
+        || (feature == BuiltinFeature::Screenshot && crate::host_capabilities::mac_screenshot_enabled())
 }
 
 fn stop_services(app: &AppHandle) {
@@ -513,7 +528,7 @@ pub fn run() {
         }
         context
     };
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .register_uri_scheme_protocol("uipilot-public-plugin", |ctx, request| {
             let app = ctx.app_handle();
             let bytes = (ctx.webview_label() == "main" && request.method() == tauri::http::Method::GET
@@ -525,12 +540,22 @@ pub fn run() {
             tauri::http::Response::builder().status(if bytes.is_some() { 200 } else { 404 })
                 .header("Content-Type", "image/png").header("Cache-Control", "no-store")
                 .header("X-Content-Type-Options", "nosniff").body(bytes.unwrap_or_default()).unwrap()
-        })
+        });
+    #[cfg(feature = "macos-screenshot-preview")]
+    let builder = builder.manage(crate::macos_screenshot::Controller::default())
+        .register_uri_scheme_protocol("mac-shot-frame", |context, request| {
+            crate::macos_screenshot::serve_frame(context.app_handle(), context.webview_label(), request)
+        });
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(crate::webview_reload_guard::init())
         .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("local-navigation")
-            .on_navigation(|webview, url| crate::host_capabilities::trusted_page(
-                webview.label(), url, webview.app_handle().config()))
+            .on_navigation(|webview, url| {
+                let config = webview.app_handle().config();
+                #[cfg(feature = "macos-screenshot-preview")]
+                if crate::host_capabilities::screenshot_page(webview.label(), url, config) { return true; }
+                crate::host_capabilities::trusted_page(webview.label(), url, config)
+            })
             .build())
         .manage(command_hotkeys::Registry::default())
         .manage(hotkey::LauncherHotkey::default())
@@ -583,6 +608,12 @@ pub fn run() {
             #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::close_plugin_panel,
             crate::macos_apps::search_apps, crate::macos_apps::execute_result,
             crate::macos_apps::execute_result_action,crate::macos_apps::retire_result_actions,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::start_screenshot,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_info,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_ready,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_select,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_output,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_cancel,
             set_builtin_feature_favorite,
             crate::macos_quicklinks::list_quicklinks, crate::macos_quicklinks::save_quicklink,
             crate::macos_quicklinks::delete_quicklink, crate::macos_quicklinks::choose_quicklink_icon,
@@ -605,6 +636,8 @@ pub fn run() {
             crate::macos_find_host::revoke_find_documents_access,
         ])
         .on_window_event(|window, event| {
+            #[cfg(feature = "macos-screenshot-preview")]
+            if crate::macos_screenshot::window_event(window, event) { return; }
             #[cfg(feature = "macos-find-preview")]
             if crate::macos_find_host::on_window_event(window, event) { return; }
             if window.label() != "main" { return; }
@@ -641,6 +674,8 @@ pub fn run() {
                 tauri::RunEvent::Exit if crate::local_launcher_smoke::active() => crate::local_launcher_smoke::finish(),
                 tauri::RunEvent::Reopen { .. } => show(app),
                 tauri::RunEvent::ExitRequested { code, api, .. } => {
+                    #[cfg(feature = "macos-screenshot-preview")]
+                    crate::macos_screenshot::shutdown(app);
                     crate::macos_apps::end_invocation(app);
                     if let Some(t)=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().timers.get(){t.shutdown();}
                     if let Some(n)=app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().notifications.get(){n.shutdown();}
@@ -667,7 +702,7 @@ mod platform_bootstrap {
         assert!(favorite_feature_available(BuiltinFeature::WebSearch));
         assert_eq!(favorite_feature_available(BuiltinFeature::Find), crate::host_capabilities::mac_find_enabled());
         assert!(favorite_feature_available(BuiltinFeature::Quicklinks));
-        assert!(!favorite_feature_available(BuiltinFeature::Screenshot));
+        assert_eq!(favorite_feature_available(BuiltinFeature::Screenshot), crate::host_capabilities::mac_screenshot_enabled());
         for invalid in [r#"{"feature":"webSearch","favorite":"true"}"#, r#"{"feature":"webSearch","favorite":true,"url":"https://example.test"}"#] {
             assert!(serde_json::from_str::<FavoriteInput>(invalid).is_err());
         }

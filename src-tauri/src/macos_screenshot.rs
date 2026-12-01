@@ -1,0 +1,530 @@
+use std::{
+    collections::{HashMap, HashSet},
+    io::{Cursor, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use crate::{host_capabilities, macos_capture::{self as native, Display}, settings::{ManagedBuiltinFeature, SettingsStore, ThemePreference}};
+
+const OVERLAY: &str = "macos-screenshot.html";
+const PREFIX: &str = "mac-shot-";
+const PERMISSION: &str = "请在「系统设置 → 隐私与安全性 → 屏幕与系统录音」允许 UiPilot 后重试。";
+const UNAVAILABLE: &str = "截图未能启动，请重试。";
+const LAYOUT: &str = "显示器配置已变化，请重新截图。";
+const RETIRED: &str = "此截图会话已结束。";
+
+#[derive(Clone, Default)]
+pub(crate) struct Controller(Arc<Mutex<Option<Session>>>);
+
+struct Session {
+    token: String,
+    theme: ThemePreference,
+    displays: Vec<Display>,
+    frames: HashMap<u32, Arc<Vec<u8>>>,
+    ready: HashSet<u32>,
+    selection: Option<(u32, Pixels)>,
+    presented: bool,
+    writing: bool,
+}
+
+impl Session {
+    fn label(&self, display: u32) -> String { format!("{PREFIX}{display}-{}", self.token) }
+
+    fn display_for(&self, label: &str) -> Option<&Display> {
+        self.displays.iter().find(|d| label == self.label(d.id))
+    }
+}
+
+fn label_token(label: &str) -> Option<&str> {
+    let (_, token) = label.strip_prefix(PREFIX)?.split_once('-')?;
+    (token.len() == 48 && token.bytes().all(|b| b.is_ascii_hexdigit())).then_some(token)
+}
+
+fn owned<'a>(session: &'a Option<Session>, token: &str) -> Result<&'a Session, String> {
+    session.as_ref().filter(|s| s.token == token).ok_or_else(|| RETIRED.into())
+}
+
+async fn main_thread<R: Send + 'static>(
+    app: &AppHandle, operation: impl FnOnce(AppHandle) -> R + Send + 'static,
+) -> Result<R, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || { let _ = send.send(operation(handle)); })
+        .map_err(|_| UNAVAILABLE.to_string())?;
+    receive.await.map_err(|_| UNAVAILABLE.into())
+}
+
+pub(crate) fn busy(app: &AppHandle) -> bool {
+    app.state::<Controller>().0.lock().unwrap().is_some()
+}
+
+fn close(app: &AppHandle, token: &str, force: bool) {
+    let state = app.state::<Controller>();
+    let retired = {
+        let mut slot = state.0.lock().unwrap();
+        if slot.as_ref().is_none_or(|s| s.token != token || (s.writing && !force)) { return; }
+        slot.take()
+    };
+    if let Some(session) = retired {
+        for display in &session.displays {
+            if let Some(window) = app.get_webview_window(&session.label(display.id)) {
+                let _ = window.destroy();
+            }
+        }
+    }
+}
+
+pub(crate) fn shutdown(app: &AppHandle) {
+    let token = app.state::<Controller>().0.lock().unwrap().as_ref().map(|s| s.token.clone());
+    if let Some(token) = token { close(app, &token, true); }
+}
+
+pub(crate) fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) -> bool {
+    let Some(token) = label_token(window.label()) else { return false; };
+    match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            close(window.app_handle(), token, false);
+        }
+        tauri::WindowEvent::Destroyed => close(window.app_handle(), token, true),
+        _ => {}
+    }
+    true
+}
+
+pub(crate) fn serve_frame(
+    app: &AppHandle, label: &str, request: tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    let bytes = (|| {
+        if request.method() != tauri::http::Method::GET || request.uri().host() != Some("localhost")
+            || request.uri().query().is_some() { return None; }
+        let controller = app.state::<Controller>();
+        let slot = controller.0.lock().unwrap();
+        let session = slot.as_ref()?;
+        let display = session.display_for(label)?;
+        (request.uri().path() == format!("/{}/{}.png", session.token, display.id))
+            .then(|| session.frames.get(&display.id).cloned()).flatten()
+    })();
+    if let Some(frame) = bytes {
+        tauri::http::Response::builder().header("Content-Type", "image/png")
+            .header("Cache-Control", "no-store").body(frame.as_ref().clone()).unwrap()
+    } else {
+        tauri::http::Response::builder().status(404).body(Vec::new()).unwrap()
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn start_screenshot(
+    window: WebviewWindow, mode: String, invocation_id: String, query_sequence: u64,
+) -> Result<(), String> {
+    host_capabilities::require_main(&window).map_err(str::to_owned)?;
+    if mode != "region" { return Err("请选择区域截图。".into()); }
+    let app = window.app_handle().clone();
+    let id: u64 = invocation_id.parse().map_err(|_| UNAVAILABLE.to_string())?;
+    let token = native::token().map_err(|_| UNAVAILABLE.to_string())?;
+    let owner = token.clone();
+    main_thread(&app, move |app| -> Result<(), String> {
+        let registry_state = app.state::<crate::result_registry::ResultRegistries>();
+        if registry_state.main().prepare_application_query_retirement(&invocation_id, query_sequence)
+            .ok().flatten().is_none() || !crate::macos_host::main_invocation_current(&app, id) {
+            return Err(UNAVAILABLE.into());
+        }
+        if !native::preflight() { return Err(PERMISSION.into()); }
+        let start = app.state::<SettingsStore>().with_enabled_builtin_settings(ManagedBuiltinFeature::Screenshot, |settings| -> Result<(), String> {
+            let state = app.state::<Controller>();
+            let mut slot = state.0.lock().unwrap();
+            if slot.is_some() { return Err("已有截图正在进行。".into()); }
+            *slot = Some(Session {
+                token: owner,
+                theme: settings.theme,
+                displays: Vec::new(), frames: HashMap::new(), ready: HashSet::new(),
+                selection: None, presented: false, writing: false,
+            });
+            Ok(())
+        });
+        start.map_err(|_| "截图已停用。")??;
+        if window.hide().is_err() {
+            shutdown(&app);
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(())
+    }).await??;
+
+    let outcome = begin(&app, &token).await;
+    let owner = token.clone();
+    let success = outcome.is_ok();
+    main_thread(&app, move |app| {
+        if success {
+            let _ = crate::macos_host::hide_if_current(&app, id);
+        } else {
+            close(&app, &owner, true);
+            crate::macos_host::restore_launcher(&app, id);
+        }
+    }).await?;
+    if success {
+        tauri::async_runtime::spawn(watch_layout(app, token));
+    }
+    outcome
+}
+
+async fn begin(app: &AppHandle, token: &str) -> Result<(), String> {
+    // Allow the WindowServer to remove the hidden launcher before sampling.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let displays = native::layout().map_err(|_| LAYOUT.to_string())?;
+    let frames = native::capture(displays.clone()).await.map_err(|error| {
+        if !native::preflight() { PERMISSION.to_owned() }
+        else { format!("无法冻结屏幕，请重试（{error}）。") }
+    })?;
+    if native::layout().ok().as_ref() != Some(&displays) { return Err(LAYOUT.into()); }
+    let owner = token.to_owned();
+    main_thread(app, move |app| -> Result<(), String> {
+        let frames: HashMap<_, _> = frames.into_iter().map(|(id, data)| (id, Arc::new(data))).collect();
+        if frames.len() != displays.len() || native::layout().ok().as_ref() != Some(&displays) {
+            return Err(LAYOUT.into());
+        }
+        {
+            let state = app.state::<Controller>();
+            let mut slot = state.0.lock().unwrap();
+            owned(&slot, &owner)?;
+            let session = slot.as_mut().unwrap();
+            session.displays = displays.clone();
+            session.frames = frames.clone();
+        }
+        let point = objc2_app_kit::NSEvent::mouseLocation();
+        let y = native::primary_height() - point.y;
+        let mut windows = Vec::new();
+        let mut focus = 0;
+        for display in &displays {
+            let bounds = display.bounds;
+            if point.x >= bounds.x && point.x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + bounds.height {
+                focus = windows.len();
+            }
+            let window = WebviewWindowBuilder::new(&app, format!("{PREFIX}{}-{owner}", display.id), WebviewUrl::App(OVERLAY.into()))
+                .title("UiPilot · 区域截图").decorations(false).resizable(false)
+                .visible(false).always_on_top(true).shadow(false).accept_first_mouse(true)
+                .build().map_err(|_| UNAVAILABLE.to_string())?;
+            let frame = frames.get(&display.id).ok_or(UNAVAILABLE)?;
+            native::configure_overlay(&window, display, frame).map_err(|_| UNAVAILABLE.to_string())?;
+            windows.push(window);
+        }
+        for window in &windows { window.show().map_err(|_| UNAVAILABLE.to_string())?; }
+        windows[focus].set_focus().map_err(|_| UNAVAILABLE.to_string())?;
+        Ok(())
+    }).await??;
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let presented = owned(&app.state::<Controller>().0.lock().unwrap(), token)?.presented;
+        if presented { return Ok(()); }
+        if Instant::now() >= deadline { return Err("截图遮罩未能加载，请重试。".into()); }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn watch_layout(app: AppHandle, token: String) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        let owner = token.clone();
+        let alive = main_thread(&app, move |app| {
+            let status = {
+                let state = app.state::<Controller>();
+                let slot = state.0.lock().unwrap();
+                let Ok(s) = owned(&slot, &owner) else { return false; };
+                (s.writing, still_visible(&app, s))
+            };
+            if !status.0 && !status.1 { close(&app, &owner, true); return false; }
+            true
+        }).await.unwrap_or(false);
+        if !alive { return; }
+    }
+}
+
+fn still_visible(app: &AppHandle, session: &Session) -> bool {
+    native::preflight() && native::layout().ok().as_ref() == Some(&session.displays)
+        && session.displays.iter().all(|d|
+            app.get_webview_window(&session.label(d.id)).is_some_and(|w| native::overlay_verified(&w, d)))
+}
+
+fn caller(window: &WebviewWindow) -> Result<&str, String> {
+    let url = window.url().map_err(|_| RETIRED.to_string())?;
+    if !host_capabilities::screenshot_page(window.label(), &url, window.app_handle().config()) {
+        return Err(RETIRED.into());
+    }
+    label_token(window.label()).ok_or_else(|| RETIRED.into())
+}
+
+#[derive(Serialize)]
+pub(crate) struct OverlayInfo {
+    frame: String,
+    theme: ThemePreference,
+}
+
+#[tauri::command]
+pub(crate) fn mac_shot_info(window: WebviewWindow) -> Result<OverlayInfo, String> {
+    let token = caller(&window)?;
+    let controller = window.state::<Controller>();
+    let slot = controller.0.lock().unwrap();
+    let session = owned(&slot, token)?;
+    let display = session.display_for(window.label()).ok_or(RETIRED)?;
+    Ok(OverlayInfo { frame: format!("mac-shot-frame://localhost/{token}/{}.png", display.id), theme: session.theme })
+}
+
+#[tauri::command]
+pub(crate) async fn mac_shot_ready(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    let token = caller(&window)?.to_owned();
+    main_thread(window.app_handle(), {
+        let window = window.clone();
+        move |app| {
+            let state = app.state::<Controller>();
+            let mut slot = state.0.lock().unwrap();
+            let session = slot.as_mut().filter(|s| s.token == token).ok_or(RETIRED)?;
+            let display = session.display_for(window.label()).ok_or(RETIRED)?;
+            if width != display.bounds.width || height != display.bounds.height || !native::overlay_verified(&window, display) {
+                return Err(LAYOUT.to_owned());
+            }
+            if session.presented { return Ok(()); }
+            let id = display.id;
+            session.ready.insert(id);
+            if session.ready.len() == session.displays.len() && still_visible(&app, session) {
+                for display in &session.displays {
+                    let window = app.get_webview_window(&session.label(display.id)).ok_or(RETIRED)?;
+                    native::reveal_overlay_page(&window)?;
+                }
+                session.presented = true;
+            }
+            Ok(())
+        }
+    }).await?
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Region { left: f64, top: f64, right: f64, bottom: f64 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct Pixels { x: u32, y: u32, width: u32, height: u32 }
+
+fn pixel_region(display: &Display, region: Region) -> Option<Pixels> {
+    let Region { left, top, right, bottom } = region;
+    let bounds = display.bounds;
+    if ![left, top, right, bottom].iter().all(|v| v.is_finite())
+        || left < 0. || top < 0. || right > bounds.width || bottom > bounds.height
+        || right - left < 1. || bottom - top < 1. { return None; }
+    let scale_x = display.pixel_width as f64 / bounds.width;
+    let scale_y = display.pixel_height as f64 / bounds.height;
+    let x = (left * scale_x).floor() as u32;
+    let y = (top * scale_y).floor() as u32;
+    let end_x = ((right * scale_x).ceil() as u32).min(display.pixel_width as u32);
+    let end_y = ((bottom * scale_y).ceil() as u32).min(display.pixel_height as u32);
+    (end_x > x && end_y > y).then(|| Pixels { x, y, width: end_x - x, height: end_y - y })
+}
+
+#[tauri::command]
+pub(crate) fn mac_shot_select(window: WebviewWindow, region: Region) -> Result<Pixels, String> {
+    let token = caller(&window)?;
+    let state = window.state::<Controller>();
+    let (pixels, other_labels) = {
+        let mut slot = state.0.lock().unwrap();
+        let session = slot.as_mut().filter(|s| s.token == token && s.presented && !s.writing).ok_or(RETIRED)?;
+        let display = session.display_for(window.label()).ok_or(RETIRED)?;
+        let pixels = pixel_region(display, region).ok_or("请拖出有效的截图范围。")?;
+        session.selection = Some((display.id, pixels));
+        let labels = session.displays.iter().map(|d| session.label(d.id))
+            .filter(|label| label != window.label()).collect::<Vec<_>>();
+        (pixels, labels)
+    };
+    for label in other_labels {
+        if let Some(other) = window.app_handle().get_webview_window(&label) {
+            let _ = other.emit_to(tauri::EventTarget::webview_window(label), "mac-shot://clear", ());
+        }
+    }
+    Ok(pixels)
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Output { Copy, Save }
+
+fn crop_png(frame: &[u8], display: &Display, pixels: Pixels) -> Result<Vec<u8>, String> {
+    use image::{codecs::png::PngEncoder, ImageEncoder, ImageReader, Limits};
+    let mut reader = ImageReader::with_format(Cursor::new(frame), image::ImageFormat::Png);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(display.pixel_width as u32);
+    limits.max_image_height = Some(display.pixel_height as u32);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|_| "无法读取冻结画面。")?;
+    if (image.width(), image.height()) != (display.pixel_width as u32, display.pixel_height as u32) {
+        return Err(LAYOUT.into());
+    }
+    let image = image.crop_imm(pixels.x, pixels.y, pixels.width, pixels.height).into_rgba8();
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png).write_image(&image, pixels.width, pixels.height, image::ExtendedColorType::Rgba8)
+        .map_err(|_| "无法编码 PNG。")?;
+    Ok(png)
+}
+
+fn copy_png(png: &[u8]) -> Result<(), String> {
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
+    use objc2_foundation::{NSArray, NSData, NSString};
+    objc2::exception::catch(|| {
+        let item = NSPasteboardItem::new();
+        if !item.setData_forType(&NSData::with_bytes(png), &NSString::from_str("public.png")) {
+            return false;
+        }
+        let writer = ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*item);
+        let board = NSPasteboard::generalPasteboard();
+        board.clearContents();
+        board.writeObjects(&NSArray::from_slice(&[writer]))
+    }).ok().filter(|ok| *ok).map(|_| ()).ok_or("未能复制截图，请重试。".into())
+}
+
+fn save_png<T>(directory: &Path, png: &[u8], admit: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<PathBuf> {
+    use rustix::fs::{openat, renameat_with, unlinkat, AtFlags, Mode, OFlags, RenameFlags};
+    let directory_fd = crate::atomic_file::open_data_directory(directory, false)?;
+    let nonce = native::token().map_err(std::io::Error::other)?;
+    let temp = format!(".uipilot-screenshot-{nonce}.tmp");
+    let fd = openat(&directory_fd, temp.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR)?;
+    let result = (|| {
+        let mut file = std::fs::File::from(fd);
+        file.write_all(png)?;
+        file.sync_all()?;
+        // Keep the guard through publication only. Encoding and disk writes
+        // must never block a window event waiting for the session mutex.
+        let _owner = admit()?;
+        let time = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
+        for suffix in 0..100 {
+            let name = if suffix == 0 { format!("截图 {time}.png") } else { format!("截图 {time} {suffix}.png") };
+            match renameat_with(&directory_fd, temp.as_str(), &directory_fd, name.as_str(), RenameFlags::NOREPLACE) {
+                Ok(()) => return Ok(directory.join(name)),
+                Err(rustix::io::Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(std::io::Error::other("screenshot filenames exhausted"))
+    })();
+    if result.is_err() { let _ = unlinkat(&directory_fd, temp.as_str(), AtFlags::empty()); }
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Result<(), String> {
+    let token = caller(&window)?.to_owned();
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    let owner = token.clone();
+    let (frame, display, pixels) = main_thread(&app, move |app| {
+        let state = app.state::<Controller>();
+        let mut slot = state.0.lock().unwrap();
+        let session = slot.as_mut().filter(|s| s.token == owner && s.presented && !s.writing).ok_or(RETIRED)?;
+        if !still_visible(&app, session) { return Err(LAYOUT); }
+        let display = session.display_for(&label).ok_or(RETIRED)?.clone();
+        let (id, pixels) = session.selection.ok_or("请先拖框选择截图区域。")?;
+        let frame = session.frames.get(&id).filter(|_| id == display.id).ok_or("请先拖框选择截图区域。")?.clone();
+        session.writing = true;
+        Ok((frame, display, pixels))
+    }).await??;
+
+    let result = (async {
+        let png = tauri::async_runtime::spawn_blocking(move || crop_png(&frame, &display, pixels))
+            .await.map_err(|_| "无法处理截图。")??;
+        let owner = token.clone();
+        match action {
+            Output::Copy => main_thread(&app, move |app| {
+                let state = app.state::<Controller>();
+                let slot = state.0.lock().unwrap();
+                let session = owned(&slot, &owner)?;
+                if !still_visible(&app, session) { return Err(LAYOUT.into()); }
+                copy_png(&png)
+            }).await?,
+            Output::Save => {
+                let owner_for_check = owner.clone();
+                main_thread(&app, move |app| {
+                    let state = app.state::<Controller>();
+                    let slot = state.0.lock().unwrap();
+                    if still_visible(&app, owned(&slot, &owner_for_check)?) { Ok(()) } else { Err(LAYOUT.to_string()) }
+                }).await??;
+                let desktop = app.path().desktop_dir().map_err(|_| "无法找到桌面文件夹。")?;
+                let state = app.state::<Controller>().inner().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    save_png(&desktop, &png, || {
+                        let slot = state.0.lock().unwrap();
+                        let session = owned(&slot, &owner).map_err(std::io::Error::other)?;
+                        if !native::preflight() || native::layout().ok().as_ref() != Some(&session.displays) {
+                            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, LAYOUT));
+                        }
+                        Ok(slot)
+                    }).map(|_| ()).map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::Interrupted { LAYOUT.into() }
+                        else { "无法将 PNG 保存到桌面，请检查桌面访问权限后重试。".into() }
+                    })
+                }).await.map_err(|_| "无法保存 PNG。")?
+            }
+        }
+    }).await;
+    let success = result.is_ok();
+    main_thread(&app, move |app| {
+        if success { close(&app, &token, true); }
+        else if let Some(session) = app.state::<Controller>().0.lock().unwrap().as_mut().filter(|s| s.token == token) {
+            session.writing = false;
+        }
+    }).await?;
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn mac_shot_cancel(window: WebviewWindow) -> Result<(), String> {
+    let token = caller(&window)?.to_owned();
+    main_thread(window.app_handle(), move |app| close(&app, &token, false)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::macos_capture::Rect;
+
+    fn display() -> Display {
+        Display {
+            id: 1, bounds: Rect { x: -50., y: 20., width: 3., height: 2. },
+            pixel_width: 6, pixel_height: 4, rotation: 0.,
+        }
+    }
+
+    #[test]
+    fn retina_crop_preserves_the_original_top_left_pixel_coordinates() {
+        use image::{codecs::png::PngEncoder, ImageEncoder, Rgba, RgbaImage};
+        let display = display();
+        let rgba = RgbaImage::from_fn(6, 4, |x, y| Rgba([x as u8, y as u8, 200, 255]));
+        let mut frame = Vec::new();
+        PngEncoder::new(&mut frame).write_image(&rgba, 6, 4, image::ExtendedColorType::Rgba8).unwrap();
+        let pixels = pixel_region(&display, Region { left: 0.6, top: 1., right: 2., bottom: 2. }).unwrap();
+        assert_eq!(pixels, Pixels { x: 1, y: 2, width: 3, height: 2 });
+        let cropped = image::load_from_memory(&crop_png(&frame, &display, pixels).unwrap()).unwrap().into_rgba8();
+        assert_eq!(cropped.dimensions(), (3, 2));
+        assert_eq!(*cropped.get_pixel(0, 0), Rgba([1, 2, 200, 255]));
+        assert_eq!(*cropped.get_pixel(2, 1), Rgba([3, 3, 200, 255]));
+        assert!(pixel_region(&display, Region { left: f64::NAN, top: 0., right: 3., bottom: 2. }).is_none());
+        assert!(pixel_region(&display, Region { left: 0., top: 0., right: 3.01, bottom: 2. }).is_none());
+        assert!(pixel_region(&display, Region { left: 2., top: 0., right: 1., bottom: 2. }).is_none());
+    }
+
+    #[test]
+    fn desktop_output_publishes_distinct_files_and_removes_retired_temporary_files() {
+        let directory = std::env::temp_dir().canonicalize().unwrap().join(native::token().unwrap());
+        std::fs::create_dir(&directory).unwrap();
+        let first = save_png(&directory, b"one", || Ok(())).unwrap();
+        let second = save_png(&directory, b"two", || Ok(())).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(first).unwrap(), b"one");
+        assert_eq!(std::fs::read(second).unwrap(), b"two");
+        assert!(save_png::<()>(&directory, b"stale", || Err(std::io::Error::other("retired"))).is_err());
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

@@ -1,0 +1,15 @@
+{
+  "identifier": "macos-screenshot-overlay",
+  "description": "Input and output commands for the local Mac screenshot overlay",
+  "platforms": ["macOS"],
+  "webviews": ["mac-shot-*"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-mac-shot-info",
+    "allow-mac-shot-ready",
+    "allow-mac-shot-select",
+    "allow-mac-shot-output",
+    "allow-mac-shot-cancel"
+  ]
+}
