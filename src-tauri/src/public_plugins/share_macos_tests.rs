@@ -225,3 +225,50 @@ fn lost_or_timed_out_receivers_release_the_payload_and_disallow_late_receipts() 
         assert!(shares.received(choice.id(), 4, &target, "initial", true, now).is_none());
     }
 }
+
+#[cfg(all(feature="macos-plugin-signed-presentation", not(feature="macos-plugin-local-qa")))]
+#[test]
+fn offline_signed_panel_share_binds_each_role_to_the_selected_document_and_request() {
+    use crate::manifest::{parse_manifest_profile, PublicOutputMode};
+    let installed = |plugin: &str, share| {
+        let mut row = package(TRANSLATE);
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":1, "pluginId":plugin, "name":"Offline", "version":"1.0.0",
+            "apiVersion":1, "minimumHostVersion":"0.22.0", "supportedPlatforms":["windows","macos"],
+            "command":{"defaultName":plugin.rsplit('.').next().unwrap(),"activationMode":"submit","outputMode":"panel","inputRequired":false},
+            "runtime":{"entry":"dist/runtime.js"}, "panel":{"entry":"dist/panel.html"},
+            "permissions":["ui.panel"], "share":share
+        })).unwrap();
+        let manifest = parse_manifest_profile(&bytes, &PublicPluginHost::current(PublicPlatform::Macos), true).unwrap();
+        assert_eq!(manifest.signed_surface(),Some(PublicOutputMode::Panel));
+        row.manifest = manifest;
+        row.grants.retain(|p| *p == PublicPermission::UiPanel);
+        row
+    };
+    let sender = "org.example.sender";
+    let receiver = "org.example.receiver";
+    let rows = [
+        installed(sender, serde_json::json!({"version":1,"source":true})),
+        installed(receiver, serde_json::json!({"version":1,"receivers":[
+            {"id":"read","title":"Receive text","commandId":"default","types":["text/plain"],"maxBytes":32}]})),
+    ];
+    let source = Document::attached(sender.into(),"default".into(),1);
+    let target = Document::attached(receiver.into(),"default".into(),2);
+    let impostor = Document::attached(receiver.into(),"default".into(),2);
+    let now = Instant::now();
+    let mut shares = Shares::default();
+    assert!(shares.begin(&target,1,&rows,text("not a source")).is_none());
+    let choice = shares.begin(&source,1,&rows,text("  文本 🧪  ")).unwrap();
+    assert_eq!(choice.receiver(0),Some((receiver,"read")));
+    let id = choice.id();
+    assert!(shares.select(id,1,&source,sender,"read",now).is_none());
+    let opening = shares.select(id,1,&source,receiver,"read",now).unwrap();
+    assert!(shares.attach_target(&opening,1,&target,"initial-update",now));
+    assert!(shares.claim_settled(1,&impostor,"initial-update",now).is_none());
+    assert!(shares.claim_settled(1,&target,"stale",now).is_none());
+    let delivery = shares.claim_settled(1,&target,"initial-update",now).unwrap();
+    assert_eq!(delivery.payload.text,"  文本 🧪  ");
+    assert!(shares.claim_settled(1,&target,"initial-update",now).is_none());
+    shares.inventory_changed(2);
+    assert_eq!(shares.received(id,1,&target,"initial-update",true,now),None);
+}

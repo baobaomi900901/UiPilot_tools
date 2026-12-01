@@ -39,7 +39,6 @@ impl Opened {
         Self::open_reference(root, package, epoch, input, false)
     }
     fn open_reference(root: &Path, package: &Path, epoch: u64, input: &str, demo: bool) -> Self {
-        let plugin = if demo { "com.uipilot.demo-panel" } else { PLUGIN };
         use sha2::{Digest, Sha256};
         let runtime_bytes = std::fs::read(package.join("dist/runtime.js")).unwrap();
         assert_eq!(
@@ -67,6 +66,12 @@ impl Opened {
             registry.clone(),
             std::time::Duration::from_secs(30),
         );
+        Self::mount(root, epoch, input, demo, host, runtime, registry)
+    }
+
+    fn mount(root: &Path, epoch: u64, input: &str, demo: bool, host: Arc<ManagementState>,
+             runtime: Arc<LauncherRuntime>, registry: crate::result_registry::ResultRegistry) -> Self {
+        let plugin = if demo { "com.uipilot.demo-panel" } else { PLUGIN };
         runtime.begin_invocation(1);
         assert!(matches!(
             runtime
@@ -388,4 +393,49 @@ fn local_renderer_requires_mac_declaration_for_runtime_action_panels() {
     assert_eq!(rows.len(),1);
     assert!(matches!(rows[0].activation,crate::model::LauncherResultActivation::UnavailablePlugin{..}));
     assert!(host.launcher_panel_command(&root,&host.epoch().unwrap(),PLUGIN,"default").unwrap().is_none());
+}
+
+#[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+#[test]
+fn frozen_templates_saves_through_current_signed_panel_and_rejects_retired_edit() {
+    use crate::public_plugins::{management_macos::SourceKind, manifest::PublicPermission};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let package = root.join("templates");
+    crate::public_plugins::package_macos::write_cef_reference_package("templates", &package);
+    let path = package.join("plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["supportedPlatforms"] = json!(["windows", "macos"]);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let host = Arc::new(ManagementState::default());
+    let registry = crate::result_registry::ResultRegistries::default().main().clone();
+    registry.on_show("1".into());
+    let roles = Arc::new(std::sync::atomic::AtomicU8::new(1));
+    let runtime = LauncherRuntime::local_service_with_roles(host.clone(), registry.clone(),
+        std::time::Duration::from_secs(5), Some(roles));
+    let prepared = host.with(&root, |m| {
+        let revision = m.list()?.revision;
+        let selection = m.reserve(SourceKind::Directory, &revision)?;
+        Ok(m.selected(selection, Some(&package))?.unwrap())
+    }).unwrap();
+    assert_eq!(prepared.required_permissions, [PublicPermission::UiPanel]);
+    host.commit_install(&root, host.epoch().unwrap(), &prepared.token, &prepared.expected_revision,
+        prepared.required_permissions).unwrap();
+    let panel = Opened::mount(&root, 1, "", false, host, runtime, registry);
+    panel.call(9, "keys.ready").unwrap();
+    panel.call(2, "ready").unwrap();
+    let update: Value = serde_json::from_str(&panel.call(3, "take").unwrap()).unwrap();
+    assert_eq!(update["data"]["templates"], json!([]));
+    panel.call(4, &json!({"sessionEpoch":"1","requestId":panel.request_id}).to_string()).unwrap();
+    let action = |id: &str, name: &str, payload: Value| -> Value {
+        serde_json::from_str(&panel.call(22, &json!({"requestId":id,"action":name,"payload":payload}).to_string()).unwrap()).unwrap()
+    };
+    let save = json!({"id":null,"expectedRevision":null,"title":"离线模板","body":"正文","values":[]});
+    assert!(action("old-request","save",save.clone()).get("error").is_some());
+    let saved = action(&panel.request_id,"save",save.clone());
+    assert_eq!(saved["data"]["id"], "template-1", "{saved}");
+    let loaded = action(&panel.request_id,"load",json!({"id":"template-1"}));
+    assert_eq!(loaded["data"]["template"]["body"],"正文","{loaded}");
+    panel.call(5, "").unwrap();
+    assert_eq!(action(&panel.request_id,"save",save), json!({"error":"ExpiredPanelSession"}));
 }
