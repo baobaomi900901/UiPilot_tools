@@ -189,10 +189,13 @@ pub struct FixedRendererTemplatesStore(
     feature = "macos-plugin-runtime-acceptance"
 ))]
 impl FixedRendererTemplatesStore {
+    #[cfg(feature = "macos-plugin-signed-installed-acceptance")]
+    pub const PANEL_POLICY: &'static str = public_plugins::panel_document_macos::CSP;
+
     pub fn prepare(root: &std::path::Path) -> Option<Self> {
-        if !std::env::args_os().skip(1).eq([std::ffi::OsString::from(
-            "--plugin-renderer-signed-templates-runtime-smoke",
-        )]) {
+        let allowed = |flag: &str| std::env::args_os().skip(1).eq([std::ffi::OsString::from(flag)]);
+        if !(allowed("--plugin-renderer-signed-templates-runtime-smoke") ||
+            cfg!(feature = "macos-plugin-signed-installed-acceptance") && allowed("--plugin-renderer-signed-installed-smoke")) {
             return None;
         }
         public_plugins::launcher_runtime_macos::signed_smoke::prepare_fixed_store(root).map(Self)

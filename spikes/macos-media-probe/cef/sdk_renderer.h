@@ -29,7 +29,9 @@ class RendererPort final : public CefV8Handler {
   }
 #endif
 #ifdef UIPILOT_SIGNED_INSTALLED
-  void configureBasicInstalledPanel() { panelArgs_ = "',false,false,false,null,false,false,false,false)"; }
+  void configureBasicInstalledPanel(bool hostKeys) {
+    panelArgs_ = std::string("',") + (hostKeys ? "true" : "false") + ",false,false,null,false,false,false,false)";
+  }
 #endif
   bool install(CefRefPtr<CefV8Context> ctx) {
     if (context_ || installed_ || !ctx->GetFrame()->IsMain() || ctx->GetFrame()->GetURL() != entry_)
@@ -174,9 +176,9 @@ class SdkRenderer final : public AssetSchemes, public CefRenderProcessHandler {
 #endif
 #ifdef UIPILOT_SIGNED_INSTALLED
     if (info->HasKey("panelFlags")) {
-      if (!panel || info->GetType("panelFlags")!=VTYPE_INT || info->GetInt("panelFlags")!=0 ||
+      if (!panel || info->GetType("panelFlags")!=VTYPE_INT || (info->GetInt("panelFlags")!=0 && info->GetInt("panelFlags")!=1) ||
           info->GetType("imageEpoch")!=VTYPE_STRING || info->GetString("imageEpoch")!="0") return;
-      port->configureBasicInstalledPanel();
+      port->configureBasicInstalledPanel(info->GetInt("panelFlags")==1);
     }
     if (info->HasKey("windowFlags") && (!window || info->GetType("windowFlags")!=VTYPE_INT ||
         info->GetInt("windowFlags")!=0)) return;
