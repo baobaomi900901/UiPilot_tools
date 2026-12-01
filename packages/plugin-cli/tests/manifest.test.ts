@@ -786,13 +786,13 @@ it('requires Host 0.16.0 for Delete host keys', async () => {
    expect(validate({ ...value, command: { ...value.command, outputMode: 'mainResult' }, panel: undefined })).toMatchObject({ ok: false })
  })
 
-it('requires speech to be a Windows Host 0.18 submit Panel capability', () => {
+it('requires speech to be a Host 0.18 submit Panel capability', () => {
   const value = { ...timerManifest(), minimumHostVersion: '0.18.0', window: undefined,
     command: { defaultName: 'speak', activationMode: 'submit', outputMode: 'panel', inputRequired: false },
     panel: { entry: 'dist/panel.html' }, permissions: ['ui.panel', 'speech.speak'] }
   const validate = (v: unknown) => validateManifest(new TextEncoder().encode(JSON.stringify(v)), 'windows')
   expect(validate(value)).toMatchObject({ ok: true })
   expect(validate({ ...value, minimumHostVersion: '0.17.0' })).toMatchObject({ ok: false })
-  expect(validate({ ...value, supportedPlatforms: ['windows', 'macos'] })).toMatchObject({ ok: false })
+  expect(validate({ ...value, supportedPlatforms: ['windows', 'macos'] })).toMatchObject({ ok: true })
   expect(validate({ ...value, command: { ...value.command, outputMode: 'mainResult' } })).toMatchObject({ ok: false })
 })

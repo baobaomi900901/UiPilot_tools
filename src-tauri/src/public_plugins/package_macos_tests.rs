@@ -369,7 +369,8 @@ fn basic_panel_and_notification_window_require_candidate_and_mac_declaration() {
         assert_eq!(restore_snapshot(package.encode_snapshot(), &host()).unwrap().digest(), package.digest());
         manifest["permissions"].as_array_mut().unwrap().push(json!("clipboard.write"));
         resources.insert("plugin.json".into(), serde_json::to_vec(&manifest).unwrap());
-        let copy_allowed = cfg!(feature = "macos-plugin-local-qa") && plugin == "com.uipilot.demo-panel";
+        let copy_allowed = cfg!(any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-presentation"))
+            && plugin == "com.uipilot.demo-panel";
         assert_eq!(read_archive_profile(&pack(&resources), &host(), true).is_ok(), copy_allowed);
     }
 }

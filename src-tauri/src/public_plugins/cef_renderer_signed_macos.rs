@@ -78,8 +78,7 @@ impl RendererAuthority for SignedAuthority {
             return image_epoch == 0 && matches!(flags, 0 | 2 | 3);
         }
         match flags {
-            110 => image_epoch == 0,
-            offline if offline & !(1 | 2 | 32 | 64) == 0 => image_epoch == 0,
+            text_panel if text_panel & !(1 | 2 | 4 | 8 | 32 | 64) == 0 => image_epoch == 0,
             55 => image_epoch != 0,
             _ => false,
         }

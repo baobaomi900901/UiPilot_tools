@@ -396,9 +396,8 @@ fn local_renderer_requires_mac_declaration_for_runtime_action_panels() {
 }
 
 #[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
-#[test]
-fn frozen_templates_saves_through_current_signed_panel_and_rejects_retired_edit() {
-    use crate::public_plugins::{management_macos::SourceKind, manifest::PublicPermission};
+fn open_signed_template_for_effects(permissions: &[crate::manifest::PublicPermission]) -> (tempfile::TempDir, Opened) {
+    use crate::public_plugins::management_macos::SourceKind;
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let package = root.join("templates");
@@ -406,6 +405,8 @@ fn frozen_templates_saves_through_current_signed_panel_and_rejects_retired_edit(
     let path = package.join("plugin.json");
     let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     manifest["supportedPlatforms"] = json!(["windows", "macos"]);
+    manifest["permissions"] = json!(permissions);
+    if permissions.contains(&crate::manifest::PublicPermission::SpeechSpeak) { manifest["minimumHostVersion"] = json!("0.18.0"); }
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let host = Arc::new(ManagementState::default());
     let registry = crate::result_registry::ResultRegistries::default().main().clone();
@@ -418,10 +419,39 @@ fn frozen_templates_saves_through_current_signed_panel_and_rejects_retired_edit(
         let selection = m.reserve(SourceKind::Directory, &revision)?;
         Ok(m.selected(selection, Some(&package))?.unwrap())
     }).unwrap();
-    assert_eq!(prepared.required_permissions, [PublicPermission::UiPanel]);
+    assert_eq!(prepared.required_permissions.iter().copied().collect::<std::collections::BTreeSet<_>>(), permissions.iter().copied().collect());
     host.commit_install(&root, host.epoch().unwrap(), &prepared.token, &prepared.expected_revision,
         prepared.required_permissions).unwrap();
     let panel = Opened::mount(&root, 1, "", false, host, runtime, registry);
+    (temp, panel)
+}
+
+#[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+#[test]
+fn signed_offline_panel_text_effects_are_granted_independently_and_retired_with_the_document() {
+    use crate::manifest::PublicPermission::{UiPanel, SpeechSpeak, ClipboardWrite};
+    for (permissions, clipboard, speech) in [
+        (vec![UiPanel], false, false), (vec![UiPanel, ClipboardWrite], true, false),
+        (vec![UiPanel, SpeechSpeak], false, true), (vec![UiPanel, SpeechSpeak, ClipboardWrite], true, true),
+    ] {
+        let (_temp, panel) = open_signed_template_for_effects(&permissions);
+        let endpoint = &panel.endpoint;
+        assert_eq!(endpoint.host.panels.lock().unwrap().speech_owner(&endpoint.doc).is_ok(), speech);
+        let result = endpoint.clipboard_write("已明确授权的示例文本", |_, admit| {
+            assert!(clipboard && admit());
+            Ok(crate::clipboard_history::HostCopyOutcome::Accepted)
+        });
+        assert_eq!(result, if clipboard { Ok(()) } else { Err("PermissionDenied") });
+        panel.call(5, "").unwrap();
+        assert!(endpoint.host.panels.lock().unwrap().speech_owner(&endpoint.doc).is_err());
+        assert!(endpoint.clipboard_write("retired", |_, _| panic!("expired document")).is_err());
+    }
+}
+
+#[cfg(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")))]
+#[test]
+fn frozen_templates_saves_through_current_signed_panel_and_rejects_retired_edit() {
+    let (_temp, panel) = open_signed_template_for_effects(&[crate::manifest::PublicPermission::UiPanel]);
     panel.call(9, "keys.ready").unwrap();
     panel.call(2, "ready").unwrap();
     let update: Value = serde_json::from_str(&panel.call(3, "take").unwrap()).unwrap();

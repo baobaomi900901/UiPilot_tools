@@ -12,13 +12,13 @@ constexpr bool signedWindowProfile(int flags) {
 }
 static_assert(signedWindowProfile(2) && !signedWindowProfile(1));
 constexpr bool signedPanelProfile(int flags, bool hasImageEpoch) {
-  constexpr int offlinePanel = 1 | 2 | 32 | 64; // host keys, Runtime actions, share source/receiver
-  return hasImageEpoch ? flags == 55 : flags == 110 || (flags >= 0 && (flags & ~offlinePanel) == 0);
+  constexpr int textPanel = 1 | 2 | 4 | 8 | 32 | 64; // keys, actions, clipboard, speech, share source/receiver
+  return hasImageEpoch ? flags == 55 : flags >= 0 && (flags & ~textPanel) == 0;
 }
 static_assert(signedPanelProfile(55, true) && !signedPanelProfile(55, false));
-static_assert(signedPanelProfile(110, false) && !signedPanelProfile(111, false));
+static_assert(signedPanelProfile(110, false) && !signedPanelProfile(127, false));
 static_assert(signedPanelProfile(3, false) && signedPanelProfile(96, false));
-static_assert(!signedPanelProfile(8, false) && !signedPanelProfile(32, true));
+static_assert(signedPanelProfile(8, false) && !signedPanelProfile(32, true));
 #endif
 
 #if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)

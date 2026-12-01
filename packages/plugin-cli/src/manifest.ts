@@ -515,7 +515,8 @@ function sharedDesktopSurface(m: PublicManifestV1): 'panel' | 'timer' | 'history
   }
   const panel = m.panel
   if (c.outputMode !== 'panel' || m.window || !panel || !validEntry(panel.entry, 'html')) return
-  if (!m.network && !inputs.length && same(m.permissions, ['ui.panel'])) return 'panel'
+  if (!m.network && !inputs.length && m.permissions.includes('ui.panel') &&
+      m.permissions.every(p => p === 'ui.panel' || p === 'clipboard.write' || p === 'speech.speak')) return 'panel'
   if (panel.entry !== 'dist/panel.html') return
   if (!panel.runtimeActions && plain) {
     if (same(m.permissions, ['ui.panel', 'clipboard.history.read']) ||
@@ -604,7 +605,7 @@ function validateParsedManifest(
     (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length) && (versionGreater([0, 20, 0], minimumHost) || !providerPlatform)) ||
     (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length && command.outputMode === 'panel') && (versionGreater([0, 21, 0], minimumHost) || manifest.commands !== undefined || manifest.panel?.runtimeActions !== true || !manifest.permissions.includes('ui.panel'))) ||
     (manifest.permissions.includes('files.openText') && (versionGreater([0, 13, 0], minimumHost) || (!windowsOnly && shared !== 'file-window') || !manifest.permissions.includes('ui.window') || !manifest.window || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'window' || manifest.commands !== undefined)) ||
-    (manifest.permissions.includes('speech.speak') && (versionGreater([0, 18, 0], minimumHost) || !providerPlatform || !manifest.permissions.includes('ui.panel') || !manifest.panel || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.commands !== undefined)) ||
+    (manifest.permissions.includes('speech.speak') && (versionGreater([0, 18, 0], minimumHost) || !panelPlatform || !manifest.permissions.includes('ui.panel') || !manifest.panel || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.commands !== undefined)) ||
     (manifest.permissions.includes('clipboard.history.copy') && (versionGreater([0, 17, 0], minimumHost) || !historyPlatform)) ||
     (manifest.permissions.includes('selection.read') && (versionGreater([0, 16, 0], minimumHost) || !providerPlatform)) ||
     (manifest.permissions.some(permission => permission.startsWith('credentials.')) && (versionGreater([0, 15, 0], minimumHost) || !providerPlatform)) ||

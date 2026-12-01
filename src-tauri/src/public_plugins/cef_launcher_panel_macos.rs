@@ -168,18 +168,15 @@ fn signed_document_operation(window:bool, body:&str)->bool {
 #[cfg(any(test,feature="macos-plugin-signed-presentation"))]
 fn signed_provider_operation(flags: u8, body: &str) -> bool {
     let op = body.split_once('\n').map_or(body, |(op, _)| op);
-    if flags & !(1 | 2 | 32 | 64) == 0 {
-        return match op {
-            "action" => flags & 2 != 0,
-            "share.begin" => flags & 32 != 0,
-            "share.claim" | "share.received" | "share.failed" => flags & 64 != 0,
-            _ => false,
-        };
-    }
+    const TEXT_PANEL_FLAGS: u8 = 1 | 2 | 4 | 8 | 32 | 64;
+    if flags != 55 && flags & !TEXT_PANEL_FLAGS != 0 { return false; }
     match op {
-        "action" | "clipboard.write" | "share.begin" => matches!(flags, 55 | 110),
+        "action" => flags & 2 != 0,
+        "clipboard.write" => flags & 4 != 0,
+        "speech" => flags & 8 != 0,
         "image.take" | "image.clear" => flags == 55,
-        "speech" | "share.claim" | "share.received" | "share.failed" => flags == 110,
+        "share.begin" => flags & 32 != 0,
+        "share.claim" | "share.received" | "share.failed" => flags & 64 != 0,
         _ => false,
     }
 }
@@ -187,6 +184,11 @@ fn signed_provider_operation(flags: u8, body: &str) -> bool {
 #[cfg(test)]
 #[test]
 fn signed_offline_panel_methods_require_their_individual_capability() {
+    assert!(signed_provider_operation(4, "clipboard.write\ntext"));
+    assert!(!signed_provider_operation(4, "speech\n{}"));
+    assert!(signed_provider_operation(8, "speech\n{}"));
+    assert!(!signed_provider_operation(8, "clipboard.write\ntext"));
+    assert!(!signed_provider_operation(31, "clipboard.write\ntext"));
     assert!(signed_provider_operation(3, "action\n{}"));
     assert!(signed_provider_operation(32, "share.begin\n{}"));
     assert!(!signed_provider_operation(32, "share.claim\n{}"));

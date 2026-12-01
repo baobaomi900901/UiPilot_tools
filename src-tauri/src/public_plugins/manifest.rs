@@ -890,11 +890,11 @@ pub(super) fn mac_provider_panel(manifest: &PublicManifestV1) -> bool {
         && permissions.iter().all(|permission| manifest.permissions.contains(permission))
 }
 
-/// An offline installed Panel can opt into actions and/or typed text sharing
-/// without obtaining network, file, clipboard or provider permissions.
+/// An offline Panel can request independent text effects without acquiring network or provider access.
 pub(super) fn is_offline_sdk_panel(manifest: &PublicManifestV1) -> bool {
     manifest.supported_platforms.contains(&PublicPlatform::Macos)
-        && manifest.permissions == [PublicPermission::UiPanel]
+        && manifest.permissions.contains(&PublicPermission::UiPanel)
+        && manifest.permissions.iter().all(|p| matches!(p, PublicPermission::UiPanel | PublicPermission::ClipboardWrite | PublicPermission::SpeechSpeak))
         && !manifest.runtime.result_actions
         && manifest.network.is_none()
         && manifest.window.is_none()
@@ -1272,7 +1272,7 @@ fn validate_manifest(
         .permissions
         .contains(&PublicPermission::SpeechSpeak)
         && (minimum_host < [0, 18, 0]
-            || (!windows_provider && !local_panel)
+            || (!windows_panel && !local_panel)
             || !manifest.permissions.contains(&PublicPermission::UiPanel)
             || manifest.panel.is_none()
             || !manifest.legacy_command().is_some_and(|c| {
@@ -1890,17 +1890,11 @@ mod schema_tests {
         value["panel"] = serde_json::json!({"entry":"dist/panel.html"});
         value["permissions"] = serde_json::json!(["ui.panel", "speech.speak"]);
         assert!(parse(&value).is_ok());
-        for (field, invalid) in [
-            ("minimumHostVersion", serde_json::json!("0.17.0")),
-            (
-                "supportedPlatforms",
-                serde_json::json!(["windows", "macos"]),
-            ),
-        ] {
-            let mut invalid_value = value.clone();
-            invalid_value[field] = invalid;
-            assert!(parse(&invalid_value).is_err());
-        }
+        value["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);
+        assert!(parse(&value).is_ok());
+        let mut old = value.clone();
+        old["minimumHostVersion"] = serde_json::json!("0.17.0");
+        assert!(parse(&old).is_err());
         value["command"]["outputMode"] = serde_json::json!("mainResult");
         assert!(parse(&value).is_err());
     }
