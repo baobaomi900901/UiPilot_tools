@@ -46,8 +46,8 @@ it('enforces the same desktop business contracts for Windows and the explicit si
     label: string; source: string; set?: Record<string, unknown>; valid: boolean; ordinaryMac?: boolean
   }[]
   for (const fixture of cases) {
-    const path = fixture.source === 'macos-youdao'
-      ? join(repository, 'tests/fixtures/public-plugins/macos-youdao/plugin.json')
+    const path = ['macos-youdao', 'clipboard-history-host-fixture'].includes(fixture.source)
+      ? join(repository, 'tests/fixtures/public-plugins', fixture.source, 'plugin.json')
       : join(repository, 'examples/public-plugins/com.uipilot.' + fixture.source, 'package/plugin.json')
     const manifest = JSON.parse(await readFile(path, 'utf8'))
     manifest.supportedPlatforms = ['windows', 'macos']

@@ -533,6 +533,7 @@ function sharedDesktopSurface(m: PublicManifestV1, signedMac: boolean): 'panel' 
       m.permissions.every(p => p === 'ui.panel' || p === 'clipboard.write' || p === 'speech.speak')) return 'panel'
   if (panel.entry !== 'dist/panel.html') return
   if (!panel.runtimeActions && plain) {
+    if (panel.hostKeys?.includes('Enter') && same(m.permissions, ['ui.panel', 'clipboard.history.read', 'clipboard.history.paste'])) return 'history'
     if (same(m.permissions, ['ui.panel', 'clipboard.history.read']) ||
         same(m.permissions, ['ui.panel', 'clipboard.history.read', 'clipboard.history.copy'])) return 'history'
   }
@@ -620,6 +621,7 @@ function validateParsedManifest(
     (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length && command.outputMode === 'panel') && (versionGreater([0, 21, 0], minimumHost) || manifest.commands !== undefined || manifest.panel?.runtimeActions !== true || !manifest.permissions.includes('ui.panel'))) ||
     (manifest.permissions.includes('files.openText') && (versionGreater([0, 13, 0], minimumHost) || (!windowsOnly && shared !== 'file-window') || !manifest.permissions.includes('ui.window') || !manifest.window || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'window' || manifest.commands !== undefined)) ||
     (manifest.permissions.includes('speech.speak') && (versionGreater([0, 18, 0], minimumHost) || !panelPlatform || !manifest.permissions.includes('ui.panel') || !manifest.panel || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.commands !== undefined)) ||
+    (platform === 'windows' && !windowsOnly && manifest.permissions.includes('clipboard.history.paste') && !historyPlatform) ||
     (manifest.permissions.includes('clipboard.history.copy') && (versionGreater([0, 17, 0], minimumHost) || !historyPlatform)) ||
     (manifest.permissions.includes('selection.read') && (versionGreater([0, 16, 0], minimumHost) || !providerPlatform)) ||
     (manifest.permissions.some(permission => permission.startsWith('credentials.')) && (versionGreater([0, 15, 0], minimumHost) || (!providerPlatform && shared !== 'youdao'))) ||

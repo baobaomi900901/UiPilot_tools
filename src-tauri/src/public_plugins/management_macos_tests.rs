@@ -1510,7 +1510,7 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
     if !paste_mode {fs::copy(src.join("icon.png"), package.join("icon.png")).unwrap();}
     let mut manifest: Value =
         serde_json::from_slice(&fs::read(src.join("plugin.json")).unwrap()).unwrap();
-    let id = "com.test.readonly-history";
+    let id = if paste_mode {"com.uipilot.clipboard-history-host-fixture"} else {"com.test.readonly-history"};
     manifest["pluginId"] = json!(id);
     manifest["supportedPlatforms"] = json!(["windows", "macos"]);
     manifest["permissions"] = json!(["ui.panel", "clipboard.history.read"]);
@@ -1529,8 +1529,12 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
         m.selected(token, Some(&package))?.ok_or(Error::Stale)
     };
     assert!(host.with(&temp.0, prepare).is_err());
-    host.enable_signed_network_candidate();
-    let _runtime=super::super::launcher_runtime_macos::LauncherRuntime::local_service(host.clone());
+    let roles = (paste_mode && cfg!(feature = "macos-plugin-signed-presentation"))
+        .then(|| Arc::new(std::sync::atomic::AtomicU8::new(super::super::package_macos::SIGNED_PANEL_ROLE)));
+    if roles.is_none() { host.enable_signed_network_candidate(); }
+    let _runtime=super::super::launcher_runtime_macos::LauncherRuntime::local_service_with_roles(
+        host.clone(), crate::result_registry::ResultRegistries::default().main().clone(),
+        std::time::Duration::from_secs(30), roles.clone());
     let p = host.with(&temp.0, prepare).unwrap();
     assert_eq!(p.required_permissions.len(), 2);
     let namespace = temp.0.join("clipboard-history-candidate-v2");
@@ -1674,22 +1678,28 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
         use super::super::panel_document_macos::{HistoryPaste, HistoryPastePort, PastePayload};
         use super::super::panel_native_macos::{history_copy_reply, history_operation_reply};
         use crate::clipboard_history::FileScope;
-        struct SimulatedTarget(std::sync::Mutex<Option<HistoryPaste>>);
+        struct SimulatedTarget(std::sync::Mutex<Option<HistoryPaste>>, std::sync::atomic::AtomicBool);
         impl HistoryPastePort for SimulatedTarget {
             fn target(&self) -> Option<u64> {
-                Some(81)
+                self.1.load(std::sync::atomic::Ordering::Acquire).then_some(81)
             }
             fn deliver(&self, request: HistoryPaste) {
                 assert!(self.0.lock().unwrap().replace(request).is_none());
             }
         }
-        let target = Arc::new(SimulatedTarget(Default::default()));
+        let target = Arc::new(SimulatedTarget(Default::default(), true.into()));
         assert!(host.history_paste.set(target.clone()).is_ok());
         assert_eq!(
             history_copy_reply(&host, &doc, "1")["error"],
             "PermissionDenied"
         );
         let session = std::cell::Cell::new(2_u64);
+        let wire = |owner:&Arc<ManagementState>,doc:&super::super::share_macos::Document,body:&str| {
+            #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
+            { super::super::panel_native_macos::cef_launcher::history_wire_reply(owner,doc,body).unwrap() }
+            #[cfg(not(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation")))]
+            { let (op,data)=body.split_once('\n').unwrap(); history_operation_reply(owner,doc,if op=="history.paste"{42}else{43},data.as_bytes()) }
+        };
         let routed = |record: &str| {
             assert!(owner.drained());
             let n = session.get();
@@ -1717,7 +1727,7 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             drop(panels);
             let payload = serde_json::to_vec(&json!({"routeSequence":"1","id":record})).unwrap();
             assert_eq!(
-                history_operation_reply(&host, &doc, 42, &payload)["error"],
+                wire(&host, &doc, &format!("history.paste\n{}", std::str::from_utf8(&payload).unwrap()))["error"],
                 "ExpiredPanelSession"
             );
             let enter=serde_json::from_value(json!({"clientSequence":1,"declaration":"Enter","key":"Enter","ctrlKey":false,"metaKey":false,"shiftKey":false,"altKey":false})).unwrap();
@@ -1726,15 +1736,21 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             assert!(panels.take_key(&doc).is_some());
             drop(panels);
             let baseline = board.count();
+            target.1.store(false, std::sync::atomic::Ordering::Release);
+            assert_eq!(wire(&host, &doc, &format!("history.paste\n{}", std::str::from_utf8(&payload).unwrap()))["error"], "PasteTargetUnavailable");
+            assert!(target.0.lock().unwrap().is_none());
+            assert_eq!(board.count(), baseline);
+            target.1.store(true, std::sync::atomic::Ordering::Release);
             assert_eq!(
-                history_operation_reply(&host, &doc, 42, &payload),
+                wire(&host, &doc, &format!("history.paste\n{}", std::str::from_utf8(&payload).unwrap())),
                 json!({"outcome":"admitted"})
             );
             assert!(target.0.lock().unwrap().is_none());
             assert_eq!(board.count(), baseline);
-            assert!(history_operation_reply(&host, &doc, 43, b"1").is_null());
+            assert_eq!(wire(&host, &doc, "history.pasteObserved\n01")["error"], "PermissionDenied");
+            assert!(wire(&host, &doc, "history.pasteObserved\n1").is_null());
             assert_eq!(
-                history_operation_reply(&host, &doc, 43, b"1")["error"],
+                wire(&host, &doc, "history.pasteObserved\n1")["error"],
                 "ExpiredPanelSession"
             );
             let request = target.0.lock().unwrap().take().unwrap();
@@ -1744,6 +1760,24 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             };
             (prepared, request.lease, request.history)
         };
+        assert!(host.paste_capture_needed());
+        if let Some(flags) = &roles {
+            flags.store(2, std::sync::atomic::Ordering::Release);
+            assert!(!host.paste_capture_needed());
+            assert!(!host.history_paste_role_available());
+            flags.store(1, std::sync::atomic::Ordering::Release);
+            assert!(host.history_paste_role_available());
+        }
+        #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
+        if let Some(flags) = &roles {
+            let n = session.get();
+            session.set(n + 1);
+            let previous = attach(n, host.with(&temp.0, |m| Ok(m.host.revision())).unwrap());
+            flags.store(2, std::sync::atomic::Ordering::Release);
+            assert_eq!(wire(&host, &previous, "history.pasteObserved\n1")["error"], "PermissionDenied");
+            flags.store(1, std::sync::atomic::Ordering::Release);
+            assert!(super::super::panel_native_macos::cef_launcher::history_wire_reply(&host,&previous,"history.pasteObserved\n1").is_none());
+        }
         let (text, doc_lease, history) = routed("1");
         let published = text.publish(&doc_lease, || true).unwrap();
         assert_eq!(board.copied_text().as_deref(), Some("candidate first text"));
@@ -1755,7 +1789,11 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             ],
             0,
         );
+        let hidden = std::cell::Cell::new(false);
+        assert!(published.with_current_panel(&doc_lease, || { hidden.set(true); true }));
+        assert!(hidden.get());
         host.reset_page();
+        assert!(!published.with_current_panel(&doc_lease, || panic!("retired Panel cannot hide")));
         assert!(!doc_lease.valid());
         assert!(published.with_current(|| true));
         history.paste_sent("1");
@@ -1875,6 +1913,7 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             m.permission(id, PublicPermission::ClipboardHistoryPaste, false, &r)
         })
         .unwrap();
+        assert!(!published.with_current_panel(&lease, || panic!("revoked paste cannot hide")));
         assert!(!published.with_current(|| panic!("revoked paste cannot submit")));
         host.with(&temp.0, |m| {
             let r = m.list()?.revision;
@@ -2397,7 +2436,7 @@ fn signed_panel_history_original_archive_on_named_board_and_temporary_inventory(
 
 #[cfg(all(feature = "macos-plugin-signed-presentation", not(feature = "macos-plugin-local-qa")))]
 #[test]
-fn signed_panel_history_excludes_old_paste_inventory_from_collection() {
+fn signed_panel_legacy_paste_fixture_requires_live_panel_role_and_declared_enter() {
     let temp = Temp::new();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/public-plugins/clipboard-history-host-fixture");
     let plugin = temp.0.join("legacy-paste");
@@ -2411,14 +2450,18 @@ fn signed_panel_history_excludes_old_paste_inventory_from_collection() {
     fs::write(plugin.join("plugin.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
     let profile = PublicPluginHost::current(PublicPlatform::Macos);
     let legacy = read_directory_profile(&plugin, &profile, true).unwrap();
-    assert!(super::super::package_macos::read_signed_surface_source(&plugin, &profile, true, 1).is_err());
+    assert!(super::super::package_macos::read_signed_surface_source(&plugin, &profile, true, 1).is_ok());
+    assert!(super::super::package_macos::read_signed_surface_source(&plugin, &profile, true, 2).is_err());
     let mut manager = Management::load(&temp.0).unwrap();
     manager.host.seed_candidate_panel(legacy);
     assert_eq!(manager.host.history_grants(None).len(), 1);
     for roles in [None, Some(0), Some(1), Some(2), Some(3)] {
         manager.signed_surfaces = roles;
-        assert!(manager.history_grants().is_empty());
+        assert_eq!(manager.history_grants().len(), usize::from(matches!(roles, Some(1 | 3))));
     }
+    manifest["panel"]["hostKeys"] = json!(["Tab"]);
+    fs::write(plugin.join("plugin.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(super::super::package_macos::read_signed_surface_source(&plugin, &profile, true, 1).is_err());
 }
 
 #[cfg(any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-presentation"))]

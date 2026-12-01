@@ -1066,7 +1066,9 @@ fn is_shared_result_action_package(manifest: &PublicManifestV1) -> bool {
 
 fn is_signed_history_panel(manifest: &PublicManifestV1) -> bool {
     is_mac_history_panel(manifest)
-        && !manifest.permissions.contains(&PublicPermission::ClipboardHistoryPaste)
+        && (!manifest.permissions.contains(&PublicPermission::ClipboardHistoryPaste)
+            || (!manifest.permissions.contains(&PublicPermission::ClipboardHistoryCopy)
+                && manifest.panel.as_ref().is_some_and(|p| p.host_keys.contains(&PanelHostKeyDeclaration::Enter))))
         && manifest.panel.as_ref().is_some_and(|panel| panel.entry == "dist/panel.html")
         && manifest.legacy_command().is_some_and(|command| command.input_capabilities.is_empty())
 }
@@ -1289,6 +1291,9 @@ fn validate_manifest(
     let https_surface = runtime_https_surface(manifest);
     let windows_panel = windows_provider || (shared_windows_target && (is_offline_sdk_panel(manifest) || https_surface == Some(PublicOutputMode::Panel)));
     let windows_history = windows_only || (shared_windows_target && is_signed_history_panel(manifest));
+    if shared_windows_target && has_clipboard_history_paste && !windows_history {
+        return Err(PublicPackageError::IncompatibleApi);
+    }
     if manifest.share.is_some()
         && (minimum_host < SHARE_MIN_HOST
             || (!windows_panel && !local_panel)
@@ -2053,7 +2058,9 @@ mod schema_tests {
                 "demo-templates" => manifest_bytes!("demo-templates"), "demo-json-workbench" => manifest_bytes!("demo-json-workbench"),
                 "demo-return" => manifest_bytes!("demo-return"), "demo-settings" => manifest_bytes!("demo-settings"),
                 "demo-multi" => manifest_bytes!("demo-multi"), "demo-recovery" => manifest_bytes!("demo-recovery"),
-                "demo-win" => manifest_bytes!("demo-win"), _ => unreachable!(),
+                "demo-win" => manifest_bytes!("demo-win"),
+                "clipboard-history-host-fixture" => include_bytes!("../../../tests/fixtures/public-plugins/clipboard-history-host-fixture/plugin.json").as_slice(),
+                _ => unreachable!(),
             };
             let mut manifest: Value = serde_json::from_slice(bytes).unwrap();
             manifest["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);

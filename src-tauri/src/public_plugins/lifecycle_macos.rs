@@ -373,15 +373,16 @@ impl MacPluginLifecycle {
         }
         Ok(self.authority_revision())
     }
-    pub(super) fn paste_capture_needed(&self, signed_main_results: bool) -> bool {
+    pub(super) fn paste_capture_needed(&self, signed_roles: Option<u8>) -> bool {
         self.runtime.is_some() && self.document.plugins.iter().any(|(id,row)| {
             let Some(package)=self.packages.get(id) else { return false };
             let manifest=package.manifest();
-            if signed_main_results && !manifest.signed_main_result_package() { return false; }
             let granted = |p: &PublicPermission| row.grants.contains(p) && manifest.permissions.contains(p);
             row.enabled && !row.cleanup_pending && ((manifest.runtime.result_actions &&
+                (signed_roles.is_none() || manifest.signed_main_result_package()) &&
                 [PublicPermission::ClipboardWrite,PublicPermission::ClipboardPaste].iter().all(granted)) ||
-                [PublicPermission::UiPanel,PublicPermission::ClipboardHistoryRead,PublicPermission::ClipboardHistoryPaste].iter().all(granted))
+                ([PublicPermission::UiPanel,PublicPermission::ClipboardHistoryRead,PublicPermission::ClipboardHistoryPaste].iter().all(granted)
+                    && signed_roles.is_none_or(|roles| super::package_macos::signed_package_surface(manifest, roles) == Some(super::manifest::PublicOutputMode::Panel))))
         })
     }
     pub(super) fn result_owner(&mut self,route:&super::PublicPluginRoute,rights:super::result_action::ResultActionRequirements)->Result<()> {

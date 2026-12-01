@@ -193,6 +193,12 @@ impl PublishedPaste {
     pub(crate) fn sequence(&self) -> isize {
         self.sequence
     }
+    /// Document retirement disarms hide. Intentional hide then retires the document
+    /// before the independent publication authority guards the eventual paste chord.
+    pub(crate) fn with_current_panel(&self, document: &crate::panel_effects::EffectLease, effect: impl FnOnce() -> bool) -> bool {
+        self.with_current(|| document.with_current(effect).unwrap_or(false))
+    }
+
     /// This authorization survives intentional Panel hide. It expires with the read grant,
     /// inventory, record, selected directory, or an intervening pasteboard write.
     pub(crate) fn with_current(&self, effect: impl FnOnce() -> bool) -> bool {

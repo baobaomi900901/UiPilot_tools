@@ -224,19 +224,47 @@ fn history_operation(body: &str) -> Option<(u32, &str)> {
     let op = match name {
         "history.list" => 6,
         "history.copy" => 12,
+        "history.paste" => 42,
+        "history.pasteObserved" => 43,
         "history.remove" => 37,
         _ => return None,
     };
     Some((op, input))
 }
 
+fn dispatch_history(ep: &Endpoint, op: u32, input: &str, current: impl Fn() -> bool) -> Option<String> {
+    if !current() { return None; }
+    if input.len() > Endpoint::limit(op) { return None; }
+    if matches!(op, 42 | 43) && !ep.host.history_paste_role_available() {
+        ep.host.panels.lock().ok()?.close_document(&ep.doc);
+        return Some(json!({"error":"PermissionDenied"}).to_string());
+    }
+    let (kind, result) = ep.route(op, input.as_bytes())?;
+    let (scope_kind, scope) = ep.route(7, &[])?;
+    if scope_kind != 1 || !current() { return None; }
+    if scope != b"null" {
+        let error: String = serde_json::from_slice(&scope).ok()?;
+        return Some(json!({"error":error}).to_string());
+    }
+    (kind == 1 && result.len() <= 2 * 1024 * 1024)
+        .then(|| String::from_utf8(result).ok()).flatten()
+}
+
+#[cfg(test)]
+pub(in crate::public_plugins) fn history_wire_reply(host:&Arc<ManagementState>,doc:&Document,body:&str)->Option<Value> {
+    let (op, data) = history_operation(body)?;
+    let endpoint = Endpoint { share: None, host: host.clone(), doc: doc.clone() };
+    let result = dispatch_history(&endpoint, op, data, || host.panels.lock().is_ok_and(|p| p.attached_entry(doc).is_some()))?;
+    serde_json::from_str(&result).ok()
+}
+
 #[test]
 fn signed_panel_history_wire_whitelists_only_document_operations() {
-    for body in ["history.list\nneedle", "history.copy\n1", "history.remove\n1", "history.clear"] {
+    for body in ["history.list\nneedle", "history.copy\n1", "history.remove\n1", "history.clear", "history.paste\n{}", "history.pasteObserved\n1"] {
         assert!(signed_document_operation(false, body));
         assert!(!signed_document_operation(true, body));
     }
-    for body in ["history.paste\n1", "history.copy", "history.clear\nunexpected", "history.listOther\n", "history"] {
+    for body in ["history.pasteExtra\n1", "history.pasteObserved", "history.copy", "history.clear\nunexpected", "history.listOther\n", "history"] {
         assert!(!signed_document_operation(false, body));
     }
 }
@@ -416,16 +444,7 @@ impl Active {
             return launcher_share::received(self,ep,input);
         }
         if let Some((op, input)) = history_operation(body) {
-            if input.len() > Endpoint::limit(op) { return None; }
-            let (kind, result) = ep.route(op, input.as_bytes())?;
-            let (scope_kind, scope) = ep.route(7, &[])?;
-            if scope_kind != 1 || !self.current() { return None; }
-            if scope != b"null" {
-                let error: String = serde_json::from_slice(&scope).ok()?;
-                return Some(json!({"error":error}).to_string());
-            }
-            return (kind == 1 && result.len() <= 2 * 1024 * 1024)
-                .then(|| String::from_utf8(result).ok()).flatten();
+            return dispatch_history(ep, op, input, || self.current());
         }
         if body.starts_with("host.hide.") {return self.hide_control(body);}
         if let Some(ticket) = body.strip_prefix("actions.ready\n") {

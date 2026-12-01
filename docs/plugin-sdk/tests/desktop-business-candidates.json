@@ -47,5 +47,8 @@
   {"label":"simple demo-recovery","source":"demo-recovery","valid":true,"ordinaryMac":true},
   {"label":"simple demo-win","source":"demo-win","valid":true,"ordinaryMac":false},
   {"label":"simple result cannot open URLs without actions","source":"demo-return","set":{"/permissions":["url.open"]},"valid":false},
-  {"label":"basic window at a declared HTML entry","source":"demo-win","set":{"/window/entry":"dist/preview.html"},"valid":true}
+  {"label":"basic window at a declared HTML entry","source":"demo-win","set":{"/window/entry":"dist/preview.html"},"valid":true},
+  {"label":"legacy routed history paste","source":"clipboard-history-host-fixture","valid":true},
+  {"label":"history paste requires routed Enter","source":"clipboard-history-host-fixture","set":{"/panel/hostKeys":["Tab"]},"valid":false},
+  {"label":"history paste separate from ordinary copy","source":"clipboard-history-host-fixture","set":{"/permissions":["ui.panel","clipboard.history.read","clipboard.history.paste","clipboard.history.copy"]},"valid":false}
 ]

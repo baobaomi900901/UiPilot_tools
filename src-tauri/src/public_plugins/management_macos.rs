@@ -1408,9 +1408,15 @@ impl ManagementState {
         Ok(lease.clone())
     }
     pub(crate) fn paste_capture_needed(&self) -> bool {
-        let signed = self.panel_runtime.get().and_then(Weak::upgrade)
-            .is_some_and(|runtime| runtime.main_results_only() || runtime.signed_surfaces().is_some());
-        self.inner.try_lock().is_ok_and(|state| state.as_ref().is_some_and(|m| m.host.paste_capture_needed(signed)))
+        let roles = self.panel_runtime.get().and_then(Weak::upgrade)
+            .and_then(|runtime| runtime.signed_surfaces().or_else(|| runtime.main_results_only().then_some(0)));
+        self.inner.try_lock().is_ok_and(|state| state.as_ref().is_some_and(|m| m.host.paste_capture_needed(roles)))
+    }
+    pub(crate) fn history_paste_role_available(&self) -> bool {
+        self.panel_runtime.get().and_then(Weak::upgrade).is_some_and(|runtime| {
+            runtime.available() && !runtime.main_results_only() && runtime.signed_surfaces().is_none_or(|roles|
+                roles & super::package_macos::SIGNED_PANEL_ROLE != 0)
+        })
     }
     pub(crate) fn reset_shares(&self) {
         if let Ok(mut panels) = self.panels.lock() { panels.close(); }

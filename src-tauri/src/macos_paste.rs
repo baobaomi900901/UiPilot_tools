@@ -92,6 +92,7 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
         let (send, receive) = std::sync::mpsc::channel();
         self.0.run_on_main_thread(move || {
             let current = crate::macos_host::visible_invocation(&app).filter(|show| {
+                if !app.state::<Arc<crate::public_plugins::management_macos::ManagementState>>().history_paste_role_available() { return false; }
                 app.get_webview_window("main").and_then(|window|window.ns_window().ok())
                     .is_some_and(|window| unsafe { uipilot_paste_ready(*show,window) })
             });
@@ -124,7 +125,8 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
                 match paste.payload {
                     #[cfg(feature = "macos-plugin-runtime-acceptance")]
                     PastePayload::Mixed(prepared) => {
-                        let ready = || unsafe {
+                        let management = app.state::<Arc<crate::public_plugins::management_macos::ManagementState>>().inner().clone();
+                        let ready = || management.history_paste_role_available() && unsafe {
                             uipilot_paste_ready(paste.show, window) && uipilot_paste_keys_released()
                         };
                         let Ok(published) = prepared.publish(&paste.lease, ready) else {
@@ -136,16 +138,14 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
                         .map(|p| Receipt(p.as_ptr())) else {
                             return;
                         };
-                        if !paste.lease.valid()
-                            || !published.with_current(|| true)
-                            || crate::macos_host::hide_if_current(&app, paste.show).is_err()
-                        {
-                            return;
-                        }
+                        if crate::macos_host::hide_history_paste_if_current(&app, paste.show, |hide| {
+                            published.with_current_panel(&paste.lease, || ready() && hide())
+                        }).is_err() { return; }
                         type Completion = (
                             crate::clipboard_history::PublishedPaste,
                             Arc<crate::clipboard_history::PanelHistory>,
                             String,
+                            Arc<crate::public_plugins::management_macos::ManagementState>,
                         );
                         unsafe extern "C" fn authorize(
                             ctx: *mut c_void,
@@ -153,19 +153,22 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
                             arg: *mut c_void,
                         ) -> bool {
                             let context = unsafe { &*ctx.cast::<Completion>() };
-                            context.0.with_current(|| unsafe { effect(arg) })
+                            context.0.with_current(|| context.3.history_paste_role_available() && unsafe { effect(arg) })
                         }
                         unsafe extern "C" fn finished(ctx: *mut c_void, sent: bool) {
-                            let (_, history, id) = *unsafe { Box::from_raw(ctx.cast::<Completion>()) };
+                            let (_, history, id, _) = *unsafe { Box::from_raw(ctx.cast::<Completion>()) };
                             if sent {
                                 tauri::async_runtime::spawn_blocking(move || history.paste_sent(&id));
                             }
                         }
                         let ctx =
-                            Box::into_raw(Box::new((published, paste.history, paste.record_id))).cast();
+                            Box::into_raw(Box::new((published, paste.history, paste.record_id, management))).cast();
                         unsafe { uipilot_guarded_paste_finish(receipt.0, ctx, authorize, finished) };
                     }
                     PastePayload::Text(text) => {
+                        // Signed Panels require the typed publication and guarded delivery
+                        // above, including the per-write receipt for plain text.
+                        if app.state::<Arc<super::MacApplications>>().runtime.signed_surfaces().is_some() { return; }
                         let receipt = paste
                             .lease
                             .with_current(|| {

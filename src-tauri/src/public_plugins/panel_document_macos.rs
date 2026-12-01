@@ -37,6 +37,33 @@ pub(crate) trait HistoryPastePort: Send + Sync {
 }
 #[cfg(feature="macos-plugin-runtime-acceptance")]
 use super::launcher_runtime_macos::panel::launcher::{PanelCommand,Submission};
+use super::panel_keys::HOST_KEY_ACK_TIMEOUT;
+
+struct RoutedPasteKey {
+    sequence: u64,
+    delivered: std::time::Instant,
+    claimed: bool,
+}
+
+impl RoutedPasteKey {
+    fn claim(&mut self, sequence: u64) -> bool {
+        if self.sequence != sequence || self.claimed || self.delivered.elapsed() > HOST_KEY_ACK_TIMEOUT { return false; }
+        self.claimed = true;
+        true
+    }
+}
+
+#[test]
+fn history_paste_key_expires_from_host_delivery_and_cannot_be_claimed_twice() {
+    let now = std::time::Instant::now();
+    let mut old = RoutedPasteKey { sequence: 3, delivered: now - HOST_KEY_ACK_TIMEOUT, claimed: false };
+    assert!(!old.claim(3));
+    let mut current = RoutedPasteKey { sequence: 4, delivered: now, claimed: false };
+    assert!(!current.claim(3));
+    assert!(current.claim(4));
+    assert!(!current.claim(4));
+}
+
 struct Attached {
     #[cfg(feature="macos-plugin-runtime-acceptance")]
     launcher:Option<(PanelCommand,u64, std::sync::Weak<super::launcher_runtime_macos::panel::Permit>)>,
@@ -56,7 +83,7 @@ struct Attached {
     client_sequence: u64,
     route_sequence: u64,
     delivering_key: Option<(String,u64)>,
-    paste_key: Option<u64>,
+    paste_key: Option<RoutedPasteKey>,
     pending_paste: Option<(u64, std::time::Instant, HistoryPaste)>,
     paste_lease: crate::panel_effects::EffectLease,
     theme: PluginInvocationTheme,
@@ -342,7 +369,9 @@ impl PanelDocuments {
         let UpdateState::Acknowledged(request) = &doc.update else { return None };
         if doc.delivering_key.is_some() {return None;}
         let (seq,input) = doc.keys.pop_front()?;
-        doc.paste_key = (input.declaration == super::manifest::PanelHostKeyDeclaration::Enter).then_some(seq);
+        doc.paste_key = (input.declaration == super::manifest::PanelHostKeyDeclaration::Enter).then(|| RoutedPasteKey {
+            sequence: seq, delivered: std::time::Instant::now(), claimed: false,
+        });
         doc.delivering_key=Some((request.clone(),seq));
         Some(serde_json::json!({"requestId":request,"event":{"key":input.key,"ctrlKey":input.ctrl_key,"metaKey":input.meta_key,"shiftKey":input.shift_key,
             "altKey":input.alt_key,"sessionEpoch":doc.epoch.to_string(),"routeSequence":seq.to_string()}}))
@@ -351,15 +380,14 @@ impl PanelDocuments {
         let history = self.history(caller).map_err(|e|e.code())?;
         let doc = self.active.as_mut().ok_or("ExpiredPanelSession")?;
         if !doc.content.history_paste {return Err("PermissionDenied");}
-        if doc.paste_key != Some(sequence) {return Err("ExpiredPanelSession");}
-        doc.paste_key = None;
+        if !doc.paste_key.as_mut().is_some_and(|key| key.claim(sequence)) { return Err("ExpiredPanelSession"); }
         Ok((history, doc.paste_lease.clone(),doc.content.paste_authority.clone()))
     }
     pub(super) fn cancel_paste(&mut self, caller:&Document, sequence:u64, lease:&crate::panel_effects::EffectLease) {
         if !self.current(caller) || !lease.valid() { return; }
         if let Some(doc) = self.active.as_mut() {
             if doc.delivering_key.as_ref().is_some_and(|(_, seq)| *seq == sequence) && doc.pending_paste.is_none() {
-                doc.paste_key = Some(sequence);
+                if let Some(key) = doc.paste_key.as_mut().filter(|k| k.sequence == sequence) { key.claimed = false; }
             }
         }
     }
@@ -367,6 +395,10 @@ impl PanelDocuments {
         if !self.current(caller) || !paste.lease.valid() || !paste.history.current() { return false; }
         let Some(doc) = self.active.as_mut() else {return false;};
         if !doc.delivering_key.as_ref().is_some_and(|(_,seq)|*seq == sequence) {return false;}
+        if !doc.paste_key.as_ref().is_some_and(|k| k.sequence == sequence && k.claimed
+            && k.delivered.elapsed() <= HOST_KEY_ACK_TIMEOUT) { return false; }
+        // The SDK acknowledges the admitted effect on its next turn, after the
+        // asynchronous Enter handler may already have finished.
         doc.pending_paste = Some((sequence, std::time::Instant::now(), paste));
         true
     }
@@ -375,7 +407,7 @@ impl PanelDocuments {
         let doc = self.active.as_mut()?;
         if doc.pending_paste.as_ref()?.0 != sequence {return None;}
         let (_, at, paste) = doc.pending_paste.take()?;
-        (at.elapsed() <= std::time::Duration::from_secs(2) && paste.lease.valid() && paste.history.current()).then_some(paste)
+        (at.elapsed() <= HOST_KEY_ACK_TIMEOUT && paste.lease.valid() && paste.history.current()).then_some(paste)
     }
     pub(super) fn finish_key(&mut self, caller:&Document, request:&str, sequence:&str) -> bool {
         if !self.current(caller) {return false;}

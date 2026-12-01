@@ -293,7 +293,9 @@ impl Endpoint {
             let handle = || -> Result<serde_json::Value, &'static str> {
                 let port = self.host.history_paste.get().ok_or("PasteTargetUnavailable")?;
                 if op == 43 {
-                    let key = std::str::from_utf8(bytes).ok().and_then(|v| v.parse::<u64>().ok()).ok_or("PermissionDenied")?;
+                    let sequence = std::str::from_utf8(bytes).map_err(|_| "PermissionDenied")?;
+                    let key = sequence.parse::<u64>().map_err(|_| "PermissionDenied")?;
+                    if key == 0 || key.to_string() != sequence { return Err("PermissionDenied"); }
                     let paste = self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.observe_paste(&self.doc,key).ok_or("ExpiredPanelSession")?;
                     port.deliver(paste);
                     return Ok(serde_json::Value::Null);

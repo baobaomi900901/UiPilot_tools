@@ -1,6 +1,9 @@
 use super::manifest::PanelHostKeyDeclaration;
 use serde::{Deserialize, Serialize};
 
+/// Maximum acknowledgement interval measured from delivery to the plugin, excluding queue time.
+pub(crate) const HOST_KEY_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) enum PluginPanelHostKey {
     ArrowDown,

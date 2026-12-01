@@ -177,7 +177,65 @@ pub(crate) fn hide_if_current(app: &AppHandle, id: u64) -> Result<(), ()> {
     let window = app.get_webview_window("main").ok_or(())?;
     crate::macos_plugin_management::hide_page(app);
     window.hide().map_err(|_| ())?;
-    state.lock().expect("presentation state").retire(id);
+    finish_hidden(app, id, &window)
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+pub(crate) fn hide_history_paste_if_current(
+    app: &AppHandle, id: u64, authorize: impl FnOnce(&dyn Fn() -> bool) -> bool,
+) -> Result<(), ()> {
+    let window = app.get_webview_window("main").ok_or(())?;
+    // Only the native hide runs under the publication and document leases. Its
+    // Focused(false) handler schedules a later focus check. Page retirement
+    // revokes the document lease itself and must run after the gate returns.
+    complete_authorized_hide(
+        authorize,
+        || main_invocation_current(app, id) && window.hide().is_ok(),
+        || {
+            crate::macos_plugin_management::hide_page(app);
+            finish_hidden(app, id, &window)
+        },
+    )
+}
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+fn complete_authorized_hide(
+    authorize: impl FnOnce(&dyn Fn() -> bool) -> bool,
+    hide: impl Fn() -> bool,
+    retire: impl FnOnce() -> Result<(), ()>,
+) -> Result<(), ()> {
+    if !authorize(&hide) { return Err(()); }
+    retire()
+}
+
+#[cfg(all(test, feature = "macos-plugin-runtime-acceptance"))]
+#[test]
+fn history_paste_hide_runs_native_effect_under_grant_then_retires_without_reentering_it() {
+    let grant = std::sync::Mutex::new(true);
+    let focused_callback = std::cell::Cell::new(false);
+    let hides = std::cell::Cell::new(0);
+    let simulate = || complete_authorized_hide(
+        |hide| { let live = grant.lock().unwrap(); *live && hide() },
+        || {
+            assert!(grant.try_lock().is_err());
+            focused_callback.set(true);
+            hides.set(hides.get() + 1);
+            true
+        },
+        || {
+            assert!(focused_callback.replace(false));
+            *grant.try_lock().expect("retirement runs after hide returned") = false;
+            Ok(())
+        },
+    );
+    assert!(simulate().is_ok());
+    assert!(simulate().is_err());
+    assert_eq!(hides.get(), 1);
+    assert!(!focused_callback.get());
+}
+
+fn finish_hidden(app: &AppHandle, id: u64, window: &tauri::WebviewWindow) -> Result<(), ()> {
+    app.state::<Mutex<Presentation>>().lock().expect("presentation state").retire(id);
     #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     selection_hotkey::discard(app,id);
     crate::macos_apps::end_invocation(app);

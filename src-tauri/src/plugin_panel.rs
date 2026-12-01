@@ -29,7 +29,7 @@ pub(crate) const HOST_INPUT_FOCUS_TIMEOUT: Duration = Duration::from_secs(2);
 const INTERNAL_BLUR_GRACE: Duration = Duration::from_millis(250);
 const CONTENT_BLUR_RECHECK_DELAY: Duration = Duration::from_millis(50);
 const HOST_KEY_QUEUE_CAPACITY: usize = 8;
-pub(crate) const HOST_KEY_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) use crate::public_plugins::panel_keys::HOST_KEY_ACK_TIMEOUT;
 const PANEL_FALLBACK_SIZE: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
