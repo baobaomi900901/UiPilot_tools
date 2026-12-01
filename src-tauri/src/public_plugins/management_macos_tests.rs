@@ -1598,7 +1598,7 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             plugin_id: id.into(),
             plugin_generation: host
                 .with(&temp.0, |m| {
-                    m.host
+                    m
                         .history_grants()
                         .get(id)
                         .map(|(generation, _)| *generation)
@@ -1672,7 +1672,7 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
     assert_eq!(snapshot["entries"][0]["id"], "2");
     if paste_mode {
         use super::super::panel_document_macos::{HistoryPaste, HistoryPastePort, PastePayload};
-        use super::super::panel_native_macos::{history_copy_reply, history_paste_reply};
+        use super::super::panel_native_macos::{history_copy_reply, history_operation_reply};
         use crate::clipboard_history::FileScope;
         struct SimulatedTarget(std::sync::Mutex<Option<HistoryPaste>>);
         impl HistoryPastePort for SimulatedTarget {
@@ -1699,7 +1699,7 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             let ctx = PluginRequestContext {
                 plugin_id: id.into(),
                 plugin_generation: host
-                    .with(&temp.0, |m| Ok(m.host.history_grants()[id].0))
+                    .with(&temp.0, |m| Ok(m.history_grants()[id].0))
                     .unwrap(),
                 request_id: "public-request-000000000000000a".into(),
             };
@@ -1717,7 +1717,7 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             drop(panels);
             let payload = serde_json::to_vec(&json!({"routeSequence":"1","id":record})).unwrap();
             assert_eq!(
-                history_paste_reply(&host, &doc, 42, &payload)["error"],
+                history_operation_reply(&host, &doc, 42, &payload)["error"],
                 "ExpiredPanelSession"
             );
             let enter=serde_json::from_value(json!({"clientSequence":1,"declaration":"Enter","key":"Enter","ctrlKey":false,"metaKey":false,"shiftKey":false,"altKey":false})).unwrap();
@@ -1727,14 +1727,14 @@ fn exercise_signed_history_panel(upgrade_copy: bool, tiff_roundtrip: bool, files
             drop(panels);
             let baseline = board.count();
             assert_eq!(
-                history_paste_reply(&host, &doc, 42, &payload),
+                history_operation_reply(&host, &doc, 42, &payload),
                 json!({"outcome":"admitted"})
             );
             assert!(target.0.lock().unwrap().is_none());
             assert_eq!(board.count(), baseline);
-            assert!(history_paste_reply(&host, &doc, 43, b"1").is_null());
+            assert!(history_operation_reply(&host, &doc, 43, b"1").is_null());
             assert_eq!(
-                history_paste_reply(&host, &doc, 43, b"1")["error"],
+                history_operation_reply(&host, &doc, 43, b"1")["error"],
                 "ExpiredPanelSession"
             );
             let request = target.0.lock().unwrap().take().unwrap();
@@ -2384,6 +2384,45 @@ fn command_shortcut_uncertain_native_handle_requires_fresh_registration() {
 #[test]
 #[ignore = "acceptance archive, isolated inventory, local QuickJS service and unique named pasteboard"]
 fn installed_clipboard_history_launcher_panel_copies_only_on_private_board() {
+    let archive = PathBuf::from(std::env::var_os("UIPILOT_HISTORY_QA_ARCHIVE").unwrap());
+    exercise_installed_history_archive(archive, None);
+}
+
+#[cfg(all(feature = "macos-plugin-signed-presentation", not(feature = "macos-plugin-local-qa")))]
+#[test]
+fn signed_panel_history_original_archive_on_named_board_and_temporary_inventory() {
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/launcher-local-qa/com.uipilot.clipboard-history-1.2.1-mac-qa.uipilot-plugin");
+    exercise_installed_history_archive(archive, Some(Arc::new(std::sync::atomic::AtomicU8::new(1))));
+}
+
+#[cfg(all(feature = "macos-plugin-signed-presentation", not(feature = "macos-plugin-local-qa")))]
+#[test]
+fn signed_panel_history_excludes_old_paste_inventory_from_collection() {
+    let temp = Temp::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/public-plugins/clipboard-history-host-fixture");
+    let plugin = temp.0.join("legacy-paste");
+    fs::create_dir_all(plugin.join("dist")).unwrap();
+    for item in fs::read_dir(fixture.join("dist")).unwrap() {
+        let item = item.unwrap();
+        fs::copy(item.path(), plugin.join("dist").join(item.file_name())).unwrap();
+    }
+    let mut manifest: Value = serde_json::from_slice(&fs::read(fixture.join("plugin.json")).unwrap()).unwrap();
+    manifest["supportedPlatforms"] = json!(["windows", "macos"]);
+    fs::write(plugin.join("plugin.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let profile = PublicPluginHost::current(PublicPlatform::Macos);
+    let legacy = read_directory_profile(&plugin, &profile, true).unwrap();
+    assert!(super::super::package_macos::read_signed_surface_source(&plugin, &profile, true, 1).is_err());
+    let mut manager = Management::load(&temp.0).unwrap();
+    manager.host.seed_candidate_panel(legacy);
+    assert_eq!(manager.host.history_grants(None).len(), 1);
+    for roles in [None, Some(0), Some(1), Some(2), Some(3)] {
+        manager.signed_surfaces = roles;
+        assert!(manager.history_grants().is_empty());
+    }
+}
+
+#[cfg(any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-presentation"))]
+fn exercise_installed_history_archive(archive:PathBuf, roles:Option<Arc<std::sync::atomic::AtomicU8>>) {
     use crate::clipboard_history::{macos_owner::HistoryOwner, PrivatePngBoard};
     use crate::public_plugins::{
         launcher_runtime_macos::LauncherRuntime,
@@ -2399,14 +2438,14 @@ fn installed_clipboard_history_launcher_panel_copies_only_on_private_board() {
     }
 
     let temp = Temp::new();
-    let archive = PathBuf::from(std::env::var_os("UIPILOT_HISTORY_QA_ARCHIVE").unwrap()).canonicalize().unwrap();
+    let archive = archive.canonicalize().unwrap();
     let host = Arc::new(ManagementState::default());
     let board = PrivatePngBoard::new();
     let (owner, report) = HistoryOwner::candidate_on_private_board(&board);
     assert!(host.history_owner.set(owner).is_ok());
-    host.enable_signed_network_candidate();
+    if roles.is_none() { host.enable_signed_network_candidate(); }
     let registry = crate::result_registry::ResultRegistries::default().main().clone();
-    let runtime = LauncherRuntime::local_service_with_registry(host.clone(), registry.clone(), std::time::Duration::from_secs(30));
+    let runtime = LauncherRuntime::local_service_with_roles(host.clone(), registry.clone(), std::time::Duration::from_secs(30), roles.clone());
     let preview = host.with(&temp.0, |manager| {
         let revision = manager.list()?.revision;
         let ticket = manager.reserve(SourceKind::Archive, &revision)?;
@@ -2415,6 +2454,7 @@ fn installed_clipboard_history_launcher_panel_copies_only_on_private_board() {
     assert_eq!(preview.required_permissions, [
         PublicPermission::UiPanel, PublicPermission::ClipboardHistoryRead, PublicPermission::ClipboardHistoryCopy,
     ]);
+    assert!(host.history_owner.get().unwrap().current(&temp.0).is_none());
     let epoch = host.epoch().unwrap();
     host.commit_install(&temp.0, epoch, &preview.token, &preview.expected_revision, preview.required_permissions).unwrap();
     let plugin = "com.uipilot.clipboard-history";
@@ -2456,6 +2496,39 @@ fn installed_clipboard_history_launcher_panel_copies_only_on_private_board() {
     let id = snapshot["entries"][0]["id"].as_str().unwrap();
     assert_eq!(history_copy_reply(&host, &document, id)["outcome"], "copied");
     assert_eq!(board.copied_text().as_deref(), Some("Private QA sample"));
+    if let Some(roles) = roles {
+        assert!(host.history_paste.get().is_none());
+        assert!(host.panel_history(&document, "no matching history").unwrap().entries.is_empty());
+        use super::super::panel_native_macos::history_operation_reply;
+        assert_eq!(history_operation_reply(&host, &document, 37, id.as_bytes()), json!({}));
+        assert!(host.panel_history(&document, "sample").unwrap().entries.is_empty());
+        assert_eq!(history_operation_reply(&host, &document, 38, &[]), json!({}));
+        host.with(&temp.0, |manager| {
+            let revision = manager.list()?.revision;
+            manager.permission(plugin, PublicPermission::ClipboardHistoryCopy, false, &revision)?;
+            Ok(())
+        }).unwrap();
+        assert!(board.replace_fixture_text("Private denied-copy marker"));
+        let denied = history_copy_reply(&host, &document, id);
+        assert!(matches!(denied["error"].as_str(), Some("ExpiredPanelSession" | "PermissionDenied")), "{denied}");
+        assert_eq!(board.copied_text().as_deref(), Some("Private denied-copy marker"));
+        let grants = host.with(&temp.0, |m| Ok(m.history_grants())).unwrap();
+        assert_eq!(grants.get(plugin).map(|(_, copy)| *copy), Some(false));
+        roles.store(2, std::sync::atomic::Ordering::Release);
+        assert!(host.with(&temp.0, |m| Ok(m.history_grants())).unwrap().is_empty());
+        assert!(host.history_owner.get().unwrap().drained());
+        assert!(host.history_owner.get().unwrap().current(&temp.0).is_none());
+        assert!(host.panel_history(&document, "").is_err());
+        roles.store(1, std::sync::atomic::Ordering::Release);
+        host.with(&temp.0, |manager| {
+            let revision = manager.list()?.revision;
+            manager.permission(plugin, PublicPermission::ClipboardHistoryRead, false, &revision)?;
+            assert!(manager.history_grants().is_empty());
+            Ok(())
+        }).unwrap();
+        assert!(host.history_owner.get().unwrap().drained());
+        assert!(host.history_owner.get().unwrap().current(&temp.0).is_none());
+    }
 }
 
 #[cfg(feature = "macos-plugin-local-qa")]

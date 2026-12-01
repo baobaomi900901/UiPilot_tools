@@ -85,7 +85,7 @@ pub(super) fn history_copy_reply(
     serde_json::from_slice(&endpoint.message(12, id.as_bytes()).unwrap().1).unwrap()
 }
 #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
-pub(super) fn history_paste_reply(host:&Arc<ManagementState>,doc:&Document,op:u32,body:&[u8])->serde_json::Value {
+pub(super) fn history_operation_reply(host:&Arc<ManagementState>,doc:&Document,op:u32,body:&[u8])->serde_json::Value {
     let endpoint=Endpoint{share:None,host:host.clone(),doc:doc.clone()};
     serde_json::from_slice(&endpoint.message(op,body).unwrap().1).unwrap()
 }
@@ -693,7 +693,7 @@ pub(in crate::public_plugins) struct PanelDestination {
     pub(in crate::public_plugins) session:u64,
 }
 impl PanelDestination {
-    #[cfg(all(test,feature="macos-plugin-local-qa"))]
+    #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
     pub(super) fn for_test(authority: Arc<super::webview_audio_guard::WebViewGuardAuthority>,
         guard: super::webview_audio_guard::WebViewGuardHandle, session: u64) -> Self {
         Self { authority, guard, session }

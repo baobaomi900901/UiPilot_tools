@@ -303,8 +303,14 @@ impl LauncherRuntime {
     }
     #[cfg(all(test,feature="macos-plugin-runtime-acceptance"))]
     pub(crate) fn local_service_with_registry(management: Arc<ManagementState>, registry: ResultRegistry, budget: Duration) -> Arc<Self> {
-        struct Local;
+        Self::local_service_with_roles(management, registry, budget, None)
+    }
+    #[cfg(all(test, feature="macos-plugin-runtime-acceptance"))]
+    pub(super) fn local_service_with_roles(management: Arc<ManagementState>, registry: ResultRegistry, budget: Duration,
+        roles: Option<Arc<std::sync::atomic::AtomicU8>>) -> Arc<Self> {
+        struct Local(Option<Arc<std::sync::atomic::AtomicU8>>);
         impl RuntimeTransport for Local {
+            fn signed_surfaces(&self) -> Option<u8> { self.0.as_ref().map(|roles| roles.load(Ordering::Acquire)) }
             fn timeout_proof(&self) -> bool { true }
             fn readiness(&self, frame: &[u8], active: &AtomicBool) -> Option<Vec<u8>> { xpc::readiness_local(frame, active) }
             fn run(&self,i:RuntimeInput,c:Cancellation)->Result<TerminalResult,Error>{xpc::test_engine_port(i,c)}
@@ -318,7 +324,7 @@ impl LauncherRuntime {
                 xpc::test_engine_port_measured(i,c).map(|(response,_)|response)
             }
         }
-        Self::with_transport(management,registry,Arc::new(Local),budget)
+        Self::with_transport(management,registry,Arc::new(Local(roles)),budget)
     }
     pub(super) fn check_staged(&self, token: &str, graph: &super::runtime_modules::RuntimeModuleGraph, profile: (bool,bool,bool), active: &AtomicBool) -> bool {
         let Some(transport) = self.transport.as_ref().filter(|_| self.available() && active.load(Ordering::Acquire)) else { return false };

@@ -169,6 +169,17 @@ fn history_operation(body: &str) -> Option<(u32, &str)> {
     Some((op, input))
 }
 
+#[test]
+fn signed_panel_history_wire_whitelists_only_document_operations() {
+    for body in ["history.list\nneedle", "history.copy\n1", "history.remove\n1", "history.clear"] {
+        assert!(signed_document_operation(false, body));
+        assert!(!signed_document_operation(true, body));
+    }
+    for body in ["history.paste\n1", "history.copy", "history.clear\nunexpected", "history.listOther\n", "history"] {
+        assert!(!signed_document_operation(false, body));
+    }
+}
+
 impl Active {
     fn current(&self) -> bool {
         !self.stopped.load(Ordering::Acquire)

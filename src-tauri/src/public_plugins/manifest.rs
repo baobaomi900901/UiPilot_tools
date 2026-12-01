@@ -672,7 +672,9 @@ impl PublicManifestV1 {
             || command.activation_mode!=PublicActivationMode::Submit || !command.input_capabilities.is_empty()
             || self.network.is_some() || self.share.is_some() || self.runtime.result_actions {return None;}
         match command.output_mode {
-            PublicOutputMode::Panel if self.window.is_none() && self.permissions==[PublicPermission::UiPanel] &&
+            PublicOutputMode::Panel if self.window.is_none()
+                && (self.permissions == [PublicPermission::UiPanel] ||
+                    (is_mac_history_panel(self) && !self.permissions.contains(&PublicPermission::ClipboardHistoryPaste))) &&
                 self.panel.as_ref().is_some_and(|p| p.entry=="dist/panel.html" && !p.runtime_actions) => Some(PublicOutputMode::Panel),
             PublicOutputMode::Window if self.panel.is_none() && self.permissions.contains(&PublicPermission::UiWindow) &&
                 self.permissions.iter().all(|p| matches!(p, PublicPermission::UiWindow | PublicPermission::NotificationsPublish) ||

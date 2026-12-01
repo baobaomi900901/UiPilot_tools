@@ -62,6 +62,7 @@ constexpr size_t requestLimit(bool panel, std::string_view wire, size_t prefix) 
 constexpr size_t replyLimit(bool panel, std::string_view operation) {
 #if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
   if (operation.starts_with("storage.read\n")) return 32768;
+  if (panel && operation.starts_with("history.list\n")) return 2 * 1024 * 1024;
 #endif
 #ifdef UIPILOT_SIGNED_INSTALLED
   // The SDK serializes a request-bound Runtime result plus the Window/Panel context.
@@ -75,7 +76,6 @@ constexpr size_t replyLimit(bool panel, std::string_view operation) {
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
   if (panel && operation == "speech\n{\"operation\":\"voices\"}") return 2 * 1024 * 1024; // Same bound as the native voice catalog.
   if (panel && operation == "image.take") return 65536; // 40 KiB encoded preview plus bounded descriptor.
-  if (panel && operation.starts_with("history.list\n")) return 2 * 1024 * 1024;
   // Share and action payloads are independently bounded and can exceed the base SDK limit.
   if (panel && (operation.starts_with("share.claim\n") || operation.starts_with("action\n")))
     return 65536 + 4096;
@@ -94,7 +94,10 @@ static_assert(replyLimit(true, "storage.read\n") == 32768);
 #endif
 #ifdef UIPILOT_SIGNED_INSTALLED
 static_assert(requestLimit(true, "action\n", 0) == requestBytes);
-static_assert(replyLimit(true, "history.list\n") == replyBytes);
+static_assert(replyLimit(true, "history.list\nneedle") == 2 * 1024 * 1024);
+static_assert(replyLimit(false, "history.list\n") == replyBytes);
+static_assert(replyLimit(true, "history.listAnything\n") == replyBytes);
+static_assert(replyLimit(true, "history.copy\n1") == replyBytes);
 static_assert(replyLimit(false, "file\n") == 6 * 8192 + 4096);
 static_assert(requestLimit(false, "action\n", 0) == 7 + 65792);
 static_assert(replyLimit(false, "action\n") == 65536 + 4096);
