@@ -19,13 +19,13 @@
 
 ### 发布状态
 
-最终交付的单分支集成候选 `00590f33` 在同一源码上生成了可运行的 Mac arm64 本机 QA App、普通内测 DMG 和 Windows x64 Release 主程序。Mac 固定路径 QA 包已在解锁桌面完成七个启动器场景，从启动器打开三形态、剪贴板历史、分享、OCR/翻译、存储、JSON 工作台和番茄钟由各场景回执覆盖。五个业务插件均通过本机归档预检。Notes 交付同一份双端归档，另四个业务包保留 Windows 发布声明，Mac QA 包使用相同业务资源。按平台验证后的宿主产物和共享插件可由同一次 CI 归档。[双端打包说明](../packaging-tool.md) [冻结候选的制品与插件校验值](../releases/2026-12-02-desktop-0.22.0-acceptance.json)
+已交给人工验收的单分支集成候选 `00590f33` 在同一源码上生成了可运行的 Mac arm64 本机 QA App、普通内测 DMG 和 Windows x64 Release 主程序。Mac 固定路径 QA 包已在解锁桌面完成七个启动器场景，从启动器打开三形态、剪贴板历史、分享、OCR/翻译、存储、JSON 工作台和番茄钟由各场景回执覆盖。五个业务插件均通过本机归档预检。Notes 交付同一份双端归档，另四个业务包保留 Windows 发布声明，Mac QA 包使用相同业务资源。按平台验证后的宿主产物和共享插件可由同一次 CI 归档。[双端打包说明](../packaging-tool.md) [冻结候选的制品与插件校验值](../releases/2026-12-02-desktop-0.22.0-acceptance.json)
 
 | 发布前的工作 | 目前所处阶段 |
 | --- | --- |
-| 正常 Mac 用户启动插件 | 普通内测 DMG 提供插件管理。本机 QA 提供三种已验证的运行形态。显式正式签名构建已接入主结果命令的无参数启动，临时签名实测在创建连接前被拒绝。真实 Apple Team 下的连续调用、进程退出和沙箱仍待验证。 |
-| 正式签名的 Panel 和 Window | 已实现独立的已签名文档诊断。下一步须取得同团队身份的真实渲染回执，再把正式渲染进程接入正常启动器的插件库存、文档生命周期和授权撤销，并以实际安装的 Panel 与 Window 验收。购买证书后仍有这段开发工作。[Runtime 与渲染签名交接](../../src-tauri/macos-plugin-runtime/README.md) |
-| 密钥和在线服务 | 数据保护钥匙串的保存、重启读取及清除需要相应签名授权。真实识别和译文还需要有效服务凭据。本轮覆盖无凭据时的宿主拒绝、原版错误页面和分享预填。[钥匙串条件](macos-keychain-signed-qa.md) |
+| 正常 Mac 用户启动插件 | 普通临时签名 DMG 提供插件管理，固定路径 QA App 可交互运行。后续的 `macos-plugin-signed-presentation` 构建把三种形态接入无参数的正常启动器。后台验签和预热成功后才公布相应角色。真实 Apple Team 下的运行、进程退出与授权回收待验。 |
+| 正式签名的 Panel 和 Window | 统一分支已接入正常启动器的安装库存、文档生命周期和权限。原版番茄钟、JSON 工作台、剪贴板历史和翻译已有对应宿主或原插件回归。在独立 CEF 中观察到 Workbench 首更 ACK、非空绘制及大值存储往返。完整临时签名包及其只读 DMG 均在创建 XPC 连接及启动渲染器前被拒。签名机需验证三种形态在同一正常宿主内通过实际系统握手。[运行与验收入口](../../src-tauri/macos-plugin-runtime/README.md) |
+| 密钥和在线服务 | 数据保护钥匙串的保存、重启读取及清除需要相应签名授权。组装脚本现在可为已包含 XPC 和 CEF 的同团队宿主绑定精确 app-id 的 profile；最终签名检查和库内授权须实机验证。真实识别和译文还需要有效服务凭据。本轮覆盖无凭据时的宿主拒绝、原版错误页面和分享预填。[钥匙串条件](macos-keychain-signed-qa.md) |
 | 跨系统发布 | Windows x64 交叉构建已链接，前端和资源已核验。仍需 Windows 系统中运行测试并验证 MSVC/NSIS 安装。对外分发的 Mac 包另需 Developer ID 签名及公证。 |
 
 Windows 便携补充包 `UiPilot-Windows-x64-00590f33-runner-bcf5aaa4-QA.zip` 复用上述候选的 EXE。完整解压后双击 `tests\run-windows-plugin-tests.cmd`，逐项 Windows 执行回执保存在 `tests\windows-execution.log`。当前在冻结的测试程序内核到 14 组共 112 个用例；实际 Windows 执行数以回传日志为准。[脚本](../../scripts/run-windows-plugin-tests.ps1)
