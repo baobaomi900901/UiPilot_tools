@@ -1962,7 +1962,10 @@ mod schema_tests {
                 "clipboard-history" => manifest_bytes!("clipboard-history"), "ocr" => manifest_bytes!("ocr"),
                 "translate" => manifest_bytes!("translate"), "text-snippet" => manifest_bytes!("text-snippet"),
                 "demo-auth-check" => manifest_bytes!("demo-auth-check"), "demo-credentials" => manifest_bytes!("demo-credentials"),
-                "demo-templates" => manifest_bytes!("demo-templates"), "demo-json-workbench" => manifest_bytes!("demo-json-workbench"), _ => unreachable!(),
+                "demo-templates" => manifest_bytes!("demo-templates"), "demo-json-workbench" => manifest_bytes!("demo-json-workbench"),
+                "demo-return" => manifest_bytes!("demo-return"), "demo-settings" => manifest_bytes!("demo-settings"),
+                "demo-multi" => manifest_bytes!("demo-multi"), "demo-recovery" => manifest_bytes!("demo-recovery"),
+                "demo-win" => manifest_bytes!("demo-win"), _ => unreachable!(),
             };
             let mut manifest: Value = serde_json::from_slice(bytes).unwrap();
             manifest["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);

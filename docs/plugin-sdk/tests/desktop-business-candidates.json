@@ -27,5 +27,12 @@
   {"label":"offline window actions without file permission","source":"demo-json-workbench","valid":true,"set":{"/permissions":["ui.window"],"/window/entry":"dist/actions.html"}},
   {"label":"file workbench cannot use unknown entry","source":"demo-json-workbench","valid":false,"set":{"/window/entry":"dist/other.html"}},
   {"label":"file workbench must opt into window actions","source":"demo-json-workbench","valid":false,"set":{"/window/runtimeActions":false}},
-  {"label":"action window with unrelated permission","source":"demo-json-workbench","valid":false,"set":{"/permissions":["ui.window","clipboard.write"]}}
+  {"label":"action window with unrelated permission","source":"demo-json-workbench","valid":false,"set":{"/permissions":["ui.window","clipboard.write"]}},
+  {"label":"simple demo-return","source":"demo-return","valid":true,"ordinaryMac":true},
+  {"label":"simple demo-settings","source":"demo-settings","valid":true,"ordinaryMac":true},
+  {"label":"simple demo-multi","source":"demo-multi","valid":true,"ordinaryMac":true},
+  {"label":"simple demo-recovery","source":"demo-recovery","valid":true,"ordinaryMac":true},
+  {"label":"simple demo-win","source":"demo-win","valid":true,"ordinaryMac":false},
+  {"label":"simple result cannot open URLs without actions","source":"demo-return","set":{"/permissions":["url.open"]},"valid":false},
+  {"label":"basic window at a declared HTML entry","source":"demo-win","set":{"/window/entry":"dist/preview.html"},"valid":true}
 ]

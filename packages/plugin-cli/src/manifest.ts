@@ -488,11 +488,12 @@ function permissionAvailable(permission: PublicPermission, platform: PluginPlatf
 
 // Match the capability shapes shared by Windows and the signed Mac launcher.
 // API/minimum-host checks and resource validation still run for both platforms.
-function sharedDesktopSurface(m: PublicManifestV1): 'panel' | 'timer' | 'history' | 'provider' | 'actions' | 'https' | 'window-actions' | 'file-window' | undefined {
+function sharedDesktopSurface(m: PublicManifestV1): 'panel' | 'timer' | 'history' | 'provider' | 'actions' | 'https' | 'window-actions' | 'file-window' | 'window' | 'return' | undefined {
   if (m.supportedPlatforms.length !== 2 || !m.supportedPlatforms.includes('windows') || !m.supportedPlatforms.includes('macos')) return
   const c = m.command
   if (!m.panel && !m.window && !m.share && normalizedCommands(m).every(({ command }) =>
     command.outputMode === 'mainResult' && !command.inputCapabilities?.length)) {
+    if (!m.runtime.resultActions && !m.network && m.permissions.every(p => p === 'clipboard.write')) return 'return'
     if (m.runtime.resultActions && !m.network &&
         m.permissions.every(p => p === 'clipboard.write' || p === 'url.open' || p === 'clipboard.paste') &&
         (!m.permissions.includes('clipboard.paste') || normalizedCommands(m).every(({ command }) => command.activationMode === 'submit'))) return 'actions'
@@ -508,8 +509,10 @@ function sharedDesktopSurface(m: PublicManifestV1): 'panel' | 'timer' | 'history
     if (same(m.permissions, ['ui.window'])) return 'window-actions'
     if (m.window.entry === 'dist/window.html' && same(m.permissions, ['ui.window', 'files.openText'])) return 'file-window'
   }
-  if (c.outputMode === 'window' && plain && !m.panel && m.window?.entry === 'dist/window.html' &&
-      !m.window.runtimeActions && same(m.permissions, ['ui.window', 'notifications.publish', 'timer.control'])) return 'timer'
+  if (c.outputMode === 'window' && plain && !m.panel && m.window && validEntry(m.window.entry, 'html') && !m.window.runtimeActions) {
+    if (m.window.entry === 'dist/window.html' && same(m.permissions, ['ui.window', 'notifications.publish', 'timer.control'])) return 'timer'
+    if (m.permissions.includes('ui.window') && m.permissions.every(p => p === 'ui.window' || p === 'notifications.publish')) return 'window'
+  }
   const panel = m.panel
   if (c.outputMode !== 'panel' || m.window || !panel || !validEntry(panel.entry, 'html')) return
   if (!m.network && !inputs.length && same(m.permissions, ['ui.panel'])) return 'panel'
