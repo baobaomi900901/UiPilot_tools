@@ -240,6 +240,15 @@ class InstalledPanel final : public TemplatesClient {
   }
  public:
   explicit InstalledPanel(std::string cache,bool independent=false):TemplatesClient(std::move(cache),std::make_unique<TemplatesFirstUpdate>(),Assets{},independent),channel_(UIP_RENDER_FD),pixels_(ui_panel_mapping(UIP_PANEL_PIXEL_FD)),windowMode_(independent) { close(UIP_PANEL_PIXEL_FD); }
+  void OnBeforeCommandLineProcessing(const CefString& processType, CefRefPtr<CefCommandLine> line) override {
+    TemplatesClient::OnBeforeCommandLineProcessing(processType, line);
+    if (!processType.empty()) return;
+    // The local QA host authenticates the installed executable in place.
+    // Chromium's updater clone hard-links it, changing metadata in the sealed bundle.
+    std::string disabled = line->GetSwitchValue("disable-features").ToString();
+    if (!disabled.empty()) disabled += ",";
+    line->AppendSwitchWithValue("disable-features", disabled + "MacAppCodeSignClone");
+  }
   ~InstalledPanel() override {if(pixels_) munmap(pixels_,sizeof(*pixels_));}
   void OnLoadEnd(CefRefPtr<CefBrowser> b,CefRefPtr<CefFrame> f,int) override {
     if(!pixels_ || !current(b) || !f->IsMain() || b->GetMainFrame()->GetIdentifier()!=f->GetIdentifier()) {retire();return;}
