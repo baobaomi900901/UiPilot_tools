@@ -8,10 +8,62 @@
 // The parent supplies this profile over its authenticated private socket.
 // OCR requires an image epoch, Translate is the text-only sharing profile.
 constexpr bool signedPanelProfile(int flags, bool hasImageEpoch) {
-  return hasImageEpoch ? flags == 55 : flags == 0 || flags == 1 || flags == 110;
+  constexpr int offlinePanel = 1 | 2 | 32 | 64; // host keys, Runtime actions, share source/receiver
+  return hasImageEpoch ? flags == 55 : flags == 110 || (flags >= 0 && (flags & ~offlinePanel) == 0);
 }
 static_assert(signedPanelProfile(55, true) && !signedPanelProfile(55, false));
 static_assert(signedPanelProfile(110, false) && !signedPanelProfile(111, false));
+static_assert(signedPanelProfile(3, false) && signedPanelProfile(96, false));
+static_assert(!signedPanelProfile(8, false) && !signedPanelProfile(32, true));
+#endif
+
+#if defined(UIPILOT_RUNTIME_LOCAL_QA) || defined(UIPILOT_SIGNED_INSTALLED)
+// Relative URL path emitted by the host for an already validated package name.
+// Keep the canonical spelling: decoding encoded separators would alias a different asset.
+inline bool installedAssetPath(std::string_view path) {
+  if (path.empty() || path.size() > 3 * 240 || path.starts_with('/') || path.ends_with('/')) return false;
+  auto hex = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  size_t start = 0, depth = 0;
+  while (start < path.size()) {
+    const auto end = path.find('/', start);
+    auto component = path.substr(start, end == path.npos ? path.npos : end - start);
+    if (component.empty() || component == "." || component == ".." || ++depth > 8) return false;
+    std::string decoded;
+    for (size_t i = 0; i < component.size(); ++i) {
+      unsigned char c = component[i];
+      if (c == '%') {
+        if (i + 2 >= component.size()) return false;
+        int high = hex(component[i + 1]), low = hex(component[i + 2]);
+        if (high < 0 || low < 0) return false;
+        c = static_cast<unsigned char>((high << 4) | low);
+        i += 2;
+      } else if (c <= 32 || c >= 127 || c == '#') return false;
+      if (c < 32 || c == 127 || c == '/' || c == '\\' || c == ':' || c == '?' || c == '*'
+          || c == '"' || c == '<' || c == '>' || c == '|') return false;
+      decoded += static_cast<char>(c);
+    }
+    if (decoded == "." || decoded == ".." || decoded.size() > 100 || decoded.ends_with('.') || decoded.ends_with(' ')) return false;
+    if (end == path.npos) break;
+    start = end + 1;
+  }
+  return true;
+}
+inline bool installedEntryURL(std::string_view url, std::string_view scheme) {
+  if (!url.starts_with(scheme)) return false;
+  url.remove_prefix(scheme.size());
+  if (url.size() <= 37 || url[36] != '/') return false;
+  for (size_t i = 0; i < 36; ++i) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (url[i] != '-') return false;
+    } else if (!((url[i] >= '0' && url[i] <= '9') || (url[i] >= 'a' && url[i] <= 'f'))) return false;
+  }
+  auto path = url.substr(37);
+  return path.ends_with(".html") && installedAssetPath(path);
+}
 #endif
 
 inline void registerAssetSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {

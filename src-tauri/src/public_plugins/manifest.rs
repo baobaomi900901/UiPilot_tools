@@ -671,7 +671,7 @@ impl PublicManifestV1 {
     // Product CEF currently provides storage, host keys and basic Window updates.
     #[cfg(target_os="macos")]
     pub(crate) fn signed_surface(&self) -> Option<PublicOutputMode> {
-        if is_signed_provider_panel(self) { return Some(PublicOutputMode::Panel); }
+        if is_signed_provider_panel(self) || is_offline_sdk_panel(self) { return Some(PublicOutputMode::Panel); }
         let command=self.legacy_command()?;
         if !self.supported_platforms.contains(&PublicPlatform::Macos)
             || command.activation_mode!=PublicActivationMode::Submit || !command.input_capabilities.is_empty()
@@ -889,9 +889,27 @@ pub(super) fn mac_provider_panel(manifest: &PublicManifestV1) -> bool {
         && permissions.iter().all(|permission| manifest.permissions.contains(permission))
 }
 
+/// An offline installed Panel can opt into actions and/or typed text sharing
+/// without obtaining network, file, clipboard or provider permissions.
+pub(super) fn is_offline_sdk_panel(manifest: &PublicManifestV1) -> bool {
+    manifest.supported_platforms.contains(&PublicPlatform::Macos)
+        && manifest.permissions == [PublicPermission::UiPanel]
+        && !manifest.runtime.result_actions
+        && manifest.network.is_none()
+        && manifest.window.is_none()
+        && manifest.panel.as_ref().is_some_and(|p| valid_entry(&p.entry, "html"))
+        && manifest.legacy_command().is_some_and(|c| {
+            c.output_mode == PublicOutputMode::Panel
+                && c.activation_mode == PublicActivationMode::Submit
+                && c.input_capabilities.is_empty()
+        })
+}
+
 pub(super) fn basic_mac_surface(manifest: &PublicManifestV1) -> Option<PublicOutputMode> {
     let command = manifest.legacy_command()?;
-    if mac_provider_panel(manifest) { return Some(PublicOutputMode::Panel); }
+    if mac_provider_panel(manifest) || (cfg!(feature = "macos-plugin-signed-presentation") && is_offline_sdk_panel(manifest)) {
+        return Some(PublicOutputMode::Panel);
+    }
     if cfg!(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation")) && is_mac_file_window(manifest) { return Some(PublicOutputMode::Window); }
     if !manifest.supported_platforms.contains(&PublicPlatform::Macos)
         || command.activation_mode != PublicActivationMode::Submit
@@ -1149,7 +1167,7 @@ fn validate_manifest(
     let minimum_host = parse_canonical_version(&manifest.minimum_host_version)
         .ok_or(PublicPackageError::InvalidPackage)?;
     let presentation_candidate = cfg!(feature = "macos-plugin-local-qa")
-        || (cfg!(feature = "macos-plugin-signed-presentation") && is_signed_provider_panel(manifest));
+        || (cfg!(feature = "macos-plugin-signed-presentation") && (is_signed_provider_panel(manifest) || is_offline_sdk_panel(manifest)));
     let local_panel = presentation_candidate && mac_https_candidate
         && host.platform == PublicPlatform::Macos
         && basic_mac_surface(manifest) == Some(PublicOutputMode::Panel);

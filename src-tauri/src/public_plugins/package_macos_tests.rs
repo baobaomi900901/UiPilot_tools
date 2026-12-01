@@ -498,3 +498,36 @@ fn signed_mac_admits_published_desktop_candidates() {
         (package.manifest().plugin_id.clone(), package.manifest().version.clone())
     });
 }
+
+#[cfg(feature = "macos-plugin-signed-presentation")]
+#[test]
+fn signed_offline_templates_actions_and_typed_share_require_the_panel_role() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../examples/public-plugins/com.uipilot.demo-templates/package")
+        .canonicalize().unwrap();
+    let mut files = directory_tree(&source).unwrap().resources;
+    let mut manifest: Value = serde_json::from_slice(&files["plugin.json"]).unwrap();
+    manifest["supportedPlatforms"] = serde_json::json!(["windows", "macos"]);
+    let temp = Temp::new();
+    let path = temp.0.join("templates.uipilot-plugin");
+    let mut inspect = |m: &Value, roles| {
+        files.insert("plugin.json".into(), serde_json::to_vec(m).unwrap());
+        let entries = files.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
+        fs::write(&path, zip_bytes(&entries)).unwrap();
+        read_signed_surface_source(&path, &host(), false, roles)
+    };
+    let original = inspect(&manifest, SIGNED_PANEL_ROLE).unwrap();
+    assert!(original.manifest().panel.as_ref().unwrap().runtime_actions);
+    assert_eq!(original.resource("dist/runtime.js").unwrap(), fs::read(source.join("dist/runtime.js")).unwrap());
+    assert!(inspect(&manifest, SIGNED_WINDOW_ROLE).is_err());
+    manifest["minimumHostVersion"] = serde_json::json!("0.22.0");
+    manifest["share"] = serde_json::json!({"version":1, "source":true, "receivers":[{
+        "id":"template-text", "title":"Template", "commandId":"default", "types":["text/plain"], "maxBytes":8192
+    }]});
+    assert!(inspect(&manifest, SIGNED_PANEL_ROLE).is_ok());
+    manifest["share"]["receivers"][0]["types"] = serde_json::json!(["image/png"]);
+    assert!(inspect(&manifest, SIGNED_PANEL_ROLE).is_err());
+    manifest.as_object_mut().unwrap().remove("share");
+    manifest["permissions"] = serde_json::json!(["ui.panel", "network.https"]);
+    assert!(inspect(&manifest, SIGNED_PANEL_ROLE).is_err());
+}

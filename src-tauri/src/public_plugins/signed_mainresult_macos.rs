@@ -98,7 +98,7 @@ impl RuntimeTransport for SignedPresentation {
         let manifest = input.package.manifest();
         let panel = super::super::package_macos::signed_package_surface(manifest, self.roles());
         if panel != Some(super::super::manifest::PublicOutputMode::Panel)
-            || !super::super::manifest::is_signed_provider_panel(manifest)
+            || !manifest.panel.as_ref().is_some_and(|p| p.runtime_actions)
             || (input.invocation.image.is_some() && !super::super::manifest::is_signed_ocr_panel(manifest)) {
             return Err(Error::Unavailable);
         }
