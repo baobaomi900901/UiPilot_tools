@@ -545,6 +545,9 @@ function sharedDesktopSurface(m: PublicManifestV1, signedMac: boolean): 'panel' 
       m.permissions.every(p => p === 'ui.panel' || p === 'clipboard.write' || p === 'speech.speak')) return 'panel'
   if (panel.entry !== 'dist/panel.html') return
   if (!panel.runtimeActions && plain) {
+    const minimum = canonicalVersion(m.minimumHostVersion)
+    if (minimum && !versionGreater([0, 22, 1], minimum) &&
+        same(m.permissions, ['ui.panel', 'clipboard.history.read', 'clipboard.history.copy', 'clipboard.history.paste'])) return 'history'
     if (panel.hostKeys?.includes('Enter') && same(m.permissions, ['ui.panel', 'clipboard.history.read', 'clipboard.history.paste'])) return 'history'
     if (same(m.permissions, ['ui.panel', 'clipboard.history.read']) ||
         same(m.permissions, ['ui.panel', 'clipboard.history.read', 'clipboard.history.copy'])) return 'history'

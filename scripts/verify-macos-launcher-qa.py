@@ -145,6 +145,8 @@ def main():
         installed = {}
         scenario_env = {**env, **overrides}
         if selected and args.desktop_candidates and args.business_plugins:
+            if name == "history":
+                checkpoints = ["historyOriginalPanelListAndPaint", "historyListEnterWithoutTargetKeepsPanel"]
             scenario_env["UIPILOT_QA_BUSINESS_ARCHIVES"] = str(args.business_plugins.resolve(strict=True))
             installed = {"com.uipilot." + slug: digests["com.uipilot." + slug] for slug in selected}
         verify(executable, output, name, [LAUNCHER], scenario_env,

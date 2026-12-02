@@ -3946,25 +3946,38 @@ pub(crate) fn plugin_panel_clipboard_history_paste(
         &session_epoch,
         true,
     )?;
-    let route_sequence = parse_canonical_nonzero_u64(&route_sequence)
-        .ok_or(ClipboardHistoryPasteError::ExpiredPanelSession)?;
     let manager = service.manager()?;
+    let content_enter = route_sequence.starts_with("content-");
+    let content_ticket = if let Some(token) = route_sequence.strip_prefix("content-") {
+        if !crate::result_paste::native::keys_released() {
+            return Err(ClipboardHistoryPasteError::ExpiredPanelSession.into());
+        }
+        Some(controller.begin_content_enter_paste(webview.label(), identity.session_epoch, token, &id)
+            .ok_or(ClipboardHistoryPasteError::ExpiredPanelSession)?)
+    } else {
+        None
+    };
     let record = manager
         .clipboard_history_record_for_paste_panel(
-            &identity.plugin_id,
-            identity.generation,
-            identity.activation_id,
-            identity.admission_epoch,
-            &id,
+            &identity.plugin_id, identity.generation, identity.activation_id, identity.admission_epoch, &id,
         )
+        .inspect_err(|_| {
+            if let Some(ticket) = &content_ticket { controller.cancel_enter_host_key_paste(ticket.clone()); }
+        })
         .map_err(CommandError::from)?;
-    let paste_ticket = controller
-        .begin_enter_host_key_paste(webview.label(), identity.session_epoch, route_sequence)
-        .ok_or(ClipboardHistoryPasteError::ExpiredPanelSession)?;
-    let target = match app
-        .state::<Arc<LifecycleCoordinator>>()
-        .clipboard_paste_target_for_explicit_return()
-    {
+    let paste_ticket = match content_ticket {
+        Some(ticket) => ticket,
+        None => parse_canonical_nonzero_u64(&route_sequence)
+            .and_then(|sequence| controller.begin_enter_host_key_paste(webview.label(), identity.session_epoch, sequence))
+            .ok_or(ClipboardHistoryPasteError::ExpiredPanelSession)?,
+    };
+    let lifecycle = app.state::<Arc<LifecycleCoordinator>>();
+    let admission = if content_enter {
+        lifecycle.result_paste_lease().map(|lease| (lease.target, Some(lease)))
+    } else {
+        lifecycle.clipboard_paste_target_for_explicit_return().map(|target| (target, None))
+    };
+    let (target, content_lease) = match admission {
         Some(target) => target,
         None => {
             let _ = controller.cancel_enter_host_key_paste(paste_ticket);
@@ -3975,13 +3988,28 @@ pub(crate) fn plugin_panel_clipboard_history_paste(
         let _ = controller.cancel_enter_host_key_paste(paste_ticket);
         return Err(error.into());
     }
-    let authority_revision = match manager.with_clipboard_history_paste_authorization(
+    let (authority_revision, content_sequence) = match manager.with_clipboard_history_paste_authorization(
         &identity.plugin_id,
         identity.generation,
         identity.activation_id,
         identity.admission_epoch,
         None,
-        |revision| paste_clipboard_history_record(&record).map(|_| revision),
+        |revision| {
+            if let Some(lease) = content_lease {
+                let main = app.get_window("main").ok_or(ClipboardHistoryPasteError::PasteTargetUnavailable)?;
+                let owner = main.hwnd().map_err(|_| ClipboardHistoryPasteError::PasteTargetUnavailable)?;
+                crate::result_paste::preflight(main.is_visible().unwrap_or(false),
+                    crate::result_paste::native::main_is_foreground(owner.0 as isize),
+                    lifecycle.result_paste_lease_current(lease),
+                    crate::result_paste::native::target_valid(lease.target),
+                    crate::result_paste::native::keys_released())
+                    .map_err(|_| ClipboardHistoryPasteError::PasteTargetUnavailable)?;
+                crate::clipboard_history::paste_content_record_with_receipt(&record, owner)
+                    .map(|sequence| (revision, Some((sequence, lease))))
+            } else {
+                paste_clipboard_history_record(&record).map(|_| (revision, None))
+            }
+        },
     ) {
         Ok(revision) => revision,
         Err(error) => {
@@ -4002,11 +4030,14 @@ pub(crate) fn plugin_panel_clipboard_history_paste(
         identity,
         authority_revision,
         Arc::clone(service.inner()),
+        content_sequence,
     );
     Ok(ClipboardHistoryPasteOutcome {
         outcome: ClipboardHistoryPasteStatus::Admitted,
     })
 }
+
+
 
 fn schedule_clipboard_history_paste_hide_and_send(
     app: AppHandle,
@@ -4014,6 +4045,7 @@ fn schedule_clipboard_history_paste_hide_and_send(
     identity: PanelSessionIdentity,
     authority_revision: u64,
     service: Arc<PublicPluginService>,
+    content_sequence: Option<(u32, crate::lifecycle::ResultPasteLease)>,
 ) {
     std::thread::spawn(move || {
         let dispatch_app = app.clone();
@@ -4044,13 +4076,21 @@ fn schedule_clipboard_history_paste_hide_and_send(
             let Some(window) = dispatch_app.get_window("main") else {
                 return;
             };
+            let lifecycle = dispatch_app.state::<Arc<LifecycleCoordinator>>();
+            if let Some((sequence, lease)) = content_sequence {
+                if !crate::result_paste::native::keys_released() ||
+                    !lifecycle.result_paste_lease_current(lease) ||
+                    !crate::result_paste::native::target_valid(lease.target) ||
+                    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() } != sequence {
+                    return;
+                }
+            }
             let registries = dispatch_app.state::<ResultRegistries>();
             if clear_and_hide_window(registries.main(), &window, HideReason::ExplicitReturn)
                 .is_err()
             {
                 return;
             }
-            let lifecycle = dispatch_app.state::<Arc<LifecycleCoordinator>>();
             // Hiding can retire the panel. Keep the original owner and recheck
             // its grants at the actual native send, without locking across hide.
             let _ = manager.with_clipboard_history_paste_authorization(
@@ -4060,7 +4100,9 @@ fn schedule_clipboard_history_paste_hide_and_send(
                 identity.admission_epoch,
                 Some(authority_revision),
                 |_| {
-                    if lifecycle.clipboard_paste_target_is_foreground(target) {
+                    if let Some((sequence, lease)) = content_sequence {
+                        let _ = crate::result_paste::native::send(lease.target, sequence, lifecycle.result_paste_generation_current(lease));
+                    } else if lifecycle.clipboard_paste_target_is_foreground(target) {
                         let _ = send_ctrl_v_to_foreground_target(target);
                     }
                     Ok(())

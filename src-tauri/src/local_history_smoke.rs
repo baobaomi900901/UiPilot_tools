@@ -13,6 +13,7 @@ static NAME: OnceLock<String> = OnceLock::new();
 static LOCK: Mutex<()> = Mutex::new(());
 static LISTED: AtomicBool = AtomicBool::new(false);
 static KEY_DONE: AtomicBool = AtomicBool::new(false);
+static TARGET_REJECTED: AtomicBool = AtomicBool::new(false);
 static COPIED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn selected() -> bool {
@@ -61,6 +62,11 @@ pub(crate) fn observe(body: &str, reply: Option<&str>) {
         }
     } else if body.starts_with("keys.done\n") && reply.is_some() {
         KEY_DONE.store(true, Ordering::Release);
+    } else if body.starts_with("history.pasteSelected\n") {
+        let result = reply.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+        if result.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str) == Some("PasteTargetUnavailable") {
+            TARGET_REJECTED.store(true, Ordering::Release);
+        }
     } else if body.starts_with("history.copy\n") && reply == Some("{\"outcome\":\"copied\"}") {
         COPIED.store(true, Ordering::Release);
     }
@@ -92,7 +98,15 @@ pub(super) fn drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bo
         return Ok(());
     }
     if !smoke_history_key(app,false) || !wait(|| KEY_DONE.load(Ordering::Acquire)) {return Err("historyContentFocus");}
-    if !smoke_history_key(app,true) || !wait(|| COPIED.load(Ordering::Acquire)) {return Err("historyEnterCopy");}
+    if !smoke_history_key(app,true) {return Err("historyEnter");}
+    if std::env::var_os("UIPILOT_QA_BUSINESS_ARCHIVES").is_some() {
+        if !wait(|| TARGET_REJECTED.load(Ordering::Acquire)) || !smoke_business_panel_painted(app) {
+            return Err("historyEnterTargetUnavailable");
+        }
+        stage("historyListEnterWithoutTargetKeepsPanel");
+        return Ok(());
+    }
+    if !wait(|| COPIED.load(Ordering::Acquire)) {return Err("historyEnterCopy");}
     if !with_board(|board| {
         let own = NSString::from_str("com.uipilot.history-copy");
         board.stringForType(&text).is_some_and(|value|value.to_string()==SAMPLE)

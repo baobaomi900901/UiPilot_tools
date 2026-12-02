@@ -71,13 +71,13 @@ test('keeps a visible selection and otherwise selects the newest entry', async (
   assert.equal(reconcileSelection([], 'missing'), null)
 })
 
-test('manifest declares the Windows clipboard history Panel contract', async () => {
+test('manifest declares the desktop clipboard history Panel contract', async () => {
   const manifest = JSON.parse(await readFile(manifestUrl, 'utf8'))
 
   assert.equal(manifest.pluginId, 'com.uipilot.clipboard-history')
-  assert.equal(manifest.version, '1.2.2')
+  assert.equal(manifest.version, '1.3.0')
   assert.match(manifest.description, /最近 50 条/)
-  assert.equal(manifest.minimumHostVersion, '0.17.0')
+  assert.equal(manifest.minimumHostVersion, '0.22.1')
   assert.equal(manifest.command.activationMode, 'submit')
   assert.equal(manifest.command.outputMode, 'panel')
   assert.equal(manifest.command.inputRequired, false)
@@ -91,6 +91,7 @@ test('manifest declares the Windows clipboard history Panel contract', async () 
     'ui.panel',
     'clipboard.history.read',
     'clipboard.history.copy',
+    'clipboard.history.paste',
   ])
   assert.equal('window' in manifest, false)
 })

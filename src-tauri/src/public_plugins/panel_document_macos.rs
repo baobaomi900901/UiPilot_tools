@@ -25,6 +25,8 @@ pub(crate) enum PastePayload{
     Mixed(crate::clipboard_history::PreparedPaste),
 }
 pub(crate) struct HistoryPaste {
+    pub(crate) selected: bool,
+    pub(crate) publication: Option<std::sync::mpsc::Sender<Result<(), &'static str>>>,
     pub(crate) record_id: String,
     pub(crate) show: u64,
     pub(crate) payload: PastePayload,
@@ -84,6 +86,7 @@ struct Attached {
     route_sequence: u64,
     delivering_key: Option<(String,u64)>,
     paste_key: Option<RoutedPasteKey>,
+    content_paste_key: Option<RoutedPasteKey>,
     pending_paste: Option<(u64, std::time::Instant, HistoryPaste)>,
     paste_lease: crate::panel_effects::EffectLease,
     theme: PluginInvocationTheme,
@@ -97,6 +100,7 @@ impl Attached {
         if let Some(action) = self.action.as_ref().and_then(|a| a.upgrade()) { action.cancel(); }
         self.keys.clear();
         self.paste_key = None;
+        self.content_paste_key = None;
         self.pending_paste = None;
         self.paste_lease.revoke();
         self.paste_lease = crate::panel_effects::EffectLease::new();
@@ -149,7 +153,7 @@ impl PanelDocuments {
             key_ready: false,
             status_sequence: 0,
             client_sequence: 0,
-            route_sequence: 0, delivering_key:None, paste_key:None, pending_paste:None, paste_lease:crate::panel_effects::EffectLease::new(),
+            route_sequence: 0, delivering_key:None, paste_key:None, content_paste_key:None, pending_paste:None, paste_lease:crate::panel_effects::EffectLease::new(),
             theme:PluginInvocationTheme::Dark, action:None,
             keys: Default::default(),
             update: UpdateState::Waiting,
@@ -376,6 +380,33 @@ impl PanelDocuments {
         Some(serde_json::json!({"requestId":request,"event":{"key":input.key,"ctrlKey":input.ctrl_key,"metaKey":input.meta_key,"shiftKey":input.shift_key,
             "altKey":input.alt_key,"sessionEpoch":doc.epoch.to_string(),"routeSequence":seq.to_string()}}))
     }
+    /// Called only by AppKit's content-view key delivery, never by the page port.
+    pub(super) fn content_enter(&mut self, caller: &Document, pressed: bool) {
+        if !self.current(caller) {return;}
+        let Some(doc) = self.active.as_mut() else {return;};
+        doc.content_paste_key = None;
+        // Losing focus or receiving a fresh physical Enter cancels an earlier
+        // selection whose admission reply was never observed.
+        if doc.pending_paste.as_ref().is_some_and(|(_, _, paste)| paste.selected) {
+            doc.pending_paste = None;
+        }
+        if !pressed || !doc.content.history_paste || doc.pending_paste.is_some()
+            || doc.delivering_key.is_some() || !matches!(doc.update, UpdateState::Acknowledged(_)) {return;}
+        if let Some(sequence) = doc.route_sequence.checked_add(1) {
+            doc.route_sequence = sequence;
+            doc.content_paste_key = Some(RoutedPasteKey { sequence, delivered:std::time::Instant::now(), claimed:false });
+        }
+    }
+    pub(super) fn claim_content_enter(&mut self, caller:&Document, request:&str)
+        -> Result<(u64,Arc<crate::clipboard_history::PanelHistory>, crate::panel_effects::EffectLease,Option<crate::panel_effects::EffectLease>), &'static str> {
+        let history = self.history(caller).map_err(|e| e.code())?;
+        let doc = self.active.as_mut().ok_or("ExpiredPanelSession")?;
+        if !doc.content.history_paste {return Err("PermissionDenied");}
+        if !matches!(&doc.update, UpdateState::Acknowledged(id) if id==request) {return Err("ExpiredPanelSession");}
+        let key = doc.content_paste_key.as_mut().ok_or("ExpiredPanelSession")?;
+        if !key.claim(key.sequence) {return Err("ExpiredPanelSession");}
+        Ok((key.sequence,history,doc.paste_lease.clone(),doc.content.paste_authority.clone()))
+    }
     pub(super) fn claim_paste(&mut self, caller: &Document, sequence: u64) -> Result<(Arc<crate::clipboard_history::PanelHistory>, crate::panel_effects::EffectLease,Option<crate::panel_effects::EffectLease>), &'static str> {
         let history = self.history(caller).map_err(|e|e.code())?;
         let doc = self.active.as_mut().ok_or("ExpiredPanelSession")?;
@@ -394,8 +425,9 @@ impl PanelDocuments {
     pub(super) fn stage_paste(&mut self, caller: &Document, sequence:u64, paste:HistoryPaste) -> bool {
         if !self.current(caller) || !paste.lease.valid() || !paste.history.current() { return false; }
         let Some(doc) = self.active.as_mut() else {return false;};
-        if !doc.delivering_key.as_ref().is_some_and(|(_,seq)|*seq == sequence) {return false;}
-        if !doc.paste_key.as_ref().is_some_and(|k| k.sequence == sequence && k.claimed
+        let routed = doc.delivering_key.as_ref().is_some_and(|(_,seq)|*seq == sequence);
+        let key = if routed { doc.paste_key.as_ref() } else { doc.content_paste_key.as_ref() };
+        if doc.pending_paste.is_some() || !key.is_some_and(|k| k.sequence == sequence && k.claimed
             && k.delivered.elapsed() <= HOST_KEY_ACK_TIMEOUT) { return false; }
         // The SDK acknowledges the admitted effect on its next turn, after the
         // asynchronous Enter handler may already have finished.

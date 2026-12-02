@@ -91,7 +91,16 @@ pub(super) fn exercise(candidate: &Path, id: &str) {
         .unwrap();
     assert_eq!(manager.inventory().unwrap().items, [configured.clone()]);
     let updated = reopen();
-    assert_eq!(updated.permissions, previous.permissions);
+    let paste = PublicPermission::ClipboardHistoryPaste;
+    let additions: Vec<_> = updated.permissions.iter()
+        .filter(|permission| !previous.permissions.contains(permission))
+        .copied()
+        .collect();
+    if id == "com.uipilot.clipboard-history" {
+        assert_eq!(additions, [paste]);
+    } else {
+        assert!(additions.is_empty());
+    }
     manager
         .commit_with_readiness(
             "main",
@@ -108,12 +117,18 @@ pub(super) fn exercise(candidate: &Path, id: &str) {
         Some(name.as_str())
     );
     assert!(row.commands[0].favorite);
-    assert_eq!(row.permissions, configured.permissions);
+    for before in &configured.permissions {
+        assert!(row.permissions.contains(before));
+    }
+    assert_eq!(row.permissions.len(), configured.permissions.len() + additions.len());
+    for added in &additions {
+        assert!(row.permissions.iter().any(|p| p.permission == *added && p.granted));
+    }
     assert_eq!(row.settings, configured.settings);
     println!(
-        "{id} {} -> {}, saved command, favorite and {} permission decisions retained",
+        "{id} {} -> {}, saved command, favorite and existing grants retained, {} new permissions accepted",
         previous.version,
         row.version,
-        row.permissions.len()
+        additions.len()
     );
 }

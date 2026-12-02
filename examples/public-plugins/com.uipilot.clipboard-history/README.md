@@ -1,22 +1,19 @@
 # UiPilot 剪贴板历史插件
 
-双平台发行候选 1.2.2 从同一份 `package/` 打包，可用于 Windows 和具备对应签名运行角色的 Mac 宿主。此次升级保留原插件 ID、启动命令、权限集合和业务资源。
+Windows 和 macOS 的插件 1.3.0 使用同一份归档。面板展示宿主管理的最近 50 条文本、图片和文件记录。单张图片最多 10 MiB，图片总量最多 500 MiB。
 
-Windows 和 Mac 启动器 Panel 插件，查询并复制宿主管理的最近 50 条文本、图片和文件列表记录。单张图片最多 10 MiB，图片总量最多 500 MiB。
+## 安装与权限
 
-## 合同与安装
+版本 1.3.0 需要具备公开 Panel 桥的 UiPilot 0.22.1 或更新版本。在「设置 → 插件」安装插件包或选择本目录的 `package/` 开发目录，运行 `/clipboard-history`。
 
-插件 1.2.2 的清单要求 Host 0.17.0+，使用 submit / panel，hostKeyFocus 为 content。Host Keys 为 ArrowDown、ArrowUp、Tab、Shift+Tab、Delete，不接管输入框 Enter。权限为 ui.panel、clipboard.history.read、clipboard.history.copy。
+清单声明 `ui.panel`、`clipboard.history.read`、`clipboard.history.copy` 和 `clipboard.history.paste`。读取、菜单复制与列表粘贴使用各自的权限。从 1.2.2 升级时，检查并开启新增的历史粘贴权限。宿主负责采集、查询、持久化和完整记录写入。插件只接收摘要，不会获得完整文本、原图或完整文件路径。
 
-在「设置 → 插件 → 公开插件」选择本目录 package 开发目录，确认历史读取与复制权限，再运行 /clipboard-history。已有粘贴授权不会自动授予复制权限。
+## 搜索、粘贴与复制
 
-宿主负责采集、查询、持久化和完整内容写入。插件只接收摘要，不会获得完整文本、原图或完整文件路径，不调用浏览器剪贴板或通用输入模拟。
-
-## 查询与复制（Host 0.17.0+）
-
-主输入框输入文字后按 Enter 查询，按全文或文件组内任一文件名匹配；最多 512 个 Unicode 字符。查询与分类取交集，图片仅在空查询显示。ArrowDown 将焦点移至当前记录，记录内上下键移动，Enter 仅复制完整记录，不隐藏窗口或自动粘贴。Ctrl+F 返回搜索框，Tab / Shift+Tab 切换分类。成功或失败显示在宿主状态栏。
-
-Ctrl+K 根据输入框或内容区上下文显示操作；输入框使用宿主的搜索动作，记录区提供复制、上一条、下一条和删除。插件申请 `clipboard.history.read` 和 `clipboard.history.copy`；已有粘贴授权不会自动授予复制权限。预览只模拟查询和复制结果，真实剪贴板和跨 WebView 焦点仍需 Host 人工验收。
+- 在顶部搜索框输入关键词，按 Enter 查询。搜索匹配完整文本或文件组内任一文件名，最多 512 个 Unicode 字符。图片出现在空查询中。Tab / Shift+Tab 切换分类。
+- 按 ↓ 进入列表，用 ↑ / ↓ 移动或点击选中记录。列表获得焦点时按 Enter，宿主将完整记录写入剪贴板，收起启动器，恢复唤出前的目标窗口，并尝试粘贴一次。确认输入法候选、长按重复及带修饰键的 Enter 都保留各自的行为。
+- 收起前若所需权限关闭、原窗口不可用、记录失效或写入失败，可在面板查看原因。宿主接受请求后，粘贴结果以目标应用实际插入的内容为准。
+- 在列表中打开操作菜单（Windows Ctrl+K，Mac ⌘K），选择「复制到剪贴板」可保留当前面板与焦点。Windows Ctrl+F 或 Mac ⌘F 返回顶部搜索框。
 
 ## 浏览器预览
 
@@ -31,7 +28,7 @@ npm.cmd run dev:vite -- --host 127.0.0.1 --port 14321
 - 深色：`http://127.0.0.1:14321/examples/public-plugins/com.uipilot.clipboard-history/preview.html`
 - 浅色：`http://127.0.0.1:14321/examples/public-plugins/com.uipilot.clipboard-history/preview.html?theme=light`
 
-预览复用正式 Panel HTML、CSS 和 JavaScript，只模拟宿主摘要与 Host Key，不读取或写入系统剪贴板。
+预览复用正式 Panel HTML、CSS 和 JavaScript，模拟宿主摘要、按键、菜单复制与粘贴受理回执，不读取或写入系统剪贴板。
 
 ## 验证
 
@@ -43,4 +40,4 @@ node packages/plugin-cli/dist/cli.mjs validate examples/public-plugins/com.uipil
 
 安装独立 CLI 后，在插件目录中可使用等价命令：`uipilot-plugin validate .\package --platform windows`。
 
-真实剪贴板、焦点和完整复制按[宿主人工验收清单](../../../docs/superpowers/checklists/2026-08-30-clipboard-history-host-manual-acceptance.md)操作。
+两端在原窗口的已有草稿中实测 Enter 插入一次，并核对光标位置、菜单复制和失败反馈。基础剪贴板与焦点操作按[宿主人工验收清单](../../../docs/superpowers/checklists/2026-08-30-clipboard-history-host-manual-acceptance.md)操作。

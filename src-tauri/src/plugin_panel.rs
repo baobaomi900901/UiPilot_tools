@@ -227,6 +227,7 @@ impl HostKeyDeliveryTicket {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct HostKeyPasteTicket {
+    content_token: Option<String>,
     pub(crate) session_epoch: u64,
     pub(crate) content_label: String,
     pub(crate) route_sequence: u64,
@@ -304,6 +305,7 @@ struct LiveSession {
     current_submission_token: String,
     pending: Option<PendingDispatch>,
     ready_notification: Option<PanelDeliveryTicket>,
+    content_enter: Option<content_enter::Grant>,
     content_focused: bool,
     actions_focus_blur_expected: bool,
     content_visible: bool,
@@ -311,6 +313,7 @@ struct LiveSession {
     runtime_request: Option<crate::public_plugins::PanelActionRegistration>,
 }
 
+mod content_enter;
 mod image_session;
 mod sharing;
 pub(crate) use image_session::deliver_image_change;
@@ -555,6 +558,7 @@ pub(crate) const PUBLIC_PANEL_BOOTSTRAP_TEMPLATE: &str = r#"
     list: async () => { throw namedError('ExpiredPanelSession'); },
     onChanged: () => { throw namedError('ExpiredPanelSession'); },
     paste: async () => { throw namedError('ExpiredPanelSession'); },
+    pasteSelected: async () => { throw namedError('ExpiredPanelSession'); },
     copy: async () => { throw namedError('ExpiredPanelSession'); },
     remove: async () => { throw namedError('ExpiredPanelSession'); },
     clear: async () => { throw namedError('ExpiredPanelSession'); },
@@ -572,6 +576,7 @@ pub(crate) const PUBLIC_PANEL_BOOTSTRAP_TEMPLATE: &str = r#"
     });
     return session;
   };
+  let nextContentPaste = 0;
   const createClipboardHistorySession = (sessionEpoch) => {
     const session = {
       sessionEpoch,
@@ -681,6 +686,36 @@ pub(crate) const PUBLIC_PANEL_BOOTSTRAP_TEMPLATE: &str = r#"
             session.pollTimer = null;
           }
         };
+      },
+      async pasteSelected(input) {
+        const value = assertPlainObject(input, 'invalid clipboard history paste input');
+        if (Object.keys(value).join(',') !== 'id' || typeof value.id !== 'string' || !value.id || value.id.length > 256) {
+          throw new TypeError('invalid clipboard history paste input');
+        }
+        if (!session.active || clipboardHistorySession !== session) throw namedError('ExpiredPanelSession');
+        const id = value.id, request = ++nextContentPaste;
+        const token = await new Promise((resolve, reject) => {
+          const close = () => {
+            clearTimeout(timer);
+            window.removeEventListener('uipilot-history-content-paste-granted', granted);
+          };
+          const granted = event => {
+            const response = event.detail;
+            if (!Array.isArray(response) || response[0] !== sessionEpoch || response[1] !== request ||
+                typeof response[2] !== 'string' || !/^[0-9a-f]{32}$/.test(response[2])) return;
+            close(); resolve(response[2]);
+          };
+          const rejectExpired = () => { close(); reject(namedError('ExpiredPanelSession')); };
+          const timer = setTimeout(rejectExpired, 500);
+          window.addEventListener('uipilot-history-content-paste-granted', granted);
+          const accepted = !window.dispatchEvent(new CustomEvent('uipilot-history-content-paste-request', {
+            detail: JSON.stringify({id,call:request}), cancelable:true
+          }));
+          if (!accepted) rejectExpired();
+        });
+        return normalizeClipboardHistoryPasteOutcome(await call('plugin_panel_clipboard_history_paste', {
+          id, routeSequence: 'content-' + token
+        }));
       },
       async paste(input) {
         const value = assertPlainObject(input, 'invalid clipboard history paste input');
@@ -1173,6 +1208,7 @@ impl PluginPanelController {
         let mut core = self.core.lock().map_err(|_| PanelBoundsError::Unavailable)?;
         let session = core.session.as_mut().filter(|session| session.identity.session_epoch == epoch)
             .ok_or(PanelBoundsError::Stale)?;
+        if expected { session.content_enter = None; }
         session.actions_focus_blur_expected = expected && !session.content_focused;
         Ok(())
     }
@@ -1237,6 +1273,7 @@ impl PluginPanelController {
             current_submission_token: owner.submission_token,
             pending: None,
             ready_notification: None,
+            content_enter: None,
             content_focused: false,
             actions_focus_blur_expected: false,
             content_visible: false,
@@ -1482,6 +1519,7 @@ impl PluginPanelController {
         core.main_content_focused = true;
         if let Some(session) = core.session.as_mut() {
             session.content_focused = false;
+            session.content_enter = None;
             session.actions_focus_blur_expected = false;
         }
         if !current {
@@ -1645,6 +1683,7 @@ impl PluginPanelController {
             .map(|session| session.identity.session_epoch);
         if let Some(session) = core.session.as_mut() {
             session.content_focused = false;
+            session.content_enter = None;
             session.actions_focus_blur_expected = false;
         }
         if let Some(ticket) = core.host_input_focus.as_mut() {
@@ -1759,6 +1798,7 @@ impl PluginPanelController {
             .as_mut()
             .expect("validated panel focus session")
             .content_focused = false;
+        core.session.as_mut()?.content_enter = None;
         if core
             .session
             .as_ref()
@@ -2310,6 +2350,7 @@ impl PluginPanelController {
         }
         in_flight.paste_reserved = true;
         Some(HostKeyPasteTicket {
+            content_token: None,
             session_epoch,
             content_label: content_label.to_owned(),
             route_sequence,
@@ -2327,6 +2368,9 @@ impl PluginPanelController {
             || session.identity.session_epoch != ticket.session_epoch
         {
             return false;
+        }
+        if let Some(token) = &ticket.content_token {
+            return content_enter::finish(session, token, false);
         }
         let Some(in_flight) = session.host_key_route.in_flight.as_mut() else {
             return false;
@@ -2352,6 +2396,9 @@ impl PluginPanelController {
             || session.identity.session_epoch != ticket.session_epoch
         {
             return false;
+        }
+        if let Some(token) = &ticket.content_token {
+            return content_enter::finish(session, token, true);
         }
         let Some(in_flight) = session.host_key_route.in_flight.as_mut() else {
             return false;
@@ -3262,6 +3309,11 @@ fn mount_webview(
         format!("sessionEpoch={}", identity.session_epoch)
     });
 
+    #[cfg(windows)]
+    if app.state::<Arc<PublicPluginService>>().manager()?.panel_declares_history_paste(&identity.plugin_id)?
+        && content_enter::install(&content, Arc::clone(&controller), identity, &content_url).is_err() {
+        eprintln!("Panel content Enter support unavailable for this WebView2 document");
+    }
     let guard_controller = Arc::clone(&controller);
     let guard_app = app.clone();
     let guard_label = identity.content_label.clone();
@@ -3773,7 +3825,7 @@ mod tests {
     use std::cell::Cell;
     use std::time::Duration;
 
-    fn owner(request: &str) -> PanelOwner {
+    pub(super) fn owner(request: &str) -> PanelOwner {
         PanelOwner {
             plugin_id: "com.uipilot.demo-panel".into(),
             plugin_generation: 1,

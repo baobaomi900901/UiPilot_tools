@@ -1112,10 +1112,15 @@ fn is_shared_result_action_package(manifest: &PublicManifestV1) -> bool {
 }
 
 pub(super) fn is_signed_history_panel(manifest: &PublicManifestV1) -> bool {
+    let paste_supported = if !manifest.permissions.contains(&PublicPermission::ClipboardHistoryPaste) {
+        true
+    } else if manifest.permissions.contains(&PublicPermission::ClipboardHistoryCopy) {
+        parse_canonical_version(&manifest.minimum_host_version).is_some_and(|minimum| minimum >= [0, 22, 1])
+    } else {
+        manifest.panel.as_ref().is_some_and(|p| p.host_keys.contains(&PanelHostKeyDeclaration::Enter))
+    };
     is_mac_history_panel(manifest)
-        && (!manifest.permissions.contains(&PublicPermission::ClipboardHistoryPaste)
-            || (!manifest.permissions.contains(&PublicPermission::ClipboardHistoryCopy)
-                && manifest.panel.as_ref().is_some_and(|p| p.host_keys.contains(&PanelHostKeyDeclaration::Enter))))
+        && paste_supported
         && manifest.panel.as_ref().is_some_and(|panel| panel.entry == "dist/panel.html")
         && manifest.legacy_command().is_some_and(|command| command.input_capabilities.is_empty())
 }

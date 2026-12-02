@@ -206,7 +206,7 @@ extern "C" void uipilot_cef_trace_visible(void* handle,uint64_t request) {
     int key=0;
     if (!self.shell && (event.keyCode==36 || event.keyCode==76) &&
         !(event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagControl|NSEventModifierFlagShift))) {
-      [self send:@{@"op":@"key",@"key":@13,@"repeat":@(event.isARepeat)}];
+      [self send:@{@"op":@"key",@"key":@13,@"repeat":@(event.isARepeat),@"contentEnter":@(self.window.isKeyWindow && !event.isARepeat)}];
       return;
     }
     switch(event.keyCode) {

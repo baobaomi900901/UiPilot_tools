@@ -26,6 +26,14 @@ pub(crate) fn paste_clipboard_history_record(
     platform::write_record(record)
 }
 
+#[cfg(windows)]
+pub(crate) fn paste_content_record_with_receipt(record: &ClipboardHistoryRecord, owner: windows::Win32::Foundation::HWND)
+    -> Result<u32, ClipboardHistoryPasteError> {
+    let (payloads, _) = platform::prepare_record(record)?;
+    crate::clipboard_image::write_payloads_with_receipt(owner, payloads)
+        .map_err(|_| ClipboardHistoryPasteError::ClipboardWriteFailed)
+}
+
 pub(crate) fn send_ctrl_v_to_foreground_target(target: ClipboardPasteTarget) -> bool {
     platform::send_ctrl_v(target)
 }
@@ -46,7 +54,14 @@ mod platform {
     pub(super) fn write_record(
         record: &ClipboardHistoryRecord,
     ) -> Result<ClipboardHistoryPasteWrite, ClipboardHistoryPasteError> {
-        let (prepared, kind) = match &record.payload {
+        let (prepared, kind) = prepare_record(record)?;
+        write_payloads(prepared).map_err(|_| ClipboardHistoryPasteError::ClipboardWriteFailed)?;
+        Ok(kind)
+    }
+
+    pub(super) fn prepare_record(record: &ClipboardHistoryRecord)
+        -> Result<(Vec<ClipboardPayload>, ClipboardHistoryPasteWrite), ClipboardHistoryPasteError> {
+        Ok(match &record.payload {
             ClipboardHistoryRecordPayload::Text { text } => (
                 vec![ClipboardPayload::standard(
                     CF_UNICODETEXT,
@@ -54,11 +69,11 @@ mod platform {
                 )],
                 ClipboardHistoryPasteWrite::Text,
             ),
-            ClipboardHistoryRecordPayload::Image { png, .. } => {
-                crate::clipboard_image::copy_png(png)
-                    .map_err(|_| ClipboardHistoryPasteError::ClipboardWriteFailed)?;
-                return Ok(ClipboardHistoryPasteWrite::Image);
-            }
+            ClipboardHistoryRecordPayload::Image { png, .. } => (
+                crate::clipboard_image::image_clipboard_payloads(png)
+                    .map_err(|_| ClipboardHistoryPasteError::ClipboardWriteFailed)?,
+                ClipboardHistoryPasteWrite::Image,
+            ),
             ClipboardHistoryRecordPayload::Files { paths } => (
                 vec![ClipboardPayload::standard(
                     CF_HDROP,
@@ -66,9 +81,7 @@ mod platform {
                 )],
                 ClipboardHistoryPasteWrite::Files,
             ),
-        };
-        write_payloads(prepared).map_err(|_| ClipboardHistoryPasteError::ClipboardWriteFailed)?;
-        Ok(kind)
+        })
     }
 
     #[cfg(test)]

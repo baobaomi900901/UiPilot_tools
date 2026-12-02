@@ -184,7 +184,7 @@ describe('validateManifest', () => {
     })
 
     const tooNewHost = structuredClone(value)
-    tooNewHost.minimumHostVersion = '0.22.1'
+    tooNewHost.minimumHostVersion = '99.0.0'
     expect(validate(tooNewHost)).toMatchObject({
       ok: false,
       issues: [{ code: 'API_INCOMPATIBLE' }],
@@ -782,7 +782,7 @@ it('selection.read requires Windows Host 0.16 and is independent of clipboard pe
 
 it('requires Host 0.16.0 for Delete host keys', async () => {
   const manifest = JSON.parse(await readFile(resolve('../../examples/public-plugins/com.uipilot.clipboard-history/package/plugin.json'), 'utf8'))
-  manifest.permissions = manifest.permissions.filter((permission: string) => permission !== 'clipboard.history.copy')
+  manifest.permissions = ['ui.panel', 'clipboard.history.read']
   manifest.panel.hostKeys = ['Delete', 'Tab']
   manifest.minimumHostVersion = '0.16.0'
   const accepted = validate(manifest)

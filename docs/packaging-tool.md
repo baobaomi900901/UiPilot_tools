@@ -24,7 +24,9 @@ python3 scripts/package-macos-business-qa.py shared-plugins desktop-candidates -
 
 `desktop-candidates/` 包含五份以 `-desktop-candidate.uipilot-plugin` 结尾的归档和一份 SHA-256 清单。Windows 与 Mac 使用清单中的同一文件。两种命名使用相同的归档字节。脚本逐包运行 Windows CLI 校验和显式的 `--platform macos --profile macos-signed` 静态校验。工作流还用 Windows 原生安装准备流程、Mac 签名构建的归档读取器分别核对同一清单。工作流还校验 [0.22.0 候选校验清单](releases/desktop-business-0.22.0.SHA256SUMS) 并在临时库存测试替换后保留用户配置。Apple 签名、渲染器身份和真实服务调用仍需使用对应构建实测。
 
-本轮随宿主 0.22.0 验收的插件版本如下。四个补丁版在源清单增加 macOS 声明，继续使用上一版的命令、业务资源和权限。Notes 已有双平台声明，本次用于同版本替换回归。
+宿主 0.22.1 的剪贴板历史验收包为 1.3.0，增加单独的历史粘贴授权。两端使用同一份归档。[0.22.1 候选校验和](releases/desktop-business-0.22.1.SHA256SUMS)
+
+宿主 0.22.0 归档时的插件版本如下。四个补丁版在源清单增加 macOS 声明，继续使用上一版的命令、业务资源和权限。Notes 已有双平台声明，本次用于同版本替换回归。
 
 | 插件 | 上一版 | 本轮双平台候选 |
 | --- | --- | --- |

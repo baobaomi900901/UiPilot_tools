@@ -602,6 +602,15 @@ impl PublicPluginManager {
                     .contains(&PublicPermission::CredentialsBaiduOcr)
             }))
     }
+    pub(crate) fn panel_declares_history_paste(&self, id: &str) -> Result<bool, PublicPluginManagementError> {
+        Ok(self.bundles.confirmed_bundle(id)?.is_some_and(|bundle| {
+            let manifest = &bundle.runtime.manifest;
+            manifest.panel.is_some()
+                && super::manifest::parse_canonical_version(&manifest.minimum_host_version)
+                    .is_some_and(|version| version >= [0, 22, 1])
+                && manifest.permissions.contains(&PublicPermission::ClipboardHistoryPaste)
+        }))
+    }
     pub(crate) fn command_uses_image(
         &self,
         plugin: &str,

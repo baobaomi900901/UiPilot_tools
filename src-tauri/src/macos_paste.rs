@@ -88,6 +88,9 @@ pub(crate) struct PanelPaste(pub(crate) tauri::AppHandle);
 
 impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPaste {
     fn target(&self) -> Option<u64> {
+        // The history smoke owns a private board and must never deliver to the user's foreground app.
+        #[cfg(all(feature = "macos-plugin-local-qa", not(test)))]
+        if crate::local_launcher_smoke::history::selected() { return None; }
         let app = self.0.clone();
         let (send, receive) = std::sync::mpsc::channel();
         self.0.run_on_main_thread(move || {
@@ -103,9 +106,11 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
     fn deliver(&self, paste: crate::public_plugins::panel_document_macos::HistoryPaste) {
         let handle = self.0.clone();
         tauri::async_runtime::spawn(async move {
+            let report = |result| { if let Some(reply) = &paste.publication { let _ = reply.send(result); } };
             let deadline = Instant::now() + Duration::from_millis(500);
             while !unsafe { uipilot_paste_keys_released() } {
                 if !paste.lease.valid() || Instant::now() >= deadline {
+                    report(Err("PasteInputBusy"));
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(8)).await;
@@ -129,8 +134,12 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
                         let ready = || management.history_paste_role_available() && unsafe {
                             uipilot_paste_ready(paste.show, window) && uipilot_paste_keys_released()
                         };
-                        let Ok(published) = prepared.publish(&paste.lease, ready) else {
-                            return;
+                        let published = match prepared.publish(&paste.lease, ready) {
+                            Ok(receipt) => receipt,
+                            Err(error) => {
+                                if let Some(reply) = paste.publication { let _ = reply.send(Err(error.code())); }
+                                return;
+                            }
                         };
                         let Some(receipt) = std::ptr::NonNull::new(unsafe {
                             uipilot_history_adopt_paste(paste.show, window, published.sequence())
@@ -141,6 +150,7 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
                         if crate::macos_host::hide_history_paste_if_current(&app, paste.show, |hide| {
                             published.with_current_panel(&paste.lease, || ready() && hide())
                         }).is_err() { return; }
+                        if let Some(reply) = paste.publication { let _ = reply.send(Ok(())); }
                         type Completion = (
                             crate::clipboard_history::PublishedPaste,
                             Arc<crate::clipboard_history::PanelHistory>,
@@ -190,6 +200,7 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
                             return;
                         };
                         if crate::macos_host::hide_if_current(&app, paste.show).is_ok() {
+                            if let Some(reply) = paste.publication { let _ = reply.send(Ok(())); }
                             type Completion = (Arc<crate::clipboard_history::PanelHistory>, String);
                             unsafe extern "C" fn finished(context: *mut c_void, sent: bool) {
                                 let (history, id) =

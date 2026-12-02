@@ -69,7 +69,7 @@ int main(int argc,char** argv) {
 #endif
 #ifdef UIPILOT_INSTALLED_PROBE
     const bool window=getenv("UIPILOT_QA_WINDOW")!=nullptr;
-    client=new InstalledPanel(root,window,window ? 0 : 1,0);
+    client=new InstalledPanel(root,window,window ? 0 : 1,0,window ? "dist/window.html" : "dist/panel.html");
 #endif
     if(!client) client=new SmokeClient(root,!blank);
     if(!CefInitialize(CefMainArgs(argc,argv),settings,client,nullptr)) return 3;

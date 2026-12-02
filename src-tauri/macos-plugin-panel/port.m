@@ -40,6 +40,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
 
 @interface UIPanelPort : NSObject <NSWindowDelegate, WKNavigationDelegate, WKURLSchemeHandler, WKScriptMessageHandlerWithReply>
 @property(nonatomic, strong) WKWebView *view;
+@property(nonatomic,strong) id enterMonitor;
 @property(nonatomic, copy) NSString *channel;
 @property(nonatomic, copy) NSString *urlScheme;
 @property(nonatomic) BOOL independent;
@@ -75,6 +76,13 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     UIPanelReply *reply = [UIPanelReply new];
     return self.dispatch(self.context, operation, data.bytes, data.length, (__bridge void *)reply, receive) ? reply : nil;
 }
+- (BOOL)ownsContentFocus {
+    NSWindow *window = self.view.window;
+    NSResponder *responder = window.firstResponder;
+    return !self.closed && !self.independent && self.committed && !self.view.hiddenOrHasHiddenAncestor &&
+        window.isKeyWindow && !window.attachedSheet && [responder isKindOfClass:NSView.class] &&
+        [(NSView *)responder isDescendantOf:self.view];
+}
 - (BOOL)matches:(NSURL *)url {
     return self.entry && [url.scheme isEqualToString:self.urlScheme] && [url.host isEqualToString:self.entry.host]
         && !url.user && !url.password && !url.port && !url.query && !url.fragment;
@@ -82,6 +90,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
 - (void)close {
     if (self.closed) return;
     self.closed = YES;
+    if (self.enterMonitor) { [NSEvent removeMonitor:self.enterMonitor]; self.enterMonitor=nil; }
     if (self.shareChooser.window.sheetParent) [self.shareChooser.window.sheetParent endSheet:self.shareChooser.window returnCode:NSModalResponseCancel];
     if (self.dispatch && self.context) self.dispatch(self.context, UI_PANEL_CLOSE, NULL, 0, NULL, NULL);
     if (self.filePicker.sheetParent) [self.filePicker.sheetParent endSheet:self.filePicker returnCode:NSModalResponseCancel];
@@ -361,13 +370,15 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
     }
     bool writing = [body hasPrefix:@"clipboard.write\n"];
     if (!writing && body.length > 4096 + 16) { answer(nil,@"invalidMessage"); return; }
+    bool selected = [body hasPrefix:@"history.pasteSelected\n"];
+    if (selected && ![self ownsContentFocus]) { answer(@"{\"error\":\"ExpiredPanelSession\"}",nil); return; }
     bool pasting = [body hasPrefix:@"history.paste\n"];
     bool observed = [body hasPrefix:@"history.pasteObserved\n"];
     bool copying = [body hasPrefix:@"history.copy\n"];
     bool removing = [body hasPrefix:@"history.remove\n"];
     bool clearing = [body isEqual:@"history.clear"];
-    if (pasting || observed || writing || copying || removing || clearing || [body hasPrefix:@"history.list\n"]) {
-        NSUInteger offset = pasting ? @"history.paste\n".length : observed ? @"history.pasteObserved\n".length : clearing ? body.length : removing ? @"history.remove\n".length :
+    if (selected || pasting || observed || writing || copying || removing || clearing || [body hasPrefix:@"history.list\n"]) {
+        NSUInteger offset = selected ? @"history.pasteSelected\n".length : pasting ? @"history.paste\n".length : observed ? @"history.pasteObserved\n".length : clearing ? body.length : removing ? @"history.remove\n".length :
             writing ? @"clipboard.write\n".length : @"history.list\n".length;
         NSData *query = [[body substringFromIndex:offset] dataUsingEncoding:NSUTF8StringEncoding];
         if (!query || query.length > (writing ? 16384 : 2048) || (writing && !query.length)) {
@@ -385,7 +396,7 @@ static void receive(void *context, uint32_t mime, const uint8_t *bytes, size_t s
         self.hold(context);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             UIPanelReply *result = [UIPanelReply new];
-            bool ok = call(context, pasting ? UI_PANEL_HISTORY_PASTE : observed ? UI_PANEL_HISTORY_PASTE_OBSERVED : writing ? UI_PANEL_CLIPBOARD_WRITE : copying ? UI_PANEL_HISTORY_COPY : removing ? UI_PANEL_HISTORY_REMOVE : clearing ? UI_PANEL_HISTORY_CLEAR : UI_PANEL_HISTORY_LIST, query.bytes, query.length, (__bridge void *)result, receive);
+            bool ok = call(context, selected ? UI_PANEL_HISTORY_PASTE_SELECTED : pasting ? UI_PANEL_HISTORY_PASTE : observed ? UI_PANEL_HISTORY_PASTE_OBSERVED : writing ? UI_PANEL_CLIPBOARD_WRITE : copying ? UI_PANEL_HISTORY_COPY : removing ? UI_PANEL_HISTORY_REMOVE : clearing ? UI_PANEL_HISTORY_CLEAR : UI_PANEL_HISTORY_LIST, query.bytes, query.length, (__bridge void *)result, receive);
             release(context);
             dispatch_async(dispatch_get_main_queue(), ^{
                 dispatch_semaphore_signal(reads);
@@ -486,6 +497,18 @@ bool uipilot_panel_open(void *opaque, void *context, UiPanelDispatch dispatch, U
         port.windowTitle=flags[@"title"];
         script=[NSString stringWithFormat:@"(%@)('%@',%@,%@)",port.bootstrap,key,[flags[@"files"] boolValue]?@"true":@"false",[flags[@"actions"] boolValue]?@"true":@"false"];
     } else {
+    __weak UIPanelPort *weakPort = port;
+    port.enterMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        UIPanelPort *current = weakPort;
+        NSUInteger mods = NSEventModifierFlagCommand|NSEventModifierFlagShift|NSEventModifierFlagOption|NSEventModifierFlagControl;
+        if ((event.keyCode==36 || event.keyCode==76) && !(event.modifierFlags & mods) && !event.isARepeat &&
+            event.window && event.window==current.view.window && [current ownsContentFocus]) {
+            id responder = event.window.firstResponder;
+            if ([responder respondsToSelector:@selector(hasMarkedText)] && ![responder hasMarkedText])
+                [current call:UI_PANEL_CONTENT_ENTER data:nil];
+        }
+        return event;
+    }];
     UIPanelReply *keys = [port call:UI_PANEL_KEYS_REQUIRED data:nil];
     NSString *declared = keys.data ? [[NSString alloc] initWithData:keys.data encoding:NSUTF8StringEncoding] : nil;
     if (!([declared isEqual:@"true"] || [declared isEqual:@"false"])) { [port close]; return false; }

@@ -17,12 +17,12 @@ const historyListScrollbarThumb = document.querySelector('#history-list-scrollba
 const emptyState = document.querySelector('#empty-state')
 const clearHistory = document.querySelector('#clear-history')
 
-const COPY_ERROR_MESSAGES = Object.freeze({
-  PermissionDenied: '剪贴板历史所需权限不可用，请在「设置 → 权限」中检查历史读取和历史复制权限。',
+const HISTORY_WRITE_ERRORS = Object.freeze({
   ExpiredPanelSession: '面板会话已失效',
   RecordNotFound: '这条记录已不存在',
   RecordUnavailable: '记录内容不可用',
   ClipboardWriteFailed: '无法写入系统剪贴板',
+  PasteTargetUnavailable: '原窗口不可用，请返回目标窗口后重新唤出启动器。',
 })
 
 let revision = null
@@ -34,7 +34,7 @@ let sessionGeneration = 0
 let selectionGeneration = 0
 let sessionEpoch = null
 let mutation = null
-let copyOperation = null
+let writeOperation = null
 let query = ''
 let requestGeneration = 0
 let observedRevision = null
@@ -148,7 +148,7 @@ function focusHostInput() {
 }
 
 async function mutateHistory(id = null) {
-  if (sessionLeaving || mutation || copyOperation || (id !== null && !entries.some(entry => entry.id === id))) return
+  if (sessionLeaving || mutation || writeOperation || (id !== null && !entries.some(entry => entry.id === id))) return
   const operation = { generation: sessionGeneration }
   const publish = panel.setStatus
   const history = panel.clipboardHistory
@@ -328,8 +328,9 @@ function selectedEntry() {
   return entries.find((entry) => entry.id === selectedId) ?? null
 }
 
-async function copySelection() {
-  if (mutation || copyOperation || sessionLeaving) return
+async function writeSelection(action) {
+  const paste = action === 'paste'
+  if (mutation || writeOperation || sessionLeaving) return
   const generation = sessionGeneration
   const selection = selectionGeneration
   const publish = panel.setStatus
@@ -340,14 +341,28 @@ async function copySelection() {
     return
   }
   const operation = {}
-  copyOperation = operation
+  writeOperation = operation
   try {
-    await panel.clipboardHistory.copy({ id: entry.id })
-    if (generation === sessionGeneration && selection === selectionGeneration) setStatus('已复制到剪贴板', 'success', publish)
+    // The host consumes the physical Enter gesture during this synchronous call.
+    if (paste) {
+      const result = await panel.clipboardHistory.pasteSelected({ id: entry.id })
+      if (result.outcome !== 'admitted') throw new Error()
+    } else {
+      await panel.clipboardHistory.copy({ id: entry.id })
+    }
+    if (generation === sessionGeneration && selection === selectionGeneration) {
+      setStatus(paste ? '宿主已接受粘贴请求' : '已复制到剪贴板', paste ? 'info' : 'success', publish)
+    }
   } catch (error) {
-    if (generation === sessionGeneration && selection === selectionGeneration) setStatus(COPY_ERROR_MESSAGES[error?.name] ?? '复制失败，请重试', 'error', publish)
+    if (generation === sessionGeneration && selection === selectionGeneration) {
+      const label = paste ? '粘贴' : '复制'
+      const message = error?.name === 'PermissionDenied'
+        ? `权限不可用，请在「设置 → 权限」中检查历史读取和历史${label}权限。`
+        : HISTORY_WRITE_ERRORS[error?.name] ?? `${label}失败，请重试`
+      setStatus(message, 'error', publish)
+    }
   } finally {
-    if (copyOperation === operation) copyOperation = null
+    if (writeOperation === operation) writeOperation = null
   }
 }
 
@@ -382,7 +397,7 @@ panel.onActions(({ source }) => {
   const id = selectedId
   const current = () => generation === sessionGeneration && selection === selectionGeneration && request === requestGeneration && !sessionLeaving
   const guarded = run => () => { if (current()) return run() }
-  const unavailable = mutation || copyOperation ? '正在处理，请稍候' : id === null ? '没有选中的记录' : undefined
+  const unavailable = mutation || writeOperation ? '正在处理，请稍候' : id === null ? '没有选中的记录' : undefined
   const changeCategory = direction => {
     setFilter(cycleFilter(activeFilter, direction))
     if (source === 'content') focusSelectedEntry()
@@ -394,7 +409,7 @@ panel.onActions(({ source }) => {
       disabledReason: id === null ? '没有可用记录' : undefined,
       run: guarded(focusSelectedEntry),
     }] : [
-      { id: 'copy-entry', title: '复制到剪贴板', shortcut: 'Enter', icon: 'copy', disabledReason: unavailable, run: guarded(copySelection) },
+      { id: 'copy-entry', title: '复制到剪贴板', icon: 'copy', disabledReason: unavailable, run: guarded(() => writeSelection('copy')) },
       { id: 'previous-entry', title: '上一条', shortcut: '↑', icon: 'arrow', disabledReason: unavailable, run: guarded(() => { moveVisibleSelection(-1); focusSelectedEntry() }) },
       { id: 'next-entry', title: '下一条', shortcut: '↓', icon: 'arrow', disabledReason: unavailable, run: guarded(() => { moveVisibleSelection(1); focusSelectedEntry() }) },
       { id: 'delete-entry', title: '删除当前记录', shortcut: 'Delete', icon: 'trash', disabledReason: unavailable,
@@ -417,7 +432,7 @@ panel.onUpdate(update => {
   selectionGeneration += 1
   render(false)
   mutation = null
-  copyOperation = null
+  writeOperation = null
   sessionLeaving = false
   setStatus('')
   bindHistory()
@@ -464,7 +479,7 @@ refreshHistory()
 // Do not intercept editing, composition, menu-owned, or repeated Delete events.
 document.addEventListener('keydown', event => {
   if (!event.isComposing && !event.repeat && !event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); focusHostInput(); return }
-  if (event.defaultPrevented || event.isComposing || event.altKey || sessionLeaving) return
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || sessionLeaving) return
   if (event.target instanceof window.Element && event.target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return
   if (event.ctrlKey || event.metaKey) return
   if (event.key === 'Tab') {
@@ -477,7 +492,10 @@ document.addEventListener('keydown', event => {
     focusSelectedEntry()
   } else if (event.key === 'Enter' && !event.shiftKey && event.target.closest?.('.entry-select')) {
     event.preventDefault()
-    if (!event.repeat) void copySelection()
+    const option = event.target.closest('[role="option"]')
+    if (!event.repeat && event.target === document.activeElement && option?.dataset.entryId === selectedId) {
+      void writeSelection('paste')
+    }
   } else if (event.key === 'Delete' && !event.shiftKey && !event.repeat) {
     event.preventDefault()
     if (selectedId !== null) void mutateHistory(selectedId)

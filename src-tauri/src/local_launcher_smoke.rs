@@ -115,7 +115,7 @@ fn release_archive(directory: &std::path::Path, plugin: &str) -> Option<Vec<u8>>
     use sha2::{Digest, Sha256};
     use std::{io::Read, os::unix::fs::OpenOptionsExt};
     let prefix = format!("{plugin}-");
-    let (digest, filename) = include_str!("../../docs/releases/desktop-business-0.22.0.SHA256SUMS")
+    let (digest, filename) = include_str!("../../docs/releases/desktop-business-0.22.1.SHA256SUMS")
         .lines().filter_map(|line| line.split_once("  "))
         .find(|(_, name)| name.starts_with(&prefix))?;
     let mut bytes = Vec::new();

@@ -62,6 +62,8 @@ pub(crate) use macos_copy::{copy_host_text, CopyError as HostCopyError, CopyOutc
 mod observer;
 #[cfg(windows)]
 mod paste;
+#[cfg(windows)]
+pub(crate) use paste::paste_content_record_with_receipt;
 mod preview;
 #[cfg(windows)]
 mod service;

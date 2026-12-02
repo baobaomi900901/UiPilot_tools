@@ -521,6 +521,9 @@ export interface UiPilotPluginPanelClipboardHistoryApiV1 {
   /** Windows Host 0.17.0+, requires clipboard.history.read and clipboard.history.copy.
    * Resolves after the full record is written, preserving the Panel and focus. */
   copy(input: Readonly<{ id: string }>): Promise<Readonly<{ outcome: 'copied' }>>
+  /** Host 0.22.1+. Invoke synchronously from the focused Panel's ordinary Enter keydown.
+   * Requires history read/paste grants. Admission is one-shot and precedes external delivery. */
+  pasteSelected(input: Readonly<{ id: string }>): Promise<Readonly<{ outcome: 'admitted' }>>
   paste(input: Readonly<{
     id: string
     routeSequence: U64Decimal

@@ -61,6 +61,7 @@ async function flush() {
 async function loadPanel({
   initialList = Promise.resolve(snapshot),
   copy = async () => ({ outcome: 'copied' }),
+  pasteSelected = async () => ({ outcome: 'admitted' }),
   list,
   scrollMetrics,
   remove = async () => {},
@@ -89,6 +90,8 @@ async function loadPanel({
     status: [],
     order: [],
     copy: [],
+    pasteSelected: [],
+    hide: 0,
     remove: [],
     list: [],
     clear: 0,
@@ -115,7 +118,7 @@ async function loadPanel({
     async focusHostInput() {
       calls.focusHostInput += 1
     },
-    async requestHide() {},
+    async requestHide() { calls.hide++ },
     storage: {
       get: async () => null,
       set: async () => {},
@@ -136,6 +139,10 @@ async function loadPanel({
       async copy(input) {
         calls.copy.push(input)
         return copy(input)
+      },
+      async pasteSelected(input) {
+        calls.pasteSelected.push(input)
+        return pasteSelected(input)
       },
       async remove(input) {
         calls.remove.push(input)
@@ -379,6 +386,7 @@ test('keeps Enter inert when the active filter is empty', async (t) => {
 
   await panel.hostKey(hostKey('Enter', '15'))
   assert.deepEqual(panel.calls.copy, [])
+  assert.deepEqual(panel.calls.pasteSelected, [])
 })
 
 test('renders tab counts, semantic capture times, and a category-specific empty state', async (t) => {
@@ -602,20 +610,35 @@ function localKey(panel, key, flags = {}) {
   target.dispatchEvent(new panel.document.defaultView.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...flags }))
 }
 
-test('Host Enter submits query; ArrowDown enters selected record and local Enter copies without leaving', async t => {
+test('Host Enter leaves paste untouched; list Enter synchronously asks the host to paste the selected image', async t => {
   const panel = await loadPanel()
   t.after(panel.cleanup)
   await panel.hostKey(hostKey('Enter', '100'))
-  assert.deepEqual(panel.calls.copy, [])
+  assert.deepEqual(panel.calls.pasteSelected, [])
   await panel.hostKey(hostKey('ArrowDown', '101'))
-  assert.equal(panel.document.activeElement.closest('[data-entry-id]').dataset.entryId, 'text-1')
   localKey(panel, 'ArrowDown')
   assert.equal(selectedEntryId(panel), 'image-1')
   localKey(panel, 'Enter')
+  assert.deepEqual(panel.calls.pasteSelected, [{ id: 'image-1' }])
   await panel.flush()
-  assert.deepEqual(panel.calls.copy, [{ id: 'image-1' }])
+  assert.deepEqual(panel.calls.copy, [])
+  assert.equal(panel.calls.hide, 0)
+  assert.deepEqual(panel.calls.status.at(-1), { message: '宿主已接受粘贴请求', tone: 'info' })
+})
+
+test('the copy menu action only copies and does not advertise Enter', async t => {
+  const panel = await loadPanel()
+  t.after(panel.cleanup)
+  await panel.click('[data-entry-id="files-1"] .entry-select')
+  const action = panel.actions().context.find(a => a.id === 'copy-entry')
+  assert.equal(action.shortcut, undefined)
+  await action.run()
+  assert.deepEqual(panel.calls.copy, [{ id: 'files-1' }])
+  assert.deepEqual(panel.calls.pasteSelected, [])
+  assert.equal(panel.calls.hide, 0)
   assert.equal(panel.calls.status.at(-1).message, '已复制到剪贴板')
-  assert.equal(panel.document.activeElement.closest('[data-entry-id]').dataset.entryId, 'image-1')
+  localKey(panel, 'Enter')
+  assert.deepEqual(panel.calls.pasteSelected, [{ id: 'files-1' }])
 })
 
 test('queries accept equal revisions, discard old requests and requery pushed history', async t => {
@@ -648,41 +671,70 @@ test('actions follow origin and stale query actions cannot copy', async t => {
   await panel.update({ input: 'query', sessionEpoch: '1', theme: 'dark' })
   await old.run()
   assert.deepEqual(panel.calls.copy, [])
+  assert.deepEqual(panel.calls.pasteSelected, [])
 })
 
-test('copy blocks repeat, composition and concurrent writes; late completion cannot overwrite status', async t => {
+test('one pending Enter excludes further writes and mutations; stale completion cannot change new session status', async t => {
   const pending = deferred()
-  const panel = await loadPanel({ copy: () => pending.promise })
+  const panel = await loadPanel({ pasteSelected: () => pending.promise })
   t.after(panel.cleanup)
   await panel.hostKey(hostKey('ArrowDown', '1'))
-  localKey(panel, 'Enter', { repeat: true })
-  localKey(panel, 'Enter', { isComposing: true })
-  assert.equal(panel.calls.copy.length, 0)
+  for (const flags of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }]) {
+    localKey(panel, 'Enter', flags)
+  }
+  assert.equal(panel.calls.pasteSelected.length, 0)
+  const copy = panel.actions().context.find(action => action.id === 'copy-entry')
   localKey(panel, 'Enter')
   localKey(panel, 'Enter')
-  assert.equal(panel.calls.copy.length, 1)
+  await copy.run()
+  await panel.hostKey(hostKey('Delete', '2'))
+  assert.equal(panel.calls.pasteSelected.length, 1)
+  assert.deepEqual(panel.calls.copy, [])
+  assert.deepEqual(panel.calls.remove, [])
   await panel.update({ input: '', sessionEpoch: '2', theme: 'light' })
   const count = panel.calls.status.length
-  pending.resolve({ outcome: 'copied' })
+  pending.resolve({ outcome: 'admitted' })
   await panel.flush()
   assert.equal(panel.calls.status.length, count)
 })
 
-
-test('copy errors remain redacted and unavailable file records never write', async t => {
-  const panel = await loadPanel({ copy: async () => { const error = new Error('private path'); error.name = 'ClipboardWriteFailed'; throw error } })
+test('error feedback is redacted, keeps the record focused and permits a new Enter', async t => {
+  const errors = ['PermissionDenied', 'PasteTargetUnavailable', 'ClipboardWriteFailed', 'RecordNotFound', 'RecordUnavailable', 'ExpiredPanelSession']
+  const panel = await loadPanel({ pasteSelected() { throw Object.assign(new Error('private path'), { name: errors.shift() }) } })
   t.after(panel.cleanup)
   await panel.hostKey(hostKey('ArrowDown', '1'))
+  for (const expected of [/历史粘贴权限/, /原窗口不可用/, /无法写入系统剪贴板/, /这条记录已不存在/, /记录内容不可用/, /面板会话已失效/]) {
+    localKey(panel, 'Enter')
+    await panel.flush()
+    assert.match(panel.calls.status.at(-1).message, expected)
+    assert.equal(panel.calls.status.at(-1).tone, 'error')
+    assert.doesNotMatch(panel.calls.status.at(-1).message, /private path/)
+    assert.equal(panel.document.activeElement.closest('[data-entry-id]').dataset.entryId, 'text-1')
+  }
+  assert.equal(panel.calls.hide, 0)
+  assert.equal(panel.calls.pasteSelected.length, 6)
+  await panel.click('[data-entry-id="files-missing"] .entry-select')
   localKey(panel, 'Enter')
   await panel.flush()
-  assert.equal(panel.calls.status.at(-1).message, '无法写入系统剪贴板')
-  await panel.click('[data-filter="files"]')
-  await panel.hostKey(hostKey('ArrowDown', '2'))
-  localKey(panel, 'ArrowDown')
-  localKey(panel, 'Enter')
-  await panel.flush()
-  assert.equal(panel.calls.copy.length, 1)
+  assert.equal(panel.calls.pasteSelected.length, 6)
   assert.equal(panel.calls.status.at(-1).message, '文件已不存在')
+})
+
+test('an unfocused record cannot paste the selected record and late errors do not overwrite a new selection', async t => {
+  const pending = deferred()
+  const panel = await loadPanel({ pasteSelected: () => pending.promise })
+  t.after(panel.cleanup)
+  await panel.hostKey(hostKey('ArrowDown', '1'))
+  const other = panel.document.querySelector('[data-entry-id="image-1"] .entry-select')
+  other.dispatchEvent(new panel.document.defaultView.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  assert.deepEqual(panel.calls.pasteSelected, [])
+  localKey(panel, 'Enter')
+  localKey(panel, 'ArrowDown')
+  const count = panel.calls.status.length
+  pending.reject(Object.assign(new Error(), { name: 'PasteTargetUnavailable' }))
+  await panel.flush()
+  assert.equal(panel.calls.status.length, count)
+  assert.deepEqual(panel.calls.pasteSelected, [{ id: 'text-1' }])
 })
 
 test('category menu actions restore useful focus and empty navigation returns to input', async t => {
@@ -708,6 +760,7 @@ test('content shortcuts respect menus and CtrlF accepts bootstrap prevention', a
   enter.preventDefault()
   panel.document.activeElement.dispatchEvent(enter)
   assert.deepEqual(panel.calls.copy, [])
+  assert.deepEqual(panel.calls.pasteSelected, [])
   const event = new win.KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })
   event.preventDefault()
   panel.document.activeElement.dispatchEvent(event)
@@ -743,9 +796,17 @@ test('actual shared actions menu accepts both contexts and owns shortcuts while 
   localKey(panel, 'f', { ctrlKey: true })
   assert.equal(panel.calls.focusHostInput, before)
   assert.ok(panel.document.querySelector('.uipilot-context-actions'))
+  // Content context opens with “copy” selected. The menu must consume its Enter.
+  localKey(panel, 'Enter')
+  await panel.flush()
+  assert.deepEqual(panel.calls.copy, [{ id: 'text-1' }])
+  assert.deepEqual(panel.calls.pasteSelected, [])
+  assert.equal(panel.document.querySelector('.uipilot-context-actions'), null)
+  win.__UIPILOT_PLUGIN_PANEL_ACTIONS__({ sessionEpoch: '1', source: 'content' })
   localKey(panel, 'ArrowDown')
   assert.equal(selectedEntryId(panel), 'text-1')
-  assert.deepEqual(panel.calls.copy, [])
+  assert.deepEqual(panel.calls.copy, [{ id: 'text-1' }])
+  assert.deepEqual(panel.calls.pasteSelected, [])
   adapter.reset()
 })
 

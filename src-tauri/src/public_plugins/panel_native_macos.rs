@@ -285,7 +285,11 @@ impl Endpoint {
             };
             return Some((1,serde_json::to_vec(&result).ok()?));
         }
-        if op == 42 || op == 43 {
+        if op == 45 && bytes.is_empty() {
+            self.host.panels.lock().ok()?.content_enter(&self.doc, true);
+            return Some((1,b"true".to_vec()));
+        }
+        if matches!(op,42|43|44) {
             use super::panel_document_macos::HistoryPaste;
             #[derive(Deserialize)]
             #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -296,15 +300,36 @@ impl Endpoint {
                     let sequence = std::str::from_utf8(bytes).map_err(|_| "PermissionDenied")?;
                     let key = sequence.parse::<u64>().map_err(|_| "PermissionDenied")?;
                     if key == 0 || key.to_string() != sequence { return Err("PermissionDenied"); }
-                    let paste = self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.observe_paste(&self.doc,key).ok_or("ExpiredPanelSession")?;
+                    let mut paste = self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.observe_paste(&self.doc,key).ok_or("ExpiredPanelSession")?;
+                    let outcome = paste.selected.then(|| {
+                        let (reply, outcome) = std::sync::mpsc::channel();
+                        paste.publication = Some(reply);
+                        outcome
+                    });
                     port.deliver(paste);
+                    if let Some(outcome) = outcome {
+                        // This operation is dispatched on the private port worker. The
+                        // native task drops its sender on every early exit.
+                        outcome.recv().map_err(|_| "PasteTargetUnavailable")??;
+                    }
                     return Ok(serde_json::Value::Null);
                 }
-                let input: Input = serde_json::from_slice(bytes).map_err(|_|"PermissionDenied")?;
-                let key = input.route_sequence.parse::<u64>().map_err(|_|"PermissionDenied")?;
-                if key == 0 || key.to_string() != input.route_sequence { return Err("PermissionDenied"); }
-                let (history, lease, authority) = self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.claim_paste(&self.doc,key)?;
-                let prepared = history.prepare_paste(&input.id,authority).map_err(|e|e.code())
+                let (id,key,history,lease,authority) = if op == 44 {
+                    #[derive(Deserialize)]
+                    #[serde(rename_all="camelCase",deny_unknown_fields)]
+                    struct Selected { id:String, request_id:String }
+                    let input:Selected=serde_json::from_slice(bytes).map_err(|_|"PermissionDenied")?;
+                    let (key,history,lease,authority)=self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?
+                        .claim_content_enter(&self.doc,&input.request_id)?;
+                    (input.id,key,history,lease,authority)
+                } else {
+                    let input: Input = serde_json::from_slice(bytes).map_err(|_|"PermissionDenied")?;
+                    let key = input.route_sequence.parse::<u64>().map_err(|_|"PermissionDenied")?;
+                    if key == 0 || key.to_string() != input.route_sequence { return Err("PermissionDenied"); }
+                    let (history, lease, authority) = self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.claim_paste(&self.doc,key)?;
+                    (input.id,key,history,lease,authority)
+                };
+                let prepared = history.prepare_paste(&id,authority).map_err(|e|e.code())
                     .and_then(|text| Ok((text, port.target().ok_or("PasteTargetUnavailable")?)));
                 let (payload, show) = match prepared {
                     Ok(ready) => ready,
@@ -313,9 +338,10 @@ impl Endpoint {
                         return Err(error);
                     }
                 };
-                let paste = HistoryPaste {show,payload,lease,history,record_id:input.id};
+                let paste = HistoryPaste {show,payload,lease,history,record_id:id,selected:op==44,publication:None};
                 if !self.host.panels.lock().map_err(|_|"ExpiredPanelSession")?.stage_paste(&self.doc,key,paste) {return Err("ExpiredPanelSession");}
-                Ok(serde_json::json!({"outcome":"admitted"}))
+                if op == 44 { Ok(serde_json::json!({"outcome":"admitted","sequence":key.to_string()})) }
+                else { Ok(serde_json::json!({"outcome":"admitted"})) }
             };
             let response=handle().unwrap_or_else(|error|serde_json::json!({"error":error}));
             return Some((1,serde_json::to_vec(&response).ok()?));
@@ -1580,10 +1606,17 @@ mod tests {
     #[test]
     fn reference_clipboard_panel_lists_only_its_granted_document_history() {
         use crate::clipboard_history::{with_sample_panel_history, PanelHistory};
-        struct Delivery(std::sync::Mutex<Vec<String>>);
+        struct Delivery(std::sync::Mutex<Vec<String>>, std::sync::atomic::AtomicBool);
         impl super::super::panel_document_macos::HistoryPastePort for Delivery {
             fn target(&self)->Option<u64>{Some(17)}
             fn deliver(&self, paste:super::super::panel_document_macos::HistoryPaste){
+                if let Some(reply) = paste.publication {
+                    if self.1.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                        let _ = reply.send(Err("ClipboardWriteFailed"));
+                        return;
+                    }
+                    let _ = reply.send(Ok(()));
+                }
                 assert_eq!(paste.show,17);
                 assert!(paste.lease.valid() && paste.history.current());
                 match paste.payload {super::super::panel_document_macos::PastePayload::Text(text)=>self.0.lock().unwrap().push(text),#[cfg(feature="macos-plugin-runtime-acceptance")] _=>panic!("legacy text fixture")}
@@ -1598,7 +1631,7 @@ mod tests {
             .unwrap();
         let host = Arc::new(ManagementState::default());
         let authority = Arc::new(WebViewGuardAuthority::default());
-        let delivery=Arc::new(Delivery(Default::default()));
+        let delivery=Arc::new(Delivery(Default::default(), Default::default()));
         assert!(host.history_paste.set(delivery.clone()).is_ok());
         with_sample_panel_history(plugin, |root, service| {
             let attach = |epoch, granted| {
@@ -1609,8 +1642,7 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(content.plugin_id, plugin);
-                // Synthetic paste grant for the optional SDK operation. This
-                // reference's normal user interaction explicitly copies instead.
+                // Exercise both the legacy routed key and normal content Enter.
                 content.history_paste = granted;
                 if granted {content.host_keys.push(super::super::manifest::PanelHostKeyDeclaration::Enter);}
                 if granted {
@@ -1677,6 +1709,26 @@ mod tests {
             assert!(reply(43,b"1").is_null());
             assert_eq!(delivery.0.lock().unwrap().as_slice(),[format!("{} distinguishable match","sample ".repeat(100))]);
             assert_eq!(reply(43,b"1")["error"],"ExpiredPanelSession");
+            assert!(host.panels.lock().unwrap().finish_key(&allowed.doc,&ctx.request_id,"1"));
+            let selected=serde_json::to_vec(&serde_json::json!({"requestId":ctx.request_id,"id":entries[0]["id"]})).unwrap();
+            assert_eq!(reply(44,&selected)["error"],"ExpiredPanelSession");
+            assert_eq!(reply(45,b""),true);
+            assert_eq!(reply(44,br#"{"requestId":"old","id":"1"}"#)["error"],"ExpiredPanelSession");
+            assert_eq!(reply(42,br#"{"id":"1","routeSequence":"2"}"#)["error"],"ExpiredPanelSession");
+            let admitted=reply(44,&selected);
+            assert_eq!(admitted,serde_json::json!({"outcome":"admitted","sequence":"2"}));
+            assert_eq!(reply(44,&selected)["error"],"ExpiredPanelSession");
+            delivery.1.store(true, std::sync::atomic::Ordering::Release);
+            assert_eq!(reply(43,b"2")["error"],"ClipboardWriteFailed");
+            assert_eq!(delivery.0.lock().unwrap().len(),1);
+            assert_eq!(reply(45,b""),true);
+            assert_eq!(reply(44,&selected)["sequence"],"3");
+            assert!(reply(43,b"3").is_null());
+            assert_eq!(delivery.0.lock().unwrap().len(),2);
+            assert_eq!(reply(43,b"2")["error"],"ExpiredPanelSession");
+            assert_eq!(reply(45,b""),true);
+            host.panels.lock().unwrap().content_enter(&allowed.doc,false);
+            assert_eq!(reply(44,&selected)["error"],"ExpiredPanelSession");
             let (queued, old_doc) = host.panels.lock().unwrap().mutable_history(&allowed.doc).unwrap();
             host.panels.lock().unwrap().close_document(&allowed.doc);
             let replacement = attach(3, true);

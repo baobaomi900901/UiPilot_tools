@@ -225,6 +225,7 @@ fn history_operation(body: &str) -> Option<(u32, &str)> {
         "history.list" => 6,
         "history.copy" => 12,
         "history.paste" => 42,
+        "history.pasteSelected" => 44,
         "history.pasteObserved" => 43,
         "history.remove" => 37,
         _ => return None,
@@ -235,7 +236,7 @@ fn history_operation(body: &str) -> Option<(u32, &str)> {
 fn dispatch_history(ep: &Endpoint, op: u32, input: &str, current: impl Fn() -> bool) -> Option<String> {
     if !current() { return None; }
     if input.len() > Endpoint::limit(op) { return None; }
-    if matches!(op, 42 | 43) && !ep.host.history_paste_role_available() {
+    if matches!(op, 42 | 43 | 44) && !ep.host.history_paste_role_available() {
         ep.host.panels.lock().ok()?.close_document(&ep.doc);
         return Some(json!({"error":"PermissionDenied"}).to_string());
     }
@@ -519,15 +520,22 @@ unsafe extern "C" fn input(owner: *const c_void, bytes: *const u8, len: usize) -
     let input = unsafe { std::slice::from_raw_parts(bytes, len) };
     serde_json::from_slice::<Value>(input)
         .ok()
-        .is_some_and(|packet| {
+        .is_some_and(|mut packet| {
             if packet["op"] == "shellClosed" && active.endpoint.shell().is_some() {
                 active.stop();
                 return true;
             }
+            let native_enter = packet.as_object_mut().and_then(|p| p.remove("contentEnter")).is_some_and(|v|v==true);
+            let content_key = native_enter && packet["op"]=="key" && packet["key"]==13 && packet["repeat"]==false;
+            if let DocumentPort::Panel(ep) = &active.endpoint {
+                if content_key || packet["op"]=="blur" {
+                    if let Ok(mut panels)=ep.host.panels.lock() {panels.content_enter(&ep.doc, content_key);}
+                }
+            }
             let must_release = packet["op"] == "focus" || packet["op"] == "blur" || packet["op"] == "captureLost" ||
                 (packet["op"] == "mouse" && packet["down"] == false);
             let sent = active.send(packet);
-            if !sent && must_release {
+            if !sent && (must_release || content_key) {
                 // The owning reader retires this document on EOF. Never leave
                 // the renderer holding a button when its terminal event is lost.
                 let _ = active.shutdown.shutdown(Shutdown::Both);

@@ -2971,10 +2971,12 @@ fn signed_mac_upgrades_published_desktop_candidates_preserving_preferences_and_g
             })
             .unwrap();
         let proposal = preview(&candidate);
-        assert!(
-            proposal.required_permissions.is_empty(),
-            "{id} replacement must retain prior decisions"
-        );
+        let additions: &[PublicPermission] = if slug == "clipboard-history" {
+            &[PublicPermission::ClipboardHistoryPaste]
+        } else {
+            &[]
+        };
+        assert_eq!(proposal.required_permissions.as_slice(), additions);
         host.with(&root.0, |m| m.cancel(&proposal.token)).unwrap();
         let after_cancel = host.with(&root.0, |m| m.list()).unwrap();
         assert_eq!(
@@ -2998,15 +3000,20 @@ fn signed_mac_upgrades_published_desktop_candidates_preserving_preferences_and_g
                 .unwrap()
                 .granted
         );
-        assert_eq!(
-            serde_json::to_value(&row.permissions).unwrap(),
-            serde_json::to_value(&configured.plugins[0].permissions).unwrap()
-        );
+        for before in &configured.plugins[0].permissions {
+            assert!(row.permissions.iter().any(|p| {
+                p.permission == before.permission && p.granted == before.granted
+            }));
+        }
+        assert_eq!(row.permissions.len(), configured.plugins[0].permissions.len() + additions.len());
+        for added in additions {
+            assert!(row.permissions.iter().any(|p| p.permission == *added && p.granted));
+        }
         assert_eq!(row.values, configured.plugins[0].values);
         println!(
-            "{id} {} -> {version}, saved command, favorite and {} grant decisions retained",
+            "{id} {} -> {version}, saved command, favorite and existing grants retained, {} new permissions accepted",
             old.version,
-            row.permissions.len()
+            additions.len()
         );
     }
 }

@@ -134,6 +134,13 @@ function installBridge(theme) {
       }
       return Object.freeze({ outcome: 'copied' })
     },
+    async pasteSelected({ id }) {
+      const entry = entries.find(record => record.id === id)
+      if (!entry || (entry.kind === 'files' && !entry.available)) {
+        throw Object.assign(new Error(), { name: entry ? 'RecordUnavailable' : 'RecordNotFound' })
+      }
+      return Object.freeze({ outcome: 'admitted' })
+    },
     async remove({ id }) {
       entries = entries.filter((entry) => entry.id !== id)
       publish()

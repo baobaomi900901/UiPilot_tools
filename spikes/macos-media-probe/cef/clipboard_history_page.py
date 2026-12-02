@@ -46,11 +46,12 @@ def exercise(browser):
                     client.sendall(struct.pack('!I', len(data)) + data)
                 send('mount', resources=rows)
                 revision = 1
-                ack = taken = armed = copied = False
+                ack = taken = armed = observed = False
+                attempts = 0
                 key = None
                 request = 'public-request-0000000000000001'
                 deadline = time.monotonic() + 15
-                while time.monotonic() < deadline and not copied:
+                while time.monotonic() < deadline and not observed:
                     if not select.select([client], [], [], .05)[0]:
                         if ack and revision == 1:
                             revision = 2
@@ -94,18 +95,28 @@ def exercise(browser):
                     elif body.startswith('keys.done\n'):
                         assert json.loads(body.split('\n', 1)[1])['routeSequence'] == '1'
                         send('key', key=13, repeat=False)
-                    elif body.startswith('history.copy\n'):
-                        assert body == 'history.copy\n200', repr(body)
-                        value = '{"outcome":"copied"}'
-                        copied = True
+                    elif body.startswith('history.pasteSelected\n'):
+                        assert json.loads(body.split('\n', 1)[1]) == {'id':'200','requestId':request}
+                        attempts += 1
+                        assert attempts <= 2
+                        value = json.dumps({'outcome':'admitted','sequence':str(attempts)})
+                    elif body.startswith('history.pasteObserved\n'):
+                        assert body == 'history.pasteObserved\n' + str(attempts)
+                        if attempts == 1:
+                            value = json.dumps({'error':'ClipboardWriteFailed'})
+                        else:
+                            observed = True
+                    elif body.startswith('status\n') and attempts == 1:
+                        if json.loads(body.split('\n',1)[1])['status']['tone'] == 'error':
+                            send('key', key=13, repeat=False)
                     elif body != 'keys.ready' and not body.startswith('status\n'):
                         raise AssertionError('unexpected operation: ' + body.split('\n')[0])
                     send('reply', id=packet['id'], ok=True, value=value)
-                assert ack and copied, 'missing current row copy after real CEF key dispatch'
+                assert ack and attempts == 2 and observed, 'missing current row paste and retry after real CEF key dispatch'
                 assert struct.unpack_from('Q',pixels,8)[0] and len(set(pixels[24:24+480*320*4:4])) > 4
                 client.close()
                 assert proc.wait(timeout=8) == 0
-                print('original Panel: ACK, varied frame, list → change → focused row Enter → current copy ID; fixture replies only')
+                print('original Panel: ACK, varied frame, list → change → focused row Enter → write failure → new Enter → single observation; fixture replies only')
             finally:
                 terminate(proc)
 

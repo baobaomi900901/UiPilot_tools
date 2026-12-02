@@ -58,7 +58,7 @@ pub(crate) fn copy_png(png: &[u8]) -> Result<(), ClipboardImageError> {
 }
 
 #[cfg(windows)]
-pub(crate) use platform::{write_payloads, ClipboardPayload};
+pub(crate) use platform::{image_clipboard_payloads, write_payloads, write_payloads_with_receipt, ClipboardPayload};
 
 #[cfg(windows)]
 mod platform {
@@ -201,15 +201,7 @@ mod platform {
     pub(crate) fn write_payloads(
         prepared: Vec<ClipboardPayload>,
     ) -> Result<(), ClipboardImageError> {
-        let prepared = prepared
-            .into_iter()
-            .map(resolve_clipboard_payload)
-            .collect::<Result<Vec<_>, _>>()?;
-        // Allocate every native block before clearing the clipboard.
-        let prepared = prepared
-            .into_iter()
-            .map(|p| Ok((p.format, MovableMemory::copy_from_bytes(&p.bytes)?)))
-            .collect::<Result<Vec<_>, ClipboardImageError>>()?;
+        let prepared = allocate_payloads(prepared)?;
         publish_prepared(
             prepared,
             ClipboardGuard::open,
@@ -217,6 +209,63 @@ mod platform {
             |(format, memory)| set_clipboard_data(format, memory),
             || std::thread::sleep(std::time::Duration::from_millis(10)),
         )
+    }
+
+    fn allocate_payloads(prepared: Vec<ClipboardPayload>) -> Result<Vec<(u32, MovableMemory)>, ClipboardImageError> {
+        prepared.into_iter().map(|payload| {
+            let resolved = resolve_clipboard_payload(payload)?;
+            Ok((resolved.format, MovableMemory::copy_from_bytes(&resolved.bytes)?))
+        }).collect()
+    }
+
+    // Clipboard sequence may change on close when Windows synthesizes text formats.
+    // Reopen exclusively and authenticate this exact write before sampling its sequence.
+    pub(crate) fn write_payloads_with_receipt(owner: HWND, mut payloads: Vec<ClipboardPayload>) -> Result<u32, ClipboardImageError> {
+        use windows::Win32::System::{
+            Com::CoCreateGuid,
+            DataExchange::{GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber},
+            Memory::GlobalSize,
+        };
+        struct Guard(bool);
+        impl Guard {
+            fn open(owner: HWND) -> Result<Self, ClipboardImageError> {
+                retry_open(|| unsafe { OpenClipboard(Some(owner)) }.map(|_| Self(true)).map_err(|_| ClipboardImageError::Busy),
+                    || std::thread::sleep(std::time::Duration::from_millis(10)))
+            }
+            fn close(mut self) -> Result<(), ClipboardImageError> {
+                unsafe { CloseClipboard() }.map_err(|_| ClipboardImageError::WriteFailed)?;
+                self.0 = false;
+                Ok(())
+            }
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) { if self.0 { let _ = unsafe { CloseClipboard() }; } }
+        }
+        let fail = ClipboardImageError::WriteFailed;
+        if owner.0.is_null() { return Err(fail); }
+        let format = unsafe {RegisterClipboardFormatW(windows::core::w!("UiPilot.ContentPasteReceipt.1"))};
+        if format == 0 { return Err(fail); }
+        let marker = unsafe { CoCreateGuid() }.map_err(|_| fail)?.to_u128().to_be_bytes();
+        payloads.push(ClipboardPayload::standard(format, marker.to_vec()));
+        let prepared = allocate_payloads(payloads)?;
+        let guard = Guard::open(owner)?;
+        unsafe { EmptyClipboard() }.map_err(|_| fail)?;
+        for (format, memory) in prepared { set_clipboard_data(format, memory)?; }
+        guard.close()?;
+
+        let guard = Guard::open(owner)?;
+        if unsafe { GetClipboardOwner() }.map_err(|_| fail)? != owner { return Err(fail); }
+        let data = unsafe { GetClipboardData(format) }.map_err(|_| fail)?;
+        let block = HGLOBAL(data.0);
+        if unsafe { GlobalSize(block) } < marker.len() { return Err(fail); }
+        let pointer = unsafe { GlobalLock(block) };
+        if pointer.is_null() { return Err(fail); }
+        let matches = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), marker.len()) } == marker;
+        let _ = unsafe { GlobalUnlock(block) };
+        if !matches { return Err(fail); }
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        guard.close()?;
+        (sequence != 0).then_some(sequence).ok_or(fail)
     }
 
     fn resolve_clipboard_payload(

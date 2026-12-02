@@ -133,7 +133,37 @@
     if (reply.error) throw historyError(reply.error)
     await refreshHistory()
   }
+  // The capture listener runs before package scripts. Only a synchronous call
+  // from that very trusted DOM dispatch can consume the native content ticket.
+  let contentEnter
+  const dispatchPhase = window.Event && Object.getOwnPropertyDescriptor(window.Event.prototype, 'eventPhase')?.get
   const history = freeze({
+    async pasteSelected(input) {
+      if (!active) throw historyError('ExpiredPanelSession')
+      if (!input || typeof input !== 'object' || Array.isArray(input) ||
+          ownKeys(input).length !== 1 || ownKeys(input)[0] !== 'id' || typeof input.id !== 'string')
+        throw new TypeError('invalid clipboard history selected input')
+      const press = contentEnter
+      contentEnter = undefined
+      if (!press || window.event !== press.event || !dispatchPhase || !dispatchPhase.call(press.event) ||
+          !settledRequest || settledRequest !== press.request || !document.hasFocus())
+        throw historyError('ExpiredPanelSession')
+      const reply = parse(await post('history.pasteSelected\n' + stringify({id:input.id, requestId:press.request})))
+      if (!active) throw historyError('ExpiredPanelSession')
+      if (reply.error) throw historyError(reply.error)
+      if (reply.outcome !== 'admitted' || typeof reply.sequence !== 'string' || !/^[1-9][0-9]{0,19}$/.test(reply.sequence))
+        throw historyError('PasteTargetUnavailable')
+      setTimeout(async () => {
+        if (!active || settledRequest !== press.request) return
+        try {
+          const outcome = parse(await post('history.pasteObserved\n' + reply.sequence))
+          if (!outcome?.error) return
+        } catch { /* An expired page no longer owns its status. */ }
+        if (active && settledRequest === press.request)
+          await api.setStatus({message:'粘贴未完成，请松开按键并重新按回车。', tone:'error'}).catch(() => {})
+      }, 0)
+      return freeze({outcome:'admitted'})
+    },
     async remove(input) {
       if (!input || typeof input !== 'object' || Array.isArray(input) || ownKeys(input).length !== 1 ||
           ownKeys(input)[0] !== 'id' || typeof input.id !== 'string') throw new TypeError('invalid clipboard history remove input')
@@ -249,10 +279,17 @@
   const menuKeys = new WeakSet()
   const modalOpen = () => !!document.querySelector('dialog[open], [aria-modal="true"]')
   document.addEventListener('keydown', event => {
+    contentEnter = undefined
     if (active && sessionEpoch && actions.handleKey(event)) {
       menuKeys.add(event)
       return
     }
+    if (active && settledRequest && event.isTrusted && event.key === 'Enter' && !event.repeat &&
+        !event.isComposing && event.keyCode !== 229 && !event.metaKey && !event.ctrlKey &&
+        !event.altKey && !event.shiftKey && !event.defaultPrevented && !modalOpen() && document.hasFocus() &&
+        event.target === document.activeElement &&
+        !event.target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]'))
+      contentEnter = {event, request:settledRequest}
     if (!active || !readyAccepted || !event.isTrusted || event.key !== 'Escape' ||
         event.repeat || event.isComposing || event.keyCode === 229 || event.metaKey ||
         event.ctrlKey || event.altKey || event.shiftKey || modalOpen() || !document.hasFocus()) return

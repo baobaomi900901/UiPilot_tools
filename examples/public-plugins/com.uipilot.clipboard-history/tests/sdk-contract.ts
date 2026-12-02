@@ -60,6 +60,10 @@ const consumeClipboardHistory = async (api: Readonly<UiPilotPluginPanelApiV1>) =
 
   const copied: 'copied' = (await api.clipboardHistory.copy({ id: 'entry-1' })).outcome
   void copied
+  const admitted: 'admitted' = (await api.clipboardHistory.pasteSelected({ id: 'entry-1' })).outcome
+  void admitted
+  // @ts-expect-error content Enter authority comes from the host.
+  await api.clipboardHistory.pasteSelected({ id: 'entry-1', routeSequence: '1' })
   await api.clipboardHistory.remove({ id: 'entry-1' })
   await api.clipboardHistory.clear()
 
