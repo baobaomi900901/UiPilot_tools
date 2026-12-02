@@ -5044,7 +5044,11 @@ pub(crate) async fn search_apps(
             name,
             public.manager()?.command_suggestions(name)?,
         );
-        if public_matches.len() + builtin_matches.len() > 1 {
+        // A Panel runs its initial command after mounting. Publish its activation row
+        // with the argument instead of dispatching it as a standalone Runtime command.
+        let direct_panel = is_direct_panel_query(&public_matches, argument)
+            && !reserved_catalog_query(&normalized_query, &quicklink_items);
+        if public_matches.len() + builtin_matches.len() > 1 || direct_panel {
             let token =
                 registry.begin_query(QueryDomain::Application, &invocation_id, query_sequence);
             return Ok(token.and_then(|token| {
@@ -5622,6 +5626,10 @@ pub(crate) fn sole_public_match(
         matched.command_id.clone(),
         argument.to_owned(),
     ))
+}
+
+fn is_direct_panel_query(matches: &[crate::public_plugins::PublicCommandSuggestion], argument: &str) -> bool {
+    !argument.is_empty() && matches!(matches, [command] if command.output_mode == PublicOutputMode::Panel)
 }
 
 fn split_launcher_alias(body: &str) -> (&str, &str) {
@@ -9405,11 +9413,14 @@ mod tests {
             _ => panic!("expected panelActivation"),
         }
 
-        let (matched, _) = super::public_plugin_completion_result(panel, Some("hello")).unwrap();
+        let (_, argument) = super::split_launcher_alias("demo-panel 直接打开C");
+        assert!(super::is_direct_panel_query(std::slice::from_ref(&panel), argument));
+        assert!(!super::is_direct_panel_query(std::slice::from_ref(&panel), ""));
+        let (matched, _) = super::public_plugin_completion_result(panel, Some(argument)).unwrap();
         match matched.activation {
             crate::model::LauncherResultActivation::PanelActivation {
                 initial_argument, ..
-            } => assert_eq!(initial_argument, "hello"),
+            } => assert_eq!(initial_argument, "直接打开C"),
             _ => panic!("expected panelActivation"),
         }
 
