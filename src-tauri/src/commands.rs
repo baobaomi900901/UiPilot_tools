@@ -6970,6 +6970,7 @@ fn map_published_file_item((result_id, item): (String, PublishedFileDraft)) -> F
 
 #[tauri::command]
 pub(crate) fn load_settings(
+    tray_recovery: Option<String>,
     window: WebviewWindow,
     app: AppHandle,
     coordinator: State<'_, Arc<LifecycleCoordinator>>,
@@ -6981,7 +6982,7 @@ pub(crate) fn load_settings(
     let mut view = load_settings_ready_with(
         || {
             coordinator
-                .mark_frontend_ready(&app)
+                .mark_frontend_ready(&app, tray_recovery.as_deref())
                 .map_err(|_| CommandError::window_failed())
         },
         || load_settings_core(&settings),

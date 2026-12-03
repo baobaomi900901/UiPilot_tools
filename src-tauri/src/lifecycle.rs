@@ -189,12 +189,9 @@ struct ShowRequest {
     )>,
 }
 
-#[derive(Debug, Default)]
-struct Readiness {
-    setup_ready: bool,
-    frontend_ready: bool,
-    pending_target: Option<ShowRequest>,
-}
+#[path = "launcher_readiness.rs"]
+mod launcher_readiness;
+type Readiness = launcher_readiness::LauncherReadiness<ShowRequest>;
 
 impl Readiness {
     fn request_command(
@@ -207,12 +204,7 @@ impl Readiness {
             command_entry,
             builtin_entry: None,
         };
-        if self.setup_ready && self.frontend_ready {
-            Some(request)
-        } else {
-            self.pending_target = Some(request);
-            None
-        }
+        self.request_or_queue(request, false)
     }
     fn request_builtin(
         &mut self,
@@ -224,29 +216,17 @@ impl Readiness {
             command_entry: None,
             builtin_entry: Some((feature, binding)),
         };
-        if self.setup_ready && self.frontend_ready {
-            Some(request)
-        } else {
-            self.pending_target = Some(request);
-            None
-        }
-    }
-    fn take_request_if_ready(&mut self) -> Option<ShowRequest> {
-        if self.setup_ready && self.frontend_ready {
-            self.pending_target.take()
-        } else {
-            None
-        }
+        self.request_or_queue(request, false)
     }
     fn request(&mut self, target: ShowTarget) -> Option<ShowTarget> {
         self.request_command(target, None).map(|r| r.target)
     }
     fn mark_setup_ready(&mut self) -> Option<ShowTarget> {
-        self.setup_ready = true;
+        self.setup_completed(Instant::now());
         self.take_request_if_ready().map(|r| r.target)
     }
     fn mark_frontend_ready(&mut self) -> Option<ShowTarget> {
-        self.frontend_ready = true;
+        self.accept_frontend(None);
         self.take_request_if_ready().map(|r| r.target)
     }
 }
@@ -1198,7 +1178,7 @@ impl LifecycleCoordinator {
     ) -> Option<crate::screenshot::display_gate::DisplayLease> {
         let lease = self.screenshot_display.acquire()?;
         // Queued readiness work predating selection must not reopen an old command later.
-        self.readiness.lock().ok()?.pending_target = None;
+        self.readiness.lock().ok()?.cancel_pending();
         Some(lease)
     }
 
@@ -1871,6 +1851,28 @@ impl LifecycleCoordinator {
         app: &AppHandle,
         target: ShowTarget,
     ) -> Result<(), LifecycleError> {
+        self.dispatch_show(app, target, false)
+    }
+
+    pub(crate) fn request_tray_show(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        target: ShowTarget,
+    ) -> Result<(), LifecycleError> {
+        crate::dev_startup::note(&format!("tray: request {target:?}"));
+        let result = self.dispatch_show(app, target, true);
+        if result.is_err() {
+            crate::dev_startup::note("tray: could not dispatch show to the main thread");
+        }
+        result
+    }
+
+    fn dispatch_show(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        target: ShowTarget,
+        from_tray: bool,
+    ) -> Result<(), LifecycleError> {
         self.cancel_selection_capture();
         let Some(screenshot_epoch) = self.screenshot_display.ticket() else {
             return Ok(());
@@ -1883,7 +1885,7 @@ impl LifecycleCoordinator {
                     if !coordinator.screenshot_display.accepts(screenshot_epoch) {
                         return;
                     }
-                    coordinator.handle_request_main(&app_for_show, target);
+                    coordinator.handle_request_main(&app_for_show, target, from_tray);
                 })
                 .map_err(|_| ())
         })
@@ -1895,46 +1897,45 @@ impl LifecycleCoordinator {
     ) -> Result<(), LifecycleError> {
         let request = {
             let mut readiness = self.readiness.lock().unwrap();
-            readiness.setup_ready = true;
+            readiness.setup_completed(Instant::now());
             readiness.take_request_if_ready()
         };
         if let Some(request) = request {
-            if request.command_entry.is_none() && request.builtin_entry.is_none() {
-                self.show_main(app, request.target)?;
-            } else {
-                self.show_main_entry(
-                    app,
-                    request.target,
-                    request.command_entry,
-                    request.builtin_entry,
-                )?;
-            }
+            self.replay_ready_request(app, request);
         }
+        self.schedule_tray_recovery(app);
         Ok(())
     }
 
     pub(crate) fn mark_frontend_ready(
         self: &Arc<Self>,
         app: &AppHandle,
+        generation: Option<&str>,
     ) -> Result<(), LifecycleError> {
         let request = {
             let mut readiness = self.readiness.lock().unwrap();
-            readiness.frontend_ready = true;
+            if !readiness.accept_frontend(generation) {
+                crate::dev_startup::note("tray: ignored readiness from a retired main document");
+                return Err(LifecycleError::WindowFailed);
+            }
             readiness.take_request_if_ready()
         };
         if let Some(request) = request {
-            if request.command_entry.is_none() && request.builtin_entry.is_none() {
-                self.show_main(app, request.target)?;
-            } else {
-                self.show_main_entry(
-                    app,
-                    request.target,
-                    request.command_entry,
-                    request.builtin_entry,
-                )?;
-            }
+            self.replay_ready_request(app, request);
         }
         Ok(())
+    }
+
+    // Window activation can fail independently of a successful frontend handshake.
+    // Keep the listener and settings available for the next explicit activation.
+    fn replay_ready_request(self: &Arc<Self>, app: &AppHandle, request: ShowRequest) {
+        let target = request.target;
+        let outcome = if request.command_entry.is_none() && request.builtin_entry.is_none() {
+            self.show_main(app, target)
+        } else {
+            self.show_main_entry(app, target, request.command_entry, request.builtin_entry)
+        };
+        crate::dev_startup::note(&format!("startup: replay queued {target:?}: {outcome:?}"));
     }
 
     fn request_show_with<D>(
@@ -1951,22 +1952,85 @@ impl LifecycleCoordinator {
         dispatch(Arc::clone(self), target).map_err(|_| LifecycleError::MainThreadDispatchFailed)
     }
 
-    fn handle_request_main(self: &Arc<Self>, app: &AppHandle, target: ShowTarget) {
+    fn handle_request_main(self: &Arc<Self>, app: &AppHandle, target: ShowTarget, from_tray: bool) {
         if self.screenshot_display.ticket().is_none() {
             return;
         }
-        let target = {
-            let mut readiness = self.readiness.lock().expect("readiness lock poisoned");
-            readiness.request_command(target, None)
+        let request = ShowRequest {
+            target,
+            command_entry: None,
+            builtin_entry: None,
         };
-        if let Some(request) = target {
-            let _ = self.show_main_entry(
+        let request = self
+            .readiness
+            .lock()
+            .unwrap()
+            .request_or_queue(request, from_tray);
+        if let Some(request) = request {
+            let result = self.show_main_entry(
                 app,
                 request.target,
                 request.command_entry,
                 request.builtin_entry,
             );
+            if from_tray {
+                crate::dev_startup::note(&format!("tray: show {target:?}: {result:?}"));
+            }
+        } else if from_tray {
+            crate::dev_startup::note("tray: queued latest target until main is ready");
+            self.schedule_tray_recovery(app);
         }
+    }
+
+    fn schedule_tray_recovery(self: &Arc<Self>, app: &AppHandle) {
+        let deadline = self
+            .readiness
+            .lock()
+            .unwrap()
+            .schedule_tray_retry(Instant::now());
+        let Some(deadline) = deadline else { return };
+        let owner = Arc::clone(self);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep_until(deadline.into()).await;
+            let main_app = app.clone();
+            let main_owner = Arc::clone(&owner);
+            if app
+                .run_on_main_thread(move || main_owner.recover_pending_tray(&main_app, deadline))
+                .is_err()
+            {
+                owner.readiness.lock().unwrap().cancel_retry(deadline);
+                crate::dev_startup::note("tray: could not dispatch startup recovery");
+            }
+        });
+    }
+
+    fn recover_pending_tray(&self, app: &AppHandle, deadline: Instant) {
+        if self.observe_exit() != ExitState::Running || self.screenshot_display.ticket().is_none() {
+            self.readiness.lock().unwrap().cancel_retry(deadline);
+            return;
+        }
+        let Some(mut page) = crate::host_capabilities::launcher_origin(app.config()) else {
+            self.readiness.lock().unwrap().cancel_retry(deadline);
+            crate::dev_startup::note("tray: no configured launcher origin for startup recovery");
+            return;
+        };
+        let generation = self
+            .readiness
+            .lock()
+            .unwrap()
+            .claim_tray_retry(deadline, Instant::now());
+        let Some(generation) = generation else { return };
+        page.query_pairs_mut()
+            .append_pair("uipilotTrayRecovery", &generation.to_string());
+        let navigation = app
+            .get_webview_window("main")
+            .and_then(|window| window.navigate(page).ok());
+        crate::dev_startup::note(if navigation.is_some() {
+            "tray: restarted unready main document; waiting for its listeners"
+        } else {
+            "tray: main document recovery navigation failed"
+        });
     }
 
     fn mark_setup_ready_with<S>(&self, show: S) -> Result<(), LifecycleError>
@@ -2095,6 +2159,11 @@ impl LifecycleCoordinator {
         let saved_position = app.state::<SettingsStore>().window_position();
         let panel_controller = Arc::clone(app.state::<Arc<PluginPanelController>>().inner());
         let mut place_window = || {
+            // Windows preserves the minimized state across hide/show. Restore before
+            // querying geometry, otherwise Tao also declines the subsequent focus.
+            if window.is_minimized().unwrap_or(false) {
+                window.unminimize().map_err(|_| ())?;
+            }
             place_main_window(&window, saved_position)?;
             // Display/session changes can occur while the launcher is hidden.
             // Correct before showing it; a transient display query failure must not block launch.
@@ -2185,12 +2254,13 @@ impl LifecycleCoordinator {
         let invocation_id = format!("invocation-{}", previous + 1);
 
         let _ = (operations.place_window)();
-        for operation in [
-            &mut operations.always_on_top,
-            &mut operations.show,
-            &mut operations.focus,
+        for (stage, operation) in [
+            ("always-on-top", &mut operations.always_on_top),
+            ("show", &mut operations.show),
+            ("focus", &mut operations.focus),
         ] {
             if operation().is_err() {
+                crate::dev_startup::note(&format!("launcher: activation failed at {stage}"));
                 (operations.clear_and_hide)();
                 return Err(LifecycleError::WindowFailed);
             }
@@ -2210,6 +2280,7 @@ impl LifecycleCoordinator {
             builtin_entry: None,
         };
         if (operations.emit)(&payload).is_err() {
+            crate::dev_startup::note("launcher: shown event delivery failed");
             (operations.clear_and_hide)();
             return Err(LifecycleError::WindowFailed);
         }
@@ -3920,12 +3991,8 @@ mod tests {
     }
 
     #[test]
-    fn readiness_marks_are_idempotent_and_state_has_only_approved_fields() {
-        let mut state = Readiness {
-            setup_ready: false,
-            frontend_ready: false,
-            pending_target: None,
-        };
+    fn readiness_marks_are_idempotent() {
+        let mut state = Readiness::default();
         assert_eq!(state.mark_setup_ready(), None);
         assert_eq!(state.mark_setup_ready(), None);
         assert_eq!(state.request(ShowTarget::Launcher), None);

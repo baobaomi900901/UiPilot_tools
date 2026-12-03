@@ -1245,6 +1245,24 @@ describe('protocol and cached store', () => {
 })
 
 describe('startup ownership', () => {
+  it('signals Windows tray readiness while the initial unread count is still pending', async () => {
+    const fake = fakeClient()
+    const summary = deferred<{ revision: string; unreadCount: number }>()
+    vi.mocked(fake.client.getMessageSummary).mockReturnValue(summary.promise)
+    const core = createLauncherCore(fake.client)
+    const started = core.start()
+    try {
+      await vi.waitFor(() => expect(fake.client.getMessageSummary).toHaveBeenCalled())
+      await vi.waitFor(() => expect(fake.client.loadSettings).toHaveBeenCalledOnce())
+      fake.emit(shown('tray-open-settings', 'settings'))
+      expect(core.getSnapshot().view).toBe('settings')
+    } finally {
+      summary.resolve({ revision: '1', unreadCount: 0 })
+      await started
+      core.destroy()
+    }
+  })
+
   it('installs the listener before loading settings and accepts shown while load is pending', async () => {
     const fake = fakeClient()
     const load = deferred<SettingsView>()
@@ -9932,6 +9950,21 @@ describe('real adapter and startup', () => {
     } finally { await pagehide() }
   })
 
+  it('reports the recovery generation from the replacement launcher page', async () => {
+    resetAdapterDocument()
+    const originalUrl = window.location.href
+    window.history.replaceState(null, '', '?uipilotTrayRecovery=2')
+    tauriCapture.listen.mockResolvedValue(vi.fn())
+    tauriCapture.invoke.mockResolvedValue(emptySettings)
+    try {
+      await act(async () => { await import('./main') })
+      await vi.waitFor(() => expect(tauriCapture.invoke).toHaveBeenCalledWith('load_settings', { trayRecovery: '2' }))
+    } finally {
+      await pagehide()
+      window.history.replaceState(null, '', originalUrl)
+    }
+  })
+
   it('renders but does not report startup readiness until the focus listener is installed', async () => {
     resetAdapterDocument()
     const focusRegistration = deferred<() => void>()
@@ -10003,7 +10036,7 @@ describe('real adapter and startup', () => {
     registration.resolve(unlisten)
     await vi.waitFor(() => expect(tauriCapture.listen).toHaveBeenCalledWith('launcher://hidden', expect.any(Function)))
     await vi.waitFor(() => expect(tauriCapture.invoke).toHaveBeenCalledWith('load_settings'))
-    expect(order.slice(0, 14)).toEqual([
+    expect(order.slice(0, 12)).toEqual([
       'uipilot-plugin-panel-focus-host-input',
       'hotkey-recording://current',
       'command-hotkey://entry',
@@ -10016,9 +10049,8 @@ describe('real adapter and startup', () => {
       'uipilot-plugin-panel-reset',
       'screenshot://error',
       'message-center://state-changed',
-      'get_message_summary',
-      'load_settings',
     ])
+    expect(order.slice(12, 14).sort()).toEqual(['get_message_summary', 'load_settings'])
 
     await act(async () => shownHandler?.({ payload: shown('during-adapter-load', 'settings') }))
     expect(document.querySelector('.settings-view h1')?.textContent).toBe('设置')

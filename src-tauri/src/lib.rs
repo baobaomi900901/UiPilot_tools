@@ -332,7 +332,7 @@ fn setup_production_lifecycle(
         .on_menu_event(
             move |app, event| match lifecycle::tray_action(event.id().as_ref()) {
                 Some(lifecycle::TrayAction::Show(target)) => {
-                    let _ = tray_coordinator.request_show(app, target);
+                    let _ = tray_coordinator.request_tray_show(app, target);
                 }
                 Some(lifecycle::TrayAction::Quit) => tray_coordinator.request_tray_quit(app),
                 _ => {}
@@ -1544,7 +1544,7 @@ mod tests {
         assert!(production.contains("lifecycle::TRAY_OPEN_LAUNCHER"));
         assert!(production.contains("打开主界面"));
         assert!(production.contains("Some(lifecycle::TrayAction::Show(target))"));
-        assert!(production.contains("tray_coordinator.request_show(app, target)"));
+        assert!(production.contains("tray_coordinator.request_tray_show(app, target)"));
         assert!(production.contains("lifecycle::TRAY_OPEN_SETTINGS"));
     }
 
@@ -1737,7 +1737,7 @@ mod tests {
             .nth(1)
             .and_then(|tail| tail.split(".build(app)").next())
             .expect("tray callback markers are missing");
-        assert!(tray_callback.contains("tray_coordinator.request_show(app, target)"));
+        assert!(tray_callback.contains("tray_coordinator.request_tray_show(app, target)"));
         for forbidden in [
             "start_initial_refresh",
             "discover",

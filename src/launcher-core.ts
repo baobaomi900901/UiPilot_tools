@@ -4766,7 +4766,8 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     unlistenPanelStatus = panelStatusRegistered
     unlistenPanelReset = panelResetsRegistered
     unlistenScreenshotError = screenshotErrorsRegistered
-    if (capabilities.messages) await messageCenter.start()
+    // Windows flushes pending tray requests during loadSettings. The unread count can arrive later.
+    const messagesReady = capabilities.messages ? messageCenter.start() : undefined
     if (destroyed) return
     const operation = startSettingsOperation('load', {
       scope: 'startup',
@@ -4795,6 +4796,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       publish(true)
     }
     void drainSettingsLoad()
+    await messagesReady
   }
 
   function destroy(): void {

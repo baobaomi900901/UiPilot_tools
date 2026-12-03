@@ -34,18 +34,19 @@ fn local_webview(label: &str, expected: &str, page: &url::Url, origin: &url::Url
         && page.username().is_empty() && page.password().is_none()
 }
 
-fn trusted_caller(label: &str, expected: &str, page: &url::Url, config: &tauri::Config) -> bool {
-    let production = if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" };
-    let origin = if tauri::is_dev() {
-        let Some(dev_url) = config.build.dev_url.as_ref().filter(|url| {
-            url.scheme() == "http" && url.host_str() == Some("127.0.0.1")
-        }) else {
-            return false;
-        };
-        dev_url.clone()
+pub(crate) fn launcher_origin(config: &tauri::Config) -> Option<url::Url> {
+    if tauri::is_dev() {
+        config.build.dev_url.as_ref()
+            .filter(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+            .cloned()
     } else {
-        url::Url::parse(production).expect("valid packaged origin")
-    };
+        let production = if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" };
+        Some(url::Url::parse(production).expect("valid packaged origin"))
+    }
+}
+
+fn trusted_caller(label: &str, expected: &str, page: &url::Url, config: &tauri::Config) -> bool {
+    let Some(origin) = launcher_origin(config) else { return false };
     local_webview(label, expected, page, &origin)
 }
 

@@ -47,6 +47,8 @@ import {
   type ScreenshotSaveDirectoryView,
 } from './protocol'
 
+const trayRecovery = new URLSearchParams(window.location.search).get('uipilotTrayRecovery')
+
 export const client: LauncherClient = {
   macLauncherImage: {
     commands: (invocationId, sequence) => invoke('list_macos_launcher_image_commands', { invocationId, sequence }),
@@ -243,7 +245,9 @@ export const client: LauncherClient = {
     if (!outcome) throw { code: 'pluginDeleteFailed', message: 'plugin delete failed' }
     return outcome
   },
-  loadSettings: () => invoke<SettingsView>('load_settings'),
+  loadSettings: () => trayRecovery
+    ? invoke<SettingsView>('load_settings', { trayRecovery })
+    : invoke<SettingsView>('load_settings'),
   saveSettings: (input) => invoke<void>('save_settings', input),
   saveHotkey: (input) => invoke<HotkeySettingsView>('save_hotkey', input),
   selectScreenshotSaveDirectory: () => invoke<ScreenshotSaveDirectoryView | null>('select_screenshot_save_directory'),
