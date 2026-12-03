@@ -273,7 +273,7 @@ function focusSelectedEntry() {
 }
 
 function render(preserveFocus = true) {
-  const restoreRecordFocus = preserveFocus && !!document.activeElement?.closest?.('.entry-select')
+  const restoreRecordFocus = preserveFocus && document.hasFocus() && !!document.activeElement?.closest?.('.entry-select')
   const visibleEntries = filterEntries(entries, activeFilter)
   const nextSelectedId = reconcileSelection(visibleEntries, selectedId)
   if (nextSelectedId !== selectedId) selectionGeneration += 1
@@ -452,6 +452,13 @@ function bindHistory() {
   })
 }
 bindHistory()
+// A separate host input can take focus while the WebView retains its activeElement.
+function updatePanelFocus() {
+  historyList.classList.toggle('panel-focused', document.hasFocus())
+}
+window.addEventListener('focus', updatePanelFocus)
+window.addEventListener('blur', updatePanelFocus)
+updatePanelFocus()
 window.addEventListener('resize', historyListVirtualScrollbar.schedule)
 function refreshHistory() {
   const generation = sessionGeneration

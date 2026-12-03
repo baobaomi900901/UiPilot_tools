@@ -228,6 +228,26 @@ function activeFilter(panel) {
   return panel.document.querySelector('[role="tab"][aria-selected="true"]')?.dataset.filter ?? null
 }
 
+test('returning to host input keeps the selection passive across history refreshes', async (t) => {
+  const panel = await loadPanel()
+  t.after(panel.cleanup)
+  const doc = panel.document
+  const list = doc.querySelector('#history-list')
+  const view = doc.defaultView
+  await panel.hostKey(hostKey('ArrowDown', 1))
+  view.dispatchEvent(new view.Event('focus'))
+  assert.ok(list.classList.contains('panel-focused'))
+  assert.ok(doc.activeElement.matches('.entry-select'))
+
+  // Native focus moved to the host while the embedded document still remembers its button.
+  Object.defineProperty(doc, 'hasFocus', { value: () => false })
+  view.dispatchEvent(new view.Event('blur'))
+  assert.equal(list.classList.contains('panel-focused'), false)
+  await panel.emitSnapshot({ ...snapshot, revision: '11' })
+  assert.equal(selectedEntryId(panel), 'text-1')
+  assert.equal(doc.activeElement.matches('.entry-select'), false)
+})
+
 test('keeps the scrollable history list out of the sequential focus order', async (t) => {
   const panel = await loadPanel()
   t.after(panel.cleanup)

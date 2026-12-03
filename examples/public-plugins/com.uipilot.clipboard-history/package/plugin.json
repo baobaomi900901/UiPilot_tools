@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "pluginId": "com.uipilot.clipboard-history",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "apiVersion": 1,
   "minimumHostVersion": "0.22.1",
   "name": "剪贴板历史",
