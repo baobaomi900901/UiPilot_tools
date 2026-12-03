@@ -40,6 +40,27 @@ it('requires explicit installation confirmation with exactly the prepared permis
   expect(onStatusChange.mock.lastCall?.[0].message).toBe('')
   await click('完成')
 })
+it.each([
+  [false, '确认安装', '插件已安装'],
+  [true, '确认替换', '插件已替换'],
+] as const)('preserves the plugin list and picker focus (already installed: %s, action: %s)', async (alreadyInstalled, confirm, outcome) => {
+  const client = fixture()
+  if (!alreadyInstalled) client.list.mockResolvedValueOnce({ revision: '12', plugins: [] })
+  client.commit.mockResolvedValueOnce({ revision: '13', plugins: [{ ...row, version: '1.0.1' }] })
+  await render(client)
+  const picker = button('选择插件包')
+  await click('选择插件包')
+  const dialog = document.querySelector('[role=dialog]')
+  await click(confirm)
+  expect(document.querySelector('[role=dialog]')).toBe(dialog)
+  expect(dialog?.textContent).toContain(outcome)
+  await click('完成')
+  expect(document.activeElement).toBe(picker)
+  expect(host.querySelectorAll('.public-plugin-item')).toHaveLength(1)
+  await click('查看 设置示例 详情')
+  expect(host.querySelector('.public-plugin-detail-list')?.textContent).toContain('版本号1.0.1')
+})
+
 it('discards an unrelated directory preview and lets the user select the current plugin again', async () => {
   const { client, onStatusChange } = await render()
   await select()

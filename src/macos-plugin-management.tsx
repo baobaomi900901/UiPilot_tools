@@ -173,15 +173,12 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
   const [installOutcome, setInstallOutcome] = useState<InstallOutcome | null>(null)
   const installOrigin = useRef<HTMLElement | null>(null)
   const restoreInstallFocus = useRef(false)
-  const selectAfterInstall = useRef<string | null>(null)
   useLayoutEffect(() => {
     if (busy || prepared || installOutcome || !restoreInstallFocus.current) return
     restoreInstallFocus.current = false
     if (installOrigin.current?.isConnected) installOrigin.current.focus()
   }, [busy, prepared, installOutcome])
   const dismissInstallOutcome = () => {
-    if (selectAfterInstall.current) setSelected(selectAfterInstall.current)
-    selectAfterInstall.current = null
     restoreInstallFocus.current = true
     setInstallOutcome(null)
   }
@@ -256,7 +253,7 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
     finally { finish(epoch) }
   }
   useEffect(() => {
-    generation.current++; live.current = true; pending.current = false; setBuiltins([]); setSnapshot(null); setSelected(null); clearDrafts(); setPrepared(null); setInstallOutcome(null); selectAfterInstall.current = null; setLeave(null); setRemoveOpen(null); setSecretEdit(null); setNeedsReview(false); void reload(false)
+    generation.current++; live.current = true; pending.current = false; setBuiltins([]); setSnapshot(null); setSelected(null); clearDrafts(); setPrepared(null); setInstallOutcome(null); setLeave(null); setRemoveOpen(null); setSecretEdit(null); setNeedsReview(false); void reload(false)
     return () => { generation.current++; live.current = false; const p = preparedRef.current; preparedRef.current = null; if (p) void client?.cancel({ token: p.token }).catch(() => {}) }
     // The client is a stable host-owned instance with a cross-mount operation queue.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -396,7 +393,6 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
           setSelected(p.plugin.pluginId)
           setNotice('已重新载入开发目录，配置已保留。')
         } else {
-          selectAfterInstall.current = p.plugin.pluginId
           const availability = fileWindow(p.plugin) && !canRun(p.plugin) ? windowAvailability : !canRun(p.plugin) ? '当前暂不能运行。' : ''
           setInstallOutcome({
             title: installed ? '插件已替换' : '插件已安装',
