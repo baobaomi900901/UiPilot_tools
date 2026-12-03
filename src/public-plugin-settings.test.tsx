@@ -136,7 +136,7 @@ it('blocks ordinary editing and saving during a pending recovery confirmation', 
   const client = { ...clientFixture(), selectPublicPluginDirectory: vi.fn(async () => 'synthetic/package'), preparePublicPlugin: vi.fn(async () => ({ token: 'one-use', pluginId: base.pluginId, name: base.name, version: '1.0.0', permissions: [], isUpdate: true, operation: 'developmentRefresh', previousVersion: '1.0.0', sourceVerified: false, iconUrl: null, network: null })) }
   await render(client); await input('文本', 'draft')
   await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '重新载入')!.click())
-  expect(host.textContent).toContain('确认重新载入'); expect(button('保存普通设置').disabled).toBe(true)
+  expect(document.querySelector('[role=dialog]')?.textContent).toContain('确认重新载入'); expect(button('保存普通设置').disabled).toBe(true)
   await click('保存普通设置'); expect(client.savePublicPluginSettings).not.toHaveBeenCalled()
 })
 it('keeps read recovery mandatory when an external definition change retires a pending save', async () => {

@@ -21,15 +21,11 @@
 
 .mac-plugin-detail h2 > .plugin-icon { vertical-align: middle; margin-right: 8px; }
 
-.mac-install-confirmation .ant-modal-container {
-  display: flex;
-  flex-direction: column;
-  max-height: calc(100dvh - 32px);
-}
-.mac-install-confirmation .ant-modal-body {
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  min-height: 0;
-}
-.mac-install-confirmation .ant-modal-header,
-.mac-install-confirmation .ant-modal-footer { flex: none; }
+.mac-settings-plugin-detail .settings-tabs > .ant-tabs > .ant-tabs-nav { display: none; }
+.mac-settings-plugin-detail .public-plugin-detail-title:focus { outline: none; }
+.mac-settings-plugin-detail .settings-tabs .ant-tabs-body-holder { border-inline-start: 0; }
+.mac-settings-plugin-detail .ant-tabs-tabpane { padding-inline-start: 0; }
+.mac-plugin-detail .public-plugin-detail-list .mac-plugin-switch { margin: 0; }
+.mac-plugin-detail .public-plugin-detail-list .mac-plugin-switch + .mac-plugin-switch { margin-top: 8px; }
+
+.mac-detail-command-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; }

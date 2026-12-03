@@ -413,6 +413,13 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const macPluginManagementRef = useRef<MacPluginManagementHandle | null>(null)
   const [macPluginTarget, setMacPluginTarget] = useState<(MacPluginCommandTarget & { invocationId: string; viewEpoch: number }) | undefined>(undefined)
   const clearMacPluginTarget = useCallback(() => setMacPluginTarget(undefined), [])
+  const [macPluginTitle, setMacPluginDetailName] = useState<string | null>(null)
+  const macPluginDetailName = snapshot.view === 'settings' && snapshot.settingsTab === 'plugins' ? macPluginTitle : null
+  const [macDetailActions, setMacDetailActions] = useState<HTMLDivElement | null>(null)
+  const macDetailTitle = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => {
+    if (macPluginDetailName) macDetailTitle.current?.focus()
+  }, [macPluginDetailName])
   const [macPluginStatus, setMacPluginStatus] = useState<MacPluginManagementStatus>({ message: '', tone: 'default' })
   const credentialSettingsRef = useRef<CredentialSettingsHandle | null>(null)
   const [credentialStatus, setCredentialStatus] = useState<CredentialSettingsStatus>({ message: '', tone: 'default', detail: false })
@@ -996,7 +1003,6 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         icon: /复制/.test(action.title) ? 'copy' : 'arrow', disabledReason: snapshot.resultActionsDisabled ? '结果暂不可用，请重新运行' : undefined,
         run: owned(() => core.executeResultAction(snapshot.selectedIndex, action.actionId)) }))
       else if (statusResult.hasDefaultAction !== false) context.push({ id: 'result-default', title: resultOperation || '执行', shortcut: 'Enter', icon: snapshot.mainResultCommand || snapshot.image?.phase === 'result' ? 'copy' : 'arrow', run: owned(() => core.activateResult(snapshot.selectedIndex)) })
-      if (canOpenMacPluginSettings(statusResult)) context.push({ id: 'plugin-settings', title: '插件设置', icon: 'settings', run: owned(() => openMacPluginSettings(statusResult)) })
       if (snapshot.resultActionRerun) context.push({ id: 'rerun', title: '重新运行', icon: 'arrow', run: owned(core.rerunResultCommand) })
     }
     if (quicklinks) {
@@ -1004,8 +1010,11 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       if (quicklinksDraftActive) context.push({ id: 'save-link', title: '保存快捷链接', icon: 'save', run: () => core.saveQuicklink() })
     }
     if (file) context.push({ id: 'open-file', title: '打开选中项', shortcut: 'Enter', icon: 'arrow', disabledReason: file.selected ? undefined : '没有选中项', run: () => core.keyDown('Enter', false) })
-    global.push({ id: 'settings', title: snapshot.view === 'settings' ? '返回启动器' : '打开设置', icon: 'settings', run: () => { const navigate = () => core.navigate(snapshot.view === 'settings' ? 'launcher' : 'settings'); if (snapshot.view === 'settings' && activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(navigate); else navigate() } },
-      { id: 'hide', title: '隐藏窗口', shortcut: 'Esc', icon: 'close', run: () => { if (snapshot.view === 'settings' && activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(core.requestHide); else core.requestHide() } })
+    global.push({ id: 'settings', title: snapshot.view === 'settings' ? '返回启动器' : '打开 UiPilot 设置', icon: 'settings', run: () => { const navigate = () => core.navigate(snapshot.view === 'settings' ? 'launcher' : 'settings'); if (snapshot.view === 'settings' && activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(navigate); else navigate() } })
+    if (launcherResultsActive && statusResult && canOpenMacPluginSettings(statusResult)) {
+      global.push({ id: 'plugin-settings', title: '查看所选插件详情', icon: 'eye', run: owned(() => openMacPluginSettings(statusResult)) })
+    }
+    global.push({ id: 'hide', title: '隐藏窗口', shortcut: 'Esc', icon: 'close', run: () => { if (snapshot.view === 'settings' && activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(core.requestHide); else core.requestHide() } })
     setOperationsOpen(true)
     menu.open({ context, global }, { primaryModifier: core.capabilities.platform === 'macos' ? 'meta' : 'control', bottom: 44, onClose: () => setOperationsOpen(false) })
   }
@@ -2352,7 +2361,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const pluginSettingsPanel = (
     <OverlayScrollbarsComponent className="settings-tab-panel settings-plugin-panel" options={settingsScrollbarOptions}>
       <div className="settings-scroll-content">
-        {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement commandShortcuts={core.capabilities.macPluginCommandShortcutSettings} onRecordingPhase={handleHotkeyRecordingPhase} mainResults={core.capabilities.macPluginMainResults} panels={core.capabilities.macPluginPanels} windows={core.capabilities.macPluginWindows} ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setMacPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={(plugin, revision, hotkeyRevision) => { setPublicPluginRemovalOutcome(null); setPublicPluginDetail({ plugin, revision, hotkeyRevision, session: ++detailSession.current }) }} />}
+        {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement onDetailChange={setMacPluginDetailName} headerActions={macDetailActions} selectionClient={core.capabilities.macSelectionShortcutSettings ? core.client : undefined} commandShortcuts={core.capabilities.macPluginCommandShortcutSettings} onRecordingPhase={handleHotkeyRecordingPhase} mainResults={core.capabilities.macPluginMainResults} panels={core.capabilities.macPluginPanels} windows={core.capabilities.macPluginWindows} ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setMacPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={(plugin, revision, hotkeyRevision) => { setPublicPluginRemovalOutcome(null); setPublicPluginDetail({ plugin, revision, hotkeyRevision, session: ++detailSession.current }) }} />}
         {showLegacyPluginInventory ? (
         <section className="plugin-inventory" aria-labelledby="plugin-inventory-title">
         <div className="plugin-inventory-header">
@@ -2561,17 +2570,19 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     </section>
   ) : null
   const settingsView = (
-    <section className="settings-view" aria-label="设置" onKeyDown={settingsKeyDown}>
+    // WebKit can batch a hide and a new presentation. Each settings visit owns its own navigation and focus.
+    <section key={core.capabilities.platform === 'macos' ? snapshot.viewEpoch : undefined} className={macPluginDetailName ? 'settings-view public-plugin-detail-view mac-settings-plugin-detail' : 'settings-view'} aria-label={macPluginDetailName ? macPluginDetailName + ' 插件详情' : '设置'} onKeyDown={settingsKeyDown}>
       <div className="settings-header-region" data-tauri-drag-region={settingsTitlebarDragRegion}>
         <header className="settings-header">
           <div className="settings-title-group">
-            <Tooltip title="返回主界面">
+            <Tooltip title={macPluginDetailName ? '返回插件列表' : '返回主界面'}>
               <Button
-                aria-label="返回主界面"
+                aria-label={macPluginDetailName ? '返回插件列表' : '返回主界面'}
                 disabled={snapshot.hidePending}
                 icon={<ArrowLeft aria-hidden size={17} strokeWidth={1.8} />}
                 onClick={() => {
-                  if (activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(() => core.navigate('launcher'))
+                  if (macPluginDetailName) macPluginManagementRef.current?.back()
+                  else if (activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(() => core.navigate('launcher'))
                   else if (activeSettingsTab === 'credentials' && credentialSettingsRef.current) credentialSettingsRef.current.requestLeave(() => core.navigate('launcher'))
                   else core.navigate('launcher')
                 }}
@@ -2579,9 +2590,9 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 type="text"
               />
             </Tooltip>
-            <h1>设置</h1>
+            <h1 ref={macDetailTitle} tabIndex={macPluginDetailName ? -1 : undefined} className={macPluginDetailName ? "public-plugin-detail-title" : undefined}>{macPluginDetailName ?? "设置"}</h1>
           </div>
-          {['windows', 'macos'].includes(core.capabilities.platform) && <Tooltip title={`${pinError ? '置顶设置失败，点击重试' : appliedPin ? '取消置顶' : '置顶设置窗口'} (${primaryShortcutLabel(core.capabilities.platform, 'T')})`}>
+          {macPluginDetailName ? <div className="public-detail-header-actions" ref={setMacDetailActions} /> : ['windows', 'macos'].includes(core.capabilities.platform) && <Tooltip title={`${pinError ? '置顶设置失败，点击重试' : appliedPin ? '取消置顶' : '置顶设置窗口'} (${primaryShortcutLabel(core.capabilities.platform, 'T')})`}>
             <Button
               aria-label={pinError ? '重试置顶设置' : appliedPin ? '取消置顶' : '置顶设置窗口'}
               aria-pressed={appliedPin}

@@ -35,7 +35,10 @@ it('requires explicit installation confirmation with exactly the prepared permis
   expect(document.body.textContent).toContain('目标版本：1.0.1')
   await click('确认替换')
   expect(client.commit).toHaveBeenCalledWith({ token: 'token-1', expectedRevision: '12', approvedPermissions: ['clipboard.write'] })
-  expect(onStatusChange).toHaveBeenLastCalledWith({ message: '插件已安装，配置已保存；当前暂不能运行。', tone: 'success' })
+  expect(document.querySelector('[role=dialog]')?.textContent).toContain('插件已替换')
+  expect(document.querySelector('[role=dialog] [role=status]')?.textContent).toContain('配置已保存。当前暂不能运行。')
+  expect(onStatusChange.mock.lastCall?.[0].message).toBe('')
+  await click('完成')
 })
 it('discards an unrelated directory preview and lets the user select the current plugin again', async () => {
   const { client, onStatusChange } = await render()
@@ -45,7 +48,9 @@ it('discards an unrelated directory preview and lets the user select the current
   await click('从开发目录更新')
   expect(client.cancel).toHaveBeenCalledWith({ token: 'wrong' })
   expect(client.commit).not.toHaveBeenCalled()
-  expect(onStatusChange).toHaveBeenLastCalledWith({ message: expect.stringContaining('插件 ID'), tone: 'error' })
+  expect(document.querySelector('[role=dialog] [role=alert]')?.textContent).toContain('插件 ID')
+  expect(onStatusChange.mock.lastCall?.[0].message).toBe('')
+  await click('完成')
   await click('从开发目录更新')
   expect(client.prepare).toHaveBeenCalledWith({ kind: 'directory', expectedRevision: '12' })
   await click('确认替换')
@@ -557,7 +562,9 @@ it.each([
   const {client,onStatusChange}=await render()
   client.prepare.mockRejectedValueOnce(code)
   await click(action)
-  expect(onStatusChange).toHaveBeenLastCalledWith({message:expect.stringContaining(detail),tone:'error'})
+  expect(document.querySelector('[role=dialog] [role=alert]')?.textContent).toContain(detail)
+  expect(onStatusChange.mock.lastCall?.[0].message).toBe('')
+  await click('完成')
   expect(client.commit).not.toHaveBeenCalled()
   await click(action)
   expect(button('确认替换')).toBeDefined()
@@ -586,7 +593,9 @@ it.each([
   const { onStatusChange } = await render(client)
   await click('选择插件包')
   await click(confirm)
-  expect(onStatusChange.mock.lastCall?.[0].message).toBe(message)
+  expect(document.querySelector('[role=dialog] [role=alert]')?.textContent).toBe(message)
+  expect(onStatusChange.mock.lastCall?.[0].message).toBe('')
+  await click('完成')
   expect(button('选择插件包').disabled).toBe(false)
 })
 
@@ -597,7 +606,7 @@ it('binds same-version reloading to the selected plugin and keeps the detail usa
   const {onStatusChange} = await render(client)
   await select(); await click('重新载入')
   expect(client.prepare).toHaveBeenCalledWith({kind:'directory', expectedRevision:'12', refreshTarget:row.pluginId})
-  await click('检查就绪状态')
+  await click('确认重新载入')
   expect(onStatusChange.mock.lastCall?.[0].message).toContain('已保留原安装')
   expect(button('重新载入').disabled).toBe(false)
 })
@@ -896,7 +905,8 @@ it('discards a prepared permission preview from another revision', async () => {
   await render(client)
   await click('选择插件包')
   expect(client.cancel).toHaveBeenCalledWith({ token: 'stale' })
-  expect(document.querySelector('[role=dialog]')).toBeNull()
+  expect(document.querySelector('[role=dialog] [role=alert]')?.textContent).toContain('插件清单已变化')
+  expect(button('确认替换')).toBeUndefined()
 })
 it('uses the shared list toolbar and opens details after searching a secondary slash command', async () => {
   const client = fixture()
@@ -926,4 +936,21 @@ it.each([{surface: 'ui.panel', panels: true, windows: false}, {surface: 'ui.wind
   const dialog = document.querySelector('[role=dialog]')!
   expect(dialog.textContent).not.toContain('当前 Mac 暂不能运行此插件')
   expect(dialog.textContent).not.toContain('此宿主当前无法打开该插件的独立窗口。')
+})
+
+it('shows translation selection, approved hosts and credential bindings in installed detail', async () => {
+  const plugin: MacPluginRow = { ...row, pluginId: 'com.uipilot.translate',
+    permissions: [{ permission: 'network.https', granted: true }, { permission: 'selection.read', granted: false }],
+    httpsHosts: ['api.example.com'], networkCredentials: [{ id: 'account', host: 'api.example.com', settingKey: 'apiKey', type: 'bearer' }] }
+  const client = { ...fixture(), list: vi.fn(async () => ({ ...snapshot, plugins: [plugin] })) }
+  const getTranslationSelectionSettings = vi.fn(async () => ({ hotkey: null, status: 'unset' }))
+  await act(async () => root.render(<MacPluginManagement client={client} panels selectionClient={{getTranslationSelectionSettings} as unknown as import('./protocol').LauncherClient}/>))
+  await select()
+  const terms = [...host.querySelectorAll('.public-plugin-detail-list dt')].map(node => node.textContent)
+  expect(terms).toContain('划词翻译快捷键')
+  expect(terms).toContain('网络访问权限')
+  expect(terms).toContain('读取选中文字')
+  expect(host.querySelector('.public-credential-bindings')?.textContent).toContain('account · apiKey → api.example.com · Bearer')
+  expect(getTranslationSelectionSettings).toHaveBeenCalledOnce()
+  expect(host.querySelector('.public-recovery-actions')).not.toBeNull()
 })

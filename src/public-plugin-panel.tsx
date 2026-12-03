@@ -9,7 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { formatPublicPluginDiagnostics, parsePublicPluginDiagnostics, parseU64Decimal } from './protocol'
 import { HOST_CREDENTIALS, isHostCredentialPermission, installationPermissionGrants } from './host-credential-permissions'
 import { HostCredentialAccess } from './host-credential-access'
-import { PluginIcon } from './plugin-icon'
+import { PluginInstallDialog, type InstallOutcome } from './plugin-install-dialog'
 import { PublicPluginSettings } from './public-plugin-settings'
 import type {
   LauncherClient,
@@ -42,7 +42,7 @@ interface PublicPluginPanelProps {
 
 const CREDENTIAL_NOTICE = '此凭据会发送给该服务；服务响应可能包含其回显。'
 const PLUGIN_FILTER_DEBOUNCE_MS = 150
-const CLIPBOARD_HISTORY_NOTICE = '授权后，UiPilot 运行、插件启用且权限有效期间，会在本机记录该插件可用的剪贴板历史摘要；不会自动识别密码或敏感来源。'
+export const CLIPBOARD_HISTORY_NOTICE = '授权后，UiPilot 运行、插件启用且权限有效期间，会在本机记录该插件可用的剪贴板历史摘要；不会自动识别密码或敏感来源。'
 
 function permissionLabel(permission: PublicPermission): string {
   if (isHostCredentialPermission(permission)) return HOST_CREDENTIALS[permission].label
@@ -82,7 +82,7 @@ function permissionLabel(permission: PublicPermission): string {
   }
 }
 
-function permissionSummary(permission: PublicPermission): string {
+export function permissionSummary(permission: PublicPermission): string {
   const label = permissionLabel(permission)
   return label === permission ? permission : `${label} · ${permission}`
 }
@@ -141,7 +141,7 @@ function permissionText({ permission, supported, granted }: PublicPluginInventor
   return `${permissionSummary(permission)} · ${supported ? (granted ? '已开启' : '已关闭') : '暂不支持'}`
 }
 
-function CredentialBindings({ credentials, settings = [], addedIds = [] }: {
+export function CredentialBindings({ credentials, settings = [], addedIds = [] }: {
   credentials: readonly PluginNetworkCredential[]
   settings?: readonly PublicSettingView[]
   addedIds?: readonly string[]
@@ -166,36 +166,35 @@ function CredentialBindings({ credentials, settings = [], addedIds = [] }: {
   )
 }
 
-export function PublicPluginConfirmation({ prepared, busy, onCommit, onCancel }: { prepared: PublicPluginPrepareSummary; busy: boolean; onCommit: () => void; onCancel: () => void }) {
+function PublicPluginConfirmation({ prepared, outcome, busy, onCommit, onCancel }: { prepared: PublicPluginPrepareSummary | null; outcome?: InstallOutcome | null; busy: boolean; onCommit: () => void; onCancel: () => void }) {
   return (
-        <div className="public-prepare" role="status">
-          <PluginIcon iconUrl={prepared.iconUrl} size={32} />
-          <strong>{prepared.name}</strong><span>{prepared.previousVersion ? `${prepared.previousVersion} → ${prepared.version}` : prepared.version}</span>
-          <span>{prepared.operation === 'developmentRefresh' ? '同版本开发目录快照' : prepared.isUpdate ? '替换插件包' : '安装插件'}</span>
-          {prepared.permissions.some((permission) => permission.startsWith('credentials.')) ? <p>主程序密钥授权默认关闭；已有授权保持原状态。安装后请在插件详情逐项确认开启，可能消耗 API 额度。</p> : null}
-          {prepared.isUpdate ? <p>插件包版本与保存的数据版本独立；替换或降级不会自动转换、恢复数据，请核对兼容性。</p> : null}
-          <span>{prepared.permissions.filter((permission) => permission !== 'network.https').map(permissionSummary).join('、') || (prepared.network ? permissionSummary('network.https') : '无额外权限')}</span>
-          {hasClipboardHistoryRead(prepared.permissions) ? (
-            <p className="public-clipboard-history-notice">{CLIPBOARD_HISTORY_NOTICE}</p>
-          ) : null}
-          {prepared.network ? (
-            <div className="public-network-consent">
-              <strong>网络访问 · network.https{prepared.network.requiresNetworkConsent ? '（需要确认）' : ''}</strong>
-              <ul className="public-network-host-list">
-                {prepared.network.httpsHosts.map((host) => (
-                  <li key={host}>
-                    <code>{host}</code>
-                    {prepared.network?.addedHttpsHosts.includes(host) ? <span className="public-network-added">新增</span> : null}
-                  </li>
-                ))}
-              </ul>
-              <CredentialBindings credentials={prepared.network.credentials} addedIds={prepared.network.addedCredentialIds} />
-              <p>仅允许由 UiPilot Host 代理访问以上 HTTPS 主机，不会开放插件 WebView 的通用网络访问。</p>
-            </div>
-          ) : null}
-          <Button type="primary" loading={busy} onClick={onCommit}>{prepared.operation === 'developmentRefresh' ? '确认重新载入' : prepared.isUpdate ? '确认更新' : '确认安装'}</Button>
-          <Button aria-label="取消安装" disabled={busy} onClick={onCancel}>取消</Button>
-        </div>
+    <PluginInstallDialog operation={prepared?.operation} plugin={prepared ?? undefined} outcome={outcome} busy={busy} onCommit={onCommit} onCancel={onCancel}>
+      {prepared && <>
+        {prepared.permissions.some((permission) => permission.startsWith('credentials.')) ? <p>主程序密钥授权默认关闭；已有授权保持原状态。安装后请在插件详情逐项确认开启，可能消耗 API 额度。</p> : null}
+        {prepared.isUpdate ? <p>插件包版本与保存的数据版本独立；替换或降级不会自动转换、恢复数据，请核对兼容性。</p> : null}
+        {prepared.permissions.some(permission => permission !== 'network.https')
+          ? <p>{prepared.permissions.filter(permission => permission !== 'network.https').map(permissionSummary).join('、')}</p>
+          : !prepared.network && <p>无额外权限</p>}
+        {hasClipboardHistoryRead(prepared.permissions) ? (
+          <p className="public-clipboard-history-notice">{CLIPBOARD_HISTORY_NOTICE}</p>
+        ) : null}
+        {prepared.network ? (
+          <div className="public-network-consent">
+            <strong>网络访问 · network.https{prepared.network.requiresNetworkConsent ? '（需要确认）' : ''}</strong>
+            <ul className="public-network-host-list">
+              {prepared.network.httpsHosts.map((host) => (
+                <li key={host}>
+                  <code>{host}</code>
+                  {prepared.network?.addedHttpsHosts.includes(host) ? <span className="public-network-added">新增</span> : null}
+                </li>
+              ))}
+            </ul>
+            <CredentialBindings credentials={prepared.network.credentials} addedIds={prepared.network.addedCredentialIds} />
+            <p>仅允许由 UiPilot Host 代理访问以上 HTTPS 主机，不会开放插件 WebView 的通用网络访问。</p>
+          </div>
+        ) : null}
+      </>}
+    </PluginInstallDialog>
   )
 }
 
@@ -257,9 +256,9 @@ export function PublicPluginRecovery({ client, plugin, inventoryRevision, reload
   }
   const cancel = async () => {
     if (!prepared || !begin()) return
-    const token = prepared.token; setPrepared(null)
+    const token = prepared.token
     try { await client.cancelPublicPlugin({ token }) } catch { if (live.current) setError('无法取消确认；请重新选择，旧确认不会自动执行。') }
-    finally { restore.current = true; end() }
+    finally { if (live.current) setPrepared(null); restore.current = true; end() }
   }
   const mutate = async (operation: () => Promise<void>, success: string) => {
     if (!begin()) return
@@ -661,7 +660,8 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
   const [inventory, setInventory] = useState<PublicPluginInventory | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const [outcome, setOutcome] = useState<InstallOutcome | null>(null)
+  const tokenToCancel = useRef<string | null>(null)
   const [prepared, setPrepared] = useState<PublicPluginPrepareSummary | null>(null)
   const [busy, setBusy] = useState(false)
   const [pluginFilterDraft, setPluginFilterDraft] = useState('')
@@ -671,13 +671,13 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
   const restorePreparedOrigin = useRef(false)
 
   useEffect(() => {
-    if (busy || prepared || !restorePreparedOrigin.current) return
+    if (busy || prepared || outcome || !restorePreparedOrigin.current) return
     restorePreparedOrigin.current = false
     const origin = preparedOrigin.current
     if (origin?.isConnected) origin.focus()
-  }, [busy, prepared])
+  }, [busy, prepared, outcome])
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (reportError = true) => {
     const owner = ++epoch.current
     setLoading(true)
     setError('')
@@ -687,7 +687,7 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
       setInventory(next)
     } catch {
       if (owner !== epoch.current) return
-      setError('无法加载公开插件。')
+      if (reportError) setError('无法加载公开插件。')
       throw new Error('inventory unavailable')
     } finally {
       if (owner === epoch.current) setLoading(false)
@@ -696,7 +696,11 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
 
   useEffect(() => {
     void reload().catch(() => {})
-    return () => { epoch.current += 1 }
+    return () => {
+      epoch.current += 1
+      if (tokenToCancel.current) void client.cancelPublicPlugin({ token: tokenToCancel.current }).catch(() => {})
+      tokenToCancel.current = null
+    }
   }, [reload])
 
   useEffect(() => {
@@ -707,7 +711,7 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
   }, [pluginFilterDraft])
 
   const prepare = async (kind: 'archive' | 'developmentDirectory', origin: HTMLElement) => {
-    if (mutationPending.current || prepared) return
+    if (mutationPending.current || prepared || outcome || loading) return
     mutationPending.current = true
     const owner = epoch.current
     preparedOrigin.current = origin
@@ -715,16 +719,18 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
     setError('')
     try {
       const path = kind === 'archive' ? await client.selectPublicPluginArchive() : await client.selectPublicPluginDirectory()
+      if (owner !== epoch.current) return
       if (!path) {
         restorePreparedOrigin.current = true
         return
       }
       const next = await client.preparePublicPlugin({ source: { kind, path } })
       if (owner !== epoch.current) { void client.cancelPublicPlugin({ token: next.token }).catch(() => {}); return }
+      tokenToCancel.current = next.token
       setPrepared(next)
     } catch (failure) {
       if (owner !== epoch.current) return
-      setError(publicPluginRecoveryError(failure))
+      setOutcome({ title: '无法导入插件', message: publicPluginRecoveryError(failure), tone: 'error' })
       restorePreparedOrigin.current = true
     } finally {
       mutationPending.current = false
@@ -736,7 +742,10 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
     if (!prepared || mutationPending.current) return
     mutationPending.current = true
     setBusy(true)
-    try { await client.cancelPublicPlugin({ token: prepared.token }) } catch { setError('无法取消确认；请重新选择，旧确认不会自动执行。') } finally {
+    tokenToCancel.current = null
+    try { await client.cancelPublicPlugin({ token: prepared.token }) }
+    catch { setOutcome({ title: '无法取消确认', message: '请重新选择插件。旧确认不会自动执行。', tone: 'error' }) }
+    finally {
       mutationPending.current = false
       restorePreparedOrigin.current = true
       setPrepared(null)
@@ -748,19 +757,26 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
     if (!prepared || mutationPending.current) return
     mutationPending.current = true
     const confirmation = prepared
-    setBusy(true); setError(''); setNotice('')
-    let committed = false
-    let operationError = ''
+    tokenToCancel.current = null
+    setBusy(true)
+    setError('')
+    let result: InstallOutcome
     try {
       await client.commitPublicPlugin({ input: { token: confirmation.token, permissionGrants: installationPermissionGrants(confirmation.permissions) } })
-      committed = true; setNotice('插件包已安装。')
-    } catch (failure) { operationError = publicPluginRecoveryError(failure) }
-    finally { restorePreparedOrigin.current = true; setPrepared(null) }
+      result = { title: confirmation.isUpdate ? '插件已替换' : '插件已安装', message: `${confirmation.name} ${confirmation.version}。`, tone: 'success' }
+    } catch (failure) {
+      result = { title: confirmation.isUpdate ? '替换未完成' : '安装未完成', message: publicPluginRecoveryError(failure), tone: 'error' }
+    }
     try {
-      await reload()
-      setError(operationError)
-    } catch { setError(committed ? '操作已完成。无法刷新当前状态，请刷新列表后核对。' : '操作未完成，无法刷新当前状态，请刷新列表并查看诊断。') }
-    mutationPending.current = false; setBusy(false)
+      await reload(false)
+    } catch {
+      result.message += ' 无法刷新当前列表，请手动刷新后核对。'
+    }
+    restorePreparedOrigin.current = true
+    setOutcome(result)
+    setPrepared(null)
+    mutationPending.current = false
+    setBusy(false)
   }
   const filteredPlugins = pluginFilter && inventory
     ? inventory.items.filter((plugin) => [plugin.name, ...plugin.commands.map((command) => `/${command.effectiveName}`)].join(' ').toLocaleLowerCase().includes(pluginFilter))
@@ -770,7 +786,7 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
 
   return (
     <section className="public-plugin-inventory" aria-labelledby="public-plugin-title">
-      <PluginInventoryHeader disabled={busy} refreshDisabled={busy || loading || builtins.busy}
+      <PluginInventoryHeader disabled={busy || loading || !!prepared || !!outcome} refreshDisabled={busy || loading || builtins.busy || !!prepared || !!outcome}
         choosePackage={trigger => void prepare('archive', trigger)}
         chooseDirectory={trigger => void prepare('developmentDirectory', trigger)}
         refresh={() => { void reload().catch(() => {}); void builtins.reload() }} />
@@ -784,12 +800,11 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
           onChange={(event) => setPluginFilterDraft(event.target.value)}
         />
       </div>
-      {prepared ? (
-        <PublicPluginConfirmation prepared={prepared} busy={busy} onCommit={() => void commitPrepared()} onCancel={() => void cancelPrepared()} />
+      {prepared || outcome ? (
+        <PublicPluginConfirmation prepared={prepared} outcome={outcome} busy={busy} onCommit={() => void commitPrepared()} onCancel={outcome ? () => setOutcome(null) : () => void cancelPrepared()} />
       ) : null}
       {error ? <div className="plugin-list-state plugin-list-error" role="alert">{error}</div> : null}
       {removalOutcome ? <div className="plugin-list-state" role="status">{removalMessage(removalOutcome)}</div> : null}
-      {notice ? <div className="plugin-list-state" role="status">{notice}</div> : null}
       {loading && !inventory ? <div className="plugin-list-state"><Spin size="small" /></div> : null}
       {inventory?.items.length === 0 ? <div className="plugin-list-state">未安装公开插件</div> : null}
       {inventory && (inventory.items.length > 0 || builtins.items.length > 0) && filteredBuiltins.length === 0 && filteredPlugins.length === 0 ? <div className="plugin-list-state">未找到匹配插件</div> : null}

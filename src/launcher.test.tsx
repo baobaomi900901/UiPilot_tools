@@ -9242,10 +9242,10 @@ describe('React view and accessibility', () => {
     expect(chooseDirectory.textContent).toContain('选择开发目录')
     expect(mounted.host.querySelector<HTMLButtonElement>('button[aria-label="选择插件包"]')?.textContent).toContain('选择插件包')
     await act(async () => chooseDirectory.click())
-    await vi.waitFor(() => expect(mounted.host.querySelector('.public-prepare')).not.toBeNull())
-    expect(mounted.host.querySelector<HTMLImageElement>('.public-prepare .plugin-icon-image')?.getAttribute('src'))
+    await vi.waitFor(() => expect(document.querySelector('.plugin-install-dialog')).not.toBeNull())
+    expect(document.querySelector<HTMLImageElement>('.plugin-install-dialog .plugin-icon-image')?.getAttribute('src'))
       .toBe('uipilot-public-plugin://localhost/__uipilot_icon/prepared/public-prepare-0000000000000001-0000000000000002/icon.png')
-    const prepare = mounted.host.querySelector<HTMLElement>('.public-prepare')!
+    const prepare = document.querySelector<HTMLElement>('.plugin-install-dialog')!
     expect(prepare.textContent).toContain('独立窗口 · ui.window')
     expect(prepare.textContent).toContain('在默认浏览器打开 HTTP(S) 链接 · url.open')
     expect(prepare.textContent).toContain('选择并读取本地 UTF-8 文本文件（最多 8 KiB） · files.openText')
@@ -9254,13 +9254,15 @@ describe('React view and accessibility', () => {
     expect(prepare.textContent).toContain('剪贴板历史粘贴 · clipboard.history.paste')
     expect(prepare.textContent).toContain('会在本机记录该插件可用的剪贴板历史摘要')
     expect(prepare.textContent).not.toContain('clipboard.read')
-    const confirm = [...mounted.host.querySelectorAll<HTMLButtonElement>('.public-prepare button')]
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('.plugin-install-dialog button')]
       .find((button) => button.textContent?.includes('确认安装'))!
     await act(async () => {
       confirm.focus()
       confirm.click()
     })
     await vi.waitFor(() => expect(fake.client.commitPublicPlugin).toHaveBeenCalledOnce())
+    expect(document.querySelector('.plugin-install-dialog')?.textContent).toContain('插件已安装')
+    await act(async () => document.querySelector<HTMLButtonElement>('.plugin-install-dialog .ant-modal-footer button')!.click())
     await vi.waitFor(() => expect(document.activeElement).toBe(chooseDirectory))
     await mounted.unmount()
     core.destroy()
@@ -9293,9 +9295,9 @@ describe('React view and accessibility', () => {
     await activateSettingsTab(mounted.host, '插件')
     const chooseDirectory = mounted.host.querySelector<HTMLButtonElement>('button[aria-label="选择开发目录"]')!
     await act(async () => chooseDirectory.click())
-    await vi.waitFor(() => expect(mounted.host.querySelector('.public-network-consent')).not.toBeNull())
+    await vi.waitFor(() => expect(document.querySelector('.public-network-consent')).not.toBeNull())
 
-    const consent = mounted.host.querySelector('.public-network-consent')!
+    const consent = document.querySelector('.public-network-consent')!
     expect(consent.textContent).toContain('api.example.com')
     expect(consent.textContent).toContain('auth.example.com')
     expect(consent.textContent).toContain('新增')
@@ -9303,7 +9305,7 @@ describe('React view and accessibility', () => {
     expect(consent.textContent).toContain('不会开放插件 WebView')
     expect(consent.querySelector('a')).toBeNull()
 
-    const cancel = mounted.host.querySelector<HTMLButtonElement>('button[aria-label="取消安装"]')!
+    const cancel = document.querySelector<HTMLButtonElement>('button[aria-label="取消安装"]')!
     await act(async () => cancel.click())
     await vi.waitFor(() => expect(fake.client.cancelPublicPlugin).toHaveBeenCalledWith({
       token: 'public-prepare-0000000000000003-0000000000000004',
@@ -9359,18 +9361,18 @@ describe('React view and accessibility', () => {
     const chooseDirectory = mounted.host.querySelector<HTMLButtonElement>('button[aria-label="选择开发目录"]')!
 
     await act(async () => chooseDirectory.click())
-    await vi.waitFor(() => expect(mounted.host.querySelectorAll('.public-network-added')).toHaveLength(2))
-    expect(mounted.host.querySelector('.public-network-consent')?.textContent).toContain('需要确认')
-    await act(async () => mounted.host.querySelector<HTMLButtonElement>('button[aria-label="取消安装"]')!.click())
+    await vi.waitFor(() => expect(document.querySelectorAll('.public-network-added')).toHaveLength(2))
+    expect(document.querySelector('.public-network-consent')?.textContent).toContain('需要确认')
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="取消安装"]')!.click())
     await vi.waitFor(() => expect(document.activeElement).toBe(chooseDirectory))
 
     await act(async () => chooseDirectory.click())
-    await vi.waitFor(() => expect(mounted.host.querySelector('.public-network-consent')).not.toBeNull())
-    const narrowed = mounted.host.querySelector('.public-network-consent')!
+    await vi.waitFor(() => expect(document.querySelector('.public-network-consent')).not.toBeNull())
+    const narrowed = document.querySelector('.public-network-consent')!
     expect(narrowed.textContent).toContain('api.example.com')
     expect(narrowed.textContent).not.toContain('需要确认')
     expect(narrowed.querySelector('.public-network-added')).toBeNull()
-    await act(async () => mounted.host.querySelector<HTMLButtonElement>('button[aria-label="取消安装"]')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="取消安装"]')!.click())
     await vi.waitFor(() => expect(fake.client.cancelPublicPlugin).toHaveBeenCalledTimes(2))
     await mounted.unmount()
     core.destroy()
@@ -9523,6 +9525,38 @@ describe('real adapter and startup', () => {
     await act(async () => window.dispatchEvent(new Event('pagehide')))
   }
 
+  it.each(['settings home', 'plugin list'])('drops Mac plugin detail on blur-hide and reentry to %s', async destination => {
+    installMatchMedia(false)
+    const { client, emit, emitHidden } = fakeClient()
+    const inventory = { revision: '1', plugins: [{ pluginId: 'com.test.notes', name: 'Notes', description: null,
+      version: '1.0.0', enabled: true, commands: [{ id: 'default', name: 'notes', defaultName: 'notes',
+        nameOverride: null, favorite: true }], permissions: [], settings: [], values: {} }] }
+    const management = { list: vi.fn(async () => inventory) } as unknown as import('./macos-plugin-management-client').MacPluginManagementClient
+    const core = createLauncherCore({ ...client, macPluginManagement: management }, undefined, { ...hostSnapshot('macos'), pluginManagement: true })
+    const view = await mountLauncherView(core)
+    try {
+      await act(async () => { await core.start(); emit(shown('before-blur', 'settings')) })
+      await activateSettingsTab(view.host, '插件')
+      await act(async () => view.host.querySelector<HTMLButtonElement>('.mac-plugin-row')!.click())
+      expect(view.host.querySelector('h1')?.textContent).toBe('Notes')
+
+      if (destination === 'settings home') {
+        await act(async () => emitHidden())
+        await act(async () => emit(shown('after-blur')))
+        await act(async () => view.host.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')!.click())
+        expect(view.host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('通用')
+      } else {
+        // WebKit may deliver queued lifecycle and navigation updates before React paints.
+        await act(async () => {
+          emitHidden(); emit(shown('after-blur')); core.navigate('settings'); core.selectSettingsTab('plugins')
+        })
+        expect(view.host.querySelector('.mac-plugin-row')).not.toBeNull()
+      }
+      expect(view.host.querySelector('h1')?.textContent).toBe('设置')
+      expect(view.host.querySelector('.mac-plugin-detail')).toBeNull()
+    } finally { await view.unmount(); core.destroy() }
+  })
+
   it.each([false, true])('routes Mac plugin feedback to the shared footer without executable services, dark=%s', async (dark) => {
     installMatchMedia(dark)
     const { client: original, emit } = fakeClient()
@@ -9549,6 +9583,11 @@ describe('real adapter and startup', () => {
       await act(async () => view.host.querySelector<HTMLButtonElement>('.public-install-actions [aria-label="刷新"]')!.click())
       expect(footer().textContent).toBe('已刷新')
       await act(async () => view.host.querySelector<HTMLButtonElement>('.mac-plugin-row')!.click())
+      const detail = view.host.querySelector<HTMLElement>('.public-plugin-detail-view')!
+      expect(detail.querySelector('.public-plugin-detail-title')?.textContent).toBe('Settings')
+      expect(document.activeElement).toBe(detail.querySelector('.public-plugin-detail-title'))
+      expect(detail.querySelector('.public-detail-header-actions [aria-pressed="true"]')).not.toBeNull()
+      expect(detail.querySelector('.public-detail-directory')?.textContent).toBe('由宿主管理，无独立插件目录')
       await act(async () => {
         const input = view.host.querySelector<HTMLInputElement>('[aria-label="启动名称"]')!
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'find')
@@ -9568,6 +9607,8 @@ describe('real adapter and startup', () => {
       expect(footer().textContent).toBe('设置已保存。')
       expect(footer().classList.contains('is-action-success')).toBe(true)
       expect(view.host.querySelector('.mac-plugin-management')!.textContent).not.toContain('设置已保存。')
+      await act(async () => detail.querySelector<HTMLButtonElement>('[aria-label="返回插件列表"]')!.click())
+      expect(view.host.querySelector('.public-plugin-detail-view')).toBeNull()
       await activateSettingsTab(view.host, '通用')
       expect(footer().textContent).not.toContain('设置已保存。')
 
@@ -10908,7 +10949,7 @@ describe('credential consent and settings', () => {
       vi.mocked(ui.client.preparePublicPlugin).mockResolvedValue({ token: 'candidate', pluginId: item.pluginId, name: item.name, version: '2.0.0', permissions: ['network.https'], isUpdate: true, operation: 'replace', previousVersion: '1.0.0', sourceVerified: false, iconUrl: null,
         network: { ...item.network, credentials: [{ ...credential, settingKey: 'candidate-token' }], addedHttpsHosts: [], addedCredentialIds: ['service-token'], requiresNetworkConsent: true } })
       await act(async () => button('选择开发目录').click())
-      const consent = ui.host.querySelector('.public-network-consent')!
+      const consent = document.querySelector('[role=dialog] .public-network-consent')!
       expect(consent.textContent).toContain('candidate-token')
       expect(consent.textContent).toContain('service-token')
       expect(consent.textContent).toContain('Bearer')
@@ -12829,7 +12870,7 @@ it('validates closed Mac catalog identity and never accepts executable rows thro
 it.each(['context', 'keyboard'] as const)('opens the exact Mac command settings from %s without running plugins', async (entry) => {
   installMatchMedia(false)
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
-  const { client: baseClient, emit } = fakeClient()
+  const { client: baseClient, emit, emitHidden } = fakeClient()
   const pluginId = 'com.test.multi'
   const installed = { revision: '4', plugins: [{ pluginId, name: 'Multi', description: '', version: '1.0.0', enabled: true,
     commands: [
@@ -12852,23 +12893,40 @@ it.each(['context', 'keyboard'] as const)('opens the exact Mac command settings 
     expect(document.querySelector('.uipilot-context-actions')).toBeNull()
     if (entry === 'context') await act(async () => view.host.querySelector('[role="option"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
     else await act(async () => view.host.querySelector('[role="combobox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })))
-    const action = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"], .uipilot-context-action')].find(e => e.textContent === '插件设置')
+    const action = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"], .uipilot-context-action')].find(e => e.textContent === (entry === 'context' ? '插件设置' : '查看所选插件详情'))
     await vi.waitFor(() => expect(action()).toBeDefined())
     expect(view.host.querySelector('.launcher-operations-trigger')?.textContent).toContain('⌘+K')
     if (entry === 'keyboard') {
-      expect(document.activeElement).toBe(action())
+      expect(document.activeElement?.textContent).toBe('打开 UiPilot 设置')
       await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })))
-      expect(document.activeElement?.textContent).toBe('打开设置')
-      await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })))
+      expect(document.activeElement).toBe(action())
       await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
     } else await act(async () => action()!.click())
     await vi.waitFor(() => expect(view.host.querySelector<HTMLInputElement>('[aria-label="启动名称"]')?.value).toBe('mac-upper'))
     expect(core.getSnapshot().settingsTab).toBe('plugins')
     expect(view.host.querySelector('[aria-label="取消常用"]')).not.toBeNull()
-    expect(document.activeElement).toBe(view.host.querySelector('.mac-plugin-detail h2'))
+    expect(document.activeElement).toBe(view.host.querySelector('h1.public-plugin-detail-title'))
+    expect(document.activeElement?.textContent).toBe('Multi')
     expect(client.executeResult).not.toHaveBeenCalled()
     expect(client.openPluginPanel).not.toHaveBeenCalled()
     expect(client.listPublicPlugins).not.toHaveBeenCalled()
+    if (entry === 'keyboard') {
+      await act(async () => emitHidden())
+      await act(async () => emit(shown('mac-reopened')))
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+      const key = (key: string, metaKey = false) => act(async () =>
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey, bubbles: true, cancelable: true })))
+      await key('k', true)
+      await key('ArrowDown')
+      expect(document.activeElement?.textContent).toBe('查看所选插件详情')
+      await key('ArrowUp')
+      expect(document.querySelector('.uipilot-context-action.is-active')?.textContent).toBe('打开 UiPilot 设置')
+      await key('Enter')
+      expect(view.host.querySelector('h1')?.textContent).toBe('设置')
+      expect(core.getSnapshot().settingsTab).toBe('general')
+      expect(view.host.querySelector('.mac-plugin-detail')).toBeNull()
+      return
+    }
     // Command+F from a Mac detail returns to the list, keeping keyboard navigation usable.
     await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true, cancelable: true })))
     expect(document.activeElement).toBe(view.host.querySelector('[aria-label="搜索插件名称或启动命令"]'))

@@ -1453,7 +1453,6 @@ label,
 }
 
 .public-install-actions,
-.public-prepare,
 .public-name-control,
 .public-secret-control,
 .public-permissions,
@@ -1468,13 +1467,8 @@ label,
   gap: 6px;
 }
 
-.public-prepare,
 .public-permissions {
   flex-wrap: wrap;
-}
-
-.public-prepare {
-  padding: 8px 0 12px;
 }
 
 .public-plugin-filter {
@@ -2364,8 +2358,7 @@ label,
     justify-content: flex-start;
   }
   .public-name-control,
-  .public-secret-control,
-  .public-prepare {
+  .public-secret-control {
     align-items: stretch;
     flex-direction: column;
   }
@@ -2894,6 +2887,21 @@ label,
   font-weight: 500;
 }
 
+.plugin-install-dialog .ant-modal-container {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 32px);
+}
+.plugin-install-dialog .ant-modal-body {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  min-height: 0;
+}
+.plugin-install-dialog .ant-modal-header,
+.plugin-install-dialog .ant-modal-footer { flex: none; }
+
+.plugin-install-name { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+
 .public-secret-actions [aria-disabled='true'] {
   opacity: 0.6;
   cursor: wait;
@@ -3155,3 +3163,6 @@ label,
 .plugin-share-message { margin:auto; padding:16px; text-align:center; }
 .plugin-share-message [role=alert] { color:var(--uipilot-ui-destructive); }
 .launcher-image-commands { display: flex; align-items: center; gap: 8px; }
+
+.plugin-install-success { color: var(--uipilot-ui-icon-green); }
+.plugin-install-error { color: var(--uipilot-ui-destructive); }

@@ -383,8 +383,8 @@ enum Picker {
 impl Picker {
     fn config(self) -> (bool, &'static str, &'static str, &'static str) {
         match self {
-            Self::Plugin(SourceKind::Directory) => (true,"选择插件","检查插件","选择包含 plugin.json 的插件目录。检查后确认安装；当前仅保存配置，不运行插件。"),
-            Self::Plugin(SourceKind::Archive) => (false,"选择插件","检查插件","选择 .uipilot-plugin 文件。检查后确认安装；当前仅保存配置，不运行插件。"),
+            Self::Plugin(SourceKind::Directory) => (true,"选择开发目录","检查插件","请选择包含 plugin.json 的目录。"),
+            Self::Plugin(SourceKind::Archive) => (false,"选择插件包","检查插件","请选择 .uipilot-plugin 文件。"),
             Self::Icon => (false,"选择 128×128 PNG 图标","选择图标","选择 128×128 PNG 图片，最大 256 KiB。"),
             #[cfg(feature="macos-plugin-runtime-acceptance")]
             Self::HistoryFolder => (true,"选择文件历史目录","授权此目录","仅在本次 UiPilot 会话中，允许当前插件收集和复制所选目录内的文件引用。复制仍需单独授权。"),

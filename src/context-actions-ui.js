@@ -138,7 +138,7 @@ export function createContextActionsMenu(document, onError = () => {}) {
         .uipilot-context-actions-track:hover .uipilot-context-actions-thumb { opacity:1; }
         .uipilot-context-actions h3 { margin:4px 8px; font:12px/24px system-ui,sans-serif; color:var(--uipilot-color-text-muted,var(--uipilot-ui-muted-foreground,#aaa)); }
         .uipilot-context-action { all:unset; box-sizing:border-box; display:flex; width:100%; align-items:center; gap:10px; padding:8px; border-radius:6px; cursor:pointer; }
-        .uipilot-context-action.is-active,.uipilot-context-action:focus-visible,.uipilot-context-action:hover { outline:none; background:var(--uipilot-color-selection,var(--uipilot-ui-selection,#5554)); }
+        .uipilot-context-action.is-active { outline:none; background:var(--uipilot-color-selection,var(--uipilot-ui-selection,#5554)); }
         .uipilot-context-action[aria-disabled=true] { cursor:default; opacity:.5; }
         .uipilot-context-action svg { width:16px; height:16px; flex:none; }
         .uipilot-context-action-label { flex:1; min-width:0; overflow-wrap:anywhere; }
