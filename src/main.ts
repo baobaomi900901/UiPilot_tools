@@ -48,6 +48,7 @@ import {
 } from './protocol'
 
 const trayRecovery = new URLSearchParams(window.location.search).get('uipilotTrayRecovery')
+const startupArgs: [] | [{ trayRecovery: string }] = trayRecovery ? [{ trayRecovery }] : []
 
 export const client: LauncherClient = {
   macLauncherImage: {
@@ -245,9 +246,7 @@ export const client: LauncherClient = {
     if (!outcome) throw { code: 'pluginDeleteFailed', message: 'plugin delete failed' }
     return outcome
   },
-  loadSettings: () => trayRecovery
-    ? invoke<SettingsView>('load_settings', { trayRecovery })
-    : invoke<SettingsView>('load_settings'),
+  loadSettings: () => invoke<SettingsView>('load_settings', ...startupArgs),
   saveSettings: (input) => invoke<void>('save_settings', input),
   saveHotkey: (input) => invoke<HotkeySettingsView>('save_hotkey', input),
   selectScreenshotSaveDirectory: () => invoke<ScreenshotSaveDirectoryView | null>('select_screenshot_save_directory'),
