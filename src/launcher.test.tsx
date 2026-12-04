@@ -52,6 +52,7 @@ import {
   type LauncherClient,
   type FindClient,
   type LauncherShown,
+  type PublicPluginInventory,
   type PluginInventorySnapshot,
   type PluginInventoryView,
   type PluginPanelCommandResult,
@@ -11587,8 +11588,9 @@ it.each(['pair', 'removed', 'empty', 'moved'] as const)('restores favorite focus
     await vi.waitFor(() => expect(mounted.host.querySelectorAll('[role="option"]')).toHaveLength(2))
     const target = mounted.host.querySelectorAll<HTMLElement>('[role="option"]')[1]!
     await act(async () => target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })))
-    await vi.waitFor(() => expect(document.querySelector('[role="menuitem"]')).not.toBeNull())
-    await act(async () => document.querySelector<HTMLElement>('[role="menuitem"]')!.click())
+    const favorite = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === '设为常用')
+    await vi.waitFor(() => expect(favorite()).toBeDefined())
+    await act(async () => favorite()!.click())
     expect(fake.client.setPublicPluginFavorite).toHaveBeenCalledWith({ pluginId: 'com.example.multi', commandId: 'constructor', favorite: true })
     const query = mounted.host.querySelector<HTMLInputElement>('[role="combobox"]')!
     if (scenario === 'moved') {
@@ -12957,6 +12959,87 @@ it('validates closed Mac catalog identity and never accepts executable rows thro
 })
 
 
+describe('Windows launcher plugin details', () => {
+  const pluginId = 'com.example.multi'
+  const inventory: PublicPluginInventory = { revision: '12', hotkeyRevision: '4', items: [{
+    pluginId, name: 'Multi', version: '1.0.0', source: 'localPackage', description: '', installationDirectory: null,
+    generation: 1, enabled: true, fault: null, network: null, iconUrl: null, permissions: [], settings: [],
+    commands: ['first', 'second'].map(commandId => ({
+      commandId, effectiveName: 'renamed-' + commandId, defaultName: commandId, nameOverride: 'renamed-' + commandId,
+      hotkey: null, hotkeyStatus: 'unset', favorite: commandId === 'second',
+    })),
+  }] }
+  async function openMenu(mode: 'mainResultActivation' | 'windowActivation' | 'panelActivation' = 'mainResultActivation') {
+    installMatchMedia(false)
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    const { client, emit } = fakeClient()
+    const rows: ResultItem[] = inventory.items[0].commands.map(({ commandId, effectiveName, favorite }) => {
+      const command = { pluginId, commandId, favorite, initialArgument: '' }
+      return {
+        resultId: 'row-' + commandId, title: '/' + effectiveName, hasDefaultAction: false,
+        activation: mode === 'panelActivation' ? { kind: mode, ...command } : { kind: mode, ...command, commandLabel: effectiveName },
+        favorite: { target: { kind: 'publicPlugin', pluginId, commandId }, favorite },
+      }
+    })
+    vi.mocked(client.searchApps).mockResolvedValue({ requestId: 'windows-rows', items: rows })
+    vi.mocked(client.listPublicPlugins).mockResolvedValue(inventory)
+    const core = createLauncherCore(client)
+    await core.start()
+    const view = await mountLauncherView(core)
+    await act(async () => emit(shown('windows-details')))
+    const row = () => [...view.host.querySelectorAll<HTMLElement>('[role="option"]')].find(e => e.textContent?.includes('/renamed-second'))
+    await vi.waitFor(() => expect(row()).toBeDefined())
+    const menuItem = (name: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(e => e.textContent === name)
+    await act(async () => row()!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+    await vi.waitFor(() => expect(menuItem('插件详情')).toBeDefined())
+    expect(menuItem('取消常用')).toBeDefined()
+    return { client, core, view, clickDetails: () => act(async () => menuItem('插件详情')!.click()) }
+  }
+
+  it.each(['mainResultActivation', 'panelActivation', 'windowActivation'] as const)('opens the matching renamed command from a %s row', async mode => {
+    const { client, core, view, clickDetails } = await openMenu(mode)
+    try {
+      await clickDetails()
+      const detail = view.host.querySelector<HTMLElement>('[aria-label="Multi 插件详情"]')
+      expect(document.activeElement).toBe(detail)
+      expect(detail?.querySelector<HTMLSelectElement>('[aria-label="选择启动命令"]')?.value).toBe('second')
+      expect(detail?.querySelector('[aria-label="取消常用 second"]')?.getAttribute('aria-pressed')).toBe('true')
+      expect(core.getSnapshot().settingsTab).toBe('plugins')
+      expect(client.listPublicPlugins).toHaveBeenCalledTimes(1)
+      expect(client.executeResult).not.toHaveBeenCalled()
+      expect(client.setPublicPluginFavorite).not.toHaveBeenCalled()
+      await act(async () => detail!.querySelector<HTMLElement>('[aria-label="返回插件列表"]')!.click())
+      expect(view.host.querySelector('[aria-label="Multi 插件详情"]')).toBeNull()
+      expect(core.getSnapshot().settingsTab).toBe('plugins')
+    } finally { await view.unmount(); core.destroy() }
+  })
+
+  it.each(['removed command', 'unavailable', 'stale selection', 'stale visit'] as const)('handles %s during the inventory read', async cause => {
+    const { client, core, view, clickDetails } = await openMenu()
+    try {
+      const pending = deferred<PublicPluginInventory>()
+      vi.mocked(client.listPublicPlugins).mockReturnValueOnce(pending.promise)
+      await clickDetails()
+      if (cause === 'stale selection') {
+        for (const title of ['/renamed-first', '/renamed-second']) {
+          await act(async () => core.selectResult(core.getSnapshot().results.findIndex(row => row.title === title)))
+        }
+      }
+      if (cause === 'stale visit') await act(async () => core.navigate('settings'))
+      await act(async () => {
+        if (cause === 'unavailable') pending.reject(new Error('inventory unavailable'))
+        else if (cause === 'removed command') pending.resolve({ ...inventory, items: [{ ...inventory.items[0], commands: inventory.items[0].commands.slice(0, 1) }] })
+        else pending.resolve(inventory)
+      })
+      expect(view.host.querySelector('[aria-label="Multi 插件详情"]')).toBeNull()
+      if (cause === 'removed command') expect(view.host.textContent).toContain('插件或命令已移除')
+      if (cause === 'unavailable') expect(view.host.textContent).toContain('无法加载插件详情')
+      expect(core.getSnapshot().view).toBe(cause === 'stale visit' ? 'settings' : 'launcher')
+      if (cause === 'stale visit') expect(core.getSnapshot().settingsTab).toBe('general')
+    } finally { await view.unmount(); core.destroy() }
+  })
+})
+
 it.each(['context', 'keyboard'] as const)('opens the exact Mac command settings from %s without running plugins', async (entry) => {
   installMatchMedia(false)
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
@@ -12983,7 +13066,7 @@ it.each(['context', 'keyboard'] as const)('opens the exact Mac command settings 
     expect(document.querySelector('.uipilot-context-actions')).toBeNull()
     if (entry === 'context') await act(async () => view.host.querySelector('[role="option"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
     else await act(async () => view.host.querySelector('[role="combobox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })))
-    const action = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"], .uipilot-context-action')].find(e => e.textContent === (entry === 'context' ? '插件设置' : '查看所选插件详情'))
+    const action = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"], .uipilot-context-action')].find(e => e.textContent === (entry === 'context' ? '插件详情' : '查看所选插件详情'))
     await vi.waitFor(() => expect(action()).toBeDefined())
     expect(view.host.querySelector('.launcher-operations-trigger')?.textContent).toContain('⌘+K')
     if (entry === 'keyboard') {

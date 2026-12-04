@@ -382,8 +382,9 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const [publicPluginRemovalOutcome, setPublicPluginRemovalOutcome] = useState<PublicPluginRemovalOutcome | null>(null)
   const [detailHeaderActions, setDetailHeaderActions] = useState<HTMLDivElement | null>(null)
   const [builtinFeatureDetail, setBuiltinFeatureDetail] = useState<BuiltinFeatureView | null>(null)
-  const [publicPluginDetail, setPublicPluginDetail] = useState<{ plugin: PublicPluginInventoryItem; revision: string; hotkeyRevision: string; session: number } | null>(null)
+  const [publicPluginDetail, setPublicPluginDetail] = useState<{ plugin: PublicPluginInventoryItem; revision: string; hotkeyRevision: string; session: number; commandId?: string } | null>(null)
   const detailSession = useRef(0)
+  const detailLookup = useRef(0)
   const detailReload = useRef(0)
   const detailReloadPending = useRef<{
     session: number
@@ -938,18 +939,56 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   useEffect(() => {
     if (macPluginTarget && (snapshot.view !== 'settings' || snapshot.invocationId !== macPluginTarget.invocationId || snapshot.viewEpoch !== macPluginTarget.viewEpoch || snapshot.settingsTab !== 'plugins')) clearMacPluginTarget()
   }, [macPluginTarget, snapshot.view, snapshot.invocationId, snapshot.viewEpoch, snapshot.settingsTab, clearMacPluginTarget])
-  const canOpenMacPluginSettings = (item: (typeof snapshot.results)[number]) =>
-    core.capabilities.platform === 'macos' && core.capabilities.pluginManagement && !core.capabilities.plugins && item.favorite?.target.kind === 'publicPlugin'
-  const openMacPluginSettings = (item: (typeof snapshot.results)[number]) => {
-    const now = core.getSnapshot()
-    if (!canOpenMacPluginSettings(item) || item.favorite?.target.kind !== 'publicPlugin' || now.view !== 'launcher' || !now.invocationId ||
-        now.invocationId !== snapshot.invocationId || now.viewEpoch !== snapshot.viewEpoch || now.querySequence !== snapshot.querySequence || !now.results.some(row => row.key === item.key)) return
+  useLayoutEffect(() => () => { detailLookup.current++ }, [
+    snapshot.invocationId, snapshot.viewEpoch, snapshot.querySequence, snapshot.queryControlValue, snapshot.results[snapshot.selectedIndex]?.key,
+  ])
+
+  const canOpenPluginDetails = (item: (typeof snapshot.results)[number]) =>
+    item.favorite?.target.kind === 'publicPlugin' && (core.capabilities.platform === 'windows'
+      ? core.capabilities.plugins
+      : core.capabilities.pluginManagement && !core.capabilities.plugins)
+
+  const showPublicPluginDetails = (plugin: PublicPluginInventoryItem, revision: string, hotkeyRevision: string, commandId?: string) => {
+    setPublicPluginRemovalOutcome(null)
+    setPublicPluginDetail({ plugin, revision, hotkeyRevision, commandId, session: ++detailSession.current })
+  }
+
+  const openPluginDetails = async (item: (typeof snapshot.results)[number]) => {
+    const target = item.favorite?.target
+    if (!canOpenPluginDetails(item) || target?.kind !== 'publicPlugin' || !snapshot.invocationId) return
+    const currentResult = () => {
+      const now = core.getSnapshot()
+      return now.view === 'launcher' && !now.hidePending && !now.executePending && !now.compositionPreview &&
+        now.invocationId === snapshot.invocationId && now.viewEpoch === snapshot.viewEpoch &&
+        now.querySequence === snapshot.querySequence && now.queryControlValue === snapshot.queryControlValue &&
+        now.results[now.selectedIndex]?.key === item.key
+    }
+    if (!currentResult()) return
     favoriteFocusTarget.current = undefined
     core.closePluginContextMenu()
-    core.navigate('settings')
-    core.selectSettingsTab('plugins')
-    const destination = core.getSnapshot()
-    setMacPluginTarget({ pluginId: item.favorite.target.pluginId, commandId: item.favorite.target.commandId, invocationId: now.invocationId, viewEpoch: destination.viewEpoch })
+    if (core.capabilities.platform === 'macos') {
+      core.navigate('settings')
+      core.selectSettingsTab('plugins')
+      setMacPluginTarget({ pluginId: target.pluginId, commandId: target.commandId, invocationId: snapshot.invocationId, viewEpoch: core.getSnapshot().viewEpoch })
+      return
+    }
+
+    const request = ++detailLookup.current
+    setOperationsError('')
+    try {
+      const inventory = await core.client.listPublicPlugins()
+      if (request !== detailLookup.current || !currentResult()) return
+      const plugin = inventory.items.find(row => row.pluginId === target.pluginId)
+      if (!plugin?.commands.some(command => command.commandId === target.commandId)) {
+        setOperationsError('插件或命令已移除，请重新搜索。')
+        return
+      }
+      core.navigate('settings')
+      core.selectSettingsTab('plugins')
+      showPublicPluginDetails(plugin, inventory.revision, inventory.hotkeyRevision, target.commandId)
+    } catch {
+      if (request === detailLookup.current && currentResult()) setOperationsError('无法加载插件详情，请重试。')
+    }
   }
 
   const file = snapshot.file
@@ -1043,8 +1082,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     }
     if (file) context.push({ id: 'open-file', title: '打开选中项', shortcut: 'Enter', icon: 'arrow', disabledReason: file.selected ? undefined : '没有选中项', run: () => core.keyDown('Enter', false) })
     global.push({ id: 'settings', title: snapshot.view === 'settings' ? '返回启动器' : '打开 UiPilot 设置', icon: 'settings', run: () => { const navigate = () => core.navigate(snapshot.view === 'settings' ? 'launcher' : 'settings'); if (snapshot.view === 'settings' && activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(navigate); else navigate() } })
-    if (launcherResultsActive && statusResult && canOpenMacPluginSettings(statusResult)) {
-      global.push({ id: 'plugin-settings', title: '查看所选插件详情', icon: 'eye', run: owned(() => openMacPluginSettings(statusResult)) })
+    if (launcherResultsActive && statusResult && canOpenPluginDetails(statusResult)) {
+      global.push({ id: 'plugin-settings', title: '查看所选插件详情', icon: 'eye', run: owned(() => openPluginDetails(statusResult)) })
     }
     global.push({ id: 'hide', title: '隐藏窗口', shortcut: 'Esc', icon: 'close', run: () => { if (snapshot.view === 'settings' && activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(core.requestHide); else core.requestHide() } })
     setOperationsOpen(true)
@@ -1433,7 +1472,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const renderLauncherResult = (item: (typeof snapshot.results)[number], index: number) => {
     const resultFavorite = item.favorite
     const hasActions = Boolean(item.actions?.length)
-    const hasPluginSettings = canOpenMacPluginSettings(item)
+    const hasPluginDetails = canOpenPluginDetails(item)
     const row = (
       <div
         key={item.key}
@@ -1449,7 +1488,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
           core.activateResult(index)
         }}
         onFocus={() => core.selectResult(index)}
-        onContextMenu={resultFavorite || hasActions || hasPluginSettings ? (event) => event.preventDefault() : undefined}
+        onContextMenu={resultFavorite || hasActions || hasPluginDetails ? (event) => event.preventDefault() : undefined}
         ref={(element) => {
           if (element) optionRefs.current.set(item.key, element)
           else optionRefs.current.delete(item.key)
@@ -1498,7 +1537,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         </span>
       </div>
     )
-    if (previewingResults || (!resultFavorite && !hasActions && !hasPluginSettings)) return row
+    if (previewingResults || (!resultFavorite && !hasActions && !hasPluginDetails)) return row
     return (
       <Dropdown
         key={item.key}
@@ -1511,7 +1550,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
           items: [
             ...(item.actions ?? []).map((action, actionIndex) => ({ key: `action-${actionIndex}`, label: action.title, disabled: snapshot.resultActionsDisabled })),
             ...(hasActions && resultFavorite ? [{ key: 'separator', type: 'divider' as const }] : []),
-            ...(hasPluginSettings ? [{ key: 'plugin-settings', label: '插件设置' }] : []),
+            ...(hasPluginDetails ? [{ key: 'plugin-settings', label: '插件详情' }] : []),
             ...(resultFavorite ? [{
               key: 'favorite',
               label: resultFavorite.favorite ? '取消常用' : '设为常用',
@@ -1548,7 +1587,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               if (action) core.executeResultAction(index, action.actionId)
               return
             }
-            if (key === 'plugin-settings') { openMacPluginSettings(item); return }
+            if (key === 'plugin-settings') { void openPluginDetails(item); return }
             if (!resultFavorite) return
             favoriteFocusTarget.current = {
               invocationId: snapshot.invocationId,
@@ -2379,7 +2418,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const pluginSettingsPanel = (
     <OverlayScrollbarsComponent className="settings-tab-panel settings-plugin-panel" options={settingsScrollbarOptions}>
       <div className="settings-scroll-content">
-        {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement onDetailChange={setMacPluginDetailName} headerActions={macDetailActions} selectionClient={core.capabilities.macSelectionShortcutSettings ? core.client : undefined} commandShortcuts={core.capabilities.macPluginCommandShortcutSettings} onRecordingPhase={handleHotkeyRecordingPhase} mainResults={core.capabilities.macPluginMainResults} panels={core.capabilities.macPluginPanels} windows={core.capabilities.macPluginWindows} ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setMacPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={(plugin, revision, hotkeyRevision) => { setPublicPluginRemovalOutcome(null); setPublicPluginDetail({ plugin, revision, hotkeyRevision, session: ++detailSession.current }) }} />}
+        {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement onDetailChange={setMacPluginDetailName} headerActions={macDetailActions} selectionClient={core.capabilities.macSelectionShortcutSettings ? core.client : undefined} commandShortcuts={core.capabilities.macPluginCommandShortcutSettings} onRecordingPhase={handleHotkeyRecordingPhase} mainResults={core.capabilities.macPluginMainResults} panels={core.capabilities.macPluginPanels} windows={core.capabilities.macPluginWindows} ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setMacPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={showPublicPluginDetails} />}
         {showLegacyPluginInventory ? (
         <section className="plugin-inventory" aria-labelledby="plugin-inventory-title">
         <div className="plugin-inventory-header">
@@ -2543,6 +2582,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
             client={core.client}
             key={`${selectedPublicPlugin.pluginId}:${publicPluginDetail!.session}`}
             plugin={selectedPublicPlugin}
+            initialCommandId={publicPluginDetail!.commandId}
             headerActionsTarget={detailHeaderActions}
             onRemoved={(outcome) => { setPublicPluginRemovalOutcome(outcome); closePublicPluginDetail() }}
             inventoryRevision={publicPluginDetail!.revision}

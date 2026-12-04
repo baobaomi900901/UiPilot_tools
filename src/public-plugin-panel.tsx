@@ -348,9 +348,10 @@ export function PublicPluginRecovery({ client, plugin, inventoryRevision, reload
   </div>
 }
 
-export function PublicPluginDetail({ client, plugin, inventoryRevision, hotkeyRevision = '0', onRecordingPhase, reload, headerActionsTarget, onRemoved }: {
+export function PublicPluginDetail({ client, plugin, initialCommandId, inventoryRevision, hotkeyRevision = '0', onRecordingPhase, reload, headerActionsTarget, onRemoved }: {
   client: LauncherClient
   plugin: PublicPluginInventoryItem
+  initialCommandId?: string
   inventoryRevision: string
   hotkeyRevision?: string
   headerActionsTarget?: HTMLElement | null
@@ -359,7 +360,7 @@ export function PublicPluginDetail({ client, plugin, inventoryRevision, hotkeyRe
   reload: (beforePublish?: (revision: string) => void) => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
-  const [selectedCommandId, setSelectedCommandId] = useState(plugin.commands[0]?.commandId ?? '')
+  const [selectedCommandId, setSelectedCommandId] = useState(initialCommandId ?? plugin.commands[0]?.commandId ?? '')
   const selectedCommand = plugin.commands.find((command) => command.commandId === selectedCommandId) ?? plugin.commands[0]
   const submitCommand = useRef<(() => Promise<boolean>) | null>(null)
   const switching = useRef(false)
