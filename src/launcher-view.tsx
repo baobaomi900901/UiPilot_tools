@@ -32,10 +32,12 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
 } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { AppVersion } from './app-version'
@@ -68,13 +70,43 @@ import { formatHotkeyDisplay } from './hotkey-recorder'
 
 // Keep native editing on other platforms; scope the WK navigation workaround to
 // editable Quicklinks fields, including the portaled creation dialog.
-function QuicklinkTextInput({ platform, ...props }: InputProps & { platform: string }) {
-  const ref = useRef<InputRef>(null)
+function QuicklinkTextInput({ platform, inputRef, ...props }: InputProps & { platform: string; inputRef?: RefObject<InputRef | null> }) {
+  const localRef = useRef<InputRef>(null)
+  const ref = inputRef ?? localRef
   useEffect(() => {
     const input = ref.current?.input
     if (platform === 'macos' && input) return bindMacTextNavigation(input)
-  }, [platform])
+  }, [platform, ref])
   return <Input {...props} ref={ref} />
+}
+
+function QuicklinkTemplateField({ platform, value, disabled, onChange }: {
+  platform: string
+  value: string
+  disabled: boolean
+  onChange: (value: string) => void
+}) {
+  const id = useId()
+  const ref = useRef<InputRef>(null)
+  const insertQuery = () => {
+    const input = ref.current?.input
+    if (!input || input.disabled) return
+    const start = input.selectionStart ?? input.value.length
+    const end = input.selectionEnd ?? start
+    input.focus()
+    input.setRangeText('{Query}', start, end, 'end')
+    onChange(input.value)
+  }
+  return <div className="quicklinks-form-row quicklink-template-field">
+    <div className="quicklink-template-label">
+      <label htmlFor={id}>链接</label>
+      <Button htmlType="button" size="small" aria-label="插入 {Query}" disabled={disabled}
+        onMouseDown={event => event.preventDefault()} onClick={insertQuery}>{'{Query}'}</Button>
+    </div>
+    <QuicklinkTextInput platform={platform} inputRef={ref} id={id} aria-label="链接"
+      placeholder="https://search.jd.com/Search?keyword={Query}"
+      value={value} disabled={disabled} onChange={event => onChange(event.target.value)} />
+  </div>
 }
 
 export interface LauncherViewProps {
@@ -2047,15 +2079,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                       </Button>
                     </div>
                   </Form.Item>
-                  <Form.Item label="链接" className="quicklinks-form-row">
-                    <QuicklinkTextInput platform={core.capabilities.platform}
-                      aria-label="链接"
-                      value={quicklinksDraft?.template ?? ''}
-                      disabled={quicklinksBusy}
-                      placeholder="https://search.jd.com/Search?keyword={Query}"
-                      onChange={(event) => core.setQuicklinkDraft('template', event.target.value)}
-                    />
-                  </Form.Item>
+                  <QuicklinkTemplateField platform={core.capabilities.platform} value={quicklinksDraft?.template ?? ''}
+                    disabled={quicklinksBusy} onChange={value => core.setQuicklinkDraft('template', value)} />
                   {quicklinks.error && core.capabilities.platform !== 'macos' ? <div className="quicklinks-error">{quicklinks.error}</div> : null}
                   <div className="quicklinks-actions">
                     <Button
@@ -2170,15 +2195,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                   </Button>
                 </div>
               </Form.Item>
-              <Form.Item label="链接">
-                <QuicklinkTextInput platform={core.capabilities.platform}
-                  aria-label="链接"
-                  value={quicklinksCreateDraft?.template ?? ''}
-                  disabled={quicklinksBusy}
-                  placeholder="https://search.jd.com/Search?keyword={Query}"
-                  onChange={(event) => core.setNewQuicklinkDraft('template', event.target.value)}
-                />
-              </Form.Item>
+              <QuicklinkTemplateField platform={core.capabilities.platform} value={quicklinksCreateDraft?.template ?? ''}
+                disabled={quicklinksBusy} onChange={value => core.setNewQuicklinkDraft('template', value)} />
               {quicklinks.error ? <div className="quicklinks-error">{quicklinks.error}</div> : null}
             </Form>
             <div className="dialog-actions">

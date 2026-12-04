@@ -519,6 +519,29 @@ label,
   column-gap: 10px;
 }
 
+.quicklink-template-field {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.quicklink-template-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.quicklink-template-label .ant-btn {
+  padding-inline: 3px;
+  font-size: 12px;
+}
+.quicklinks-editor .quicklink-template-field {
+  grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+}
+.quicklinks-editor .quicklink-template-label > label {
+  color: var(--uipilot-ui-muted-foreground);
+}
+
 .quicklinks-editor .quicklinks-form-row-icon .ant-form-item-row {
   align-items: start;
 }

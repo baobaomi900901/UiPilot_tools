@@ -2058,6 +2058,64 @@ describe('shown and search ownership', () => {
     }
   })
 
+  it.each(['windows', 'macos'] as const)('inserts {Query} at the URL selection in the edit and creation forms on %s', async platform => {
+    installMatchMedia(false)
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    const { client, emit } = fakeClient()
+    const core = createLauncherCore(client, undefined, { ...previewCapabilities, platform })
+    vi.mocked(client.searchApps).mockResolvedValue({ requestId: 'links', items: [{
+      resultId: 'links', title: '/quicklinks', activation: { kind: 'openQuicklinks' }, hasDefaultAction: false,
+    }] })
+    const template = 'https://example.test/?q=中文&lang=en'
+    vi.mocked(client.listQuicklinks).mockResolvedValue({ items: [quicklinkView({ id: 'link', template })] })
+    await core.start()
+    const mounted = await mountLauncherView(core)
+    const field = (selector: string) => {
+      const container = mounted.host.querySelector(selector)!
+      return {
+        input: container.querySelector<HTMLInputElement>('input[aria-label="链接"]')!,
+        insert: container.querySelector<HTMLButtonElement>('button[aria-label="插入 {Query}"]')!,
+      }
+    }
+    try {
+      await act(async () => emit(shown('insert-query')))
+      await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+      await act(async () => core.keyDown('Enter', false))
+      await vi.waitFor(() => expect(core.getSnapshot().quicklinks?.status).toBe('ready'))
+      await act(async () => core.selectQuicklink('link'))
+      const edit = field('.quicklinks-editor')
+      const start = template.indexOf('中文')
+      edit.input.focus()
+      edit.input.setSelectionRange(start, start + 2, 'backward')
+      edit.insert.focus()
+      expect(edit.insert.type).toBe('button')
+      await act(async () => edit.insert.click())
+      const replaced = template.replace('中文', '{Query}')
+      expect(edit.input.value).toBe(replaced)
+      expect(core.getSnapshot().quicklinks?.draft.template).toBe(replaced)
+      expect(document.activeElement).toBe(edit.input)
+      expect([edit.input.selectionStart, edit.input.selectionEnd]).toEqual([start + 7, start + 7])
+
+      await act(async () => core.newQuicklink())
+      const create = field('.quicklink-create-dialog')
+      expect(create.insert.type).toBe('button')
+      await act(async () => create.insert.click())
+      expect(create.input.value).toBe('{Query}')
+      expect(document.activeElement).toBe(create.input)
+      expect(create.input.selectionStart).toBe(7)
+      await act(async () => core.setNewQuicklinkDraft('template', template))
+      create.input.setSelectionRange(start, start)
+      await act(async () => create.insert.click())
+      expect(core.getSnapshot().quicklinks?.createDraft?.template).toBe(template.slice(0, start) + '{Query}' + template.slice(start))
+      expect(create.input.selectionEnd).toBe(start + 7)
+      expect(core.getSnapshot().quicklinks?.draft.template).toBe(replaced)
+      expect(client.saveQuicklink).not.toHaveBeenCalled()
+    } finally {
+      await mounted.unmount()
+      core.destroy()
+    }
+  })
+
   it('opens the quicklink creation dialog from Ctrl+N without replacing the selected editor', async () => {
     installMatchMedia(false)
     const { core, client, emit } = await startedCore()
