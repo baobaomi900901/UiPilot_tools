@@ -12,11 +12,16 @@ struct Fake(Arc<Objects>);
 struct Objects {
     items: Mutex<BTreeMap<Address, Vec<u8>>>,
     locked: AtomicBool,
+    missing_entitlement: AtomicBool,
+    put_unconfirmed: AtomicBool,
     calls: AtomicUsize,
 }
 impl Fake {
     fn check(&self) -> KeyResult<()> {
         self.0.calls.fetch_add(1, Ordering::Relaxed);
+        if self.0.missing_entitlement.load(Ordering::Relaxed) {
+            return Err(VaultError::MissingEntitlement);
+        }
         if self.0.locked.load(Ordering::Relaxed) {
             Err(VaultError::InteractionRequired)
         } else {
@@ -46,6 +51,9 @@ impl Backend for Fake {
             .lock()
             .unwrap()
             .insert(key.clone(), value.as_bytes().to_vec());
+        if self.0.put_unconfirmed.load(Ordering::Relaxed) {
+            return Err(VaultError::MutationUnconfirmed);
+        }
         Ok(())
     }
     fn delete(&self, key: &Address) -> KeyResult<bool> {
@@ -150,6 +158,152 @@ fn metadata_is_secret_free_and_pending_deletion_is_repairable_after_restart() {
         .items
         .is_empty());
     assert!(fake.0.items.lock().unwrap().is_empty());
+}
+fn youdao_input(revision: &str, key: &str) -> SaveInput {
+    SaveInput {
+        service: Service::YoudaoTranslation,
+        name: "Synthetic Youdao".into(),
+        values: BTreeMap::from([
+            ("appId".into(), "synthetic-id".into()),
+            ("appKey".into(), key.into()),
+        ]),
+        expected_revision: revision.into(),
+    }
+}
+
+#[test]
+fn youdao_entitlement_denial_preserves_the_last_confirmed_item_and_separates_save_from_read() {
+    let dir = Temp::new();
+    let fake = Fake::default();
+    let store = Store::new(dir.0.clone(), fake.clone());
+    let service = Service::YoudaoTranslation;
+    let added = store
+        .add(MutationInput {
+            service,
+            expected_revision: "0".into(),
+        })
+        .unwrap();
+    let candidate = store
+        .prepare(&youdao_input(&added.revision, "old-synthetic"))
+        .unwrap();
+    fake.0.missing_entitlement.store(true, Ordering::Relaxed);
+    let error = store
+        .change_secret(&added.revision, service, Some(candidate))
+        .unwrap_err();
+    assert_eq!(error.code, "validatedCredentialMissingEntitlement");
+    let rejected = store.list().unwrap();
+    assert!(!rejected.items[0].configured && !rejected.items[0].needs_review);
+    assert_ne!(added.revision, rejected.revision);
+    fake.0.missing_entitlement.store(false, Ordering::Relaxed);
+    let candidate = store
+        .prepare(&youdao_input(&rejected.revision, "old-synthetic"))
+        .unwrap();
+    let saved = store
+        .change_secret(&rejected.revision, service, Some(candidate))
+        .unwrap();
+    let enabled = store
+        .enabled(EnabledInput {
+            service,
+            expected_revision: saved.revision,
+            enabled: true,
+        })
+        .unwrap();
+    let candidate = store
+        .prepare(&youdao_input(&enabled.revision, "new-synthetic"))
+        .unwrap();
+    fake.0.missing_entitlement.store(true, Ordering::Relaxed);
+    assert_eq!(
+        store
+            .prepare(&youdao_input(&enabled.revision, ""))
+            .err()
+            .unwrap()
+            .code,
+        "keychainMissingEntitlement"
+    );
+    assert_eq!(
+        store
+            .change_secret(&enabled.revision, service, Some(candidate))
+            .unwrap_err()
+            .code,
+        "validatedCredentialMissingEntitlement"
+    );
+    let current = store.list().unwrap();
+    assert_eq!(
+        store
+            .change_secret(&current.revision, service, None)
+            .unwrap_err()
+            .code,
+        "keychainMissingEntitlement"
+    );
+    drop(store);
+    let store = Store::new(dir.0.clone(), fake.clone());
+    let restored = store.list().unwrap();
+    assert!(
+        restored.items[0].configured
+            && restored.items[0].enabled
+            && !restored.items[0].needs_review
+    );
+    fake.0.missing_entitlement.store(false, Ordering::Relaxed);
+    assert_eq!(
+        store
+            .prepare(&youdao_input(&restored.revision, ""))
+            .unwrap()
+            .values["appKey"],
+        "old-synthetic"
+    );
+}
+
+#[test]
+fn denied_retry_of_an_interrupted_first_youdao_save_preserves_the_pending_row() {
+    let dir = Temp::new();
+    let fake = Fake::default();
+    let store = Store::new(dir.0.clone(), fake.clone());
+    let service = Service::YoudaoTranslation;
+    let added = store
+        .add(MutationInput {
+            service,
+            expected_revision: "0".into(),
+        })
+        .unwrap();
+    let first = store
+        .prepare(&youdao_input(&added.revision, "uncertain-synthetic"))
+        .unwrap();
+    fake.0.put_unconfirmed.store(true, Ordering::Relaxed);
+    assert_eq!(
+        store
+            .change_secret(&added.revision, service, Some(first))
+            .unwrap_err()
+            .code,
+        "credentialWriteUnconfirmed"
+    );
+    drop(store);
+
+    let store = Store::new(dir.0.clone(), fake.clone());
+    let pending = store.list().unwrap();
+    let old = store.snapshot(&pending.revision, service).unwrap();
+    assert!(old.pending && !old.enabled && old.saved.is_none());
+    let repair = store
+        .prepare(&youdao_input(&pending.revision, "repair-synthetic"))
+        .unwrap();
+    fake.0.missing_entitlement.store(true, Ordering::Relaxed);
+    assert_eq!(
+        store
+            .change_secret(&pending.revision, service, Some(repair))
+            .unwrap_err()
+            .code,
+        "validatedCredentialMissingEntitlement"
+    );
+    let rejected = store.list().unwrap();
+    assert!(
+        rejected.items[0].needs_review
+            && !rejected.items[0].configured
+            && !rejected.items[0].enabled
+    );
+    assert!(store
+        .snapshot(&rejected.revision, service)
+        .unwrap()
+        .saved
+        .is_none());
 }
 #[test]
 fn validated_candidate_cannot_overwrite_a_replacement_service_configuration() {

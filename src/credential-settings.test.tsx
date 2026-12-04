@@ -88,6 +88,22 @@ describe('CredentialSettings', () => {
     expect(document.body.textContent).not.toContain('raw-private-response')
     expect(document.querySelector<HTMLInputElement>('input[aria-label="App Key"]')!.value).toBe('synthetic-secret')
   })
+  it.each([
+    ['validatedCredentialMissingEntitlement', '服务验证通过。当前 Mac 版缺少钥匙串签名授权，凭据未保存。'],
+    ['keychainMissingEntitlement', '当前 Mac 版缺少钥匙串签名授权，无法访问这项凭据。'],
+  ])('distinguishes the stage of a Keychain denial and refreshes before retry (%s)', async (code, message) => {
+    const { client, host } = await setup()
+    await click(button('有道翻译'))
+    await input('App ID', 'synthetic-app')
+    await input('App Key', 'synthetic-key')
+    client.save.mockRejectedValueOnce({ code, message: 'private-response' })
+    client.list.mockResolvedValueOnce(inventory([entry], '3'))
+    await click(button('验证并保存'))
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(message)
+    expect(host.textContent).not.toContain('private-response')
+    await click(button('验证并保存'))
+    expect(client.save.mock.lastCall?.[0]).toMatchObject({ expectedRevision: '3', values: { appId: 'synthetic-app', appKey: 'synthetic-key' } })
+  })
   it('asks before discarding edits and cancellation retains inputs', async () => {
     const { ref } = await setup(); await click(button('有道翻译')); await input('名称', '未保存名称')
     const leave = vi.fn(); await act(async () => ref.current!.requestLeave(leave))

@@ -81,6 +81,7 @@ fn owner(service: Service) -> Owner {
 fn vault_error(error: VaultError) -> Error {
     let code = match error {
         VaultError::InteractionRequired => "keychainLocked",
+        VaultError::MissingEntitlement => "keychainMissingEntitlement",
         VaultError::MutationUnconfirmed => "credentialWriteUnconfirmed",
         _ => "keychainUnavailable",
     };
@@ -324,26 +325,24 @@ impl<B: Backend> Store<B> {
     ) -> Result<Inventory, Error> {
         // Commit a disabled pending marker before any Keychain call. An interrupted change
         // remains visible for explicit repair. The store mutex never covers a native call.
-        let pending = self.access(|doc, writing| {
+        let (pending, previous) = self.access(|doc, writing| {
             doc.check(expected)?;
             if *writing {
                 return Err(Error::stale());
             }
             let row = doc.rows.get_mut(&service).ok_or_else(Error::missing)?;
+            let previous = row.clone();
             self.retire(service)?;
             row.enabled = false;
             row.pending = true;
             doc.revision = doc.revision.checked_add(1).ok_or_else(Error::storage)?;
             *writing = true;
-            Ok((doc.revision, true))
-        });
-        let pending = match pending {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+            Ok(((doc.revision, previous), true))
+        })?;
         let result = (|| {
             let token = self.vault.authorize(owner(service)).map_err(vault_error)?;
-            let row = if let Some(record) = candidate {
+            let saving = candidate.is_some();
+            let mutation = if let Some(record) = candidate {
                 let row = Row {
                     name: record.name.clone(),
                     enabled: record.enabled,
@@ -359,13 +358,19 @@ impl<B: Backend> Store<B> {
                 );
                 self.vault
                     .write(&token, "record", &bytes)
-                    .map_err(vault_error)?;
-                Some(row)
+                    .map(|()| Some(row))
             } else {
-                self.vault.delete(&token, "record").map_err(vault_error)?;
-                None
+                self.vault.delete(&token, "record").map(|_| None)
             };
-            self.access(|doc, _| {
+            // A missing entitlement is returned directly from the mutation call.
+            // Its rejection leaves the old item intact. Every ambiguous failure
+            // keeps the durable pending marker and the service disabled.
+            let (row, denied) = match mutation {
+                Ok(row) => (row, false),
+                Err(VaultError::MissingEntitlement) => (Some(previous), true),
+                Err(error) => return Err(vault_error(error)),
+            };
+            let inventory = self.access(|doc, _| {
                 if doc.revision != pending || !doc.row(service)?.pending {
                     return Err(Error::stale());
                 }
@@ -376,7 +381,18 @@ impl<B: Backend> Store<B> {
                 }
                 doc.revision = doc.revision.checked_add(1).ok_or_else(Error::storage)?;
                 Ok((doc.inventory(), true))
-            })
+            })?;
+            if denied {
+                return Err(if saving {
+                    Error {
+                        code: "validatedCredentialMissingEntitlement",
+                        message: "Validation succeeded but Keychain denied the write",
+                    }
+                } else {
+                    vault_error(VaultError::MissingEntitlement)
+                });
+            }
+            Ok(inventory)
         })();
         self.state.lock().map_err(|_| Error::storage())?.writing = false;
         result

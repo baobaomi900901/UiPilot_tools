@@ -58,7 +58,7 @@ fn failure(status: i32, mutation: bool) -> Error {
         -25308 | -25293 | -128 => Error::InteractionRequired,
         -25299 => Error::Conflict,
         // Missing signing entitlement: never retry against the classic Keychain.
-        -34018 if mutation => Error::MissingEntitlement,
+        -34018 => Error::MissingEntitlement,
         _ if mutation => Error::MutationUnconfirmed,
         _ => Error::Unavailable,
     }
@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(backend.contains(&address()), Ok(true));
         assert_eq!(backend.contains(&address()), Ok(false));
         assert_eq!(backend.contains(&address()), Err(Error::InteractionRequired));
-        assert_eq!(backend.contains(&address()), Err(Error::Unavailable));
+        assert_eq!(backend.contains(&address()), Err(Error::MissingEntitlement));
         assert_eq!(*backend.calls.seen.lock().unwrap(), ["contains"; 4]);
     }
     #[test]
@@ -205,10 +205,11 @@ mod tests {
     }
     #[test]
     fn native_read_and_delete_failures_are_bounded_and_fixed() {
-        let backend = backend(&[0, -25300, -25308, -36]);
+        let backend = backend(&[0, -25300, -25308, -34018, -36]);
         assert!(matches!(backend.get(&address(), 2), Err(Error::TooLarge)));
         assert!(backend.get(&address(), 64).unwrap().is_none());
         assert!(matches!(backend.get(&address(), 64), Err(Error::InteractionRequired)));
+        assert!(matches!(backend.get(&address(), 64), Err(Error::MissingEntitlement)));
         assert_eq!(backend.delete(&address()), Err(Error::MutationUnconfirmed));
     }
 }

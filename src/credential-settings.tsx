@@ -19,6 +19,8 @@ const services: Record<CredentialService, { name: string; fields: { key: string;
 }
 const errors: Record<string, string> = {
   keychainLocked: '钥匙串已锁定，无法确认凭据状态。请解锁后重试。', keychainUnavailable: '钥匙串不可用，无法确认凭据状态。',
+  keychainMissingEntitlement: '当前 Mac 版缺少钥匙串签名授权，无法访问这项凭据。',
+  validatedCredentialMissingEntitlement: '服务验证通过。当前 Mac 版缺少钥匙串签名授权，凭据未保存。',
   credentialWriteUnconfirmed: '无法确认钥匙串更改，请重新验证或删除此配置。',
   invalidInput: '请检查名称和必填凭据。', staleInventory: '配置已变化，已刷新列表。请核对后重新保存。',
   notConfigured: '请先验证并保存凭据，再启用此配置。', credentialUnavailable: '已保存的凭据不可用，请重新填写。',
@@ -139,7 +141,7 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
       const code = Object.prototype.hasOwnProperty.call(errors, suppliedCode) ? suppliedCode : ''
       setNotice({ message: errors[code] ?? '操作未完成，请刷新配置后重试。', tone: 'error' })
       // Reconcile a failed/uncertain write before another mutation uses its revision.
-      if (code === 'staleInventory' || code === 'storageFailed' || ['keychainLocked', 'keychainUnavailable', 'credentialWriteUnconfirmed'].includes(code) || !errors[code]) await reload()
+      if (code === 'staleInventory' || code === 'storageFailed' || ['keychainLocked', 'keychainUnavailable', 'keychainMissingEntitlement', 'validatedCredentialMissingEntitlement', 'credentialWriteUnconfirmed'].includes(code) || !errors[code]) await reload()
     } finally {
       if (live.current && owner === epoch.current) { busy.current = false; setPending(false) }
     }
