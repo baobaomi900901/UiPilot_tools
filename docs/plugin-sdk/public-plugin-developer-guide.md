@@ -57,7 +57,7 @@ Mac 运行验收使用带 `macos-plugin-local-qa` 的专用宿主。正式团队
 | 子窗口控制宿主持有的单计时器 | `submit` | `window` | `ui.window`、`notifications.publish`、`timer.control` | `pomodoro` |
 | 在启动器内挂载面板并提交参数 | `submit` | `panel` | `ui.panel`（使用基础 `hostKeys` 时 `minimumHostVersion` ≥ `0.3.1`；使用 `Tab` / `Shift+Tab` / `Enter` 或剪贴板历史时 ≥ `0.3.3`） | `demo-panel` |
 | 在面板中显示宿主管理的剪贴板历史摘要并粘贴一次 | `submit` | `panel` | `ui.panel`、`clipboard.history.read`、`clipboard.history.paste`（Panel 声明 Enter，`minimumHostVersion` ≥ `0.3.3`） | `tests/fixtures/public-plugins/clipboard-history-host-fixture`，仅作旧粘贴协议夹具 |
-| 搜索剪贴板历史、回车粘贴到原窗口、菜单复制 | `submit` | `panel` | `ui.panel`、`clipboard.history.read`、`clipboard.history.copy`、`clipboard.history.paste`（`minimumHostVersion` ≥ `0.22.1`） | `clipboard-history` 1.3.0 |
+| 搜索剪贴板历史、回车粘贴到原窗口、菜单复制 | `submit` | `panel` | `ui.panel`、`clipboard.history.read`、`clipboard.history.copy`、`clipboard.history.paste`（`minimumHostVersion` ≥ `0.22.1`） | `clipboard-history` 1.3.1 |
 | 在 Runtime 中请求声明的 HTTPS 服务 | 双端基础示例为 `submit` | `mainResult`，或已获准的 Panel / Window | `network.https`（限定主机，`minimumHostVersion` ≥ `0.3.2`） | `demo-http` |
 | 输入时立即计算并预览 | `live` | `mainResult` | 按结果动作决定 | `demo-multi`（Host `0.5.0+`） |
 | 一个包提供多条独立搜索、改名和收藏的主结果命令 | 每项 `live` / `submit` | 每项 `mainResult` | 包级共享 | `demo-multi`（Host `0.5.0+`） |
@@ -973,7 +973,7 @@ Manifest 必须声明 `clipboard.write`，安装时用户必须授权。未声�
 
 ### 剪贴板历史为空、复制或粘贴被拒绝
 
-业务插件 1.3.0 要求 Host 0.22.1+。搜索框回车查询；记录获得焦点后，普通 Enter 的监听器同步调用 `clipboardHistory.pasteSelected({id})`，需要历史读取和历史粘贴授权。操作菜单另用历史复制授权执行复制。`copy({id})` 不需要 Enter 路由票据，不隐藏窗口、不自动粘贴；旧 paste 授权不会自动授予 copy。查询有内容时只匹配文本或文件名，不返回图片。处理错误时按所调用 API 的固定错误集合区分，不混用复制与粘贴协议。
+业务插件 1.3.1 要求 Host 0.22.1+。搜索框回车查询；记录获得焦点后，普通 Enter 的监听器同步调用 `clipboardHistory.pasteSelected({id})`，需要历史读取和历史粘贴授权。操作菜单另用历史复制授权执行复制。`copy({id})` 不需要 Enter 路由票据，不隐藏窗口、不自动粘贴；旧 paste 授权不会自动授予 copy。查询有内容时只匹配文本或文件名，不返回图片。处理错误时按所调用 API 的固定错误集合区分，不混用复制与粘贴协议。
 
 确认目标系统是 Windows、`minimumHostVersion` 至少为 `0.3.3`，Manifest 使用 `submit + panel + ui.panel` 并声明 `clipboard.history.read`；需要自动粘贴时还要声明并授权 `clipboard.history.paste`，且必须在收到声明的 `Enter` Host Key 后使用同一事件的 `routeSequence` 调用 `clipboardHistory.paste()`。查看 `Error.name` 区分 `PermissionDenied`、`ExpiredPanelSession`、`RecordNotFound`、`RecordUnavailable`、`PasteTargetUnavailable` 和 `ClipboardWriteFailed`。不要把剪贴板正文、完整路径、图片内容或系统窗口信息写入日志。
 

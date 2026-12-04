@@ -39,7 +39,8 @@ jobs:
         id: qa_inventory
         run: |
           python3 scripts/package-macos-business-qa.py shared-plugins desktop-candidates --desktop-candidates
-          cmp docs/releases/desktop-business-0.22.0.SHA256SUMS desktop-candidates/SHA256SUMS
+          host_version=$(node -p "require('./package.json').version")
+          cmp "docs/releases/desktop-business-${host_version}.SHA256SUMS" desktop-candidates/SHA256SUMS
           echo "sha256=$(sha256sum desktop-candidates/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           cat desktop-candidates/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
