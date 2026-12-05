@@ -6,7 +6,12 @@ import './macos-screenshot.css'
 type Point = { x: number; y: number }
 type Region = { left: number; top: number; right: number; bottom: number }
 type Pixels = { width: number; height: number }
-type ElementRegion = { sequence: number; region: Region; pixels: Pixels | null; lockable: boolean }
+type ElementRegion = {
+  sequence: number | null
+  region: Region
+  pixels: Pixels | null
+  kind: 'verified' | 'finderPreview' | 'frozenRectangle'
+}
 
 const capture = document.querySelector<HTMLElement>('#capture')!
 const frame = document.querySelector<HTMLImageElement>('#frame')!
@@ -22,12 +27,14 @@ const status = document.querySelector<HTMLElement>('#status')!
 let drag: { pointer: number; start: Point; element?: ElementRegion; moved: boolean } | undefined
 let hover: ElementRegion | undefined
 let probeInFlight = false
+let paintedFinder: number | null = null
 let selecting = false
 let revision = 0
 let ready = false
 let exporting = false
 let hintText = hint.textContent ?? ''
-const finderHint = '访达控件预览 · 拖动选择区域 · Esc 取消'
+const finderHint = '访达控件预览 · 单击固定矩形或拖框 · Esc 取消'
+const visualHint = '访达控件预览 · 拖动选择区域 · Esc 取消'
 const clamp = (value: number, max: number) => Math.max(0, Math.min(value, max))
 const point = (event: PointerEvent) => ({ x: clamp(event.clientX, innerWidth), y: clamp(event.clientY, innerHeight) })
 const region = (a: Point, b: Point): Region => ({
@@ -41,6 +48,8 @@ function clear() {
   drag = undefined
   selection.hidden = toolbar.hidden = true
   hover = undefined
+  paintedFinder = null
+  delete capture.dataset.rectangle
   delete capture.dataset.selected
   delete capture.dataset.hover
   delete capture.dataset.preview
@@ -66,10 +75,27 @@ const contains = (rect: Region, p: Point) =>
 function dismissHover() {
   if (!hover) return
   hover = undefined
+  paintedFinder = null
   selection.hidden = true
   delete capture.dataset.hover
   delete capture.dataset.preview
   hint.textContent = hintText
+}
+
+function acknowledgeFinderPaint(sequence: number, owner: number) {
+  requestAnimationFrame(() => requestAnimationFrame(async () => {
+    if (owner !== revision || hover?.sequence !== sequence || hover.kind !== 'finderPreview'
+      || selection.hidden || !capture.hasAttribute('data-preview')) return
+    try {
+      const accepted = await invoke<boolean>('mac_shot_preview_painted', { sequence })
+      if (accepted && owner === revision && hover?.sequence === sequence) {
+        paintedFinder = sequence
+        hint.textContent = finderHint
+      }
+    } catch {
+      if (owner === revision) paintedFinder = null
+    }
+  }))
 }
 
 async function probeHover() {
@@ -85,12 +111,18 @@ async function probeHover() {
     }
     const prior = hover
     hover = hit
-    if (prior?.lockable === hit.lockable
+    const finder = hit.kind === 'finderPreview'
+    if (prior?.sequence !== hit.sequence) paintedFinder = null
+    capture.toggleAttribute('data-preview', finder)
+    hint.textContent = finder ? (paintedFinder !== null ? finderHint : visualHint) : hintText
+    if (!(prior?.kind === hit.kind
       && prior.region.left === hit.region.left && prior.region.top === hit.region.top
-      && prior.region.right === hit.region.right && prior.region.bottom === hit.region.bottom) return
-    capture.toggleAttribute('data-preview', !hit.lockable)
-    hint.textContent = hit.lockable ? hintText : finderHint
-    draw(hit.region, true)
+      && prior.region.right === hit.region.right && prior.region.bottom === hit.region.bottom)) {
+      draw(hit.region, true)
+    }
+    if (finder && hit.sequence !== null && hit.sequence !== paintedFinder) {
+      acknowledgeFinderPaint(hit.sequence, owner)
+    }
   } catch {
     if (owner === revision) dismissHover()
   } finally {
@@ -98,8 +130,9 @@ async function probeHover() {
   }
 }
 
-function showActions(rect: Region, pixels: Pixels) {
+function showActions(rect: Region, pixels: Pixels, isFrozenRectangle = false) {
   draw(rect)
+  capture.toggleAttribute('data-rectangle', isFrozenRectangle)
   size.value = `${pixels.width} × ${pixels.height}`
   hint.hidden = true
   toolbar.hidden = false
@@ -113,17 +146,22 @@ capture.addEventListener('pointerdown', event => {
   if (!ready || exporting || selecting || drag || event.button !== 0 || (event.target as HTMLElement).closest('#toolbar')) return
   event.preventDefault()
   const start = point(event)
-  const element = hover?.lockable && contains(hover.region, start) ? hover : undefined
+  const element = hover && hover.sequence !== null && contains(hover.region, start)
+    && (hover.kind === 'verified' || paintedFinder === hover.sequence) ? hover : undefined
   clear()
   drag = { pointer: event.pointerId, start, element, moved: false }
   capture.setPointerCapture(event.pointerId)
   draw(element?.region ?? region(start, start))
+  capture.toggleAttribute('data-rectangle', element?.kind === 'finderPreview')
 })
 capture.addEventListener('pointermove', event => {
   const current = point(event)
   if (drag && event.pointerId === drag.pointer) {
     if (!drag.element || Math.hypot(current.x - drag.start.x, current.y - drag.start.y) >= 3) drag.moved = true
-    if (drag.moved) draw(region(drag.start, current))
+    if (drag.moved) {
+      delete capture.dataset.rectangle
+      draw(region(drag.start, current))
+    }
   } else if (hover && !contains(hover.region, current)) {
     revision += 1
     dismissHover()
@@ -147,16 +185,19 @@ capture.addEventListener('pointerup', async event => {
   const rect = region(start, end)
   drag = undefined
   const lock = !moved && element && contains(element.region, end)
-    && Math.hypot(end.x - start.x, end.y - start.y) < 3 ? element.sequence : undefined
+    && Math.hypot(end.x - start.x, end.y - start.y) < 3 ? element.sequence ?? undefined : undefined
   if (lock === undefined && (rect.right - rect.left < 1 || rect.bottom - rect.top < 1)) { clear(); return }
-  if (lock === undefined) draw(rect)
+  if (lock === undefined) {
+    delete capture.dataset.rectangle
+    draw(rect)
+  }
   const owner = ++revision
   selecting = true
   try {
     if (lock !== undefined) {
       const hit = await invoke<ElementRegion | null>('mac_shot_probe', { lock })
       if (owner !== revision) return
-      if (hit?.pixels) showActions(hit.region, hit.pixels)
+      if (hit?.pixels) showActions(hit.region, hit.pixels, hit.kind === 'frozenRectangle')
       else {
         clear()
         status.textContent = '控件范围已变化，请重试或拖动选择区域。'

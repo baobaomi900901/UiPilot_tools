@@ -49,4 +49,5 @@ button:disabled { opacity: .6; }
 }
 
 #capture[data-hover] #selection { box-shadow: none; }
-#capture[data-preview] #selection { outline-style: dashed; }
+#capture[data-preview] #selection,
+#capture[data-rectangle] #selection { outline-style: dashed; }

@@ -94,6 +94,14 @@ pub(crate) fn surface_evidence(before: &Snapshot, after: &Snapshot, surface: Sur
 
 pub(crate) fn pointer_location() -> Point { native::pointer_location() }
 
+pub(crate) fn event_clock() -> f64 {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    if unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut time) } != 0 { return f64::NAN; }
+    time.tv_sec as f64 + time.tv_nsec as f64 * 1e-9
+}
+
+pub(crate) fn event_point(event: &objc2_app_kit::NSEvent) -> Option<Point> { native::event_point(event) }
+
 pub(crate) struct Elements {
     before: Snapshot,
     after: Snapshot,
@@ -111,16 +119,97 @@ enum Connection {
     Retired,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct Hit {
     pub rect: Rect,
     app: App,
-    window: Option<Reference>,
+    evidence: Evidence,
     cg_id: u32,
 }
 
 impl Hit {
-    pub fn lockable(&self) -> bool { self.window.is_some() }
+    fn from_probe(probe: dto::Probe, app: App, window: &dto::Window, cg_id: u32, point: Point) -> Option<Self> {
+        let (rect, raw_bounds) = probe.clipped_bounds.zip(probe.bounds)?;
+        if rect == window.bounds || !rect.contains(point) {
+            return None;
+        }
+        Some(Self {
+            rect, app, cg_id,
+            evidence: Evidence::Strict(VerifiedGeometry { window_bounds: window.bounds, raw_bounds }),
+        })
+    }
+}
+
+/// The RPC validates its own directory revision and opaque window ref.
+/// The lock compares independent, validated geometry across requests instead.
+#[derive(Debug, Clone, PartialEq)]
+struct VerifiedGeometry {
+    window_bounds: Rect,
+    raw_bounds: Rect,
+}
+
+#[derive(Debug, Clone)]
+enum Evidence {
+    Strict(VerifiedGeometry),
+    Finder(Box<FinderEvidence>),
+}
+
+#[derive(Debug, Clone)]
+struct FinderEvidence {
+    catalog: Directory,
+    surface: bool,
+}
+
+impl Hit {
+    pub fn lockable(&self) -> bool { matches!(self.evidence, Evidence::Strict(_)) }
+
+    fn same_crop(&self, fresh: &Self) -> bool {
+        self.app == fresh.app && self.cg_id == fresh.cg_id && self.rect == fresh.rect
+    }
+
+    pub fn same_strict_target(&self, fresh: &Self) -> bool {
+        self.same_crop(fresh) && matches!((&self.evidence, &fresh.evidence),
+            (Evidence::Strict(old), Evidence::Strict(new)) if old == new)
+    }
+
+    pub fn same_offer(&self, fresh: &Self) -> bool {
+        if self.same_strict_target(fresh) { return true; }
+        self.same_crop(fresh) && matches!((&self.evidence, &fresh.evidence),
+            (Evidence::Finder(old), Evidence::Finder(new)) if old.surface == new.surface
+                && finder_preview::same_excluded_catalog(&old.catalog, &new.catalog))
+    }
+
+    pub fn matches_confirmation(&self, fresh: &Self) -> bool {
+        if self.lockable() { return self.same_strict_target(fresh); }
+        self.same_offer(fresh) || fresh.lockable() && self.same_crop(fresh)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic_verified(rect: Rect) -> Self {
+        Self {
+            rect,
+            app: App { pid: 11, launch_id: "p11-1-1".into() },
+            cg_id: 70,
+            evidence: Evidence::Strict(VerifiedGeometry {
+                raw_bounds: rect,
+                window_bounds: Rect { x: 0., y: 0., width: 1024., height: 768. },
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic_preview(rect: Rect) -> Self {
+        let mut hit = Self::synthetic_verified(rect);
+        let examples: serde_json::Value =
+            serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/examples.json"))).unwrap();
+        let source = examples["examples"].as_array().unwrap().iter()
+            .find(|e| e["definition"] == "windows_response" && e["value"]["result"]["status"] == "available").unwrap();
+        let mut catalog: Directory = serde_json::from_value(source["value"]["result"].clone()).unwrap();
+        catalog.raw_count = Some(catalog.windows.len() as u64 + 1);
+        catalog.excluded_count = Some(1);
+        hit.evidence = Evidence::Finder(Box::new(FinderEvidence { catalog, surface: false }));
+        hit
+    }
 }
 
 struct Worker {
@@ -168,7 +257,9 @@ impl Elements {
         }
     }
 
-    pub async fn probe(&self, id: u32, point: Point, masks: HashMap<u32, u32>, token: &str, sequence: u64, click: bool) -> Option<Hit> {
+    pub async fn probe(&self, id: u32, point: Point, masks: HashMap<u32, u32>, token: &str, sequence: u64, expected: Option<&Hit>) -> Option<Hit> {
+        let click = expected.is_some();
+        let preview = expected.filter(|expected| !expected.lockable());
         // A click can wait for the one active hover to finish. Hover work never queues.
         let mut connection = if click {
             tokio::time::timeout(Duration::from_millis(1100), self.provider.lock()).await.ok()?
@@ -181,15 +272,19 @@ impl Elements {
         let current = current_snapshot(masks.clone()).await?;
         let strict_target = model::stable_window_at(&self.before, &self.after, point)
             .filter(|target| model::stable_window_at(&self.before, &current, point) == Some(*target));
-        let surface = self.surface.as_ref().filter(|_| strict_target.is_none() && !click);
+        let surface = self.surface.as_ref().filter(|_| strict_target.is_none()
+            && (!click || preview.is_some_and(|offer| matches!(&offer.evidence, Evidence::Finder(e) if e.surface))));
         let target = match surface {
             Some(proof) => proof.target(&self.before, &self.after, &current, point).ok()?,
             None => strict_target?,
         };
-        if surface.is_some() && !native::is_same_system_finder(target.pid, target.launch_id.as_deref()?) {
+        if (surface.is_some() || preview.is_some())
+            && !native::is_same_system_finder(target.pid, target.launch_id.as_deref()?) {
             return None;
         }
-        if target.pid == std::process::id() {
+        if target.pid == std::process::id() || expected.is_some_and(|offer| offer.cg_id != target.id
+            || offer.app.pid != target.pid || Some(offer.app.launch_id.as_str()) != target.launch_id.as_deref())
+        {
             return None;
         }
         if matches!(*connection, Connection::Unstarted) {
@@ -218,12 +313,17 @@ impl Elements {
             if let Some(app) = worker.apps.get(&target.pid)
                 .filter(|app| Some(app.launch_id.as_str()) == target.launch_id.as_deref()).cloned() {
                 worker.ensure_directory(&app).await?;
-                let finder = self.finder.as_ref().filter(|_| !click
-                    && comparison::eligible(true, true, true, true, true, &app, &worker.directory.as_ref().unwrap().1)
-                    && native::is_same_system_finder(target.pid, &app.launch_id));
-                if let Some(path) = finder {
-                    return worker.finder_preview(path, token, sequence, &self.before, point, target,
-                        surface.is_some(), self.cancel.clone()).await;
+                if click { worker.refresh_directory(&app).await?; }
+                let finder = self.finder.as_ref().filter(|_| {
+                    comparison::eligible(true, true, true, true, true, &app, &worker.directory.as_ref().unwrap().1)
+                        && native::is_same_system_finder(target.pid, &app.launch_id)
+                });
+                match (finder, preview, click) {
+                    (Some(path), Some(offer), true) => return worker.confirm_finder_rectangle(
+                        path, offer, &self.before, target, surface.is_some(), self.cancel.clone()).await,
+                    (Some(path), None, false) => return worker.finder_preview(
+                        path, token, sequence, &self.before, point, target, surface.is_some(), self.cancel.clone()).await,
+                    _ => {}
                 }
                 if surface.is_none() {
                     return worker.sample(&self.before, point, target, &tag, app).await;
@@ -253,7 +353,7 @@ impl Elements {
             return model::publication_is_valid(&directory, &self.before, &self.after, &latest, point, candidate.rect)
                 .then_some(candidate);
         }
-        if click || started.elapsed() > Duration::from_millis(1500)
+        if started.elapsed() > Duration::from_millis(1500)
             || !native::is_same_system_finder(candidate.app.pid, &candidate.app.launch_id) {
             return None;
         }
@@ -264,6 +364,10 @@ impl Elements {
         };
         visible.then_some(candidate)
     }
+}
+
+fn current_preview_catalog(painted: &Directory, fresh: &Directory) -> bool {
+    fresh.directory_revision > painted.directory_revision && finder_preview::same_excluded_catalog(painted, fresh)
 }
 
 async fn current_snapshot(masks: HashMap<u32, u32>) -> Option<Snapshot> {
@@ -306,6 +410,28 @@ impl Worker {
             self.directory = Some(self.open_directory(app).await?);
         }
         Ok(())
+    }
+
+    async fn refresh_directory(&mut self, app: &App) -> Result<(), String> {
+        let (root, previous) = self.directory.take().ok_or("missing window directory")?;
+        let refreshed = self.read_directory(app, &root).await;
+        match refreshed {
+            Ok(directory) if directory.directory_revision > previous.directory_revision => {
+                self.directory = Some((root, directory));
+                Ok(())
+            }
+            Ok(directory) if !directory.directory_complete => {
+                self.close_directory(&root.session_id).await?;
+                Err("rpc:directory_incomplete".into())
+            }
+            Ok(_) => Err("directory revision did not advance".into()),
+            Err(error) => {
+                if error.starts_with("rpc:") && error != "rpc:permission_denied" {
+                    self.close_directory(&root.session_id).await?;
+                }
+                Err(error)
+            }
+        }
     }
 
     async fn reset_directory(&mut self) -> Result<(), String> {
@@ -365,11 +491,7 @@ impl Worker {
             }
             return Ok(None);
         }
-        let Some(rect) = probe.clipped_bounds else { return Ok(None); };
-        if rect == window.bounds || !rect.contains(point) {
-            return Ok(None);
-        }
-        let hit = Hit { rect, app, window: Some(window.reference.clone()), cg_id: target.id };
+        let Some(hit) = Hit::from_probe(probe, app, window, target.id, point) else { return Ok(None); };
         let directory = directory.clone();
         self.require_trust().await?;
         Ok(Some((hit, directory)))
@@ -383,6 +505,27 @@ impl Worker {
             return Err("AX permission unavailable".into());
         }
         Ok(())
+    }
+
+    async fn confirm_finder_rectangle(&mut self, path: &std::path::Path, offer: &Hit, frozen: &Snapshot,
+        target: &CgWindow, surface: bool, cancel: CancellationToken) -> Result<Option<(Hit, Directory)>, String> {
+        let Evidence::Finder(evidence) = &offer.evidence else { return Ok(None); };
+        let (_, directory) = self.directory.as_ref().unwrap();
+        if surface != evidence.surface || !current_preview_catalog(&evidence.catalog, directory)
+            || model::finder_preview_competitors(directory, frozen, target).is_none()
+        {
+            return Ok(None);
+        }
+        let catalog = directory.clone();
+        let permission = comparison::run_child(path, &["--permission-status".into()], cancel).await;
+        if !permission.is_ok_and(|bytes| finder_preview::trusted(&bytes)) {
+            return Ok(None);
+        }
+        self.require_trust().await?;
+        // The geometry comes from the host's painted offer, never a new helper sample.
+        let mut hit = offer.clone();
+        hit.evidence = Evidence::Finder(Box::new(FinderEvidence { catalog: catalog.clone(), surface }));
+        Ok(Some((hit, catalog)))
     }
 
     async fn finder_preview(&mut self, path: &std::path::Path, token: &str, sequence: u64, frozen: &Snapshot,
@@ -420,6 +563,66 @@ impl Worker {
             return Ok(None);
         }
         self.require_trust().await?;
-        Ok(Some((Hit { rect, app: original.app, window: None, cg_id: target.id }, fresh)))
+        Ok(Some((Hit {
+            rect, app: original.app, cg_id: target.id,
+            evidence: Evidence::Finder(Box::new(FinderEvidence { catalog: fresh.clone(), surface })),
+        }, fresh)))
+    }
+}
+
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    #[test]
+    fn finder_pixel_confirmation_requires_a_new_unchanged_excluded_catalog() {
+        let offer = Hit::synthetic_preview(Rect { x: 0., y: 0., width: 40., height: 20. });
+        let Evidence::Finder(evidence) = offer.evidence else { panic!("preview fixture"); };
+        let painted = evidence.catalog;
+        let mut fresh = painted.clone();
+        assert!(!current_preview_catalog(&painted, &fresh));
+        fresh.directory_revision = painted.directory_revision.map(|revision| revision + 1);
+        assert!(current_preview_catalog(&painted, &fresh));
+        fresh.excluded_count = Some(0);
+        assert!(!current_preview_catalog(&painted, &fresh));
+    }
+
+    #[test]
+    fn independent_strict_probes_at_nearby_points_accept_new_refs_only_for_same_geometry() {
+        let examples: serde_json::Value =
+            serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/examples.json"))).unwrap();
+        let template = examples["examples"].as_array().unwrap().iter()
+            .find(|sample| sample["definition"] == "probe_response" && sample["value"]["result"]["status"] == "candidate")
+            .unwrap()["value"].clone();
+        let result = &template["result"];
+        let app = serde_json::from_value::<App>(result["app"].clone()).unwrap();
+        let outer = serde_json::from_value::<Rect>(result["window_bounds"].clone()).unwrap();
+        let clipped = serde_json::from_value::<Rect>(result["clipped_bounds"].clone()).unwrap();
+        let make = |window_ref: &str, revision: u64, x: f64, cg_id: u32| {
+            let mut response = template.clone();
+            response["result"]["request_tag"] = json!(format!("test-{revision}"));
+            response["result"]["window_ref"]["element_ref"] = json!(window_ref);
+            response["result"]["directory_revision"] = json!(revision);
+            let window = dto::Window {
+                reference: serde_json::from_value(response["result"]["window_ref"].clone()).unwrap(),
+                bounds: outer, minimized: false, geometry_state: "available".into(),
+            };
+            let point = Point { x: clipped.x + x * clipped.width, y: clipped.y + clipped.height / 2. };
+            let request = dto::request(&format!("test-{revision}"), &app, &window, revision, point, vec![]);
+            let probe = dto::probe(&serde_json::to_vec(&response).unwrap(), &request).unwrap();
+            Hit::from_probe(probe, app.clone(), &window, cg_id, point).unwrap()
+        };
+        let hover = make("r1-21", 8, 0.4, 111);
+        let fresh = make("r1-52", 9, 0.5, 111);
+        assert!(hover.same_strict_target(&fresh));
+        assert!(!hover.same_strict_target(&make("r1-52", 9, 0.5, 222)));
+
+        let mut different = fresh;
+        let Evidence::Strict(ref mut geometry) = different.evidence else { panic!("strict fixture"); };
+        geometry.raw_bounds.width += 1.;
+        assert!(!hover.same_strict_target(&different));
+        let preview = Hit::synthetic_preview(hover.rect);
+        assert!(!hover.matches_confirmation(&preview));
     }
 }

@@ -47,7 +47,28 @@ struct Session {
 #[derive(Default)]
 struct Hover {
     sequence: u64,
-    shown: Option<(u64, u32, elements::Hit)>,
+    movement: u64,
+    shown: Option<Offer>,
+    gesture: Gesture,
+}
+
+#[cfg(feature = "macos-screenshot-elements")]
+struct Offer {
+    sequence: u64,
+    display: u32,
+    hit: elements::Hit,
+    painted: Option<f64>,
+    published: std::time::Instant,
+}
+
+#[cfg(feature = "macos-screenshot-elements")]
+#[derive(Default)]
+enum Gesture {
+    #[default]
+    Idle,
+    Pressed { display: u32, start: elements::Point, offer: Option<Offer> },
+    Released { at: std::time::Instant, point: elements::Point, offer: Offer },
+    Confirming,
 }
 
 #[cfg(feature = "macos-screenshot-elements")]
@@ -59,10 +80,83 @@ impl Hover {
 
     fn clear(&mut self) {
         self.shown = None;
+        self.gesture = Gesture::Idle;
         self.advance();
+    }
+
+    fn moved(&mut self, point: Option<elements::Point>) {
+        self.movement += 1;
+        if self.shown.as_ref().is_some_and(|offer| point.is_none_or(|point| !offer.hit.rect.contains(point))) {
+            self.shown = None;
+        }
+    }
+
+    fn acknowledge_paint(&mut self, display: u32, sequence: u64, time: f64) -> bool {
+        let Some(offer) = self.shown.as_mut().filter(|offer|
+            offer.sequence == sequence && offer.display == display && !offer.hit.lockable() && time.is_finite())
+        else { return false; };
+        offer.painted.get_or_insert(time);
+        true
+    }
+
+    fn press(&mut self, display: u32, start: elements::Point, stamp: f64, now: std::time::Instant) {
+        let offer = self.shown.take().filter(|offer| offer.display == display && offer.hit.rect.contains(start)
+            && (offer.hit.lockable() || offer.painted.is_some_and(|painted| stamp >= painted)
+                && now.duration_since(offer.published) <= Duration::from_millis(1500)));
+        self.gesture = Gesture::Pressed { display, start, offer };
+        self.advance();
+    }
+
+    fn drag(&mut self, display: u32, point: elements::Point) {
+        if let Gesture::Pressed { display: owner, start, offer } = &mut self.gesture {
+            if *owner != display || !within_click_slop(*start, point) {
+                *offer = None;
+            }
+        }
+    }
+
+    fn release(&mut self, display: u32, point: elements::Point, at: std::time::Instant) {
+        let prior = std::mem::take(&mut self.gesture);
+        if let Gesture::Pressed { display: owner, start, offer: Some(offer) } = prior {
+            if owner == display && within_click_slop(start, point) && offer.hit.rect.contains(point) {
+                self.gesture = Gesture::Released { at, point, offer };
+            }
+        }
+    }
+
+    fn begin_hover(&mut self, now: std::time::Instant) -> Option<u64> {
+        if matches!(self.gesture, Gesture::Released { at, .. } if now.duration_since(at) >= CLICK_HANDOFF) {
+            self.gesture = Gesture::Idle;
+        }
+        matches!(self.gesture, Gesture::Idle).then(|| self.advance())
+    }
+
+    fn begin_confirmation(&mut self, display: u32, offer_id: u64, now: std::time::Instant)
+        -> Option<(u64, elements::Point, elements::Hit)> {
+        if !matches!(&self.gesture, Gesture::Released { at, offer, .. }
+            if offer.display == display && offer.sequence == offer_id && now.duration_since(*at) < CLICK_HANDOFF)
+        {
+            return None;
+        }
+        let Gesture::Released { point, offer, .. } = std::mem::replace(&mut self.gesture, Gesture::Confirming)
+            else { unreachable!() };
+        Some((self.advance(), point, offer.hit))
+    }
+
+    fn finish_confirmation(&mut self, sequence: u64) -> bool {
+        if self.sequence != sequence || !matches!(self.gesture, Gesture::Confirming) { return false; }
+        self.gesture = Gesture::Idle;
+        true
     }
 }
 
+#[cfg(feature = "macos-screenshot-elements")]
+const CLICK_HANDOFF: Duration = Duration::from_millis(650);
+
+#[cfg(feature = "macos-screenshot-elements")]
+fn within_click_slop(start: elements::Point, end: elements::Point) -> bool {
+    (end.x - start.x).hypot(end.y - start.y) < 3.
+}
 
 impl Session {
     fn label(&self, display: u32) -> String { format!("{PREFIX}{display}-{}", self.token) }
@@ -119,7 +213,7 @@ async fn main_thread<R: Send + 'static>(
 
 // Like G0, intercept AppKit's local dispatch before WebKit's first responder.
 thread_local! {
-    static ESC_MONITOR: std::cell::RefCell<Option<objc2::rc::Retained<objc2::runtime::AnyObject>>> =
+    static INPUT_MONITOR: std::cell::RefCell<Option<objc2::rc::Retained<objc2::runtime::AnyObject>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -130,11 +224,16 @@ fn capture_owns_escape(active: bool, waiting: bool, event_window: Option<usize>,
     }
 }
 
-fn install_escape(app: &AppHandle, token: String) -> bool {
-    use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSWindow};
+fn install_input_monitor(app: &AppHandle, token: String) -> bool {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWindow};
     let app = app.clone();
     let block = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let e = unsafe { event.as_ref() };
+        if e.r#type() != NSEventType::KeyDown {
+            #[cfg(feature = "macos-screenshot-elements")]
+            observe_screenshot_mouse(&app, &token, e);
+            return event.as_ptr();
+        }
         let main_modifiers = NSEventModifierFlags::Command | NSEventModifierFlags::Option
             | NSEventModifierFlags::Control | NSEventModifierFlags::Shift;
         let Some(main) = objc2::MainThreadMarker::new() else { return event.as_ptr(); };
@@ -171,10 +270,52 @@ fn install_escape(app: &AppHandle, token: String) -> bool {
         });
         std::ptr::null_mut()
     });
-    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };
+    let mask = NSEventMask::KeyDown;
+    #[cfg(feature = "macos-screenshot-elements")]
+    let mask = mask | NSEventMask::MouseMoved | NSEventMask::LeftMouseDown | NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) };
     let installed = monitor.is_some();
-    ESC_MONITOR.with_borrow_mut(|slot| *slot = monitor);
+    INPUT_MONITOR.with_borrow_mut(|slot| *slot = monitor);
     installed
+}
+
+#[cfg(feature = "macos-screenshot-elements")]
+fn observe_screenshot_mouse(app: &AppHandle, token: &str, event: &objc2_app_kit::NSEvent) {
+    use objc2_app_kit::{NSEventType, NSWindow};
+    let Some(main) = objc2::MainThreadMarker::new() else { return; };
+    let state = app.state::<Controller>();
+    let point = elements::event_point(event);
+    if event.r#type() == NSEventType::MouseMoved {
+        if let Some(session) = state.0.lock().unwrap().as_mut().filter(|s| s.token == token) {
+            session.hover.moved(point);
+        }
+        return;
+    }
+    let origin = event.window(main).map(|window| &*window as *const NSWindow as usize);
+    let (elements, labels) = {
+        let slot = state.0.lock().unwrap();
+        let Ok(session) = owned(&slot, token) else { return; };
+        if !session.presented() || session.writing { return; }
+        let Some(elements) = session.elements.clone() else { return; };
+        let labels = session.displays.iter().map(|d| (d.id, session.label(d.id))).collect::<Vec<_>>();
+        (elements, labels)
+    };
+    let sample = point.and_then(|point| {
+        labels.into_iter().find_map(|(display, label)| {
+            let window = app.get_webview_window(&label)?;
+            (window.ns_window().ok().map(|raw| raw as usize) == origin
+                && elements.intercepts(display, &window, point)).then_some((display, point))
+        })
+    });
+    let mut slot = state.0.lock().unwrap();
+    let Some(session) = slot.as_mut().filter(|s| s.token == token && s.presented() && !s.writing) else { return; };
+    match (event.r#type(), sample) {
+        (NSEventType::LeftMouseDown, Some((display, point))) => session.hover.press(display, point, event.timestamp(), std::time::Instant::now()),
+        (NSEventType::LeftMouseDragged, Some((display, point))) => session.hover.drag(display, point),
+        (NSEventType::LeftMouseUp, Some((display, point))) => session.hover.release(display, point, std::time::Instant::now()),
+        (_, None) => session.hover.clear(),
+        _ => {}
+    }
 }
 
 fn mark_cancelled(app: &AppHandle, token: &str) -> bool {
@@ -199,7 +340,7 @@ fn close(app: &AppHandle, token: &str, force: bool) {
     };
     if let Some(session) = retired {
         session.cancel.cancel();
-        ESC_MONITOR.with_borrow_mut(|slot| {
+        INPUT_MONITOR.with_borrow_mut(|slot| {
             if let Some(monitor) = slot.take() {
                 unsafe { objc2_app_kit::NSEvent::removeMonitor(&monitor); }
             }
@@ -297,7 +438,7 @@ pub(crate) async fn start_screenshot(
             Ok(())
         });
         start.map_err(|_| "截图已停用。")??;
-        if !install_escape(&app, owner) || window.hide().is_err() {
+        if !install_input_monitor(&app, owner) || window.hide().is_err() {
             shutdown(&app);
             return Err(UNAVAILABLE.into());
         }
@@ -576,10 +717,28 @@ fn clear_other_overlays(app: &AppHandle, other_labels: Vec<String>) {
 #[cfg(feature = "macos-screenshot-elements")]
 #[derive(Serialize)]
 pub(crate) struct ElementRegion {
-    sequence: u64,
+    sequence: Option<u64>,
     region: Region,
     pixels: Option<Pixels>,
-    lockable: bool,
+    kind: ElementKind,
+}
+
+#[cfg(feature = "macos-screenshot-elements")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ElementKind { Verified, FinderPreview, FrozenRectangle }
+
+#[cfg(feature = "macos-screenshot-elements")]
+#[tauri::command]
+pub(crate) fn mac_shot_preview_painted(window: WebviewWindow, sequence: u64) -> Result<bool, String> {
+    let token = caller(&window)?;
+    let state = window.state::<Controller>();
+    let mut slot = state.0.lock().unwrap();
+    let Some(session) = slot.as_mut().filter(|s| s.token == token && s.presented() && !s.writing) else {
+        return Ok(false);
+    };
+    let display = session.display_for(window.label()).ok_or(RETIRED)?.id;
+    Ok(session.hover.acknowledge_paint(display, sequence, elements::event_clock()))
 }
 
 #[cfg(feature = "macos-screenshot-elements")]
@@ -605,41 +764,45 @@ pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> 
             if session.selection.is_some() || !native::preflight() { return None; }
             let id = session.display_for(window.label())?.id;
             let elements = session.elements.clone()?;
-            let point = elements::pointer_location();
-            if objc2_app_kit::NSEvent::pressedMouseButtons() != 0 || !elements.intercepts(id, &window, point) {
-                return None;
-            }
             let masks = verified_masks(&app, session, &elements)?;
-            let expected = if let Some(sequence) = lock {
-                let (issued_sequence, issued_id, hit) = session.hover.shown.as_ref()?;
-                if *issued_sequence != sequence || *issued_id != id || !hit.rect.contains(point) {
+            if let Some(offer_id) = lock {
+                let (sequence, point, expected) = session.hover.begin_confirmation(id, offer_id, std::time::Instant::now())?;
+                if !elements.intercepts(id, &window, point) {
+                    session.hover.finish_confirmation(sequence);
                     return None;
                 }
-                let (_, _, hit) = session.hover.shown.take()?;
-                Some(hit)
+                Some((id, point, elements, masks, sequence, session.hover.movement, Some(expected)))
             } else {
-                None
-            };
-            let sequence = session.hover.advance();
-            Some((id, point, elements, masks, sequence, expected))
+                let point = elements::pointer_location();
+                if objc2_app_kit::NSEvent::pressedMouseButtons() != 0 || !elements.intercepts(id, &window, point) {
+                    return None;
+                }
+                let sequence = session.hover.begin_hover(std::time::Instant::now())?;
+                Some((id, point, elements, masks, sequence, session.hover.movement, None))
+            }
         }
     }).await?;
-    let Some((id, point, elements, masks, sequence, expected)) = sample else { return Ok(None); };
+    let Some((id, point, elements, masks, sequence, movement, expected)) = sample else { return Ok(None); };
     let click = expected.is_some();
-    let hit = elements.probe(id, point, masks.clone(), &token, sequence, click).await;
-    let hit = hit.filter(|hit| expected.as_ref().is_none_or(|expected| expected == hit));
+    let hit = elements.probe(id, point, masks.clone(), &token, sequence, expected.as_ref()).await;
+    let hit = hit.filter(|hit| expected.as_ref().is_none_or(|expected| expected.matches_confirmation(hit)));
     main_thread(&app, move |app| {
         let state = app.state::<Controller>();
         let mut slot = state.0.lock().unwrap();
         let session = slot.as_mut().filter(|s| s.token == token && s.hover.sequence == sequence
-            && s.selection.is_none() && !s.writing)?;
+            && s.presented() && s.selection.is_none() && !s.writing)?;
+        if click && !session.hover.finish_confirmation(sequence) { return None; }
+        // Hover follows the current pointer. A click is bound to its native release
+        // point and may complete after the user has moved away from the control.
+        let admission_point = if click { point } else { elements::pointer_location() };
+        if !click && objc2_app_kit::NSEvent::pressedMouseButtons() != 0 {
+            return None;
+        }
         let previous = session.hover.shown.take();
         let hit = hit?;
         let display = session.display_for(window.label())?;
-        let live_point = elements::pointer_location();
-        if display.id != id || !hit.rect.contains(live_point)
-            || !elements.intercepts(id, &window, live_point)
-            || objc2_app_kit::NSEvent::pressedMouseButtons() != 0 || !native::preflight()
+        if display.id != id || !hit.rect.contains(admission_point)
+            || !elements.intercepts(id, &window, admission_point) || !native::preflight()
             || verified_masks(&app, session, &elements).as_ref() != Some(&masks)
         {
             return None;
@@ -651,22 +814,24 @@ pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> 
             bottom: hit.rect.y + hit.rect.height - display.bounds.y,
         };
         let pixels = pixel_region(display, region)?;
-        let lockable = hit.lockable();
+        let kind = if hit.lockable() { ElementKind::Verified }
+            else if click { ElementKind::FrozenRectangle }
+            else { ElementKind::FinderPreview };
         let issued_sequence = if click {
             session.selection = Some((id, pixels));
             let labels = session.displays.iter().filter(|d| d.id != id).map(|d| session.label(d.id)).collect();
             drop(slot);
             clear_other_overlays(&app, labels);
-            sequence
+            None
+        } else if hit.lockable() || (admission_point == point && movement == session.hover.movement) {
+            let (issued, painted) = previous.filter(|offer| offer.display == id && offer.hit.same_offer(&hit))
+                .map_or((sequence, None), |offer| (offer.sequence, offer.painted));
+            session.hover.shown = Some(Offer { sequence: issued, display: id, hit, painted, published: std::time::Instant::now() });
+            Some(issued)
         } else {
-            let issued_sequence = previous.filter(|(_, old_id, old_hit)| *old_id == id && *old_hit == hit)
-                .map_or(sequence, |(issued_sequence, _, _)| issued_sequence);
-            if lockable {
-                session.hover.shown = Some((issued_sequence, id, hit));
-            }
-            issued_sequence
+            None
         };
-        Some(ElementRegion { sequence: issued_sequence, region, pixels: click.then_some(pixels), lockable })
+        Some(ElementRegion { sequence: issued_sequence, region, pixels: click.then_some(pixels), kind })
     }).await
 }
 
@@ -826,6 +991,91 @@ mod tests {
         assert!(!capture_owns_escape(true, true, Some(303), &masks));
         assert!(!capture_owns_escape(false, false, Some(202), &masks));
         assert!(!capture_owns_escape(false, true, None, &[]));
+    }
+
+    #[cfg(feature = "macos-screenshot-elements")]
+    fn offered_control(hover: &mut Hover, display: u32) -> u64 {
+        let sequence = hover.advance();
+        let rect = elements::Rect { x: 60., y: 60., width: 80., height: 40. };
+        hover.shown = Some(Offer { sequence, display, hit: elements::Hit::synthetic_verified(rect), painted: None, published: std::time::Instant::now() });
+        sequence
+    }
+
+    #[cfg(feature = "macos-screenshot-elements")]
+    #[test]
+    fn pressed_offer_survives_late_hover_and_blocks_other_displays_until_click_finishes() {
+        let mut hover = Hover::default();
+        let offer = offered_control(&mut hover, 2);
+        let now = std::time::Instant::now();
+        let late_hover = hover.begin_hover(now).unwrap();
+        let start = elements::Point { x: 105., y: 70. };
+        let release = elements::Point { x: 107., y: 71. };
+        hover.press(2, start, 1., now);
+        assert_ne!(hover.sequence, late_hover);
+        assert!(hover.begin_hover(now).is_none());
+        hover.drag(2, release);
+        hover.release(2, release, now);
+        assert!(hover.begin_hover(now).is_none());
+        assert!(hover.begin_confirmation(1, offer, now).is_none());
+        let (sequence, actual, _) = hover.begin_confirmation(2, offer, now).unwrap();
+        assert_eq!(actual, release);
+        assert!(hover.begin_hover(now).is_none());
+        assert!(hover.finish_confirmation(sequence));
+        assert!(hover.begin_confirmation(2, offer, now).is_none());
+    }
+
+    #[cfg(feature = "macos-screenshot-elements")]
+    #[test]
+    fn cross_screen_drag_expiry_and_new_press_retire_click_authority() {
+        let mut hover = Hover::default();
+        let now = std::time::Instant::now();
+        let start = elements::Point { x: 105., y: 70. };
+        for case in ["screen", "drag", "expired"] {
+            let offer = offered_control(&mut hover, 2);
+            hover.press(2, start, 1., now);
+            if case == "drag" {
+                hover.drag(2, elements::Point { x: 110., y: 70. });
+            }
+            hover.release(if case == "screen" { 3 } else { 2 }, start, now);
+            let check = if case == "expired" { now + CLICK_HANDOFF } else { now };
+            assert!(hover.begin_confirmation(2, offer, check).is_none(), "{case}");
+            assert!(hover.begin_hover(check).is_some(), "{case}");
+        }
+        let offer = offered_control(&mut hover, 2);
+        hover.press(2, start, 1., now);
+        hover.release(2, start, now);
+        let (sequence, _, _) = hover.begin_confirmation(2, offer, now).unwrap();
+        hover.press(1, start, 1., now);
+        assert!(!hover.finish_confirmation(sequence));
+        hover.clear();
+        assert!(hover.begin_confirmation(2, offer, now).is_none());
+    }
+
+    #[cfg(feature = "macos-screenshot-elements")]
+    #[test]
+    fn finder_rectangle_requires_paint_before_press_on_the_same_screen() {
+        let now = std::time::Instant::now();
+        let point = elements::Point { x: 105., y: 70. };
+        for (screen, paint_stamp, down_stamp, permitted) in [
+            (None, 0., 1., false),
+            (Some(1), 1., 2., false),
+            (Some(2), 2., 1., false),
+            (Some(2), 1., 2., true),
+        ] {
+            let mut hover = Hover::default();
+            let sequence = offered_control(&mut hover, 2);
+            let offer = hover.shown.as_mut().unwrap();
+            offer.hit = elements::Hit::synthetic_preview(offer.hit.rect);
+            offer.published = now;
+            if let Some(screen) = screen {
+                assert_eq!(hover.acknowledge_paint(screen, sequence, paint_stamp), screen == 2);
+            }
+            hover.press(2, point, down_stamp, now);
+            hover.release(2, point, now);
+            let released = hover.begin_confirmation(2, sequence, now);
+            assert_eq!(released.is_some(), permitted);
+            if let Some((_, _, hit)) = released { assert!(!hit.lockable()); }
+        }
     }
 
     #[test]

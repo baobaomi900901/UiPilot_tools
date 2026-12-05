@@ -688,6 +688,7 @@ pub fn run() {
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_ready,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_select,
             #[cfg(feature = "macos-screenshot-elements")] crate::macos_screenshot::mac_shot_probe,
+            #[cfg(feature = "macos-screenshot-elements")] crate::macos_screenshot::mac_shot_preview_painted,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_output,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_cancel,
             set_builtin_feature_favorite,

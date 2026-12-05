@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mac-shot-preview-painted"
+description = "Enables the mac_shot_preview_painted command without any pre-configured scope."
+commands.allow = ["mac_shot_preview_painted"]
+
+[[permission]]
+identifier = "deny-mac-shot-preview-painted"
+description = "Denies the mac_shot_preview_painted command without any pre-configured scope."
+commands.deny = ["mac_shot_preview_painted"]

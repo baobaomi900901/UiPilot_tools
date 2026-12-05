@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UiPilot 截图测试</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 3rem; font: 1rem system-ui, sans-serif; }
+    h1 { font-size: 1.25rem; }
+    button { min-inline-size: 15rem; min-block-size: 4rem; margin-block: 1rem; font: inherit; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>UiPilot 截图测试</h1>
+    <button type="button" id="target">截图测试按钮</button>
+    <p id="count" aria-live="polite">按钮点击次数 0</p>
+  </main>
+  <script>
+    let count = 0;
+    document.querySelector('#target').addEventListener('click', () => {
+      document.querySelector('#count').textContent = '按钮点击次数 ' + (++count);
+    });
+  </script>
+</body>
+</html>
