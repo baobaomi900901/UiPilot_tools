@@ -129,10 +129,18 @@ async function initialize() {
   const overlay = getCurrentWebviewWindow()
   await overlay.listen('mac-shot://clear', () => { if (!drag && !exporting) clear() })
   frame.src = info.frame
-  await frame.decode()
+  try {
+    await frame.decode()
+  } catch {
+    await invoke('mac_shot_ready', { report: { status: 'decodeFailed' } })
+    return
+  }
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-  await invoke('mac_shot_ready', { width: innerWidth, height: innerHeight })
+  await invoke('mac_shot_ready', { report: { status: 'ready', width: innerWidth, height: innerHeight } })
   ready = true
 }
 
-void initialize().catch(error => { status.textContent = errorMessage(error) })
+void initialize().catch(error => {
+  status.textContent = errorMessage(error)
+  void invoke('mac_shot_ready', { report: { status: 'initializationFailed' } }).catch(() => {})
+})

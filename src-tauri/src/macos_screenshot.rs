@@ -3,12 +3,13 @@ use std::{
     io::{Cursor, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use crate::{host_capabilities, macos_capture::{self as native, Display}, settings::{ManagedBuiltinFeature, SettingsStore, ThemePreference}};
+use tokio::sync::watch;
+use crate::{host_capabilities, macos_capture::{self as native, Display}, result_registry::ResultRegistries, settings::{ManagedBuiltinFeature, SettingsStore, ThemePreference}};
 
 const OVERLAY: &str = "macos-screenshot.html";
 const PREFIX: &str = "mac-shot-";
@@ -16,6 +17,9 @@ const PERMISSION: &str = "请在「系统设置 → 隐私与安全性 → 屏�
 const UNAVAILABLE: &str = "截图未能启动，请重试。";
 const LAYOUT: &str = "显示器配置已变化，请重新截图。";
 const RETIRED: &str = "此截图会话已结束。";
+const OVERLAY_TIMEOUT: &str = "截图遮罩等待超时，请重试。";
+const OVERLAY_START: &str = "截图遮罩未能加载，请重试。";
+const FRAME_DECODE: &str = "截图遮罩无法显示冻结画面，请重试。";
 
 #[derive(Clone, Default)]
 pub(crate) struct Controller(Arc<Mutex<Option<Session>>>);
@@ -27,7 +31,7 @@ struct Session {
     frames: HashMap<u32, Arc<Vec<u8>>>,
     ready: HashSet<u32>,
     selection: Option<(u32, Pixels)>,
-    presented: bool,
+    startup: watch::Sender<Startup>,
     writing: bool,
 }
 
@@ -36,6 +40,31 @@ impl Session {
 
     fn display_for(&self, label: &str) -> Option<&Display> {
         self.displays.iter().find(|d| label == self.label(d.id))
+    }
+
+    fn presented(&self) -> bool { *self.startup.borrow() == Startup::Ready }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Startup { Waiting, Ready, Failed(&'static str) }
+
+fn application_query_is_current<R: tauri::Runtime>(
+    app: &impl Manager<R>, invocation: &str, sequence: u64,
+) -> bool {
+    // Mac startup installs Arc<ResultRegistries>. Windows manages a distinct bare value.
+    app.try_state::<Arc<ResultRegistries>>().is_some_and(|registered| {
+        registered.main().prepare_application_query_retirement(invocation, sequence)
+            .ok().flatten().is_some()
+    })
+}
+
+async fn wait_for_overlay(mut startup: watch::Receiver<Startup>, deadline: Duration) -> Result<(), String> {
+    let result = tokio::time::timeout(deadline, startup.wait_for(|status| *status != Startup::Waiting))
+        .await.map_err(|_| OVERLAY_TIMEOUT)?.map_err(|_| RETIRED)?;
+    match *result {
+        Startup::Ready => Ok(()),
+        Startup::Failed(reason) => Err(reason.into()),
+        Startup::Waiting => Err(OVERLAY_TIMEOUT.into()),
     }
 }
 
@@ -90,7 +119,13 @@ pub(crate) fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) -
             api.prevent_close();
             close(window.app_handle(), token, false);
         }
-        tauri::WindowEvent::Destroyed => close(window.app_handle(), token, true),
+        tauri::WindowEvent::Destroyed => {
+            let app = window.app_handle();
+            let was_presented = owned(&app.state::<Controller>().0.lock().unwrap(), token)
+                .is_ok_and(Session::presented);
+            close(app, token, true);
+            if was_presented { crate::macos_host::show(app); }
+        }
         _ => {}
     }
     true
@@ -127,14 +162,13 @@ pub(crate) async fn start_screenshot(
     let id: u64 = invocation_id.parse().map_err(|_| UNAVAILABLE.to_string())?;
     let token = native::token().map_err(|_| UNAVAILABLE.to_string())?;
     let owner = token.clone();
-    main_thread(&app, move |app| -> Result<(), String> {
-        let registry_state = app.try_state::<Arc<crate::result_registry::ResultRegistries>>()
-            .ok_or_else(|| UNAVAILABLE.to_owned())?;
-        if registry_state.main().prepare_application_query_retirement(&invocation_id, query_sequence)
-            .ok().flatten().is_none() || !crate::macos_host::main_invocation_current(&app, id) {
+    let startup = main_thread(&app, move |app| -> Result<watch::Receiver<Startup>, String> {
+        if !application_query_is_current(&app, &invocation_id, query_sequence)
+            || !crate::macos_host::main_invocation_current(&app, id) {
             return Err(UNAVAILABLE.into());
         }
         if !native::preflight() { return Err(PERMISSION.into()); }
+        let (startup, receiver) = watch::channel(Startup::Waiting);
         let start = app.state::<SettingsStore>().with_enabled_builtin_settings(ManagedBuiltinFeature::Screenshot, |settings| -> Result<(), String> {
             let state = app.state::<Controller>();
             let mut slot = state.0.lock().unwrap();
@@ -143,7 +177,7 @@ pub(crate) async fn start_screenshot(
                 token: owner,
                 theme: settings.theme,
                 displays: Vec::new(), frames: HashMap::new(), ready: HashSet::new(),
-                selection: None, presented: false, writing: false,
+                selection: None, startup, writing: false,
             });
             Ok(())
         });
@@ -152,27 +186,31 @@ pub(crate) async fn start_screenshot(
             shutdown(&app);
             return Err(UNAVAILABLE.into());
         }
-        Ok(())
+        Ok(receiver)
     }).await??;
 
-    let outcome = begin(&app, &token).await;
+    let outcome = begin(&app, &token, startup).await;
     let owner = token.clone();
     let success = outcome.is_ok();
-    main_thread(&app, move |app| {
-        if success {
+    let presented = main_thread(&app, move |app| {
+        let active = owned(&app.state::<Controller>().0.lock().unwrap(), &owner)
+            .is_ok_and(Session::presented);
+        if success && active {
             let _ = crate::macos_host::hide_if_current(&app, id);
+            true
         } else {
             close(&app, &owner, true);
             crate::macos_host::restore_launcher(&app, id);
+            false
         }
     }).await?;
-    if success {
+    if presented {
         tauri::async_runtime::spawn(watch_layout(app, token));
     }
     outcome
 }
 
-async fn begin(app: &AppHandle, token: &str) -> Result<(), String> {
+async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>) -> Result<(), String> {
     // Allow the WindowServer to remove the hidden launcher before sampling.
     tokio::time::sleep(Duration::from_millis(80)).await;
     let displays = native::layout().map_err(|_| LAYOUT.to_string())?;
@@ -217,13 +255,7 @@ async fn begin(app: &AppHandle, token: &str) -> Result<(), String> {
         Ok(())
     }).await??;
 
-    let deadline = Instant::now() + Duration::from_secs(6);
-    loop {
-        let presented = owned(&app.state::<Controller>().0.lock().unwrap(), token)?.presented;
-        if presented { return Ok(()); }
-        if Instant::now() >= deadline { return Err("截图遮罩未能加载，请重试。".into()); }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for_overlay(startup, Duration::from_secs(6)).await
 }
 
 async fn watch_layout(app: AppHandle, token: String) {
@@ -237,7 +269,11 @@ async fn watch_layout(app: AppHandle, token: String) {
                 let Ok(s) = owned(&slot, &owner) else { return false; };
                 (s.writing, still_visible(&app, s))
             };
-            if !status.0 && !status.1 { close(&app, &owner, true); return false; }
+            if !status.0 && !status.1 {
+                close(&app, &owner, true);
+                crate::macos_host::show(&app);
+                return false;
+            }
             true
         }).await.unwrap_or(false);
         if !alive { return; }
@@ -274,8 +310,16 @@ pub(crate) fn mac_shot_info(window: WebviewWindow) -> Result<OverlayInfo, String
     Ok(OverlayInfo { frame: format!("mac-shot-frame://localhost/{token}/{}.png", display.id), theme: session.theme })
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum OverlayReport {
+    Ready { width: f64, height: f64 },
+    InitializationFailed,
+    DecodeFailed,
+}
+
 #[tauri::command]
-pub(crate) async fn mac_shot_ready(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+pub(crate) async fn mac_shot_ready(window: WebviewWindow, report: OverlayReport) -> Result<(), String> {
     let token = caller(&window)?.to_owned();
     main_thread(window.app_handle(), {
         let window = window.clone();
@@ -284,18 +328,34 @@ pub(crate) async fn mac_shot_ready(window: WebviewWindow, width: f64, height: f6
             let mut slot = state.0.lock().unwrap();
             let session = slot.as_mut().filter(|s| s.token == token).ok_or(RETIRED)?;
             let display = session.display_for(window.label()).ok_or(RETIRED)?;
-            if width != display.bounds.width || height != display.bounds.height || !native::overlay_verified(&window, display) {
-                return Err(LAYOUT.to_owned());
-            }
-            if session.presented { return Ok(()); }
-            let id = display.id;
-            session.ready.insert(id);
-            if session.ready.len() == session.displays.len() && still_visible(&app, session) {
-                for display in &session.displays {
-                    let window = app.get_webview_window(&session.label(display.id)).ok_or(RETIRED)?;
-                    native::reveal_overlay_page(&window)?;
+            if *session.startup.borrow() != Startup::Waiting { return Ok(()); }
+            match report {
+                OverlayReport::InitializationFailed => {
+                    session.startup.send_replace(Startup::Failed(OVERLAY_START));
                 }
-                session.presented = true;
+                OverlayReport::DecodeFailed => {
+                    session.startup.send_replace(Startup::Failed(FRAME_DECODE));
+                }
+                OverlayReport::Ready { width, height } => {
+                    let id = display.id;
+                    if width != display.bounds.width || height != display.bounds.height
+                        || !native::overlay_verified(&window, display)
+                    {
+                        session.startup.send_replace(Startup::Failed(LAYOUT));
+                    } else if session.ready.insert(id) && session.ready.len() == session.displays.len() {
+                        let result = if !still_visible(&app, session) {
+                            Startup::Failed(LAYOUT)
+                        } else if session.displays.iter().all(|d| {
+                            app.get_webview_window(&session.label(d.id))
+                                .is_some_and(|w| native::reveal_overlay_page(&w).is_ok())
+                        }) {
+                            Startup::Ready
+                        } else {
+                            Startup::Failed(OVERLAY_START)
+                        };
+                        session.startup.send_replace(result);
+                    }
+                }
             }
             Ok(())
         }
@@ -330,7 +390,7 @@ pub(crate) fn mac_shot_select(window: WebviewWindow, region: Region) -> Result<P
     let state = window.state::<Controller>();
     let (pixels, other_labels) = {
         let mut slot = state.0.lock().unwrap();
-        let session = slot.as_mut().filter(|s| s.token == token && s.presented && !s.writing).ok_or(RETIRED)?;
+        let session = slot.as_mut().filter(|s| s.token == token && s.presented() && !s.writing).ok_or(RETIRED)?;
         let display = session.display_for(window.label()).ok_or(RETIRED)?;
         let pixels = pixel_region(display, region).ok_or("请拖出有效的截图范围。")?;
         session.selection = Some((display.id, pixels));
@@ -423,7 +483,7 @@ pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Re
     let (frame, display, pixels) = main_thread(&app, move |app| {
         let state = app.state::<Controller>();
         let mut slot = state.0.lock().unwrap();
-        let session = slot.as_mut().filter(|s| s.token == owner && s.presented && !s.writing).ok_or(RETIRED)?;
+        let session = slot.as_mut().filter(|s| s.token == owner && s.presented() && !s.writing).ok_or(RETIRED)?;
         if !still_visible(&app, session) { return Err(LAYOUT); }
         let display = session.display_for(&label).ok_or(RETIRED)?.clone();
         let (id, pixels) = session.selection.ok_or("请先拖框选择截图区域。")?;
@@ -489,6 +549,41 @@ pub(crate) async fn mac_shot_cancel(window: WebviewWindow) -> Result<(), String>
 mod tests {
     use super::*;
     use crate::macos_capture::Rect;
+
+    #[test]
+    fn screenshot_admission_reads_the_mac_shared_registry_and_fails_closed() {
+        use crate::result_registry::QueryDomain;
+        let missing = tauri::test::mock_app();
+        assert!(!application_query_is_current(&missing, "1", 7));
+        // A bare registry is the Windows shape and must not panic on Mac admission.
+        assert!(missing.manage(ResultRegistries::default()));
+        assert!(!application_query_is_current(&missing, "1", 7));
+        let app = tauri::test::mock_app();
+        let registries = Arc::new(ResultRegistries::default());
+        assert!(app.manage(registries.clone()));
+        registries.main().on_show("1".into());
+        assert!(registries.main().begin_query(QueryDomain::Application, "1", 7).is_some());
+        assert!(application_query_is_current(&app, "1", 7));
+        assert!(!application_query_is_current(&app, "1", 6));
+        assert!(!application_query_is_current(&app, "2", 7));
+        registries.main().hide_and_clear();
+        assert!(!application_query_is_current(&app, "1", 7));
+    }
+
+    #[tokio::test]
+    async fn startup_distinguishes_renderer_failure_timeout_and_retired_owner() {
+        let (tx, rx) = watch::channel(Startup::Waiting);
+        tx.send_replace(Startup::Failed(FRAME_DECODE));
+        assert_eq!(wait_for_overlay(rx, Duration::from_secs(1)).await, Err(FRAME_DECODE.into()));
+        let (tx, rx) = watch::channel(Startup::Waiting);
+        assert_eq!(wait_for_overlay(rx.clone(), Duration::from_millis(5)).await,
+            Err(OVERLAY_TIMEOUT.into()));
+        drop(tx);
+        assert_eq!(wait_for_overlay(rx, Duration::from_secs(1)).await, Err(RETIRED.into()));
+        let (tx, rx) = watch::channel(Startup::Waiting);
+        tx.send_replace(Startup::Ready);
+        assert_eq!(wait_for_overlay(rx, Duration::from_secs(1)).await, Ok(()));
+    }
 
     fn display() -> Display {
         Display {

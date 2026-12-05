@@ -32,3 +32,11 @@ npm run tauri -- build --features macos-screenshot-preview,macos-find-preview,ma
 截图预览沿用 0.22 的本地插件目录、结果动作、图标协议、消息与凭据权限。截图图片使用独立协议，配置只给本地主界面增加截图入口，只给截图遮罩增加选区和输出权。Mac 设置继续只读显示默认桌面目录。独立 G0 保持 0.22 基线的实现、入口及权限。
 
 0.22 组合验证通过 2 项 Rust 裁剪与保存测试、579 项前端测试、14 项 ACL 和签名检查脚本测试，以及 80 项 G0 基线回归。已生成 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-0.22-Integration-20261201/UiPilot_tools.app`，通过 arm64、最低 macOS 15.7.4、资源和深度严格签名校验。主程序 SHA-256 为 `9b57658f7cedc6eb1aea2ee24a2f20769df594894bd0a3cb3dd4065b3c002026`。此包验证组合宿主的编译和打包，真实截图操作及需要生产签名的插件组件仍待相应验收。
+
+## 2026-12-05 截图入口退出修复
+
+旧组合包在用户执行 `/screenshot` 后退出。13:55:13，RunningBoard 记录 PID 11637 的退出状态为 25856，即退出码 101。该次运行的安装包与上面的 0.22 组合包主程序哈希一致。截图入口在录屏预检之前通过错误的类型取 Tauri 状态。Mac 宿主注册的是 `Arc<ResultRegistries>`，旧入口却用裸 `ResultRegistries` 取值，导致主线程 panic。
+
+新入口按注册类型取状态，缺失或查询过期时返回错误。遮罩开始绘图前仍要等所有显示器就绪。初始化失败、冻结帧解码失败、坐标不匹配和超时分别走截图清理及启动器恢复。截图开始后若系统移除遮罩，宿主回到启动器。复测首先执行 `/screenshot` 并核对冻结画面和拖框提示，再按现有验收步骤验证输出。
+
+修复基于统一宿主提交 `c3695ab6`。使用相同组合 feature 生成 0.22.1 测试 App，路径为 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-Recovery-20261205/UiPilot_tools.app`。主程序 SHA-256 为 `84bee680f2911d4a46c9af41e4b3a848a5341b69af0f09ad1cc7a733e244a7d8`。深度严格签名、arm64、macOS 15.7.4、资源与原有书签 entitlement 检查通过。4 项截图 Rust 测试、启动器回归、14 项 ACL 与打包检查、前端构建均通过。原生屏幕捕获和图片输出仍待用户复测。
