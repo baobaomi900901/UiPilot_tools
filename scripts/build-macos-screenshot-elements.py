@@ -15,27 +15,63 @@ G0 = runpy.run_path(str(ROOT / "scripts/build-macos-g0-validator.py"))
 sha = G0["sha"]
 run = G0["run"]
 PIN = G0["MANIFEST_PINS"][G0["CANDIDATE2_VERSION"]]
+FINDER_PIN = "7bc6dc0d33f6cf18fe54312e4cbb56c2319472ed369a35538072027385fc675d"
+FINDER_BINARY_PIN = "9affc745bbc769a15a7c304e80f6dc02a772088a5a849186d8cc9e6306ead416"
 
 
-def stage_provider(source, from_app, dest):
+def stage_package(source, from_app, dest, basename, resource, pin):
     contents = source / "Contents"
-    resources = contents / "Resources/mac-acc-provider" if from_app else source
-    if sha(resources / "manifest.json") != PIN:
-        raise ValueError("Unreviewed screenshot Provider manifest")
+    resources = contents / "Resources" / resource if from_app else source
+    if sha(resources / "manifest.json") != pin:
+        raise ValueError(f"Unreviewed {resource} manifest")
     manifest = json.loads((resources / "manifest.json").read_bytes())
-    if not from_app:
-        G0["validate_package"](source)
-    for name in [*manifest["files"], "manifest.json", "SHA256SUMS"]:
-        original = contents / "Helpers/mac-acc-provider" if from_app and name == "bin/mac-acc-provider" else resources / name
+    names = set(manifest["files"]) | {"manifest.json", "SHA256SUMS"}
+    for name in sorted(names):
+        original = contents / "Helpers" / basename if from_app and name == f"bin/{basename}" else resources / name
         target = dest / name
         target.parent.mkdir(parents=True, exist_ok=True)
         if original.is_symlink():
-            raise ValueError("Unexpected Provider symlink")
+            raise ValueError("Unexpected package symlink")
         shutil.copy2(original, target)
-    return G0["validate_package"](dest)
+    if basename == "mac-acc-provider":
+        return G0["validate_package"](dest)
+    if (manifest["preview_revision"] != "hover-preview-1"
+        or manifest["preview_only"] is not True or manifest["lock_allowed"] is not False
+        or manifest["cg_identity_proven"] is not False or manifest["redistribution"] != "uipilot_internal_only"
+        or manifest["binary"]["identifier"] != "dev.macacc.hover-preview"
+        or manifest["binary"]["sha256"] != FINDER_BINARY_PIN
+        or manifest["files"][f"bin/{basename}"] != FINDER_BINARY_PIN
+        or set(manifest["files"]) != set(manifest["file_sizes"])):
+        raise ValueError("Unexpected Finder preview contract")
+    for name, digest in manifest["files"].items():
+        target = dest / name
+        if target.stat().st_size != manifest["file_sizes"][name] or sha(target) != digest:
+            raise ValueError(f"Finder preview inventory mismatch: {name}")
+    G0["verify_checksums"](dest / "SHA256SUMS", manifest["files"] | {"manifest.json": pin})
+    return manifest
 
 
-def build(source, from_app, output):
+def embed(app, package, basename, resource, manifest, env):
+    identifier = manifest["binary"]["identifier"]
+    upstream_bin = package / "bin" / basename
+    upstream_sha = manifest["binary"]["sha256"]
+    target = app / "Contents/Helpers" / basename
+    target.parent.mkdir(exist_ok=True)
+    shutil.copy2(upstream_bin, target)
+    if sha(target) != upstream_sha:
+        raise ValueError(f"Changed helper before signing: {basename}")
+    shutil.copytree(package, app / "Contents/Resources" / resource, ignore=shutil.ignore_patterns("bin"))
+    run(["codesign", "--force", "--sign", "-", "--identifier", identifier, "--timestamp=none", target], env=env)
+    digest = sha(target)
+    if digest != upstream_sha:
+        raise ValueError(f"Embedded {basename} hash differs from the host pin")
+    attrs = G0["signing"](target, env)
+    if attrs["signature"] != "adhoc" or attrs["identifier"] != identifier or attrs["entitlements"]:
+        raise ValueError(f"Unexpected {basename} signature")
+    return {"upstream_sha256": upstream_sha, "embedded_sha256": digest, "signing": attrs}
+
+
+def build(source, from_app, preview_source, output):
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("Build on an Apple Silicon Mac")
     if output.exists() or output.is_symlink():
@@ -55,9 +91,12 @@ def build(source, from_app, output):
     with tempfile.TemporaryDirectory(prefix="uipilot-screenshot-", dir=output.parent) as directory:
         temp = Path(directory)
         provider = temp / "provider"
-        manifest = stage_provider(source, from_app, provider)
-        provider_bin = provider / "bin/mac-acc-provider"
-        run(["codesign", "--verify", "--strict", provider_bin], env=env)
+        preview = temp / "hover-preview"
+        manifest = stage_package(source, from_app, provider, "mac-acc-provider", "mac-acc-provider", PIN)
+        finder = stage_package(preview_source, from_app and preview_source == source, preview,
+                               "mac-acc-hover-preview", "hover-preview", FINDER_PIN)
+        run(["codesign", "--verify", "--strict", provider / "bin/mac-acc-provider"], env=env)
+        run(["codesign", "--verify", "--strict", preview / "bin/mac-acc-hover-preview"], env=env)
         env["UIPILOT_G0_PROVIDER_PACKAGE"] = str(provider)
         command = [
             "npm", "run", "tauri", "--", "build", "--target", "aarch64-apple-darwin",
@@ -72,17 +111,8 @@ def build(source, from_app, output):
         stage.mkdir()
         app = stage / app_name
         run(["ditto", built_app, app], env=env)
-        helper = app / "Contents/Helpers/mac-acc-provider"
-        helper.parent.mkdir(exist_ok=True)
-        shutil.copy2(provider_bin, helper)
-        resources = app / "Contents/Resources/mac-acc-provider"
-        shutil.copytree(provider, resources, ignore=shutil.ignore_patterns("bin"))
-        run(["codesign", "--force", "--sign", "-", "--identifier", "dev.macacc.provider", "--timestamp=none", helper], env=env)
-        if sha(helper) != manifest["binary"]["sha256"]:
-            raise ValueError("Embedded helper hash differs from the host pin")
-        helper_signing = G0["signing"](helper, env)
-        if helper_signing["signature"] != "adhoc" or helper_signing["identifier"] != "dev.macacc.provider" or helper_signing["entitlements"]:
-            raise ValueError("Unexpected helper signature")
+        helper = embed(app, provider, "mac-acc-provider", "mac-acc-provider", manifest, env)
+        preview_helper = embed(app, preview, "mac-acc-hover-preview", "hover-preview", finder, env)
         run(["codesign", "--force", "--sign", "-", "--timestamp=none", "--entitlements",
              ROOT / "src-tauri/FindDocuments.entitlements", app], env=env)
         run(["codesign", "--verify", "--deep", "--strict", app], env=env)
@@ -93,8 +123,9 @@ def build(source, from_app, output):
         inventory = {str(path.relative_to(app)): sha(path) for path in sorted(app.rglob("*")) if path.is_file()}
         delivery = {
             "app": str(output / app_name), "source_commit": commit, "source_dirty": False,
-            "provider_manifest_sha256": PIN, "upstream_helper_sha256": manifest["binary"]["sha256"],
-            "embedded_helper_sha256": sha(helper), "helper_signing": helper_signing,
+            "provider_manifest_sha256": PIN, "upstream_helper_sha256": helper["upstream_sha256"],
+            "embedded_helper_sha256": helper["embedded_sha256"], "helper_signing": helper["signing"],
+            "finder_preview_manifest_sha256": FINDER_PIN, "finder_preview_helper": preview_helper,
             "host_signing": G0["signing"](app, env), "validation_stage": "g0_pending",
             "redistribution": "uipilot_internal_only", "files": inventory,
         }
@@ -110,10 +141,14 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--provider", type=Path, help="reviewed candidate-2 Provider package")
     source.add_argument("--reviewed-g0-app", type=Path, help="existing G0 app containing the exact reviewed package")
+    parser.add_argument("--hover-preview", type=Path, help="reviewed Finder preview package when building from Provider directories")
     parser.add_argument("--output", type=Path, required=True, help="new delivery directory")
     args = parser.parse_args()
+    if args.provider and not args.hover_preview:
+        parser.error("--provider requires --hover-preview")
     try:
-        build((args.provider or args.reviewed_g0_app).resolve(strict=True),
-              args.reviewed_g0_app is not None, args.output.expanduser().absolute())
+        source = (args.provider or args.reviewed_g0_app).resolve(strict=True)
+        preview = args.hover_preview.resolve(strict=True) if args.hover_preview else source
+        build(source, args.reviewed_g0_app is not None, preview, args.output.expanduser().absolute())
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n{getattr(error, 'output', '') or ''}")

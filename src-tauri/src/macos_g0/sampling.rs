@@ -1,4 +1,5 @@
 //! Freeze orchestration shared by the native entry point and injected tests.
+use super::model::{SurfaceCandidate, MAX_SURFACE_PIXELS};
 use super::model::{self, Display, Snapshot};
 use serde::Serialize;
 use std::{collections::BTreeMap, future::Future, sync::atomic::{AtomicBool, Ordering}, time::Duration};
@@ -95,6 +96,38 @@ where S: FnMut() -> SF, SF: Future<Output = Result<Snapshot, String>>,
         outcome: if after.complete { "complete" } else { "incomplete" }, diagnostics: after.cg_diagnostics.clone() });
     let geometry_block = model::freeze_geometry_block(&before, &after)?;
     Ok(Frozen { before, after, frames, geometry_block })
+}
+
+pub fn surface_candidate(snapshot: &Snapshot, enabled: bool, verify_owner: impl Fn(u32, &str) -> bool)
+    -> Result<SurfaceCandidate, &'static str> {
+    if !enabled { return Err("preview_disabled"); }
+    if !snapshot.complete { return Err("directory_incomplete"); }
+
+    let mut candidate = None;
+    let mut rejection = "no_surface";
+    for window in snapshot.windows.iter().filter(|w| w.onscreen && w.alpha > 0. && w.layer == 23) {
+        let display = snapshot.displays.iter().find(|d| d.bounds == window.bounds);
+        let Some(launch) = window.launch_id.as_deref().filter(|launch| !launch.is_empty()) else {
+            if display.is_some() { return Err("identity_unavailable"); }
+            continue;
+        };
+        if !verify_owner(window.pid, launch) {
+            if display.is_some() { rejection = "identity_unverified"; }
+            continue;
+        }
+        let Some(display) = display.filter(|d| d.rotation == 0.) else {
+            if rejection == "no_surface" { rejection = "geometry"; }
+            continue;
+        };
+        if candidate.is_some() { return Err("ambiguous"); }
+        candidate = Some(SurfaceCandidate { window: window.clone(), display: display.clone() });
+    }
+    let candidate = candidate.ok_or(rejection)?;
+    if !candidate.display.pixel_width.checked_mul(candidate.display.pixel_height)
+        .is_some_and(|pixels| (1..=MAX_SURFACE_PIXELS).contains(&pixels)) {
+        return Err("pixel_budget");
+    }
+    Ok(candidate)
 }
 
 #[cfg(test)]

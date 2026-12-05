@@ -126,13 +126,18 @@ pub async fn run_child(path: &std::path::Path, args: &[String], cancel: tokio_ut
     if super::process::reaps().iter().any(|r| !r.child_reaped) { return Err(("reap_pending", None)); }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
     let mut child = tokio::process::Command::new(path).args(args)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true).spawn().map_err(|_| ("spawn", None))?;
     let pid = child.id().ok_or(("spawn", None))?;
     let stdout = child.stdout.take().ok_or(("stdout", None))?;
+    let stderr = child.stderr.take().ok_or(("stderr", None))?;
     let mut reader = tokio::spawn(async move {
         let mut bytes = Vec::new();
-        stdout.take(4098).read_to_end(&mut bytes).await.map(|_| bytes)
+        let mut errors = Vec::new();
+        let mut out = stdout.take(8192);
+        let mut err = stderr.take(4096);
+        tokio::try_join!(out.read_to_end(&mut bytes), err.read_to_end(&mut errors))?;
+        Ok::<_, std::io::Error>((bytes, errors.is_empty()))
     });
     let status = tokio::select! {
         result = child.wait() => result.map_err(|_| "wait"),
@@ -154,7 +159,8 @@ pub async fn run_child(path: &std::path::Path, args: &[String], cancel: tokio_ut
     }
     if !status.unwrap().success() { reader.abort(); return Err(("exit", None)); }
     match tokio::time::timeout_at(deadline.min(tokio::time::Instant::now() + std::time::Duration::from_millis(100)), &mut reader).await {
-        Ok(Ok(Ok(bytes))) if bytes.len() <= 4097 => Ok(bytes),
+        Ok(Ok(Ok((bytes, true)))) if bytes.len() <= 4097 => Ok(bytes),
+        Ok(Ok(Ok((_, false)))) => Err(("stderr", None)),
         _ => { reader.abort(); Err(("stdout", None)) },
     }
 }

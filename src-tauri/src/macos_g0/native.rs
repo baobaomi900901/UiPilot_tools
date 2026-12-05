@@ -1,7 +1,7 @@
-//! Real capture/CG operations are reachable only from explicit G0 UI commands.
+//! Native CG observations and capture behind an explicit screenshot entry point.
 use super::{
     dto::{Point, Rect},
-    model::{self, CgWindow, Display, Snapshot},
+    model::{self, AlphaCoverage, AlphaFrame, CgWindow, Display, SurfaceCandidate, Snapshot},
 };
 use block2::RcBlock;
 use core_foundation::{
@@ -17,10 +17,10 @@ use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSEvent, NSWindow,
     NSWindowCollectionBehavior as Behavior,
 };
-use objc2_core_graphics::CGImage;
+use objc2_core_graphics::{CGColor, CGDataProvider, CGImage, CGImageAlphaInfo};
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSPoint, NSRect, NSSize};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
+    SCCaptureResolutionType, SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -66,6 +66,15 @@ fn is_system_finder_path(path: &std::path::Path) -> bool {
 }
 /// The executable path is read between two identity checks, so PID reuse fails closed.
 pub fn is_same_system_finder(pid: u32, expected_launch: &str) -> bool {
+    same_running_image(pid, expected_launch, is_system_finder_path)
+}
+
+pub fn is_same_notification_center(pid: u32, expected_launch: &str) -> bool {
+    same_running_image(pid, expected_launch, |path| path == std::path::Path::new(
+        "/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"))
+}
+
+fn same_running_image(pid: u32, expected_launch: &str, matches: impl FnOnce(&std::path::Path) -> bool) -> bool {
     if pid == 0 || pid > i32::MAX as u32 || launch_id(pid).as_deref() != Some(expected_launch) { return false; }
     let mut buffer = [0u8; 4096];
     let len = unsafe { libc::proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
@@ -73,7 +82,7 @@ pub fn is_same_system_finder(pid: u32, expected_launch: &str) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let end = buffer[..len as usize].iter().position(|b| *b == 0).unwrap_or(len as usize);
     let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&buffer[..end]));
-    is_system_finder_path(path) && launch_id(pid).as_deref() == Some(expected_launch)
+    matches(path) && launch_id(pid).as_deref() == Some(expected_launch)
 }
 
 fn reconcile_identity(first: Option<(String, u128)>, second: Option<(String, u128)>, captured_micros: u128,
@@ -279,6 +288,140 @@ impl Drop for CaptureLease {
         CAPTURE_PENDING.store(false, std::sync::atomic::Ordering::Release);
     }
 }
+fn alpha_offset(alpha: CGImageAlphaInfo, bitmap: u32) -> Option<usize> {
+    let first = match alpha {
+        CGImageAlphaInfo::PremultipliedFirst | CGImageAlphaInfo::First => true,
+        CGImageAlphaInfo::PremultipliedLast | CGImageAlphaInfo::Last => false,
+        _ => return None,
+    };
+    // Accept only a specified byte order for the four 8-bit components.
+    match bitmap & !0x1f {
+        0x4000 => Some(if first { 0 } else { 3 }),
+        0x2000 => Some(if first { 3 } else { 0 }),
+        _ => None,
+    }
+}
+
+fn image_alpha(image: &CGImage, display: &Display) -> Result<AlphaFrame, &'static str> {
+    let image = Some(image);
+    let width = CGImage::width(image);
+    let height = CGImage::height(image);
+    let stride = CGImage::bytes_per_row(image);
+    if (width, height) != (display.pixel_width, display.pixel_height)
+        || CGImage::bits_per_component(image) != 8 || CGImage::bits_per_pixel(image) != 32
+        || stride.checked_mul(height).is_none_or(|size| size > 72 * 1024 * 1024) {
+        return Err("pixel_layout");
+    }
+    let bitmap = CGImage::bitmap_info(image).bits();
+    let offset = alpha_offset(CGImage::alpha_info(image),bitmap).ok_or("alpha_layout")?;
+    let layout = match (bitmap & !0x1f, offset) {
+        (0x2000,3) => "bgra8_le",
+        (0x2000,0) => "abgr8_le",
+        (0x4000,3) => "rgba8_be",
+        (0x4000,0) => "argb8_be",
+        _ => return Err("alpha_layout"),
+    };
+    let provider = CGImage::data_provider(image).ok_or("pixel_unavailable")?;
+    let data = CGDataProvider::data(Some(&provider)).ok_or("pixel_unavailable")?;
+    let ptr = data.byte_ptr();
+    let len = usize::try_from(data.length()).map_err(|_| "pixel_layout")?;
+    if ptr.is_null() || stride.checked_mul(height) != Some(len) { return Err("pixel_layout"); }
+    // CFData owns this immutable buffer for the entire scan.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let coverage = AlphaCoverage::from_alpha(width,height,stride,offset,bytes).ok_or("pixel_layout")?;
+    Ok(AlphaFrame {coverage,layout})
+}
+
+fn matches_surface_pixels(content: Rect, scale: f64, display: &Display) -> bool {
+    content.width == display.bounds.width && content.height == display.bounds.height
+        && ((content.x == 0. && content.y == 0.) || (content.x == display.bounds.x && content.y == display.bounds.y))
+        && content.width * scale == display.pixel_width as f64
+        && content.height * scale == display.pixel_height as f64
+}
+
+pub async fn capture_surface_alpha(surface: SurfaceCandidate, live: impl Fn() -> bool + Send + Sync + 'static)
+    -> Result<AlphaFrame, &'static str> {
+    let live = Arc::new(live);
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    if !live() || !preflight() { return Err("capture_not_live"); }
+    CAPTURE_PENDING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| "capture_busy")?;
+    let lease = Arc::new(CaptureLease);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+    let sender = Arc::new(Mutex::new(Some(tx)));
+    let done = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
+        let Some(tx) = sender.lock().unwrap().take() else { return; };
+        if tx.is_closed() { return; }
+        if !live() || !preflight() { let _ = tx.send(Err("capture_not_live")); return; }
+        if !error.is_null() || content.is_null() { let _ = tx.send(Err("unavailable")); return; }
+        let descriptor = &surface.window;
+        let windows = unsafe { (&*content).windows() };
+        let mut matching = windows.iter().filter(|w| unsafe { w.windowID() == descriptor.id });
+        let Some(window) = matching.next() else { let _ = tx.send(Err("not_shareable")); return; };
+        let valid = unsafe {
+            let frame = window.frame();
+            matching.next().is_none() && window.isOnScreen()
+                && window.windowLayer() == descriptor.layer as isize
+                && rect(frame) == descriptor.bounds
+                && window.owningApplication().is_some_and(|app| app.processID() == descriptor.pid as i32)
+        };
+        let same_process = || descriptor.launch_id.as_deref().is_some_and(|id|
+            is_same_notification_center(descriptor.pid, id));
+        if !valid || !same_process() { let _ = tx.send(Err("surface_changed")); return; }
+        let filter = unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window) };
+        let content = unsafe { rect(filter.contentRect()) };
+        let scale = f64::from(unsafe { filter.pointPixelScale() });
+        let d = &surface.display;
+        if !matches_surface_pixels(content, scale, d) {
+            let _ = tx.send(Err("content_mapping")); return;
+        }
+        let clear = CGColor::new_generic_rgb(0., 0., 0., 0.);
+        let config = unsafe { SCStreamConfiguration::new() };
+        unsafe {
+            config.setWidth(d.pixel_width);
+            config.setHeight(d.pixel_height);
+            config.setScalesToFit(false);
+            config.setPixelFormat(u32::from_be_bytes(*b"BGRA"));
+            config.setCaptureResolution(SCCaptureResolutionType::Best);
+            config.setBackgroundColor(&clear);
+            config.setShouldBeOpaque(false);
+            config.setIgnoreGlobalClipSingleWindow(true);
+            config.setIgnoreShadowsSingleWindow(false);
+            config.setIncludeChildWindows(true);
+            config.setShowsCursor(false);
+            config.setCapturesAudio(false);
+        }
+        let held = (filter.clone(), config.clone(), lease.clone());
+        let d = d.clone();
+        let window = descriptor.clone();
+        let live = live.clone();
+        let sender = Mutex::new(Some(tx));
+        let cb = RcBlock::new(move |image: *mut CGImage, err: *mut NSError| {
+            let _keep_alive = &held;
+            let Some(tx) = sender.lock().unwrap().take() else { return; };
+            if tx.is_closed() { return; }
+            let result = if !live() || !preflight() {
+                Err("capture_not_live")
+            } else if !window.launch_id.as_deref().is_some_and(|id|
+                is_same_notification_center(window.pid, id)) {
+                Err("surface_changed")
+            } else if !err.is_null() || image.is_null() {
+                Err("unavailable")
+            } else {
+                image_alpha(unsafe { &*image }, &d)
+            };
+            let _ = tx.send(result);
+        });
+        unsafe { SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &config, Some(&cb)); }
+    });
+    unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, true, &done); }
+    }
+    tokio::time::timeout(Duration::from_millis(400), rx).await
+        .map_err(|_| "capture_timeout")?.map_err(|_| "callback_closed")?
+}
+
 pub async fn capture(displays: Vec<Display>) -> Result<Vec<(u32, Vec<u8>)>, String> {
     if !preflight() {
         return Err("screen recording not granted; enable it manually in System Settings".into());

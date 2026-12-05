@@ -6,7 +6,7 @@ import './macos-screenshot.css'
 type Point = { x: number; y: number }
 type Region = { left: number; top: number; right: number; bottom: number }
 type Pixels = { width: number; height: number }
-type ElementRegion = { sequence: number; region: Region; pixels: Pixels | null }
+type ElementRegion = { sequence: number; region: Region; pixels: Pixels | null; lockable: boolean }
 
 const capture = document.querySelector<HTMLElement>('#capture')!
 const frame = document.querySelector<HTMLImageElement>('#frame')!
@@ -26,6 +26,8 @@ let selecting = false
 let revision = 0
 let ready = false
 let exporting = false
+let hintText = hint.textContent ?? ''
+const finderHint = '访达控件预览 · 拖动选择区域 · Esc 取消'
 const clamp = (value: number, max: number) => Math.max(0, Math.min(value, max))
 const point = (event: PointerEvent) => ({ x: clamp(event.clientX, innerWidth), y: clamp(event.clientY, innerHeight) })
 const region = (a: Point, b: Point): Region => ({
@@ -41,6 +43,8 @@ function clear() {
   hover = undefined
   delete capture.dataset.selected
   delete capture.dataset.hover
+  delete capture.dataset.preview
+  hint.textContent = hintText
   hint.hidden = false
   status.textContent = ''
 }
@@ -64,6 +68,8 @@ function dismissHover() {
   hover = undefined
   selection.hidden = true
   delete capture.dataset.hover
+  delete capture.dataset.preview
+  hint.textContent = hintText
 }
 
 async function probeHover() {
@@ -77,8 +83,13 @@ async function probeHover() {
       dismissHover()
       return
     }
-    if (hover?.sequence === hit.sequence) return
+    const prior = hover
     hover = hit
+    if (prior?.lockable === hit.lockable
+      && prior.region.left === hit.region.left && prior.region.top === hit.region.top
+      && prior.region.right === hit.region.right && prior.region.bottom === hit.region.bottom) return
+    capture.toggleAttribute('data-preview', !hit.lockable)
+    hint.textContent = hit.lockable ? hintText : finderHint
     draw(hit.region, true)
   } catch {
     if (owner === revision) dismissHover()
@@ -102,7 +113,7 @@ capture.addEventListener('pointerdown', event => {
   if (!ready || exporting || selecting || drag || event.button !== 0 || (event.target as HTMLElement).closest('#toolbar')) return
   event.preventDefault()
   const start = point(event)
-  const element = hover && contains(hover.region, start) ? hover : undefined
+  const element = hover?.lockable && contains(hover.region, start) ? hover : undefined
   clear()
   drag = { pointer: event.pointerId, start, element, moved: false }
   capture.setPointerCapture(event.pointerId)
@@ -214,8 +225,10 @@ async function initialize() {
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
   await invoke('mac_shot_ready', { report: { status: 'ready', width: innerWidth, height: innerHeight } })
   ready = true
+  capture.focus({ preventScroll: true })
   if (info.elements) {
-    hint.textContent = '单击高亮控件或拖动选择区域 · Esc 取消'
+    hintText = '单击可选控件或拖动选择区域 · Esc 取消'
+    hint.textContent = hintText
     void probeHover()
     window.setInterval(() => void probeHover(), 100)
   }

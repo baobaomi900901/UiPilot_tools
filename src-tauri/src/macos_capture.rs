@@ -307,6 +307,19 @@ pub fn configure_overlay(window: &WebviewWindow, d: &Display, png: &[u8]) -> Res
     Ok(())
 }
 
+pub fn focus_overlay(window: &WebviewWindow) -> Result<(), String> {
+    let main = objc2::MainThreadMarker::new().ok_or("overlay focus requires main thread")?;
+    let raw = window.ns_window().map_err(|_| "overlay window missing")?.cast::<NSWindow>();
+    let native = unsafe { raw.as_ref() }.ok_or("overlay native pointer")?;
+    if !native.isVisible() || !native.canBecomeKeyWindow() {
+        return Err("overlay cannot receive keyboard events".into());
+    }
+    native.makeKeyAndOrderFront(None);
+    let application = objc2_app_kit::NSApplication::sharedApplication(main);
+    if !application.isActive() { application.activate(); }
+    Ok(())
+}
+
 pub fn reveal_overlay_page(window: &WebviewWindow) -> Result<(), String> {
     let _main = objc2::MainThreadMarker::new().ok_or("overlay requires main thread")?;
     let raw = window.ns_window().map_err(|_| "overlay window missing")?.cast::<NSWindow>();

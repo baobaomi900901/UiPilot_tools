@@ -50,7 +50,7 @@ pub struct Point {
     pub x: f64,
     pub y: f64,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Window {
     #[serde(rename = "ref")]

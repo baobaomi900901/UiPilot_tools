@@ -43,15 +43,20 @@ npm run tauri -- build --features macos-screenshot-preview,macos-find-preview,ma
 
 ## 普通启动器的控件截图候选
 
-内部组合包使用 `macos-screenshot-elements`，复用已审核的 `g0-candidate-2` Provider。准备好依赖后在已提交的候选分支执行下列命令，输出目录须为新路径。也可将 `--provider` 换成 `--reviewed-g0-app`，传入包含已审核 Provider 的 G0 .app 绝对路径。构建器从旧 App 取出字节后仍逐项对照上游清单校验。
+内部组合包使用 `macos-screenshot-elements`，复用已审核的 `g0-candidate-2` Provider。准备好依赖后在已提交的候选分支执行下列命令，输出目录须为新路径。也可使用 `--reviewed-g0-app`，传入同时包含两个已审核 helper 的 G0 .app 绝对路径。构建器从旧 App 取出字节后仍逐项对照上游清单校验。
 
 ```sh
 npm ci
 python3 scripts/build-macos-screenshot-elements.py \
   --provider /absolute/path/to/reviewed-candidate-2-package \
+  --hover-preview /absolute/path/to/reviewed-finder-hover-package \
   --output /absolute/path/to/new-internal-delivery
 ```
 
 输出包含 `UiPilot_tools.app`、`delivery.json` 和 `delivery.sha256`。组合包为 arm64，使用本地 ad-hoc 签名，仅限内部验证。既有 `macos-screenshot-preview` 构建仍可单独使用，保持自由拖框、取消、复制及保存 PNG，不需要 Provider。
 
-从普通启动器执行 `/screenshot`。在冻结画面上悬停，源应用、窗口几何、显示器和完整选区的可见性通过检查后显示绿色控件轮廓。点击该绿框会重新验证选区，显示现有复制及保存按钮。捕获时目录不完整、竞争窗口歧义或窗口归属无法确认的场景仍可自由拖框。候选不包含独立 G0 实验的访达未确认归属预览和 ChatGPT 细化。真实截图、嵌入 AX 权限和输出验收仍由用户操作。
+从普通启动器执行 `/screenshot`。在冻结画面上悬停，源应用、窗口几何、显示器和完整选区的可见性通过检查后显示绿色控件轮廓。点击该绿框会重新验证选区，显示现有复制及保存按钮。捕获时目录不完整、竞争窗口歧义或窗口归属无法确认的场景仍可自由拖框。
+
+访达存在符合合同的排除项时，宿主用独立 `hover-preview-1` 辅助程序返回几何。通过复核的范围显示虚线预览与「访达控件预览」提示。它不会生成选区凭据，用户可手动拖框。两个不同启动实例或多个 AX 窗口同矩形、真实遮挡、窗口域变化、缺少有效控件几何均退回自由拖框。工具栏按钮、侧栏的「桌面」、内容区中的可见文件项是三处相互独立的验证点，取决于访达对同点返回的可见控件几何。通知中心全屏表面只有在冻结前后两份 alpha 证据均覆盖完整目标矩形且该矩形无覆盖时才允许访达预览。该规则独立于严格点击和输出。
+
+Esc 经 AppKit 本地事件处理。它只接收当前会话的可见遮罩事件，以及本应用仍活跃、正在冻结且无键窗口时的无窗口事件。合成事件测试覆盖多屏归属和提前取消，实际键窗口切换待用户观察。真实截图、嵌入 AX 权限和输出验收仍由用户操作。

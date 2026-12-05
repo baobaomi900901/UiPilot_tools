@@ -32,6 +32,159 @@ pub struct Snapshot {
     pub cg_diagnostics: BTreeMap<String, usize>,
 }
 
+/// Identity and pixel mapping for one isolated foreground surface.
+#[derive(Clone)]
+pub struct SurfaceCandidate {
+    pub window: CgWindow,
+    pub display: Display,
+}
+
+pub const MAX_SURFACE_PIXELS: usize = 16_777_216;
+
+impl SurfaceCandidate {
+    pub fn matches(&self, snapshot: &Snapshot) -> bool {
+        snapshot.complete && snapshot.displays.iter().any(|d| d == &self.display)
+            && snapshot.windows.iter().filter(|w| w.id == self.window.id).eq([&self.window])
+    }
+}
+
+/// One bit per source pixel. Contains no color data.
+pub struct AlphaCoverage {
+    width: usize,
+    height: usize,
+    words: Vec<u64>,
+}
+
+impl AlphaCoverage {
+    pub fn from_alpha(width: usize, height: usize, stride: usize, offset: usize, bytes: &[u8])
+        -> Option<Self> {
+        let pixels = width.checked_mul(height)?;
+        let row_bytes = width.checked_mul(4)?;
+        if !(1..=MAX_SURFACE_PIXELS).contains(&pixels) || offset >= 4 || stride < row_bytes
+            || stride.checked_mul(height)? != bytes.len() { return None; }
+        let mut words = vec![0u64; pixels.div_ceil(64)];
+        for (y, row) in bytes.chunks_exact(stride).enumerate() {
+            for (x, pixel) in row[..row_bytes].chunks_exact(4).enumerate() {
+                if pixel[offset] != 0 {
+                    let index = y * width + x;
+                    words[index / 64] |= 1u64 << (index % 64);
+                }
+            }
+        }
+        Some(Self { width, height, words })
+    }
+
+    pub fn occupied(&self) -> u64 {
+        self.words.iter().map(|word| u64::from(word.count_ones())).sum()
+    }
+
+    pub fn dimensions(&self) -> (usize, usize) { (self.width, self.height) }
+    pub fn fully_covered(&self) -> bool { self.occupied() == (self.width * self.height) as u64 }
+
+    fn union(mut self, other: Self) -> Option<Self> {
+        if (self.width, self.height) != (other.width, other.height) { return None; }
+        for (first, second) in self.words.iter_mut().zip(other.words) { *first |= second; }
+        Some(self)
+    }
+
+    fn row_clear(&self, y: usize, start: usize, end: usize) -> bool {
+        let start = y * self.width + start;
+        let end = y * self.width + end - 1;
+        let (first, last) = (start / 64, end / 64);
+        let from_start = u64::MAX << (start % 64);
+        let through_end = u64::MAX >> (63 - end % 64);
+        if first == last {
+            return self.words[first] & from_start & through_end == 0;
+        }
+        self.words[first] & from_start == 0 && self.words[last] & through_end == 0
+            && self.words[first+1..last].iter().all(|&word| word == 0)
+    }
+
+    fn clear_pixels(&self, left: usize, top: usize, right: usize, bottom: usize) -> bool {
+        left < right && right <= self.width && top < bottom && bottom <= self.height
+            && (top..bottom).all(|row| self.row_clear(row,left,right)
+                && self.row_clear(self.height - 1 - row,left,right))
+    }
+}
+
+pub struct AlphaFrame {
+    pub coverage: AlphaCoverage,
+    pub layout: &'static str,
+}
+
+/// The union of two coverage maps bracketing the frozen desktop frame. Only
+/// this Finder preview route can use it. CG snapshots keep their original rows.
+pub struct SurfaceEvidence {
+    pub surface: SurfaceCandidate,
+    coverage: AlphaCoverage,
+}
+
+impl SurfaceEvidence {
+    pub fn new(surface: SurfaceCandidate, first: AlphaCoverage, second: AlphaCoverage) -> Option<Self> {
+        if !surface.display.bounds.valid() || surface.display.bounds != surface.window.bounds
+            || surface.display.rotation != 0. || surface.window.layer != 23 { return None; }
+        let coverage = first.union(second)?;
+        if coverage.dimensions() != (surface.display.pixel_width,surface.display.pixel_height) { return None; }
+        Some(Self { surface, coverage })
+    }
+
+    fn pixels(&self, point: Point) -> (f64, f64) {
+        let bounds = self.surface.display.bounds;
+        ((point.x - bounds.x) * (self.coverage.width as f64 / bounds.width),
+         (point.y - bounds.y) * (self.coverage.height as f64 / bounds.height))
+    }
+
+    pub fn point_clear(&self, point: Point) -> bool {
+        if !self.surface.display.bounds.contains(point) { return false; }
+        let (x,y) = self.pixels(point);
+        if !(0.0..self.coverage.width as f64).contains(&x)
+            || !(0.0..self.coverage.height as f64).contains(&y) { return false; }
+        let (x,y) = (x.floor() as usize,y.floor() as usize);
+        self.coverage.clear_pixels(x,y,x+1,y+1)
+    }
+
+    pub fn rect_clear(&self, rect: Rect) -> bool {
+        if !rect.valid() || !rect.inside(self.surface.display.bounds) { return false; }
+        let (left,top) = self.pixels(Point {x:rect.x,y:rect.y});
+        let (right,bottom) = self.pixels(Point {x:rect.x+rect.width,y:rect.y+rect.height});
+        if ![left,top,right,bottom].into_iter().all(f64::is_finite)
+            || left < 0. || top < 0. || right > self.coverage.width as f64
+            || bottom > self.coverage.height as f64 { return false; }
+        self.coverage.clear_pixels(left.floor() as usize,top.floor() as usize,
+            right.ceil() as usize,bottom.ceil() as usize)
+    }
+
+    pub fn matches(&self, snapshot: &Snapshot) -> bool { self.surface.matches(snapshot) }
+
+    pub fn fully_covered(&self) -> bool { self.coverage.fully_covered() }
+
+    pub fn target<'a>(&self, before: &'a Snapshot, after: &Snapshot, current: &Snapshot, point: Point)
+        -> Result<&'a CgWindow, &'static str> {
+        if ![before,after,current].into_iter().all(|snapshot| self.matches(snapshot)
+            && snapshot.displays == before.displays && front(snapshot,point) == Some(&self.surface.window)) {
+            return Err("surface_or_stack_changed");
+        }
+        if !self.point_clear(point) { return Err("point_alpha_covered"); }
+        let omit = Some(&self.surface.window);
+        let target = stable_window_with_exclusion(before,after,point,omit)?;
+        if stable_window_with_exclusion(before,current,point,omit)? != target { return Err("front_window_changed"); }
+        Ok(target)
+    }
+
+    pub fn rect_visible(&self, before: &Snapshot, after: &Snapshot, current: &Snapshot,
+        point: Point, target: &CgWindow, rect: Rect) -> Result<(), &'static str> {
+        if self.target(before,after,current,point)? != target { return Err("front_window_changed"); }
+        if !rect.contains(point) || !rect.inside(target.bounds) || !rect.inside(self.surface.display.bounds) {
+            return Err("rect_outside_surface");
+        }
+        if !self.rect_clear(rect) { return Err("rect_alpha_covered"); }
+        let omit = Some(&self.surface.window);
+        if !stable_visible_with_exclusion(before,after,point,rect,omit)
+            || !stable_visible_with_exclusion(before,current,point,rect,omit) { return Err("rect_cg_occluded"); }
+        Ok(())
+    }
+}
+
 /// Zero-sized CG backing windows are valid entries, but have no selectable
 /// geometry. AX rectangles still use the stricter positive DTO contract.
 pub fn valid_cg_bounds(bounds: Rect) -> bool {
@@ -113,10 +266,14 @@ pub fn freeze_geometry_block(
 }
 
 pub fn front(snapshot: &Snapshot, p: Point) -> Option<&CgWindow> {
+    front_with_exclusion(snapshot,p,None)
+}
+
+fn front_with_exclusion<'a>(snapshot: &'a Snapshot, p: Point, omit: Option<&CgWindow>) -> Option<&'a CgWindow> {
     snapshot
         .windows
         .iter()
-        .find(|w| w.onscreen && w.can_cover_point() && w.bounds.contains(p))
+        .find(|w| Some(*w) != omit && w.onscreen && w.can_cover_point() && w.bounds.contains(p))
 }
 
 /// Keep the entire candidate domain for the target process and the ordered
@@ -132,14 +289,19 @@ pub fn stable_window_at<'a>(
 
 /// Closed-set causes, evaluated in the same order as the selection gate.
 pub fn stable_window_at_reason<'a>(baseline: &'a Snapshot, observed: &Snapshot, point: Point) -> Result<&'a CgWindow, &'static str> {
+    stable_window_with_exclusion(baseline,observed,point,None)
+}
+
+fn stable_window_with_exclusion<'a>(baseline: &'a Snapshot, observed: &Snapshot, point: Point,
+    omit: Option<&CgWindow>) -> Result<&'a CgWindow, &'static str> {
     if !baseline.complete { return Err("baseline_incomplete"); }
     if !observed.complete { return Err("observed_incomplete"); }
     if baseline.displays != observed.displays { return Err("display_layout_changed"); }
-    let window = front(baseline, point).ok_or("no_front_window")?;
+    let window = front_with_exclusion(baseline, point, omit).ok_or("no_front_window")?;
     if window.layer != 0 { return Err("front_layer_nonzero"); }
     if window.pid == 0 || window.launch_id.as_deref().is_none_or(str::is_empty) { return Err("front_identity_unavailable"); }
     if !window.bounds.valid() { return Err("front_bounds_invalid"); }
-    if front(observed, point) != Some(window) { return Err("front_window_changed"); }
+    if front_with_exclusion(observed, point, omit) != Some(window) { return Err("front_window_changed"); }
     let same_process_candidate = |w: &&CgWindow| {
         w.pid == window.pid && w.layer == 0 && w.bounds.width > 0. && w.bounds.height > 0.
     };
@@ -178,14 +340,14 @@ pub fn strip_verified_masks(mut snapshot: Snapshot, masks: &HashMap<u32, u32>, o
     Ok(snapshot)
 }
 
-/// An outline is safe only when its complete rectangle was captured and no
+/// An AX control outline is safe only when its complete rectangle was captured and no
 /// potentially covering front window intersects it. CG bounds are an upper bound.
-pub fn visible_rect(snapshot: &Snapshot, target: &CgWindow, rect: Rect) -> bool {
+fn visible_rect(snapshot: &Snapshot, target: &CgWindow, rect: Rect, omit: Option<&CgWindow>) -> bool {
     if !snapshot.complete || !rect.valid() { return false; }
     let Some(index) = snapshot.windows.iter().position(|w| w == target) else { return false; };
     let overlaps = |a: Rect, b: Rect| a.x < b.x + b.width && b.x < a.x + a.width
         && a.y < b.y + b.height && b.y < a.y + a.height;
-    if snapshot.windows[..index].iter().any(|w| w.onscreen && w.can_cover_point() && overlaps(w.bounds, rect)) {
+    if snapshot.windows[..index].iter().any(|w| Some(w) != omit && w.onscreen && w.can_cover_point() && overlaps(w.bounds, rect)) {
         return false;
     }
     captured_rect(snapshot, rect)
@@ -215,11 +377,16 @@ pub fn captured_rect(snapshot: &Snapshot, rect: Rect) -> bool {
 /// Compare potentially relevant foreground objects across observations, including
 /// portions of the outline outside the pointer. The mask is excluded beforehand.
 pub fn stable_visible_rect(before: &Snapshot, after: &Snapshot, point: Point, rect: Rect) -> bool {
-    let Some(target) = stable_window_at(before, after, point) else { return false; };
-    if !visible_rect(before, target, rect) || !visible_rect(after, target, rect) { return false; }
+    stable_visible_with_exclusion(before,after,point,rect,None)
+}
+
+fn stable_visible_with_exclusion(before: &Snapshot, after: &Snapshot, point: Point, rect: Rect,
+    omit: Option<&CgWindow>) -> bool {
+    let Ok(target) = stable_window_with_exclusion(before,after,point,omit) else { return false; };
+    if !visible_rect(before,target,rect,omit) || !visible_rect(after,target,rect,omit) { return false; }
     let relevant = |s: &Snapshot| -> Vec<CgWindow> {
         let Some(index) = s.windows.iter().position(|w| w == target) else { return vec![]; };
-        s.windows[..index].iter().filter(|w| w.onscreen && w.can_cover_point()
+        s.windows[..index].iter().filter(|w| Some(*w) != omit && w.onscreen && w.can_cover_point()
             && w.bounds.x < rect.x+rect.width && rect.x < w.bounds.x+w.bounds.width
             && w.bounds.y < rect.y+rect.height && rect.y < w.bounds.y+w.bounds.height).cloned().collect()
     };
@@ -286,6 +453,27 @@ pub fn associate<'a>(
     }
     Ok(ax)
 }
+/// Finder hover may retain same-instance CG competitors of the same rectangle.
+/// The caller separately proves the front target and visible rectangle.
+pub(super) fn finder_preview_competitors(directory: &Directory, snapshot: &Snapshot, target: &CgWindow) -> Option<bool> {
+    if !snapshot.complete || target.layer != 0 || target.pid != directory.app.pid
+        || target.launch_id.as_deref() != Some(directory.app.launch_id.as_str()) {
+        return None;
+    }
+    let mut matching_ax = directory.windows.iter().filter(|window| window.bounds == target.bounds);
+    let ax = matching_ax.next()?;
+    if matching_ax.next().is_some() || ax.minimized || !ax.bounds.valid() || ax.geometry_state != "available" {
+        return None;
+    }
+    let matching_cg = snapshot.windows.iter().filter(|window|
+        window.pid == target.pid && window.layer == 0 && window.bounds == target.bounds);
+    if matching_cg.clone().filter(|window| *window == target).count() != 1
+        || matching_cg.clone().any(|window| window.launch_id != target.launch_id) {
+        return None;
+    }
+    Some(matching_cg.count() > 1)
+}
+
 /// Publication gate shared by native and injected snapshot tests.
 pub fn publication_is_valid(directory: &Directory, before: &Snapshot, after: &Snapshot,
     current: &Snapshot, point: Point, rect: Rect) -> bool {
@@ -435,6 +623,58 @@ mod tests {
         (d, s, Point { x: -300., y: 30. })
     }
     #[test]
+    fn finder_hover_competitors_do_not_become_strict_window_matches() {
+        let (mut directory, mut snapshot, point) = setup();
+        let target = snapshot.windows[0].clone();
+        let mut equal = target.clone();
+        equal.id = 2;
+        equal.onscreen = false;
+        snapshot.windows.push(equal);
+        assert_eq!(finder_preview_competitors(&directory, &snapshot, &target), Some(true));
+        assert!(associate(&directory, &snapshot, point).is_err());
+
+        directory.windows.push(directory.windows[0].clone());
+        assert_eq!(finder_preview_competitors(&directory, &snapshot, &target), None);
+        directory.windows.pop();
+        snapshot.windows[1].launch_id = Some("different process instance".into());
+        assert_eq!(finder_preview_competitors(&directory, &snapshot, &target), None);
+    }
+
+    #[test]
+    fn double_alpha_witness_is_local_and_never_changes_the_strict_cg_path() {
+        let (directory, mut snapshot, point) = setup();
+        let target = snapshot.windows[0].clone();
+        let rect = Rect { x: -320., y: 20., width: 40., height: 30. };
+        let surface = CgWindow { id: 2, pid: 44, launch_id: Some("p44-1-1".into()), layer: 23, ..target.clone() };
+        snapshot.windows.insert(0, surface.clone());
+        let display = snapshot.displays[0].clone();
+        let (width, height) = (display.pixel_width, display.pixel_height);
+        let mut first = vec![0u8; width * height * 4];
+        let mut second = first.clone();
+        first[3] = 255; // Visible notification outside the rectangle.
+        let x = ((rect.x - display.bounds.x) * 2.) as usize;
+        let y = ((rect.y - display.bounds.y) * 2.) as usize;
+        let edge = (y * width + x) * 4 + 3;
+        let build = |second: &[u8]| SurfaceEvidence::new(SurfaceCandidate { window: surface.clone(), display: display.clone() },
+            AlphaCoverage::from_alpha(width, height, width * 4, 3, &first).unwrap(),
+            AlphaCoverage::from_alpha(width, height, width * 4, 3, second).unwrap()).unwrap();
+        let clean = build(&second);
+        assert_eq!(clean.target(&snapshot, &snapshot, &snapshot, point), Ok(&target));
+        assert!(clean.rect_visible(&snapshot, &snapshot, &snapshot, point, &target, rect).is_ok());
+        assert!(!publication_is_valid(&directory, &snapshot, &snapshot, &snapshot, point, rect));
+        second[edge] = 1;
+        assert_eq!(build(&second).rect_visible(&snapshot, &snapshot, &snapshot, point, &target, rect), Err("rect_alpha_covered"));
+
+        let mut changed = snapshot.clone();
+        changed.windows[0].id = 3;
+        assert!(clean.target(&snapshot, &snapshot, &changed, point).is_err());
+        changed = snapshot.clone();
+        let cover = CgWindow { id: 3, pid: 45, bounds: Rect { width: 10., ..rect }, layer: 1, ..target.clone() };
+        changed.windows.insert(1, cover);
+        assert!(clean.rect_visible(&snapshot, &snapshot, &changed, point, &target, rect).is_err());
+    }
+
+    #[test]
     fn full_outline_requires_captured_union_and_no_foreground_intersection() {
         let (_, baseline, point) = setup();
         let target = baseline.windows[0].clone();
@@ -445,7 +685,7 @@ mod tests {
         cover.id = 9; cover.pid = 42; cover.layer = 1;
         cover.bounds = Rect { x: -290., y: 20., width: 10., height: 30. };
         obstructed.windows.insert(0, cover);
-        assert!(!visible_rect(&obstructed, &target, candidate));
+        assert!(!visible_rect(&obstructed, &target, candidate, None));
         assert!(!stable_visible_rect(&baseline, &obstructed, point, candidate));
         let mut gap = baseline.clone();
         gap.displays[0].bounds.width = 200.;
@@ -453,7 +693,7 @@ mod tests {
         other.id = 2; other.bounds.x = -200.; other.bounds.width = 100.;
         gap.displays.push(other);
         let spanning = Rect { x: -320., y: 20., width: 140., height: 30. };
-        assert!(!visible_rect(&gap, &target, spanning));
+        assert!(!visible_rect(&gap, &target, spanning, None));
     }
     #[test]
     fn only_verified_current_session_masks_are_removed_from_injected_cg() {

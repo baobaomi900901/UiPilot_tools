@@ -1,4 +1,3 @@
-#[cfg(feature = "macos-g0-validator")]
 mod comparison;
 mod contract;
 mod diagnostic_vocabulary;
@@ -9,7 +8,8 @@ pub mod host;
 mod model;
 mod native;
 mod process;
-#[cfg(feature = "macos-g0-validator")]
 mod sampling;
+#[cfg(all(feature = "macos-screenshot-elements", not(feature = "macos-g0-validator")))]
+mod finder_preview;
 #[cfg(all(feature = "macos-screenshot-elements", not(feature = "macos-g0-validator")))]
 pub(crate) mod screenshot;

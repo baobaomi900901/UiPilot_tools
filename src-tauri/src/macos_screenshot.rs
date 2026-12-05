@@ -9,6 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 #[cfg(feature = "macos-screenshot-elements")]
 use crate::macos_g0::screenshot as elements;
 use crate::{host_capabilities, macos_capture::{self as native, Display}, result_registry::ResultRegistries, settings::{ManagedBuiltinFeature, SettingsStore, ThemePreference}};
@@ -34,6 +35,7 @@ struct Session {
     ready: HashSet<u32>,
     selection: Option<(u32, Pixels)>,
     startup: watch::Sender<Startup>,
+    cancel: CancellationToken,
     writing: bool,
     #[cfg(feature = "macos-screenshot-elements")]
     elements: Option<Arc<elements::Elements>>,
@@ -73,7 +75,7 @@ impl Session {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Startup { Waiting, Ready, Failed(&'static str) }
+enum Startup { Waiting, Ready, Cancelled, Failed(&'static str) }
 
 fn application_query_is_current<R: tauri::Runtime>(
     app: &impl Manager<R>, invocation: &str, sequence: u64,
@@ -92,6 +94,7 @@ async fn wait_for_overlay(mut startup: watch::Receiver<Startup>, deadline: Durat
         Startup::Ready => Ok(()),
         Startup::Failed(reason) => Err(reason.into()),
         Startup::Waiting => Err(OVERLAY_TIMEOUT.into()),
+        Startup::Cancelled => Err(RETIRED.into()),
     }
 }
 
@@ -114,6 +117,75 @@ async fn main_thread<R: Send + 'static>(
     receive.await.map_err(|_| UNAVAILABLE.into())
 }
 
+// Like G0, intercept AppKit's local dispatch before WebKit's first responder.
+thread_local! {
+    static ESC_MONITOR: std::cell::RefCell<Option<objc2::rc::Retained<objc2::runtime::AnyObject>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn capture_owns_escape(active: bool, waiting: bool, event_window: Option<usize>, masks: &[usize]) -> bool {
+    active && match event_window {
+        Some(window) => masks.contains(&window),
+        None => waiting,
+    }
+}
+
+fn install_escape(app: &AppHandle, token: String) -> bool {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSWindow};
+    let app = app.clone();
+    let block = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        let e = unsafe { event.as_ref() };
+        let main_modifiers = NSEventModifierFlags::Command | NSEventModifierFlags::Option
+            | NSEventModifierFlags::Control | NSEventModifierFlags::Shift;
+        let Some(main) = objc2::MainThreadMarker::new() else { return event.as_ptr(); };
+        if e.keyCode() != 53 || e.modifierFlags().intersects(main_modifiers) {
+            return event.as_ptr();
+        }
+        let ns_app = NSApplication::sharedApplication(main);
+        let event_window = e.window(main).or_else(|| ns_app.keyWindow()).map(|w| &*w as *const NSWindow as usize);
+        let (labels, waiting) = {
+            let state = app.state::<Controller>();
+            let slot = state.0.lock().unwrap();
+            let Some(session) = slot.as_ref().filter(|session|
+                session.token == token && !session.writing && !session.cancel.is_cancelled())
+            else { return event.as_ptr(); };
+            let labels = session.displays.iter()
+                .map(|display| (session.label(display.id), display.clone()))
+                .collect::<Vec<_>>();
+            let waiting = *session.startup.borrow() == Startup::Waiting;
+            (labels, waiting)
+        };
+        let masks = labels.into_iter().filter_map(|(label, display)| {
+            let window = app.get_webview_window(&label)?;
+            if !native::overlay_verified(&window, &display) { return None; }
+            Some(window.ns_window().ok()? as usize)
+        }).collect::<Vec<_>>();
+        if !capture_owns_escape(ns_app.isActive(), waiting, event_window, &masks)
+            || !mark_cancelled(&app, &token) {
+            return event.as_ptr();
+        }
+        let app = app.clone();
+        let owner = token.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = main_thread(&app, move |app| close(&app, &owner, false)).await;
+        });
+        std::ptr::null_mut()
+    });
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };
+    let installed = monitor.is_some();
+    ESC_MONITOR.with_borrow_mut(|slot| *slot = monitor);
+    installed
+}
+
+fn mark_cancelled(app: &AppHandle, token: &str) -> bool {
+    let state = app.state::<Controller>();
+    let slot = state.0.lock().unwrap();
+    let Some(session) = slot.as_ref().filter(|s| s.token == token && !s.writing) else { return false; };
+    session.startup.send_replace(Startup::Cancelled);
+    session.cancel.cancel();
+    true
+}
+
 pub(crate) fn busy(app: &AppHandle) -> bool {
     app.state::<Controller>().0.lock().unwrap().is_some()
 }
@@ -126,6 +198,12 @@ fn close(app: &AppHandle, token: &str, force: bool) {
         slot.take()
     };
     if let Some(session) = retired {
+        session.cancel.cancel();
+        ESC_MONITOR.with_borrow_mut(|slot| {
+            if let Some(monitor) = slot.take() {
+                unsafe { objc2_app_kit::NSEvent::removeMonitor(&monitor); }
+            }
+        });
         #[cfg(feature = "macos-screenshot-elements")]
         if let Some(elements) = session.elements.as_ref().cloned() {
             tauri::async_runtime::spawn(async move { elements.close().await });
@@ -193,6 +271,8 @@ pub(crate) async fn start_screenshot(
     let id: u64 = invocation_id.parse().map_err(|_| UNAVAILABLE.to_string())?;
     let token = native::token().map_err(|_| UNAVAILABLE.to_string())?;
     let owner = token.clone();
+    let cancel = CancellationToken::new();
+    let start_cancel = cancel.clone();
     let startup = main_thread(&app, move |app| -> Result<watch::Receiver<Startup>, String> {
         if !application_query_is_current(&app, &invocation_id, query_sequence)
             || !crate::macos_host::main_invocation_current(&app, id) {
@@ -205,10 +285,10 @@ pub(crate) async fn start_screenshot(
             let mut slot = state.0.lock().unwrap();
             if slot.is_some() { return Err("已有截图正在进行。".into()); }
             *slot = Some(Session {
-                token: owner,
+                token: owner.clone(),
                 theme: settings.theme,
                 displays: Vec::new(), frames: HashMap::new(), ready: HashSet::new(),
-                selection: None, startup, writing: false,
+                selection: None, startup, cancel: start_cancel, writing: false,
                 #[cfg(feature = "macos-screenshot-elements")]
                 elements: None,
                 #[cfg(feature = "macos-screenshot-elements")]
@@ -217,40 +297,59 @@ pub(crate) async fn start_screenshot(
             Ok(())
         });
         start.map_err(|_| "截图已停用。")??;
-        if window.hide().is_err() {
+        if !install_escape(&app, owner) || window.hide().is_err() {
             shutdown(&app);
             return Err(UNAVAILABLE.into());
         }
         Ok(receiver)
     }).await??;
 
-    let outcome = begin(&app, &token, startup).await;
+    let outcome = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(RETIRED.into()),
+        result = begin(&app, &token, startup.clone(), cancel.clone()) => result,
+    };
     let owner = token.clone();
     let success = outcome.is_ok();
-    let presented = main_thread(&app, move |app| {
+    let (presented, cancelled) = main_thread(&app, move |app| {
+        if *startup.borrow() == Startup::Cancelled {
+            close(&app, &owner, false);
+            let _ = crate::macos_host::hide_if_current(&app, id);
+            return (false, true);
+        }
         let active = owned(&app.state::<Controller>().0.lock().unwrap(), &owner)
             .is_ok_and(Session::presented);
         if success && active {
             let _ = crate::macos_host::hide_if_current(&app, id);
-            true
+            (true, false)
         } else {
             close(&app, &owner, true);
             crate::macos_host::restore_launcher(&app, id);
-            false
+            (false, false)
         }
     }).await?;
+    if cancelled { return Ok(()); }
     if presented {
         tauri::async_runtime::spawn(watch_layout(app, token));
     }
     outcome
 }
 
-async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>) -> Result<(), String> {
+async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>, cancel: CancellationToken) -> Result<(), String> {
     // Allow the WindowServer to remove the hidden launcher before sampling.
     tokio::time::sleep(Duration::from_millis(80)).await;
     let displays = native::layout().map_err(|_| LAYOUT.to_string())?;
     #[cfg(feature = "macos-screenshot-elements")]
-    let before = elements::freeze_snapshot().await;
+    let (before, finder) = tokio::join!(elements::freeze_snapshot(), elements::finder_helper());
+    #[cfg(feature = "macos-screenshot-elements")]
+    let covering_surface = finder.as_ref().and(before.as_ref()).and_then(elements::surface_candidate);
+    #[cfg(feature = "macos-screenshot-elements")]
+    let capture_started = std::time::Instant::now();
+    #[cfg(feature = "macos-screenshot-elements")]
+    let pre_alpha = match covering_surface.as_ref() {
+        Some(surface) => elements::surface_alpha(surface.clone(), cancel.clone()).await,
+        None => None,
+    };
     let frames = native::capture(displays.clone()).await.map_err(|error| {
         if !native::preflight() { PERMISSION.to_owned() }
         else { format!("无法冻结屏幕，请重试（{error}）。") }
@@ -258,9 +357,15 @@ async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>) 
     if native::layout().ok().as_ref() != Some(&displays) { return Err(LAYOUT.into()); }
     #[cfg(feature = "macos-screenshot-elements")]
     let frozen_elements = if let Some(before) = before {
-        elements::freeze_snapshot().await
-            .and_then(|after| elements::Elements::new(before, after, &displays))
-            .map(Arc::new)
+        let second = if let Some(surface) = covering_surface.as_ref().filter(|_| pre_alpha.is_some() && capture_started.elapsed() < Duration::from_millis(1200)) {
+            elements::surface_alpha(surface.clone(), cancel.clone()).await
+        } else { None };
+        elements::freeze_snapshot().await.and_then(|after| {
+            let evidence = covering_surface.zip(pre_alpha).zip(second).and_then(|((surface, first), second)| {
+                elements::surface_evidence(&before, &after, surface, first, second)
+            });
+            elements::Elements::new(before, after, &displays, cancel.clone(), finder, evidence)
+        }).map(Arc::new)
     } else {
         None
     };
@@ -273,6 +378,7 @@ async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>) 
         {
             let state = app.state::<Controller>();
             let mut slot = state.0.lock().unwrap();
+            if cancel.is_cancelled() { return Err(RETIRED.into()); }
             owned(&slot, &owner)?;
             let session = slot.as_mut().unwrap();
             session.displays = displays.clone();
@@ -291,14 +397,14 @@ async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>) 
             }
             let window = WebviewWindowBuilder::new(&app, format!("{PREFIX}{}-{owner}", display.id), WebviewUrl::App(OVERLAY.into()))
                 .title("UiPilot · 区域截图").decorations(false).resizable(false)
-                .visible(false).always_on_top(true).shadow(false).accept_first_mouse(true)
+                .visible(false).focused(false).focusable(true).always_on_top(true).shadow(false).accept_first_mouse(true)
                 .build().map_err(|_| UNAVAILABLE.to_string())?;
             let frame = frames.get(&display.id).ok_or(UNAVAILABLE)?;
             native::configure_overlay(&window, display, frame).map_err(|_| UNAVAILABLE.to_string())?;
             windows.push(window);
         }
         for window in &windows { window.show().map_err(|_| UNAVAILABLE.to_string())?; }
-        windows[focus].set_focus().map_err(|_| UNAVAILABLE.to_string())?;
+        native::focus_overlay(&windows[focus]).map_err(|_| UNAVAILABLE.to_string())?;
         Ok(())
     }).await??;
 
@@ -473,6 +579,7 @@ pub(crate) struct ElementRegion {
     sequence: u64,
     region: Region,
     pixels: Option<Pixels>,
+    lockable: bool,
 }
 
 #[cfg(feature = "macos-screenshot-elements")]
@@ -519,8 +626,7 @@ pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> 
     }).await?;
     let Some((id, point, elements, masks, sequence, expected)) = sample else { return Ok(None); };
     let click = expected.is_some();
-    let tag = format!("shot/{}/{sequence}", &token[..12]);
-    let hit = elements.probe(id, point, masks.clone(), &tag, click).await;
+    let hit = elements.probe(id, point, masks.clone(), &token, sequence, click).await;
     let hit = hit.filter(|hit| expected.as_ref().is_none_or(|expected| expected == hit));
     main_thread(&app, move |app| {
         let state = app.state::<Controller>();
@@ -545,6 +651,7 @@ pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> 
             bottom: hit.rect.y + hit.rect.height - display.bounds.y,
         };
         let pixels = pixel_region(display, region)?;
+        let lockable = hit.lockable();
         let issued_sequence = if click {
             session.selection = Some((id, pixels));
             let labels = session.displays.iter().filter(|d| d.id != id).map(|d| session.label(d.id)).collect();
@@ -554,10 +661,12 @@ pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> 
         } else {
             let issued_sequence = previous.filter(|(_, old_id, old_hit)| *old_id == id && *old_hit == hit)
                 .map_or(sequence, |(issued_sequence, _, _)| issued_sequence);
-            session.hover.shown = Some((issued_sequence, id, hit));
+            if lockable {
+                session.hover.shown = Some((issued_sequence, id, hit));
+            }
             issued_sequence
         };
-        Some(ElementRegion { sequence: issued_sequence, region, pixels: click.then_some(pixels) })
+        Some(ElementRegion { sequence: issued_sequence, region, pixels: click.then_some(pixels), lockable })
     }).await
 }
 
@@ -697,13 +806,27 @@ pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Re
 #[tauri::command]
 pub(crate) async fn mac_shot_cancel(window: WebviewWindow) -> Result<(), String> {
     let token = caller(&window)?.to_owned();
-    main_thread(window.app_handle(), move |app| close(&app, &token, false)).await
+    main_thread(window.app_handle(), move |app| {
+        if mark_cancelled(&app, &token) { close(&app, &token, false); }
+    }).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::macos_capture::Rect;
+
+    #[test]
+    fn escape_admission_accepts_either_mask_and_early_windowless_events_only() {
+        let masks = [101, 202];
+        assert!(capture_owns_escape(true, false, Some(101), &masks));
+        assert!(capture_owns_escape(true, false, Some(202), &masks));
+        assert!(capture_owns_escape(true, true, None, &[]));
+        assert!(!capture_owns_escape(true, false, None, &masks));
+        assert!(!capture_owns_escape(true, true, Some(303), &masks));
+        assert!(!capture_owns_escape(false, false, Some(202), &masks));
+        assert!(!capture_owns_escape(false, true, None, &[]));
+    }
 
     #[test]
     fn screenshot_admission_reads_the_mac_shared_registry_and_fails_closed() {
