@@ -49,7 +49,7 @@ function clear() {
   selection.hidden = toolbar.hidden = true
   hover = undefined
   paintedFinder = null
-  delete capture.dataset.rectangle
+  delete capture.dataset.element
   delete capture.dataset.selected
   delete capture.dataset.hover
   delete capture.dataset.preview
@@ -58,14 +58,12 @@ function clear() {
   status.textContent = ''
 }
 
-function draw(rect: Region, hovering = false) {
+function draw(rect: Region, mode: 'hover' | 'element' | 'manual' = 'manual') {
   const { left, top, right, bottom } = rect
   Object.assign(selection.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` })
-  if (hovering) capture.dataset.hover = ''
-  else {
-    delete capture.dataset.hover
-    capture.dataset.selected = ''
-  }
+  capture.toggleAttribute('data-hover', mode === 'hover')
+  capture.toggleAttribute('data-element', mode !== 'manual')
+  capture.toggleAttribute('data-selected', mode !== 'hover')
   selection.hidden = false
 }
 
@@ -77,6 +75,7 @@ function dismissHover() {
   hover = undefined
   paintedFinder = null
   selection.hidden = true
+  delete capture.dataset.element
   delete capture.dataset.hover
   delete capture.dataset.preview
   hint.textContent = hintText
@@ -118,7 +117,7 @@ async function probeHover() {
     if (!(prior?.kind === hit.kind
       && prior.region.left === hit.region.left && prior.region.top === hit.region.top
       && prior.region.right === hit.region.right && prior.region.bottom === hit.region.bottom)) {
-      draw(hit.region, true)
+      draw(hit.region, 'hover')
     }
     if (finder && hit.sequence !== null && hit.sequence !== paintedFinder) {
       acknowledgeFinderPaint(hit.sequence, owner)
@@ -130,9 +129,8 @@ async function probeHover() {
   }
 }
 
-function showActions(rect: Region, pixels: Pixels, isFrozenRectangle = false) {
-  draw(rect)
-  capture.toggleAttribute('data-rectangle', isFrozenRectangle)
+function showActions(rect: Region, pixels: Pixels, fromElement = false) {
+  draw(rect, fromElement ? 'element' : 'manual')
   size.value = `${pixels.width} × ${pixels.height}`
   hint.hidden = true
   toolbar.hidden = false
@@ -151,17 +149,13 @@ capture.addEventListener('pointerdown', event => {
   clear()
   drag = { pointer: event.pointerId, start, element, moved: false }
   capture.setPointerCapture(event.pointerId)
-  draw(element?.region ?? region(start, start))
-  capture.toggleAttribute('data-rectangle', element?.kind === 'finderPreview')
+  draw(element?.region ?? region(start, start), element ? 'element' : 'manual')
 })
 capture.addEventListener('pointermove', event => {
   const current = point(event)
   if (drag && event.pointerId === drag.pointer) {
     if (!drag.element || Math.hypot(current.x - drag.start.x, current.y - drag.start.y) >= 3) drag.moved = true
-    if (drag.moved) {
-      delete capture.dataset.rectangle
-      draw(region(drag.start, current))
-    }
+    if (drag.moved) draw(region(drag.start, current))
   } else if (hover && !contains(hover.region, current)) {
     revision += 1
     dismissHover()
@@ -187,17 +181,14 @@ capture.addEventListener('pointerup', async event => {
   const lock = !moved && element && contains(element.region, end)
     && Math.hypot(end.x - start.x, end.y - start.y) < 3 ? element.sequence ?? undefined : undefined
   if (lock === undefined && (rect.right - rect.left < 1 || rect.bottom - rect.top < 1)) { clear(); return }
-  if (lock === undefined) {
-    delete capture.dataset.rectangle
-    draw(rect)
-  }
+  if (lock === undefined) draw(rect)
   const owner = ++revision
   selecting = true
   try {
     if (lock !== undefined) {
       const hit = await invoke<ElementRegion | null>('mac_shot_probe', { lock })
       if (owner !== revision) return
-      if (hit?.pixels) showActions(hit.region, hit.pixels, hit.kind === 'frozenRectangle')
+      if (hit?.pixels) showActions(hit.region, hit.pixels, true)
       else {
         clear()
         status.textContent = '控件范围已变化，请重试或拖动选择区域。'
