@@ -128,7 +128,8 @@ pub(crate) async fn start_screenshot(
     let token = native::token().map_err(|_| UNAVAILABLE.to_string())?;
     let owner = token.clone();
     main_thread(&app, move |app| -> Result<(), String> {
-        let registry_state = app.state::<crate::result_registry::ResultRegistries>();
+        let registry_state = app.try_state::<Arc<crate::result_registry::ResultRegistries>>()
+            .ok_or_else(|| UNAVAILABLE.to_owned())?;
         if registry_state.main().prepare_application_query_retirement(&invocation_id, query_sequence)
             .ok().flatten().is_none() || !crate::macos_host::main_invocation_current(&app, id) {
             return Err(UNAVAILABLE.into());
