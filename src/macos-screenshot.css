@@ -14,7 +14,7 @@ body {
 #selection {
   position: absolute;
   pointer-events: none;
-  outline: 2px solid var(--uipilot-ui-icon-green);
+  outline: 2px dashed var(--uipilot-ui-icon-green);
   box-shadow: 0 0 0 150vmax rgb(0 0 0 / 32%);
 }
 #hint, #toolbar, #status:not(:empty) {
@@ -49,4 +49,3 @@ button:disabled { opacity: .6; }
 }
 
 #capture[data-hover] #selection { box-shadow: none; }
-#capture[data-element] #selection { outline-style: dashed; }
