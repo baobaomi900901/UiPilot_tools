@@ -46,3 +46,5 @@ button:disabled { opacity: .6; }
   padding: 7px 10px;
   color: var(--uipilot-ui-destructive);
 }
+
+#capture[data-hover] #selection { box-shadow: none; }

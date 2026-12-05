@@ -9,6 +9,7 @@
     "allow-mac-shot-info",
     "allow-mac-shot-ready",
     "allow-mac-shot-select",
+    "allow-mac-shot-probe",
     "allow-mac-shot-output",
     "allow-mac-shot-cancel"
   ]

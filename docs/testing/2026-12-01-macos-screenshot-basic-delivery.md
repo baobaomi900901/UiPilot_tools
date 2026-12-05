@@ -40,3 +40,18 @@ npm run tauri -- build --features macos-screenshot-preview,macos-find-preview,ma
 新入口按注册类型取状态，缺失或查询过期时返回错误。遮罩开始绘图前仍要等所有显示器就绪。初始化失败、冻结帧解码失败、坐标不匹配和超时分别走截图清理及启动器恢复。截图开始后若系统移除遮罩，宿主回到启动器。复测首先执行 `/screenshot` 并核对冻结画面和拖框提示，再按现有验收步骤验证输出。
 
 修复基于统一宿主提交 `c3695ab6`。使用相同组合 feature 生成 0.22.1 测试 App，路径为 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-Recovery-20261205/UiPilot_tools.app`。主程序 SHA-256 为 `84bee680f2911d4a46c9af41e4b3a848a5341b69af0f09ad1cc7a733e244a7d8`。深度严格签名、arm64、macOS 15.7.4、资源与原有书签 entitlement 检查通过。4 项截图 Rust 测试、启动器回归、14 项 ACL 与打包检查、前端构建均通过。原生屏幕捕获和图片输出仍待用户复测。
+
+## 普通启动器的控件截图候选
+
+内部组合包使用 `macos-screenshot-elements`，复用已审核的 `g0-candidate-2` Provider。准备好依赖后在已提交的候选分支执行下列命令，输出目录须为新路径。也可将 `--provider` 换成 `--reviewed-g0-app`，传入包含已审核 Provider 的 G0 .app 绝对路径。构建器从旧 App 取出字节后仍逐项对照上游清单校验。
+
+```sh
+npm ci
+python3 scripts/build-macos-screenshot-elements.py \
+  --provider /absolute/path/to/reviewed-candidate-2-package \
+  --output /absolute/path/to/new-internal-delivery
+```
+
+输出包含 `UiPilot_tools.app`、`delivery.json` 和 `delivery.sha256`。组合包为 arm64，使用本地 ad-hoc 签名，仅限内部验证。既有 `macos-screenshot-preview` 构建仍可单独使用，保持自由拖框、取消、复制及保存 PNG，不需要 Provider。
+
+从普通启动器执行 `/screenshot`。在冻结画面上悬停，源应用、窗口几何、显示器和完整选区的可见性通过检查后显示绿色控件轮廓。点击该绿框会重新验证选区，显示现有复制及保存按钮。捕获时目录不完整、竞争窗口歧义或窗口归属无法确认的场景仍可自由拖框。候选不包含独立 G0 实验的访达未确认归属预览和 ChatGPT 细化。真实截图、嵌入 AX 权限和输出验收仍由用户操作。

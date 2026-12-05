@@ -79,7 +79,8 @@ pub use macos_host::run;
 #[cfg(all(target_os = "macos", feature = "macos-g0-validator"))]
 pub use macos_g0::host::run;
 
-#[cfg(all(target_os = "macos", feature = "macos-g0-validator"))]
+#[cfg(all(target_os = "macos", any(feature = "macos-g0-validator", feature = "macos-screenshot-elements")))]
+#[cfg_attr(not(feature = "macos-g0-validator"), allow(dead_code))]
 mod macos_g0;
 
 #[cfg(all(target_os = "macos", feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]

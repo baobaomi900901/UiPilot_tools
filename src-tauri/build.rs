@@ -1,5 +1,9 @@
 fn main() {
-    if std::env::var_os("CARGO_FEATURE_MACOS_G0_VALIDATOR").is_some() { g0_contracts(); }
+    if std::env::var_os("CARGO_FEATURE_MACOS_G0_VALIDATOR").is_some()
+        || std::env::var_os("CARGO_FEATURE_MACOS_SCREENSHOT_ELEMENTS").is_some()
+    {
+        g0_contracts();
+    }
     let helper_build = std::env::var_os("CARGO_FEATURE_INSTALLER_HELPER_BUILD").is_some();
     #[cfg(target_os = "windows")]
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
@@ -248,7 +252,7 @@ fn main() {
             "set_file_preview_preference",
             "set_theme_preference",
             "start_screenshot",
-            "mac_shot_info", "mac_shot_ready", "mac_shot_select", "mac_shot_output", "mac_shot_cancel",
+            "mac_shot_info", "mac_shot_ready", "mac_shot_probe", "mac_shot_select", "mac_shot_output", "mac_shot_cancel",
             "get_screenshot_state",
             "read_screenshot_image",
             "release_screenshot_image",

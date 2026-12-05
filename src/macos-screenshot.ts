@@ -6,6 +6,7 @@ import './macos-screenshot.css'
 type Point = { x: number; y: number }
 type Region = { left: number; top: number; right: number; bottom: number }
 type Pixels = { width: number; height: number }
+type ElementRegion = { sequence: number; region: Region; pixels: Pixels | null }
 
 const capture = document.querySelector<HTMLElement>('#capture')!
 const frame = document.querySelector<HTMLImageElement>('#frame')!
@@ -18,7 +19,10 @@ const cancel = document.querySelector<HTMLButtonElement>('#cancel')!
 const hint = document.querySelector<HTMLElement>('#hint')!
 const status = document.querySelector<HTMLElement>('#status')!
 
-let drag: { pointer: number; start: Point } | undefined
+let drag: { pointer: number; start: Point; element?: ElementRegion; moved: boolean } | undefined
+let hover: ElementRegion | undefined
+let probeInFlight = false
+let selecting = false
 let revision = 0
 let ready = false
 let exporting = false
@@ -34,28 +38,90 @@ function clear() {
   revision += 1
   drag = undefined
   selection.hidden = toolbar.hidden = true
+  hover = undefined
   delete capture.dataset.selected
+  delete capture.dataset.hover
   hint.hidden = false
   status.textContent = ''
 }
 
-function draw(rect: Region) {
+function draw(rect: Region, hovering = false) {
   const { left, top, right, bottom } = rect
   Object.assign(selection.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` })
-  capture.dataset.selected = ''
+  if (hovering) capture.dataset.hover = ''
+  else {
+    delete capture.dataset.hover
+    capture.dataset.selected = ''
+  }
   selection.hidden = false
 }
 
+const contains = (rect: Region, p: Point) =>
+  p.x >= rect.left && p.x < rect.right && p.y >= rect.top && p.y < rect.bottom
+
+function dismissHover() {
+  if (!hover) return
+  hover = undefined
+  selection.hidden = true
+  delete capture.dataset.hover
+}
+
+async function probeHover() {
+  if (!ready || drag || selecting || exporting || !toolbar.hidden || probeInFlight) return
+  const owner = revision
+  probeInFlight = true
+  try {
+    const hit = await invoke<ElementRegion | null>('mac_shot_probe', { lock: null })
+    if (owner !== revision || drag || selecting) return
+    if (!hit) {
+      dismissHover()
+      return
+    }
+    if (hover?.sequence === hit.sequence) return
+    hover = hit
+    draw(hit.region, true)
+  } catch {
+    if (owner === revision) dismissHover()
+  } finally {
+    probeInFlight = false
+  }
+}
+
+function showActions(rect: Region, pixels: Pixels) {
+  draw(rect)
+  size.value = `${pixels.width} × ${pixels.height}`
+  hint.hidden = true
+  toolbar.hidden = false
+  toolbar.style.left = `${Math.max(8, Math.min(rect.right - toolbar.offsetWidth, innerWidth - toolbar.offsetWidth - 8))}px`
+  const below = rect.bottom + 8
+  toolbar.style.top = `${below + toolbar.offsetHeight <= innerHeight - 8 ? below : Math.max(8, rect.top - toolbar.offsetHeight - 8)}px`
+  copy.focus({ preventScroll: true })
+}
+
 capture.addEventListener('pointerdown', event => {
-  if (!ready || exporting || drag || event.button !== 0 || (event.target as HTMLElement).closest('#toolbar')) return
+  if (!ready || exporting || selecting || drag || event.button !== 0 || (event.target as HTMLElement).closest('#toolbar')) return
   event.preventDefault()
+  const start = point(event)
+  const element = hover && contains(hover.region, start) ? hover : undefined
   clear()
-  drag = { pointer: event.pointerId, start: point(event) }
+  drag = { pointer: event.pointerId, start, element, moved: false }
   capture.setPointerCapture(event.pointerId)
-  draw(region(drag.start, drag.start))
+  draw(element?.region ?? region(start, start))
 })
 capture.addEventListener('pointermove', event => {
-  if (event.pointerId === drag?.pointer) draw(region(drag.start, point(event)))
+  const current = point(event)
+  if (drag && event.pointerId === drag.pointer) {
+    if (!drag.element || Math.hypot(current.x - drag.start.x, current.y - drag.start.y) >= 3) drag.moved = true
+    if (drag.moved) draw(region(drag.start, current))
+  } else if (hover && !contains(hover.region, current)) {
+    revision += 1
+    dismissHover()
+  }
+})
+capture.addEventListener('pointerleave', () => {
+  if (drag || selecting || !toolbar.hidden) return
+  revision += 1
+  dismissHover()
 })
 capture.addEventListener('pointercancel', event => {
   if (event.pointerId === drag?.pointer) clear()
@@ -64,26 +130,36 @@ capture.addEventListener('lostpointercapture', event => {
   if (event.pointerId === drag?.pointer) clear()
 })
 capture.addEventListener('pointerup', async event => {
-  if (event.pointerId !== drag?.pointer) return
-  const rect = region(drag.start, point(event))
+  if (!drag || event.pointerId !== drag.pointer) return
+  const end = point(event)
+  const { start, moved, element } = drag
+  const rect = region(start, end)
   drag = undefined
-  if (rect.right - rect.left < 1 || rect.bottom - rect.top < 1) { clear(); return }
-  draw(rect)
+  const lock = !moved && element && contains(element.region, end)
+    && Math.hypot(end.x - start.x, end.y - start.y) < 3 ? element.sequence : undefined
+  if (lock === undefined && (rect.right - rect.left < 1 || rect.bottom - rect.top < 1)) { clear(); return }
+  if (lock === undefined) draw(rect)
   const owner = ++revision
+  selecting = true
   try {
-    const pixels = await invoke<Pixels>('mac_shot_select', { region: rect })
-    if (owner !== revision) return
-    size.value = `${pixels.width} × ${pixels.height}`
-    hint.hidden = true
-    toolbar.hidden = false
-    toolbar.style.left = `${Math.max(8, Math.min(rect.right - toolbar.offsetWidth, innerWidth - toolbar.offsetWidth - 8))}px`
-    const below = rect.bottom + 8
-    toolbar.style.top = `${below + toolbar.offsetHeight <= innerHeight - 8 ? below : Math.max(8, rect.top - toolbar.offsetHeight - 8)}px`
-    copy.focus({ preventScroll: true })
+    if (lock !== undefined) {
+      const hit = await invoke<ElementRegion | null>('mac_shot_probe', { lock })
+      if (owner !== revision) return
+      if (hit?.pixels) showActions(hit.region, hit.pixels)
+      else {
+        clear()
+        status.textContent = '控件范围已变化，请重试或拖动选择区域。'
+      }
+    } else {
+      const pixels = await invoke<Pixels>('mac_shot_select', { region: rect })
+      if (owner === revision) showActions(rect, pixels)
+    }
   } catch (error) {
     if (owner !== revision) return
     clear()
     status.textContent = errorMessage(error)
+  } finally {
+    selecting = false
   }
 })
 
@@ -123,7 +199,7 @@ document.addEventListener('keydown', event => {
 })
 
 async function initialize() {
-  const info = await invoke<{ frame: string; theme: 'light' | 'dark' | 'system' }>('mac_shot_info')
+  const info = await invoke<{ frame: string; theme: 'light' | 'dark' | 'system'; elements: boolean }>('mac_shot_info')
   document.documentElement.dataset.colorScheme = info.theme === 'system'
     ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : info.theme
   const overlay = getCurrentWebviewWindow()
@@ -138,6 +214,11 @@ async function initialize() {
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
   await invoke('mac_shot_ready', { report: { status: 'ready', width: innerWidth, height: innerHeight } })
   ready = true
+  if (info.elements) {
+    hint.textContent = '单击高亮控件或拖动选择区域 · Esc 取消'
+    void probeHover()
+    window.setInterval(() => void probeHover(), 100)
+  }
 }
 
 void initialize().catch(error => {

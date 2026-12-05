@@ -150,5 +150,6 @@ test('Mac screenshot preview limits capture to the launcher and output to the ov
     assert.ok(!read('tauri.macos.conf.json').app.security.capabilities.includes(acl.identifier));
   }
   assert.deepEqual(overlay.permissions.filter(p => !p.startsWith('core:')).sort(),
-    ['allow-mac-shot-cancel', 'allow-mac-shot-info', 'allow-mac-shot-output', 'allow-mac-shot-ready', 'allow-mac-shot-select']);
+    ['allow-mac-shot-cancel', 'allow-mac-shot-info', 'allow-mac-shot-output', 'allow-mac-shot-probe', 'allow-mac-shot-ready', 'allow-mac-shot-select']);
+  assert.ok(!read('capabilities/macos-main.json').permissions.includes('allow-mac-shot-probe'));
 });

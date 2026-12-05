@@ -9,6 +9,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tokio::sync::watch;
+#[cfg(feature = "macos-screenshot-elements")]
+use crate::macos_g0::screenshot as elements;
 use crate::{host_capabilities, macos_capture::{self as native, Display}, result_registry::ResultRegistries, settings::{ManagedBuiltinFeature, SettingsStore, ThemePreference}};
 
 const OVERLAY: &str = "macos-screenshot.html";
@@ -33,7 +35,32 @@ struct Session {
     selection: Option<(u32, Pixels)>,
     startup: watch::Sender<Startup>,
     writing: bool,
+    #[cfg(feature = "macos-screenshot-elements")]
+    elements: Option<Arc<elements::Elements>>,
+    #[cfg(feature = "macos-screenshot-elements")]
+    hover: Hover,
 }
+
+#[cfg(feature = "macos-screenshot-elements")]
+#[derive(Default)]
+struct Hover {
+    sequence: u64,
+    shown: Option<(u64, u32, elements::Hit)>,
+}
+
+#[cfg(feature = "macos-screenshot-elements")]
+impl Hover {
+    fn advance(&mut self) -> u64 {
+        self.sequence += 1;
+        self.sequence
+    }
+
+    fn clear(&mut self) {
+        self.shown = None;
+        self.advance();
+    }
+}
+
 
 impl Session {
     fn label(&self, display: u32) -> String { format!("{PREFIX}{display}-{}", self.token) }
@@ -99,6 +126,10 @@ fn close(app: &AppHandle, token: &str, force: bool) {
         slot.take()
     };
     if let Some(session) = retired {
+        #[cfg(feature = "macos-screenshot-elements")]
+        if let Some(elements) = session.elements.as_ref().cloned() {
+            tauri::async_runtime::spawn(async move { elements.close().await });
+        }
         for display in &session.displays {
             if let Some(window) = app.get_webview_window(&session.label(display.id)) {
                 let _ = window.destroy();
@@ -178,6 +209,10 @@ pub(crate) async fn start_screenshot(
                 theme: settings.theme,
                 displays: Vec::new(), frames: HashMap::new(), ready: HashSet::new(),
                 selection: None, startup, writing: false,
+                #[cfg(feature = "macos-screenshot-elements")]
+                elements: None,
+                #[cfg(feature = "macos-screenshot-elements")]
+                hover: Hover::default(),
             });
             Ok(())
         });
@@ -214,11 +249,21 @@ async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>) 
     // Allow the WindowServer to remove the hidden launcher before sampling.
     tokio::time::sleep(Duration::from_millis(80)).await;
     let displays = native::layout().map_err(|_| LAYOUT.to_string())?;
+    #[cfg(feature = "macos-screenshot-elements")]
+    let before = elements::freeze_snapshot().await;
     let frames = native::capture(displays.clone()).await.map_err(|error| {
         if !native::preflight() { PERMISSION.to_owned() }
         else { format!("无法冻结屏幕，请重试（{error}）。") }
     })?;
     if native::layout().ok().as_ref() != Some(&displays) { return Err(LAYOUT.into()); }
+    #[cfg(feature = "macos-screenshot-elements")]
+    let frozen_elements = if let Some(before) = before {
+        elements::freeze_snapshot().await
+            .and_then(|after| elements::Elements::new(before, after, &displays))
+            .map(Arc::new)
+    } else {
+        None
+    };
     let owner = token.to_owned();
     main_thread(app, move |app| -> Result<(), String> {
         let frames: HashMap<_, _> = frames.into_iter().map(|(id, data)| (id, Arc::new(data))).collect();
@@ -232,6 +277,8 @@ async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>) 
             let session = slot.as_mut().unwrap();
             session.displays = displays.clone();
             session.frames = frames.clone();
+            #[cfg(feature = "macos-screenshot-elements")]
+            { session.elements = frozen_elements; }
         }
         let point = objc2_app_kit::NSEvent::mouseLocation();
         let y = native::primary_height() - point.y;
@@ -298,6 +345,7 @@ fn caller(window: &WebviewWindow) -> Result<&str, String> {
 pub(crate) struct OverlayInfo {
     frame: String,
     theme: ThemePreference,
+    elements: bool,
 }
 
 #[tauri::command]
@@ -307,7 +355,14 @@ pub(crate) fn mac_shot_info(window: WebviewWindow) -> Result<OverlayInfo, String
     let slot = controller.0.lock().unwrap();
     let session = owned(&slot, token)?;
     let display = session.display_for(window.label()).ok_or(RETIRED)?;
-    Ok(OverlayInfo { frame: format!("mac-shot-frame://localhost/{token}/{}.png", display.id), theme: session.theme })
+    Ok(OverlayInfo {
+        frame: format!("mac-shot-frame://localhost/{token}/{}.png", display.id),
+        theme: session.theme,
+        #[cfg(feature = "macos-screenshot-elements")]
+        elements: session.elements.is_some(),
+        #[cfg(not(feature = "macos-screenshot-elements"))]
+        elements: false,
+    })
 }
 
 #[derive(Deserialize)]
@@ -362,7 +417,7 @@ pub(crate) async fn mac_shot_ready(window: WebviewWindow, report: OverlayReport)
     }).await?
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Region { left: f64, top: f64, right: f64, bottom: f64 }
 
@@ -394,16 +449,116 @@ pub(crate) fn mac_shot_select(window: WebviewWindow, region: Region) -> Result<P
         let display = session.display_for(window.label()).ok_or(RETIRED)?;
         let pixels = pixel_region(display, region).ok_or("请拖出有效的截图范围。")?;
         session.selection = Some((display.id, pixels));
+        #[cfg(feature = "macos-screenshot-elements")]
+        session.hover.clear();
         let labels = session.displays.iter().map(|d| session.label(d.id))
             .filter(|label| label != window.label()).collect::<Vec<_>>();
         (pixels, labels)
     };
+    clear_other_overlays(window.app_handle(), other_labels);
+    Ok(pixels)
+}
+
+fn clear_other_overlays(app: &AppHandle, other_labels: Vec<String>) {
     for label in other_labels {
-        if let Some(other) = window.app_handle().get_webview_window(&label) {
+        if let Some(other) = app.get_webview_window(&label) {
             let _ = other.emit_to(tauri::EventTarget::webview_window(label), "mac-shot://clear", ());
         }
     }
-    Ok(pixels)
+}
+
+#[cfg(feature = "macos-screenshot-elements")]
+#[derive(Serialize)]
+pub(crate) struct ElementRegion {
+    sequence: u64,
+    region: Region,
+    pixels: Option<Pixels>,
+}
+
+#[cfg(feature = "macos-screenshot-elements")]
+fn verified_masks(app: &AppHandle, session: &Session, elements: &elements::Elements) -> Option<HashMap<u32, u32>> {
+    session.displays.iter().map(|d| {
+        let window = app.get_webview_window(&session.label(d.id))?;
+        Some((d.id, elements.mask_id(d.id, &window)?))
+    }).collect()
+}
+
+#[cfg(feature = "macos-screenshot-elements")]
+#[tauri::command]
+pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> Result<Option<ElementRegion>, String> {
+    let token = caller(&window)?.to_owned();
+    let app = window.app_handle().clone();
+    let sample = main_thread(&app, {
+        let window = window.clone();
+        let token = token.clone();
+        move |app| {
+            let state = app.state::<Controller>();
+            let mut slot = state.0.lock().unwrap();
+            let session = slot.as_mut().filter(|s| s.token == token && s.presented() && !s.writing)?;
+            if session.selection.is_some() || !native::preflight() { return None; }
+            let id = session.display_for(window.label())?.id;
+            let elements = session.elements.clone()?;
+            let point = elements::pointer_location();
+            if objc2_app_kit::NSEvent::pressedMouseButtons() != 0 || !elements.intercepts(id, &window, point) {
+                return None;
+            }
+            let masks = verified_masks(&app, session, &elements)?;
+            let expected = if let Some(sequence) = lock {
+                let (issued_sequence, issued_id, hit) = session.hover.shown.as_ref()?;
+                if *issued_sequence != sequence || *issued_id != id || !hit.rect.contains(point) {
+                    return None;
+                }
+                let (_, _, hit) = session.hover.shown.take()?;
+                Some(hit)
+            } else {
+                None
+            };
+            let sequence = session.hover.advance();
+            Some((id, point, elements, masks, sequence, expected))
+        }
+    }).await?;
+    let Some((id, point, elements, masks, sequence, expected)) = sample else { return Ok(None); };
+    let click = expected.is_some();
+    let tag = format!("shot/{}/{sequence}", &token[..12]);
+    let hit = elements.probe(id, point, masks.clone(), &tag, click).await;
+    let hit = hit.filter(|hit| expected.as_ref().is_none_or(|expected| expected == hit));
+    main_thread(&app, move |app| {
+        let state = app.state::<Controller>();
+        let mut slot = state.0.lock().unwrap();
+        let session = slot.as_mut().filter(|s| s.token == token && s.hover.sequence == sequence
+            && s.selection.is_none() && !s.writing)?;
+        let previous = session.hover.shown.take();
+        let hit = hit?;
+        let display = session.display_for(window.label())?;
+        let live_point = elements::pointer_location();
+        if display.id != id || !hit.rect.contains(live_point)
+            || !elements.intercepts(id, &window, live_point)
+            || objc2_app_kit::NSEvent::pressedMouseButtons() != 0 || !native::preflight()
+            || verified_masks(&app, session, &elements).as_ref() != Some(&masks)
+        {
+            return None;
+        }
+        let region = Region {
+            left: hit.rect.x - display.bounds.x,
+            top: hit.rect.y - display.bounds.y,
+            right: hit.rect.x + hit.rect.width - display.bounds.x,
+            bottom: hit.rect.y + hit.rect.height - display.bounds.y,
+        };
+        let pixels = pixel_region(display, region)?;
+        let issued_sequence = if click {
+            session.selection = Some((id, pixels));
+            let labels = session.displays.iter().filter(|d| d.id != id).map(|d| session.label(d.id)).collect();
+            drop(slot);
+            clear_other_overlays(&app, labels);
+            sequence
+        } else {
+            let issued_sequence = previous.filter(|(_, old_id, old_hit)| *old_id == id && *old_hit == hit)
+                .map_or(sequence, |(issued_sequence, _, _)| issued_sequence);
+            session.hover.shown = Some((issued_sequence, id, hit));
+            issued_sequence
+        };
+        Some(ElementRegion { sequence: issued_sequence, region, pixels: click.then_some(pixels) })
+    }).await
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -486,8 +641,8 @@ pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Re
         let session = slot.as_mut().filter(|s| s.token == owner && s.presented() && !s.writing).ok_or(RETIRED)?;
         if !still_visible(&app, session) { return Err(LAYOUT); }
         let display = session.display_for(&label).ok_or(RETIRED)?.clone();
-        let (id, pixels) = session.selection.ok_or("请先拖框选择截图区域。")?;
-        let frame = session.frames.get(&id).filter(|_| id == display.id).ok_or("请先拖框选择截图区域。")?.clone();
+        let (id, pixels) = session.selection.ok_or("请先选择截图区域。")?;
+        let frame = session.frames.get(&id).filter(|_| id == display.id).ok_or("请先选择截图区域。")?.clone();
         session.writing = true;
         Ok((frame, display, pixels))
     }).await??;
