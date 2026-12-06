@@ -20,9 +20,11 @@
 
 统一本机内测构建包固定宿主 `4493a96038a72ef651880362c0c765356ee87674` 和干净的 Windows Provider `0bb397e0f9ea0caf1a05d25193f44a364c8de5dc`。已在 Mac 核对源码归档、版本、Provider Git 身份、Everything 构建资源及清单。17 项 Windows 交接预检与 Provider 组装测试通过。构建入口另用替身验证了传给 MSVC/NSIS 流程的命令、x64 主程序和 Provider 检查、Setup SHA-256 回执及输入哈希错误路径。本轮 Mac 截图实机结果见上表。
 
-交付位于共享桌面的 `UiPilot-0.22.1-Windows-NSIS-QA-4493a960`，清单 SHA-256 为 `70cc09518fde4812b588f756933cbee326a658cd1a338722191ce64ea73d52b4`。下一项是在 Windows 开发环境运行 `Build-Windows-Installer.cmd`，取得原生 Setup 和回执。脚本在新的本地构建目录执行，构建日志和制品复制到交付目录的 `results/`。现场安装与升级单独验收。
+交付位于共享桌面的 `UiPilot-0.22.1-Windows-NSIS-QA-4493a960`，清单 SHA-256 为 `07dd5d50287b1d68d9ab2ea00b72784cc30de30be9aa86cfab3fce3df2545139`。下一项是在 Windows 开发环境运行 `Build-Windows-Installer.cmd`，取得原生 Setup 和回执。脚本在新的本地构建目录执行，构建日志和制品复制到交付目录的 `results/`。现场安装与升级单独验收。
 
 首次 Windows 执行在 PATH 上未找到 Cargo。已更新交付脚本，支持当前用户默认的 `.cargo/bin`、自定义 `CARGO_HOME/bin`，以及为本次构建选择已安装的 x64 MSVC 工具链。路径恢复和选工具链逻辑经模拟验证，Windows 原生 Setup 构建待复验。
+
+2026-12-06，用户已安装 x64 MSVC Rust。构建随后发现系统 Node.js 低于 22，Node.js MSI 因安装所需 DLL 无法运行而中止。交付包现随附官方 Node.js 24.23.0 x64 ZIP，每次构建核验 SHA-256 后解压到本地构建目录，并使用其中的 Node.js 和 npm。完整输入及校验清单通过。替身构建验证了旧 Node.js 在 PATH 上时的调用、错误哈希拒绝和回执记录。Windows 原生构建仍待复验。
 
 ## 2026-12-02　双平台源码发行候选 0.22.0
 
