@@ -160,3 +160,5 @@ Esc 经 AppKit 本地事件处理。它只接收当前会话的可见遮罩事�
 内测 App 位于 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-OutsideSize-c71bf7da-20261207/UiPilot_tools.app`，源码 `c71bf7da39210ba94c785de83ec41c4e7770f658`，构建时工作树干净。主程序 SHA-256 `e39a4b60781a90bb50ef17c252836c4299c2b4b61182675b37d756cbc4d7868f`，交付清单 SHA-256 `1c4de51ed564f89d5962941e7bac0c726abda92f171504cbf9a60997ee343edb`。arm64、深度严格签名、54 项 Bundle 文件及嵌入辅助程序哈希校验通过。
 
 用户在 `c71bf7da` 实测贴图标注，点击「文字」展开设置后，`pt` 尺寸标签仍在图像外侧且位置未移动。macOS 贴图尺寸标签这项标记为实机通过。
+
+用户随后确认已自行测试当前 macOS 内测版的全部贴图相关功能，结果均符合预期。macOS 贴图整体验收实机通过。普通 `/screenshot` 选区展开文字设置时的外侧尺寸标签仍待单独实机确认。
