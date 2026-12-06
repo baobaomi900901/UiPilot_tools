@@ -14,7 +14,7 @@
 | 原生文件选择 | Windows 和 Mac 均通过 JSON 工作台 1.1.1 导入同一份 UTF-8 样本，左侧保留原文，右侧显示缩进结果。取消第二次文件选择后均回到原工作台，左右内容、文件名和「未保存」状态保留。Windows 从共享盘导入时提示需选本地普通文件，复制到本地后成功。 | 已通过 |
 | 区域截图 | Mac 已实测冻结、浏览器和访达悬停及单击固定、自由拖框绿色虚线、粘贴裁剪图像、桌面保存 PNG、冻结后首次 Esc，以及副屏内的区域截图。跨屏拖动后，选区在起始主屏边缘截住并保留。浏览器测试页底层按钮点击次数保持 0。 | 本轮区域截图实机通过。[截图交接](2026-12-01-macos-screenshot-basic-delivery.md#2026-12-05-区域截图实机验收) |
 | 剪贴板历史 | Mac 已实测撤权、重新授权、原草稿只插入一次及焦点态。Windows 1.3.1 在记事本从历史项按一次回车，面板收起，内容在原光标处只插入一次，继续输入落在刚粘贴的文本之后。 | 已通过 |
-| 正式分发 | Windows 便携 QA 与 Mac 固定路径 QA 已用于交互验收。Windows 已在本机生成并核验 0.22.1 x64 MSVC/NSIS 内测 Setup。 | Windows 安装与覆盖升级验收；Mac 同团队签名组件、钥匙串保存／重启／清除、公证与 Gatekeeper 在发布候选上验收 |
+| 正式分发 | Windows 便携 QA 与 Mac 固定路径 QA 已用于交互验收。Windows 已在本机生成并核验 0.22.1 x64 MSVC/NSIS 内测 Setup，用户实测安装并启动成功。 | 核对已安装进程的二进制身份，验收 Windows 覆盖升级；Mac 同团队签名组件、钥匙串保存／重启／清除、公证与 Gatekeeper 在发布候选上验收 |
 
 ### 2026-12-05 Windows 安装包构建预检
 
@@ -26,7 +26,7 @@
 
 2026-12-06，用户已安装 x64 MSVC Rust。构建随后发现系统 Node.js 低于 22，Node.js MSI 因安装所需 DLL 无法运行而中止。交付包现随附官方 Node.js 24.23.0 x64 ZIP，每次构建核验 SHA-256 后解压到本地构建目录，并使用其中的 Node.js 和 npm。完整输入及校验清单通过。替身构建验证了旧 Node.js 在 PATH 上时的调用、错误哈希拒绝和回执记录。随后在 Windows 原生构建通过，确认便携 Node.js 24.23.0、Provider、前端、Everything 辅助程序和 Tauri NSIS 链路完成。
 
-原生 Setup 位于上述交付目录的 `results/20261206-105530-7csyjhfh/UiPilot_tools_0.22.1_x64-setup.exe`。已独立核对 NSIS 文件格式、无 Authenticode 签名及回执中的 Setup SHA-256 `3700e134bb40bb9c10da9fb69868b6383c7ed697d1c2c0d4ad0840fdaed64aea`。回执记录 x64 主程序 SHA-256 `a27c6fd562609312190da2812bbc582da6da90d8441d29da8caa99d304744eba` 和 Provider SHA-256 `e3325257808e2807479474b5fcc2cada4a445f6a58f7fc6625d49b6d6186ea0a`。首次启动 Setup、安装完成及覆盖升级分别待用户验证。
+原生 Setup 位于上述交付目录的 `results/20261206-105530-7csyjhfh/UiPilot_tools_0.22.1_x64-setup.exe`。已独立核对 NSIS 文件格式、无 Authenticode 签名及回执中的 Setup SHA-256 `3700e134bb40bb9c10da9fb69868b6383c7ed697d1c2c0d4ad0840fdaed64aea`。回执记录 x64 主程序 SHA-256 `a27c6fd562609312190da2812bbc582da6da90d8441d29da8caa99d304744eba` 和 Provider SHA-256 `e3325257808e2807479474b5fcc2cada4a445f6a58f7fc6625d49b6d6186ea0a`。2026-12-06，用户确认该 Setup 显示 UiPilot 安装界面、安装完成，且 UiPilot 已启动。已安装进程路径与 SHA-256 核对、覆盖升级及设置保留仍待验证。
 
 ## 2026-12-02　双平台源码发行候选 0.22.0
 
