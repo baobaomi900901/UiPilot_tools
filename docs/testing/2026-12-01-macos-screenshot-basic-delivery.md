@@ -164,3 +164,9 @@ Esc 经 AppKit 本地事件处理。它只接收当前会话的可见遮罩事�
 用户随后确认已自行测试当前 macOS 内测版的全部贴图相关功能，结果均符合预期。macOS 贴图整体验收实机通过。
 
 用户另行实测 macOS 普通 `/screenshot`，确认展开「文字」设置前后，`pt` 尺寸标签始终在选区外侧且位置不变。普通截图尺寸标签实机通过。
+
+### 2026-12-07 Windows 普通截图尺寸标签内测包
+
+共享桌面 `/Users/mobytang/Desktop/Mac桌面/UiPilot-Windows-x64-SizeBadge-eafe8616-QA/` 提供本轮的免安装 Windows x64 主程序。源码 `eafe86161ca4a26df0bad272db8be32dcee20260`，构建时工作树干净，目标 `x86_64-pc-windows-gnu`。前端生产构建、Release 交叉链接、PE32+ GUI、WebView2 DLL 及 11 项清单核验通过。Provider 沿用已实机验收的 0.22.2 Setup 内嵌版本，源码 `0bb397e0f9ea0caf1a05d25193f44a364c8de5dc`，SHA-256 `aecbeebf67793a9b7f0212c1887c5a20b69dddf9d92399447a48aaa54ccaefbd`。便携主程序 SHA-256 `b2626f85b32c6ea7e228d1e79603ea9c80ba9e9180a86826cc4eb672e19c38c3`，构建回执 SHA-256 `76cd184a4cf5f83987369cfce43b1a617558920c59bc946a401073900ad31259`。
+
+Windows 实机待验。先从托盘退出当前 UiPilot 并打开该目录下的主程序，下一项验证普通选区展开文字设置前后，`px` 尺寸标签始终在选区外侧且坐标不变。
