@@ -675,47 +675,17 @@ fn toolbar_layout(
     property_count: usize,
 ) -> (usize, annotation_ui::Layout) {
     let target = annotation_ui::monitor_for(rect, monitors);
-    let avoid = state.text.borrow().as_ref().map(|text| text.input.bounds());
+    let text = state.text.borrow().as_ref().map(|text| text.input.bounds());
+    let badge = annotation_ui::size_badge(rect, monitors).map(|(_, badge)| badge);
+    let avoid: Vec<_> = [text, badge].into_iter().flatten().collect();
     let (monitor, dpi) = monitors[target];
-    (target, annotation_ui::layout(rect, monitor, dpi, property_count, avoid))
+    (target, annotation_ui::layout(rect, monitor, dpi, property_count, &avoid))
 }
 
-fn size_badge(
-    state: &State,
-    selection: PhysicalRect,
-    editor: Option<&editor::Editor>,
-    index: usize,
-) -> Option<PhysicalRect> {
+fn size_badge(state: &State, selection: PhysicalRect, index: usize) -> Option<PhysicalRect> {
     let monitors = editor_monitors(state);
-    let toolbar = editor.map(|editor| {
-        let properties = toolbar::Property::ALL.into_iter().filter(|p| p.visible(editor.tool)).count();
-        toolbar_layout(state, selection, &monitors, properties).1.rect
-    });
-    let (badge_monitor, mut badge) = annotation_ui::size_badge(selection, toolbar, &monitors);
-    if badge_monitor != index {
-        return None;
-    }
-    let (monitor, dpi) = monitors[index];
-    let hint = status_label_bounds(monitor, dpi, editor.is_some());
-    if badge.intersection(hint).is_some() {
-        let height = badge.bottom - badge.top;
-        badge.top = (hint.bottom + overlay_px(4, dpi)).min(monitor.bottom - height);
-        badge.bottom = badge.top + height;
-    }
-    Some(badge)
-}
-
-fn overlay_px(points: i32, dpi: u32) -> i32 {
-    ((points * dpi as i32 + 48) / 96).max(1)
-}
-
-fn status_label_bounds(monitor: PhysicalRect, dpi: u32, editing: bool) -> PhysicalRect {
-    PhysicalRect {
-        left: monitor.left + overlay_px(12, dpi),
-        top: monitor.top + overlay_px(12, dpi),
-        right: (monitor.left + overlay_px(if editing { 540 } else { 324 }, dpi)).min(monitor.right),
-        bottom: (monitor.top + overlay_px(44, dpi)).min(monitor.bottom),
-    }
+    let (badge_monitor, badge) = annotation_ui::size_badge(selection, &monitors)?;
+    (badge_monitor == index).then_some(badge)
 }
 
 fn sync_editor(
@@ -2205,7 +2175,7 @@ impl SceneStamp {
         let selected = e.map(|e| e.geometry.rect()).or_else(|| s.highlight());
         Self {
             selected,
-            size_badge: selected.and_then(|rect| size_badge(state, rect, e, index)),
+            size_badge: selected.and_then(|rect| size_badge(state, rect, index)),
             masked: e.is_some() || s.highlight().is_some() || state.locked.get(),
             editor: e.is_some(),
             tool: e.and_then(|e| e.tool),
@@ -2393,7 +2363,7 @@ fn scene_damage(
             dirty.extend(new.preview_rect);
         }
     }
-    dirty.push(status_label_bounds(monitor, new.dpi, true));
+    dirty.push(annotation_ui::status_label_bounds(monitor, new.dpi, true));
     dirty
         .into_iter()
         .filter_map(|r| r.intersection(monitor))
@@ -3224,7 +3194,7 @@ unsafe fn draw_scene(
     }
     let scale = monitor.dpi_x as f64 / 96.0;
     let px = |value: f64| (value * scale).round().clamp(1.0, i32::MAX as f64) as i32;
-    let hint = status_label_bounds(monitor.rect, monitor.dpi_x, editor.is_some());
+    let hint = annotation_ui::status_label_bounds(monitor.rect, monitor.dpi_x, editor.is_some());
     let mut label = RECT {
         left: hint.left - monitor.rect.left,
         top: hint.top - monitor.rect.top,
@@ -3306,7 +3276,7 @@ unsafe fn draw_scene(
         }
     }
     if let Some(rect) = selected {
-        if let Some(bounds) = size_badge(state, rect, editor, index) {
+        if let Some(bounds) = size_badge(state, rect, index) {
             let (width, height) = rect.dimensions()?;
             let mut label = RECT {
                 left: bounds.left - monitor.rect.left,
@@ -3858,7 +3828,7 @@ mod tests {
                         );
                     }
                     let layout =
-                        annotation_ui::layout(editor.geometry.rect(), bounds, fixture_dpi, 0, None);
+                        annotation_ui::layout(editor.geometry.rect(), bounds, fixture_dpi, 0, &[]);
                     for (index, button) in toolbar.buttons.iter().enumerate() {
                         let c = layout.cells[index];
                         let left = c.left;
@@ -3993,7 +3963,7 @@ mod tests {
                         bounds,
                         fixture_dpi,
                         properties.len(),
-                        None,
+                        &[],
                     );
                     for (index, button) in toolbar.buttons.iter().enumerate() {
                         let c = layout.cells[index];

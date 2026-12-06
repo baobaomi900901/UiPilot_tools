@@ -160,8 +160,8 @@ impl Resize {
 
 const TOOLBAR_WIDTH: f64 = 344.;
 const TOOLBAR_HEIGHT: f64 = 86.;
-// The standalone badge needs its own space even if the image is a few points high.
 const SIZE_BADGE_BAND: f64 = 36.;
+const SIZE_BADGE_SIDE: f64 = 132.;
 const EDITOR_LOAD_ERROR: &str = "无法加载贴图标注工具栏，请重试。";
 
 #[derive(Clone, Copy)]
@@ -180,32 +180,51 @@ impl EditorLayout {
         let image_height = (original.size.height - 2. * margin).max(1.);
         let image_right = image_left + image_width;
         let image_top = image_bottom + image_height;
+        let screen_left = visible.origin.x + margin;
+        let screen_right = visible.origin.x + visible.size.width - margin;
         let width = image_width.max(TOOLBAR_WIDTH);
-        let left = (image_right - width)
-            .max(visible.origin.x + margin)
-            .min(image_left);
-        let room_below = image_bottom - visible.origin.y - margin;
-        let room_above = visible.origin.y + visible.size.height - margin - image_top;
-        let image_band = image_height.max(SIZE_BADGE_BAND);
-        let extension = TOOLBAR_HEIGHT + image_band - image_height;
-        let (bottom, height, image_y, toolbar_y) = if room_below >= extension {
+        let mut left = (image_right - width).max(screen_left).min(image_left);
+        let mut right = left + width;
+        let room_below = (image_bottom - visible.origin.y - margin).max(0.);
+        let room_above = (visible.origin.y + visible.size.height - margin - image_top).max(0.);
+        let band_above = room_above.min(SIZE_BADGE_BAND);
+        let band_below = room_below.min(SIZE_BADGE_BAND);
+        let above = room_below < TOOLBAR_HEIGHT && room_above >= TOOLBAR_HEIGHT;
+        let outside_band = if above { band_below } else { band_above };
+        let side_space = if outside_band < SIZE_BADGE_BAND {
+            (SIZE_BADGE_BAND - image_height).max(0.)
+        } else {
+            0.
+        };
+        let (top, bottom, toolbar_top) = if above {
+            let top = image_top + (TOOLBAR_HEIGHT + side_space).min(room_above);
+            (top, image_bottom - band_below, top)
+        } else if room_below >= TOOLBAR_HEIGHT {
+            let extension = (TOOLBAR_HEIGHT + side_space).min(room_below);
             (
+                image_top + band_above,
                 image_bottom - extension,
-                image_band + TOOLBAR_HEIGHT,
-                0.,
-                image_band,
-            )
-        } else if room_above >= extension {
-            (
-                image_bottom,
-                image_band + TOOLBAR_HEIGHT,
-                extension,
-                0.,
+                image_bottom + TOOLBAR_HEIGHT - extension,
             )
         } else {
-            let height = image_height.max(TOOLBAR_HEIGHT);
-            (image_top - height, height, 0., height - TOOLBAR_HEIGHT)
+            (
+                image_top + band_above,
+                image_bottom - band_below,
+                (image_bottom + TOOLBAR_HEIGHT).min(image_top),
+            )
         };
+        if outside_band < SIZE_BADGE_BAND {
+            // At a display edge, expose an outside side position without moving the image.
+            if image_left - screen_left >= SIZE_BADGE_SIDE {
+                left = left.min(image_left - SIZE_BADGE_SIDE);
+            } else if screen_right - image_right >= SIZE_BADGE_SIDE {
+                right = right.max(image_right + SIZE_BADGE_SIDE);
+            }
+        }
+        let width = right - left;
+        let height = top - bottom;
+        let image_y = top - image_top;
+        let toolbar_y = top - toolbar_top;
         let image_x = image_left - left;
         Self {
             frame: NSRect::new(
@@ -1394,7 +1413,7 @@ mod tests {
     }
 
     #[test]
-    fn tiny_pin_reserves_space_for_the_size_badge_opposite_the_toolbar() {
+    fn tiny_pin_exposes_space_outside_the_image_without_moving_it() {
         let screen = NSRect::new(NSPoint::ZERO, NSSize::new(1024., 768.));
         let margin = 12.;
         for (y, toolbar_above) in [(0., true), (400., false)] {
@@ -1402,13 +1421,20 @@ mod tests {
             let layout = EditorLayout::new(original, screen, margin);
             let image = layout.image_in_window();
             assert_eq!(image.size, NSSize::new(24., 12.));
-            assert_eq!(layout.frame.origin.x + image.origin.x, original.origin.x + margin);
-            assert_eq!(layout.frame.origin.y + image.origin.y, original.origin.y + margin);
-            assert_eq!(layout.webview_size().height, TOOLBAR_HEIGHT + SIZE_BADGE_BAND);
+            assert_eq!(
+                layout.frame.origin.x + image.origin.x,
+                original.origin.x + margin
+            );
+            assert_eq!(
+                layout.frame.origin.y + image.origin.y,
+                original.origin.y + margin
+            );
             if toolbar_above {
                 assert_eq!(layout.image.bottom - layout.toolbar.bottom, SIZE_BADGE_BAND);
+                assert!(layout.webview_size().width - layout.image.right >= SIZE_BADGE_SIDE);
             } else {
-                assert_eq!(layout.toolbar.top - layout.image.top, SIZE_BADGE_BAND);
+                assert_eq!(layout.image.top, SIZE_BADGE_BAND);
+                assert_eq!(layout.toolbar.top, layout.image.bottom);
             }
         }
     }
@@ -1454,9 +1480,9 @@ mod tests {
         };
         let badge = Region {
             left: layout.image.left + 6.,
-            top: layout.image.top + 6.,
+            top: layout.image.top - 29.,
             right: layout.image.left + 96.,
-            bottom: layout.image.top + 29.,
+            bottom: layout.image.top - 6.,
         };
         let chrome = EditorChrome {
             toolbar: Some(toolbar),

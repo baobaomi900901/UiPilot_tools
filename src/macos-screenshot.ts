@@ -175,29 +175,50 @@ async function probeHover() {
   }
 }
 
-function arrangeToolbar(rect: Region): boolean {
+function arrangeToolbar(rect: Region): { space: Region; above: boolean } {
   const margin = 8
   if (pinToolbar) {
     const desiredRight = Math.max(rect.right, 344)
     toolbar.style.right = `${Math.max(margin, pinToolbar.right - desiredRight + margin)}px`
     toolbar.style.top = `${pinToolbar.top + 5}px`
-    return pinToolbar.bottom <= rect.top
+    return { space: pinToolbar, above: pinToolbar.bottom <= rect.top }
   }
-  toolbar.style.left = `${Math.max(margin, Math.min(rect.right - toolbar.offsetWidth, innerWidth - toolbar.offsetWidth - margin))}px`
+  // Reserve the same space whether the brush, text, or color settings are open.
+  const height = 68
+  const width = Math.min(292, Math.max(0, innerWidth - 2 * margin))
+  const left = Math.max(margin, Math.min(rect.right - width, innerWidth - width - margin))
   const below = rect.bottom + margin
-  const above = below + toolbar.offsetHeight > innerHeight - margin
+  const above = below + height > innerHeight - margin
+  const top = above ? Math.max(margin, rect.top - height - margin) : below
+  toolbar.style.left = `${left}px`
   toolbar.style.top = `${above ? Math.max(margin, rect.top - toolbar.offsetHeight - margin) : below}px`
-  return above
+  return { space: { left, right: left + width, top, bottom: top + height }, above }
 }
 
-function positionSize(rect: Region, toolbarAbove: boolean) {
+function positionSize(rect: Region, { space, above }: ReturnType<typeof arrangeToolbar>) {
   const points = (extent: number) => Math.round(extent * 10) / 10
   size.value = `${points(rect.right - rect.left)} × ${points(rect.bottom - rect.top)} pt`
   size.hidden = false
-  const margin = 6
-  size.style.left = `${clamp(rect.left + margin, innerWidth - size.offsetWidth)}px`
-  const top = toolbarAbove ? rect.bottom - size.offsetHeight - margin : rect.top + margin
-  size.style.top = `${clamp(top, innerHeight - size.offsetHeight)}px`
+  const width = size.offsetWidth, height = size.offsetHeight, gap = 6
+  const x = clamp(rect.left, innerWidth - width)
+  const y = clamp(above ? rect.bottom - height : rect.top, innerHeight - height)
+  const top = { x, y: rect.top - height - gap }
+  const bottom = { x, y: rect.bottom + gap }
+  const candidates = [
+    above ? bottom : top,
+    { x: rect.left - width - gap, y },
+    { x: rect.right + gap, y },
+    above ? top : bottom,
+  ]
+  const position = candidates.find(({ x, y }) => x >= 0 && y >= 0
+    && x + width <= innerWidth && y + height <= innerHeight
+    && !intersection({ left: x, top: y, right: x + width, bottom: y + height }, space))
+  if (!position) {
+    size.hidden = true
+    return
+  }
+  size.style.left = `${position.x}px`
+  size.style.top = `${position.y}px`
 }
 
 function pinChrome() {

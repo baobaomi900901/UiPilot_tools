@@ -18,6 +18,9 @@ it('edits on the image, dismisses typing with ⌘Enter, and separates dragging t
   vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(innerHeight)
   Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: vi.fn(async () => {}) })
   Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', { configurable: true, value: vi.fn() })
+  const badge = document.getElementById('size')!
+  Object.defineProperty(badge, 'offsetWidth', { value: 90 })
+  Object.defineProperty(badge, 'offsetHeight', { value: 23 })
   const fillText = vi.fn()
   const context = {
     setTransform: vi.fn(), translate: vi.fn(), drawImage: vi.fn(), save: vi.fn(), beginPath: vi.fn(),
@@ -46,9 +49,10 @@ it('edits on the image, dismisses typing with ⌘Enter, and separates dragging t
     const size = document.querySelector<HTMLOutputElement>('#size')!
     expect(size.value).toBe('280 × 180 pt')
     expect(size.closest('#toolbar')).toBeNull()
-    expect(size.style.top).toBe('16px')
+    expect([size.style.left, size.style.top]).toEqual(['296px', '10px'])
 
     button.click()
+    expect([size.style.left, size.style.top]).toEqual(['296px', '10px'])
     pointer('pointerdown', 45, 50)
     await vi.waitFor(() => expect(document.activeElement).toBe(field))
     expect(layer.hidden).toBe(false)

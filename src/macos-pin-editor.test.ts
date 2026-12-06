@@ -5,8 +5,8 @@ import { expect, it, vi } from 'vitest'
 const invoke = vi.hoisted(() => vi.fn(async (command: string, _args?: unknown): Promise<unknown> => {
   if (command === 'mac_pin_edit_info') return {
     theme: 'light',
-    image: { left: 63, top: 16, right: 159, bottom: 80 },
-    toolbar: { left: 0, top: 80, right: 344, bottom: 166 },
+    image: { left: 63, top: 36, right: 159, bottom: 100 },
+    toolbar: { left: 0, top: 100, right: 344, bottom: 186 },
   }
   if (command === 'mac_pin_edit_output') return true
   if (command === 'mac_pin_edit_frame') return new ArrayBuffer(0)
@@ -25,6 +25,9 @@ it('reuses the annotation tools on the pin and sends only the marked PNG at the 
   vi.stubGlobal('URL', Object.assign(class extends URL {}, {
     createObjectURL: () => 'blob:pin', revokeObjectURL: vi.fn(),
   }))
+  const badge = document.getElementById('size')!
+  Object.defineProperty(badge, 'offsetWidth', { value: 84 })
+  Object.defineProperty(badge, 'offsetHeight', { value: 23 })
   const fillRect = vi.fn()
   const context = {
     setTransform: vi.fn(), translate: vi.fn(), drawImage: vi.fn(), save: vi.fn(), beginPath: vi.fn(),
@@ -51,15 +54,18 @@ it('reuses the annotation tools on the pin and sends only the marked PNG at the 
     expect(apply.querySelector('svg')).not.toBeNull()
     expect(apply.getAttribute('aria-label')).toBe('应用标注')
     expect(image.style.left).toBe('63px')
-    expect(image.style.top).toBe('16px')
-    expect(document.getElementById('toolbar')?.style.top).toBe('85px')
+    expect(image.style.top).toBe('36px')
+    expect(document.getElementById('toolbar')?.style.top).toBe('105px')
     const size = document.querySelector<HTMLOutputElement>('#size')!
     expect(size.value).toBe('96 × 64 pt')
     expect(size.closest('#toolbar')).toBeNull()
-    expect(size.style.left).toBe('69px')
-    expect(size.style.top).toBe('22px')
+    expect(size.style.left).toBe('63px')
+    expect(size.style.top).toBe('7px')
     await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('mac_pin_edit_ready', { loaded: true, chrome: { toolbar: null, size: null, status: null } }))
     expect(capture.hasAttribute('data-pin-editor')).toBe(true)
+    document.getElementById('text')!.click()
+    expect(document.getElementById('tool-options')!.hidden).toBe(false)
+    expect([size.style.left, size.style.top]).toEqual(['63px', '7px'])
     document.getElementById('rectangle')!.click()
     const x = parseFloat(image.style.left), y = parseFloat(image.style.top)
     const factor = parseFloat(image.style.width) / 192
