@@ -7,6 +7,7 @@ const invoke = vi.hoisted(() => vi.fn(async (command: string, _args?: unknown): 
     theme: 'light',
     image: { left: 63, top: 36, right: 159, bottom: 100 },
     toolbar: { left: 0, top: 100, right: 344, bottom: 186 },
+    viewport: { width: 344, height: 186 },
   }
   if (command === 'mac_pin_edit_output') return true
   if (command === 'mac_pin_edit_frame') return new ArrayBuffer(0)
@@ -25,6 +26,8 @@ it('reuses the annotation tools on the pin and sends only the marked PNG at the 
   vi.stubGlobal('URL', Object.assign(class extends URL {}, {
     createObjectURL: () => 'blob:pin', revokeObjectURL: vi.fn(),
   }))
+  vi.stubGlobal('innerWidth', 0)
+  vi.stubGlobal('innerHeight', 0)
   const badge = document.getElementById('size')!
   Object.defineProperty(badge, 'offsetWidth', { value: 84 })
   Object.defineProperty(badge, 'offsetHeight', { value: 23 })
@@ -63,6 +66,8 @@ it('reuses the annotation tools on the pin and sends only the marked PNG at the 
     expect(size.style.top).toBe('7px')
     await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('mac_pin_edit_ready', { loaded: true, chrome: { toolbar: null, size: null, status: null } }))
     expect(capture.hasAttribute('data-pin-editor')).toBe(true)
+    vi.stubGlobal('innerWidth', 344)
+    vi.stubGlobal('innerHeight', 186)
     document.getElementById('text')!.click()
     expect(document.getElementById('tool-options')!.hidden).toBe(false)
     expect([size.style.left, size.style.top]).toEqual(['63px', '7px'])

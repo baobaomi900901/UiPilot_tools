@@ -64,6 +64,7 @@ let tool: Tool | undefined
 let editableFrame: HTMLImageElement | undefined
 let pinBounds: Region | undefined
 let pinToolbar: Region | undefined
+let pinViewport: { width: number; height: number } | undefined
 let chromePaint = 0
 let paintRequest = 0
 let textDraft: { edit: TextEdit; index?: number } | undefined
@@ -200,8 +201,11 @@ function positionSize(rect: Region, { space, above }: ReturnType<typeof arrangeT
   size.value = `${points(rect.right - rect.left)} × ${points(rect.bottom - rect.top)} pt`
   size.hidden = false
   const width = size.offsetWidth, height = size.offsetHeight, gap = 6
-  const x = clamp(rect.left, innerWidth - width)
-  const y = clamp(above ? rect.bottom - height : rect.top, innerHeight - height)
+  // A pin starts offscreen. Use the viewport assigned by AppKit during that handshake.
+  const viewWidth = pinViewport?.width ?? innerWidth
+  const viewHeight = pinViewport?.height ?? innerHeight
+  const x = clamp(rect.left, viewWidth - width)
+  const y = clamp(above ? rect.bottom - height : rect.top, viewHeight - height)
   const top = { x, y: rect.top - height - gap }
   const bottom = { x, y: rect.bottom + gap }
   const candidates = [
@@ -211,7 +215,7 @@ function positionSize(rect: Region, { space, above }: ReturnType<typeof arrangeT
     above ? top : bottom,
   ]
   const position = candidates.find(({ x, y }) => x >= 0 && y >= 0
-    && x + width <= innerWidth && y + height <= innerHeight
+    && x + width <= viewWidth && y + height <= viewHeight
     && !intersection({ left: x, top: y, right: x + width, bottom: y + height }, space))
   if (!position) {
     size.hidden = true
@@ -762,7 +766,7 @@ async function initializePin() {
   hint.hidden = true
   apply.hidden = false
   const [info, bytes] = await Promise.all([
-    invoke<{ theme: Theme; image: Region; toolbar: Region }>('mac_pin_edit_info'),
+    invoke<{ theme: Theme; image: Region; toolbar: Region; viewport: { width: number; height: number } }>('mac_pin_edit_info'),
     invoke<ArrayBuffer>('mac_pin_edit_frame'),
   ])
   setTheme(info.theme)
@@ -776,6 +780,7 @@ async function initializePin() {
   if (!width || !height) throw '无法显示贴图。'
   pinBounds = info.image
   pinToolbar = info.toolbar
+  pinViewport = info.viewport
   editableFrame = frame
   positionOnScreen(frame, { left: 0, top: 0, right: width, bottom: height })
   showActions(pinBounds, { x: 0, y: 0, width, height })

@@ -1110,6 +1110,7 @@ pub(crate) struct PinEditorInfo {
     theme: ThemePreference,
     image: Region,
     toolbar: Region,
+    viewport: LogicalSize<f64>,
 }
 
 #[tauri::command]
@@ -1129,6 +1130,7 @@ pub(crate) async fn mac_pin_edit_info(webview: Webview) -> Result<PinEditorInfo,
             theme: app.state::<SettingsStore>().snapshot().theme,
             image: layout.image,
             toolbar: layout.toolbar,
+            viewport: layout.webview_size(),
         })
     })
     .await?
