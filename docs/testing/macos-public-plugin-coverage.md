@@ -14,7 +14,7 @@
 | 原生文件选择 | Windows 和 Mac 均通过 JSON 工作台 1.1.1 导入同一份 UTF-8 样本，左侧保留原文，右侧显示缩进结果。取消第二次文件选择后均回到原工作台，左右内容、文件名和「未保存」状态保留。Windows 从共享盘导入时提示需选本地普通文件，复制到本地后成功。 | 已通过 |
 | 区域截图 | Mac 已实测冻结、浏览器和访达悬停及单击固定、自由拖框绿色虚线、粘贴裁剪图像、桌面保存 PNG、冻结后首次 Esc，以及副屏内的区域截图。跨屏拖动后，选区在起始主屏边缘截住并保留。浏览器测试页底层按钮点击次数保持 0。 | 本轮区域截图实机通过。[截图交接](2026-12-01-macos-screenshot-basic-delivery.md#2026-12-05-区域截图实机验收) |
 | 剪贴板历史 | Mac 已实测撤权、重新授权、原草稿只插入一次及焦点态。Windows 1.3.1 在记事本从历史项按一次回车，面板收起，内容在原光标处只插入一次，继续输入落在刚粘贴的文本之后。 | 已通过 |
-| 正式分发 | Windows 便携 QA 与 Mac 固定路径 QA 已用于交互验收。Windows 已在本机生成并核验 0.22.1 x64 MSVC/NSIS 内测 Setup，用户实测安装并启动成功，运行中的主程序与 Setup 内嵌文件逐字节一致。 | 验收 Windows 覆盖升级及设置保留；Mac 同团队签名组件、钥匙串保存／重启／清除、公证与 Gatekeeper 在发布候选上验收 |
+| 正式分发 | Windows 便携 QA 与 Mac 固定路径 QA 已用于交互验收。Windows 已在本机生成并核验 0.22.1 x64 MSVC/NSIS 内测 Setup，用户实测安装并启动成功，运行中的主程序与 Setup 内嵌文件逐字节一致。用户随后完成 0.22.2 覆盖安装并启动。 | 验收 Windows 覆盖升级后的常用项保留；Mac 同团队签名组件、钥匙串保存／重启／清除、公证与 Gatekeeper 在发布候选上验收 |
 
 ### 2026-12-05 Windows 安装包构建预检
 
@@ -28,7 +28,7 @@
 
 原生 Setup 位于上述交付目录的 `results/20261206-105530-7csyjhfh/UiPilot_tools_0.22.1_x64-setup.exe`。已独立核对 NSIS 文件格式、无 Authenticode 签名及回执中的 Setup SHA-256 `3700e134bb40bb9c10da9fb69868b6383c7ed697d1c2c0d4ad0840fdaed64aea`。原回执记录 x64 主程序构建输出 SHA-256 `a27c6fd562609312190da2812bbc582da6da90d8441d29da8caa99d304744eba` 和 Provider SHA-256 `e3325257808e2807479474b5fcc2cada4a445f6a58f7fc6625d49b6d6186ea0a`。2026-12-06，用户确认该 Setup 显示 UiPilot 安装界面、安装完成，且 UiPilot 已启动。实机运行路径为 `C:\Users\mobytang\UiPilot_tools\UiPilot_tools.exe`，SHA-256 `8783d8cb4e90d4ff7aef52e3474790ce6ff378b5ccb9e0728f3dc52cb4acda82`，与从 Setup 直接提取的主程序完全一致。嵌入 Provider 的 SHA-256 与原回执一致。
 
-Tauri 打包时写入 NSIS 类型标记，随后还原构建目录中的主程序。将提取的 EXE 中唯一的 NSIS 标记恢复为初始标记后，SHA-256 与构建输出一致。既有回执保留原样，新回执使用 `host_build_output_sha256` 明确哈希范围。覆盖升级和设置保留待验证。
+Tauri 打包时写入 NSIS 类型标记，随后还原构建目录中的主程序。将提取的 EXE 中唯一的 NSIS 标记恢复为初始标记后，SHA-256 与构建输出一致。既有回执保留原样，新回执使用 `host_build_output_sha256` 明确哈希范围。覆盖升级记录见下节。
 
 ### 2026-12-06 Windows 覆盖升级基线
 
@@ -36,7 +36,9 @@ Tauri 打包时写入 NSIS 类型标记，随后还原构建目录中的主程�
 
 0.22.2 仅用于本轮覆盖升级验收。独立分支 `codex/windows-nsis-upgrade-qa` 的提交 `8c4dc0aab5959b161eb7fb8b5e03a55816852423` 基于同一个 0.22.1 源码，只同步了 npm、Cargo 和 Tauri 的版本元数据。安装标识、NSIS 模板、安装钩子、应用代码、Provider 和 Node.js 均沿用基线。锁文件版本一致，源码与构建输入校验、前端类型检查和生产构建通过。
 
-新构建包位于共享桌面的 `UiPilot-0.22.2-Windows-NSIS-Upgrade-QA-8c4dc0aa`，清单 SHA-256 为 `9faebe9d3b76e611d86c9dd4419504c6279537264932de77d589d736d33a4b0d`。在 Windows 运行包内 `Build-Windows-Installer.cmd` 生成 Setup，构建脚本不会启动安装。待原生制品核验后，再覆盖安装并检查星标。
+新构建包位于共享桌面的 `UiPilot-0.22.2-Windows-NSIS-Upgrade-QA-8c4dc0aa`，清单 SHA-256 为 `9faebe9d3b76e611d86c9dd4419504c6279537264932de77d589d736d33a4b0d`。在 Windows 运行包内 `Build-Windows-Installer.cmd` 生成 Setup，构建脚本不会启动安装。Windows 原生构建产物为 `results/20261206-122322-6j0n19rv/UiPilot_tools_0.22.2_x64-setup.exe`，SHA-256 `70bdf6d5b6b86eca8cf54b27b33a84bbe82884a7dd3a7fb9eb04755fd7856a07`。已核查 NSIS 格式及签名状态、内嵌主程序与 Provider 均为 x64。内嵌主程序 SHA-256 `baa723a86a31df2eb6e7d699cd483c226191149bf57bd8492fe211fca6f04ad0`，还原 Tauri NSIS 标记后与构建回执一致。内嵌 Provider SHA-256 `aecbeebf67793a9b7f0212c1887c5a20b69dddf9d92399447a48aaa54ccaefbd` 与回执一致。
+
+用户已确认通过这份 Setup 完成覆盖安装并启动。下一步检查升级前设置的 `/quicklinks` 星标是否保留。
 
 ## 2026-12-02　双平台源码发行候选 0.22.0
 
