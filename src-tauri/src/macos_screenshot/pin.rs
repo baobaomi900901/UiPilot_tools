@@ -160,6 +160,8 @@ impl Resize {
 
 const TOOLBAR_WIDTH: f64 = 344.;
 const TOOLBAR_HEIGHT: f64 = 86.;
+// The standalone badge needs its own space even if the image is a few points high.
+const SIZE_BADGE_BAND: f64 = 36.;
 const EDITOR_LOAD_ERROR: &str = "无法加载贴图标注工具栏，请重试。";
 
 #[derive(Clone, Copy)]
@@ -184,18 +186,20 @@ impl EditorLayout {
             .min(image_left);
         let room_below = image_bottom - visible.origin.y - margin;
         let room_above = visible.origin.y + visible.size.height - margin - image_top;
-        let (bottom, height, image_y, toolbar_y) = if room_below >= TOOLBAR_HEIGHT {
+        let image_band = image_height.max(SIZE_BADGE_BAND);
+        let extension = TOOLBAR_HEIGHT + image_band - image_height;
+        let (bottom, height, image_y, toolbar_y) = if room_below >= extension {
             (
-                image_bottom - TOOLBAR_HEIGHT,
-                image_height + TOOLBAR_HEIGHT,
+                image_bottom - extension,
+                image_band + TOOLBAR_HEIGHT,
                 0.,
-                image_height,
+                image_band,
             )
-        } else if room_above >= TOOLBAR_HEIGHT {
+        } else if room_above >= extension {
             (
                 image_bottom,
-                image_height + TOOLBAR_HEIGHT,
-                TOOLBAR_HEIGHT,
+                image_band + TOOLBAR_HEIGHT,
+                extension,
                 0.,
             )
         } else {
@@ -277,6 +281,35 @@ fn chrome_rect(rect: Region, width: f64, height: f64, flipped: bool) -> Option<N
     })
 }
 
+fn editor_mask(layout: EditorLayout, chrome: EditorChrome, flipped: bool) -> Retained<CALayer> {
+    let size = layout.webview_size();
+    let mask = CALayer::new();
+    let opaque = NSColor::blackColor().CGColor();
+    mask.setFrame(NSRect::new(
+        NSPoint::ZERO,
+        NSSize::new(size.width, size.height),
+    ));
+    // The mask shares the backing layer's space. chrome_rect already converts
+    // DOM coordinates to that space, so leave the mask's geometry unflipped.
+    for (rect, radius) in [
+        (Some(layout.image), 0.),
+        (chrome.toolbar, 6.),
+        (chrome.size, 6.),
+        (chrome.status, 6.),
+    ] {
+        if let Some(frame) =
+            rect.and_then(|rect| chrome_rect(rect, size.width, size.height, flipped))
+        {
+            let tile = CALayer::new();
+            tile.setFrame(frame);
+            tile.setBackgroundColor(Some(&opaque));
+            tile.setCornerRadius(radius);
+            mask.addSublayer(&tile);
+        }
+    }
+    mask
+}
+
 fn clip_editor(child: &Webview, layout: EditorLayout, chrome: EditorChrome) -> Result<(), String> {
     child
         .with_webview(move |handle| {
@@ -287,33 +320,9 @@ fn clip_editor(child: &Webview, layout: EditorLayout, chrome: EditorChrome) -> R
             let Some(backing) = view.layer() else {
                 return;
             };
-            let size = layout.webview_size();
-            let flipped = backing.isGeometryFlipped();
-            let mask = CALayer::new();
-            let opaque = NSColor::blackColor().CGColor();
             CATransaction::begin();
             CATransaction::setDisableActions(true);
-            mask.setFrame(NSRect::new(
-                NSPoint::ZERO,
-                NSSize::new(size.width, size.height),
-            ));
-            mask.setGeometryFlipped(flipped);
-            for (rect, radius) in [
-                (Some(layout.image), 0.),
-                (chrome.toolbar, 6.),
-                (chrome.size, 6.),
-                (chrome.status, 6.),
-            ] {
-                if let Some(frame) =
-                    rect.and_then(|rect| chrome_rect(rect, size.width, size.height, flipped))
-                {
-                    let tile = CALayer::new();
-                    tile.setFrame(frame);
-                    tile.setBackgroundColor(Some(&opaque));
-                    tile.setCornerRadius(radius);
-                    mask.addSublayer(&tile);
-                }
-            }
+            let mask = editor_mask(layout, chrome, backing.isGeometryFlipped());
             // A new, unattached layer is used solely as the alpha mask.
             unsafe {
                 backing.setMask(Some(&mask));
@@ -1385,6 +1394,26 @@ mod tests {
     }
 
     #[test]
+    fn tiny_pin_reserves_space_for_the_size_badge_opposite_the_toolbar() {
+        let screen = NSRect::new(NSPoint::ZERO, NSSize::new(1024., 768.));
+        let margin = 12.;
+        for (y, toolbar_above) in [(0., true), (400., false)] {
+            let original = NSRect::new(NSPoint::new(0., y), NSSize::new(48., 36.));
+            let layout = EditorLayout::new(original, screen, margin);
+            let image = layout.image_in_window();
+            assert_eq!(image.size, NSSize::new(24., 12.));
+            assert_eq!(layout.frame.origin.x + image.origin.x, original.origin.x + margin);
+            assert_eq!(layout.frame.origin.y + image.origin.y, original.origin.y + margin);
+            assert_eq!(layout.webview_size().height, TOOLBAR_HEIGHT + SIZE_BADGE_BAND);
+            if toolbar_above {
+                assert_eq!(layout.image.bottom - layout.toolbar.bottom, SIZE_BADGE_BAND);
+            } else {
+                assert_eq!(layout.toolbar.top - layout.image.top, SIZE_BADGE_BAND);
+            }
+        }
+    }
+
+    #[test]
     fn pin_chrome_clip_uses_only_the_measured_rectangles() {
         let rect = Region {
             left: 220.,
@@ -1404,6 +1433,81 @@ mod tests {
             ..rect
         };
         assert!(chrome_rect(outside, 550., 540., false).is_none());
+    }
+
+    #[test]
+    fn pin_mask_preserves_the_toolbar_and_badge_on_a_flipped_backing_layer() {
+        use objc2_app_kit::{NSBitmapImageRep, NSDeviceRGBColorSpace};
+
+        // Asymmetric layout like a narrow pin near the right side of a display.
+        let original = NSRect::new(NSPoint::new(600., 320.), NSSize::new(212., 196.));
+        let screen = NSRect::new(NSPoint::ZERO, NSSize::new(1024., 768.));
+        let layout = EditorLayout::new(original, screen, 12.);
+        let size = layout.webview_size();
+        let width = size.width as isize;
+        let height = size.height as isize;
+        let toolbar = Region {
+            left: 12.,
+            top: layout.toolbar.top + 5.,
+            right: 336.,
+            bottom: layout.toolbar.top + 41.,
+        };
+        let badge = Region {
+            left: layout.image.left + 6.,
+            top: layout.image.top + 6.,
+            right: layout.image.left + 96.,
+            bottom: layout.image.top + 29.,
+        };
+        let chrome = EditorChrome {
+            toolbar: Some(toolbar),
+            size: Some(badge),
+            ..Default::default()
+        };
+        for flipped in [false, true] {
+            let backing = CALayer::new();
+            backing.setFrame(NSRect::new(
+                NSPoint::ZERO,
+                NSSize::new(size.width, size.height),
+            ));
+            backing.setGeometryFlipped(flipped);
+            let color = NSColor::whiteColor().CGColor();
+            // Same coordinate space as ordinary WebKit content sublayers.
+            for rect in [toolbar, badge] {
+                let content = CALayer::new();
+                let inset = Region {
+                    left: rect.left + 4.,
+                    top: rect.top + 4.,
+                    right: rect.right - 4.,
+                    bottom: rect.bottom - 4.,
+                };
+                content.setFrame(chrome_rect(inset, size.width, size.height, flipped).unwrap());
+                content.setBackgroundColor(Some(&color));
+                backing.addSublayer(&content);
+            }
+            let bitmap = unsafe {
+                NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                    NSBitmapImageRep::alloc(), std::ptr::null_mut(), width, height, 8, 4, true, false,
+                    NSDeviceRGBColorSpace, 0, 0,
+                )
+            }.unwrap();
+            let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap).unwrap();
+            let render = || {
+                let bytes = (bitmap.bytesPerRow() * height) as usize;
+                let data = bitmap.bitmapData();
+                unsafe { std::ptr::write_bytes(data, 0, bytes) };
+                backing.renderInContext(&context.CGContext());
+                unsafe { std::slice::from_raw_parts(data, bytes) }.to_vec()
+            };
+            let unmasked = render();
+            assert!(unmasked.contains(&255));
+            let mask = editor_mask(layout, chrome, flipped);
+            unsafe { backing.setMask(Some(&mask)) };
+            let masked = render();
+            assert!(
+                masked == unmasked,
+                "mask hides content with flipped backing = {flipped}",
+            );
+        }
     }
 
     #[test]
