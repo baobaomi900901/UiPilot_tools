@@ -1,9 +1,10 @@
-use std::{cell::RefCell, io::Cursor, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, io::Cursor, sync::Arc};
 
 use image::{ImageReader, Limits, RgbaImage};
 use objc2::{
-    rc::Retained, runtime::AnyObject, sel, AnyThread, DefinedClass, MainThreadMarker,
-    MainThreadOnly, Message,
+    rc::{Retained, Weak},
+    runtime::AnyObject,
+    sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
     NSAlert, NSColor, NSCompositingOperation, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags,
@@ -27,6 +28,12 @@ const EXPIRED: &str = "此贴图标注会话已结束。";
 const SHADOW_MARGIN: f64 = 12.;
 const EDGE_WIDTH: f64 = 6.;
 
+thread_local! {
+    // Only AppKit's main thread reads or writes this map. Keep the window as
+    // the view's owner and avoid traversing raw window handles from completions.
+    static PIN_VIEWS: RefCell<HashMap<String, Weak<PinView>>> = RefCell::new(HashMap::new());
+}
+
 #[derive(Clone)]
 struct Picture {
     png: Arc<Vec<u8>>,
@@ -34,6 +41,10 @@ struct Picture {
 }
 
 impl Picture {
+    fn same_size(&self, other: &Self) -> bool {
+        (self.pixels.width, self.pixels.height) == (other.pixels.width, other.pixels.height)
+    }
+
     fn native_image(&self) -> Result<Retained<NSImage>, String> {
         NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&self.png))
             .filter(|image| image.isValid())
@@ -186,7 +197,6 @@ struct PinIvars {
     app: AppHandle,
     label: String,
     state: RefCell<PinState>,
-    tracking: RefCell<Option<Retained<NSTrackingArea>>>,
 }
 
 objc2::define_class!(
@@ -204,37 +214,26 @@ objc2::define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            let state = self.ivars().state.borrow();
+            let (image, shadowed, margin) = {
+                let state = self.ivars().state.borrow();
+                (state.image.clone(), state.shadow, state.margin())
+            };
             let bounds = self.bounds();
             NSColor::clearColor().setFill();
             NSRectFillUsingOperation(bounds, NSCompositingOperation::Copy);
             let Some(context) = NSGraphicsContext::currentContext() else { return; };
             context.saveGraphicsState();
-            if state.shadow {
+            if shadowed {
                 let shadow = NSShadow::new();
                 shadow.setShadowColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.12, 0.46, 1., 0.9)));
                 shadow.setShadowBlurRadius(9.);
                 shadow.setShadowOffset(NSSize::new(0., -1.));
                 shadow.set();
             }
-            state.image.drawInRect_fromRect_operation_fraction(
-                self.image_bounds(state.margin()), NSRect::ZERO, NSCompositingOperation::SourceOver, 1.,
+            image.drawInRect_fromRect_operation_fraction(
+                self.image_bounds(margin), NSRect::ZERO, NSCompositingOperation::SourceOver, 1.,
             );
             context.restoreGraphicsState();
-        }
-
-        #[unsafe(method(updateTrackingAreas))]
-        fn update_tracking_areas(&self) {
-            let (): () = unsafe { objc2::msg_send![super(self), updateTrackingAreas] };
-            let mut slot = self.ivars().tracking.borrow_mut();
-            if let Some(old) = slot.take() { self.removeTrackingArea(&old); }
-            let tracking = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(
-                NSTrackingArea::alloc(), self.bounds(),
-                NSTrackingAreaOptions::MouseMoved | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect,
-                Some(self), None,
-            ) };
-            self.addTrackingArea(&tracking);
-            *slot = Some(tracking);
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -243,7 +242,7 @@ objc2::define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             if event.modifierFlags().contains(NSEventModifierFlags::Control) {
-                self.open_menu(event);
+                let (): () = unsafe { objc2::msg_send![super(self), rightMouseDown: event] };
                 return;
             }
             let Some(window) = self.window() else { return; };
@@ -273,16 +272,16 @@ objc2::define_class!(
                 state.zoom = zoom;
                 frame
             };
-            window.setFrame_display(frame, true);
+            window.setFrame_display(frame, false);
             self.setNeedsDisplay(true);
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) { self.ivars().state.borrow_mut().resize = None; }
 
-        #[unsafe(method(rightMouseDown:))]
-        fn right_mouse_down(&self, event: &NSEvent) {
-            self.open_menu(event);
+        #[unsafe(method_id(menuForEvent:))]
+        fn contextual_menu(&self, _event: &NSEvent) -> Option<Retained<NSMenu>> {
+            Some(self.menu())
         }
 
         #[unsafe(method(keyDown:))]
@@ -357,10 +356,21 @@ impl PinView {
         NSCursor::frameResizeCursorFromPosition_inDirections(position, Directions::All).set();
     }
 
-    fn open_menu(&self, event: &NSEvent) {
-        let menu = self.menu();
-        let view = self.retain();
-        NSMenu::popUpContextMenu_withEvent_forView(&menu, event, &view);
+    fn install_tracking(&self) {
+        // InVisibleRect follows the view as AppKit resizes it. A single
+        // tracking area is sufficient for the lifetime of this view.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::MouseMoved
+                    | NSTrackingAreaOptions::ActiveAlways
+                    | NSTrackingAreaOptions::InVisibleRect,
+                Some(self),
+                None,
+            )
+        };
+        self.addTrackingArea(&area);
     }
 
     fn menu_item(&self, title: &str, action: Option<isize>, enabled: bool) -> Retained<NSMenuItem> {
@@ -500,25 +510,30 @@ impl PinView {
             )
         };
         let top = frame.origin.y + frame.size.height - previous_margin + margin;
-        window.setFrame_display(
-            NSRect::new(
-                NSPoint::new(frame.origin.x + previous_margin - margin, top - size.height),
-                size,
-            ),
-            true,
+        let next = NSRect::new(
+            NSPoint::new(frame.origin.x + previous_margin - margin, top - size.height),
+            size,
         );
+        if next != frame {
+            window.setFrame_display(next, false);
+        }
         self.setNeedsDisplay(true);
     }
 
     fn set_picture(&self, picture: Picture) -> Result<(), String> {
         let image = picture.native_image()?;
-        let margin = {
+        let (resize, margin) = {
             let mut state = self.ivars().state.borrow_mut();
+            let resize = !state.picture.same_size(&picture);
             state.image = image;
             state.picture = picture;
-            state.margin()
+            (resize, state.margin())
         };
-        self.adjust_frame(margin);
+        if resize {
+            self.adjust_frame(margin);
+        } else {
+            self.setNeedsDisplay(true);
+        }
         Ok(())
     }
 
@@ -544,8 +559,9 @@ impl PinView {
                 .unwrap_or_else(|_| Err(FAILURE.into()));
             let _ = main_thread(&app, move |app| {
                 if let Some(view) = pin_view(&app, &label) {
+                    let update = result.and_then(|picture| view.set_picture(picture));
                     view.ivars().state.borrow_mut().busy = false;
-                    if let Err(error) = result.and_then(|picture| view.set_picture(picture)) {
+                    if let Err(error) = update {
                         view.report_error(&error);
                     }
                 }
@@ -660,12 +676,10 @@ impl PinView {
 }
 
 fn pin_view(app: &AppHandle, label: &str) -> Option<Retained<PinView>> {
-    let window = app.get_window(label)?;
-    let raw = window.ns_window().ok()?.cast::<NSWindow>();
-    unsafe { raw.as_ref() }?
-        .contentView()?
-        .downcast::<PinView>()
-        .ok()
+    app.get_window(label)?;
+    PIN_VIEWS
+        .with_borrow(|views| views.get(label)?.load())
+        .filter(|view| view.window().is_some())
 }
 
 fn editor_view(app: &AppHandle, label: &str) -> Result<Retained<PinView>, String> {
@@ -784,8 +798,7 @@ pub(super) fn show(
         native_window.setAcceptsMouseMovedEvents(true);
         let view = PinView::alloc(main).set_ivars(PinIvars {
             app: app.clone(),
-            label,
-            tracking: RefCell::new(None),
+            label: label.clone(),
             state: RefCell::new(PinState {
                 picture,
                 image,
@@ -800,6 +813,14 @@ pub(super) fn show(
         let view: Retained<PinView> =
             unsafe { objc2::msg_send![super(view), initWithFrame: content.bounds()] };
         native_window.setContentView(Some(&view));
+        view.install_tracking();
+        PIN_VIEWS.with_borrow_mut(|views| views.insert(label.clone(), Weak::new(&view)));
+        let closed = label.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                PIN_VIEWS.with_borrow_mut(|views| views.remove(&closed));
+            }
+        });
         native_window.makeFirstResponder(Some(&view));
         native_window.setFrameTopLeftPoint(NSPoint::new(
             display.bounds.x + f64::from(pixels.x) * sx - SHADOW_MARGIN,
@@ -808,6 +829,7 @@ pub(super) fn show(
         window.show().map_err(|_| FAILURE)
     })();
     if result.is_err() {
+        PIN_VIEWS.with_borrow_mut(|views| views.remove(&label));
         let _ = window.destroy();
     }
     result.map_err(str::to_owned)
@@ -930,6 +952,29 @@ mod tests {
             values(Transform::Vertical.apply(&original)),
             [3, 4, 5, 0, 1, 2]
         );
+    }
+
+    #[test]
+    fn repeated_horizontal_flips_keep_the_same_window_geometry_and_restore_the_original_pixels() {
+        let original = RgbaImage::from_fn(11, 7, |x, y| Rgba([(y * 11 + x) as u8, 20, 30, 255]));
+        let start = Picture {
+            png: Arc::new(encode_png(&original).unwrap()),
+            pixels: Pixels {
+                x: 53,
+                y: 11,
+                width: 11,
+                height: 7,
+            },
+        };
+        let mut current = start.clone();
+        for _ in 0..40 {
+            let next = current.transform(Transform::Horizontal).unwrap();
+            assert!(current.same_size(&next));
+            assert_ne!(current.png, next.png);
+            current = next;
+        }
+        assert_eq!(current.png, start.png);
+        assert!(!current.same_size(&current.transform(Transform::Left).unwrap()));
     }
 
     #[test]
