@@ -82,3 +82,9 @@ Esc 经 AppKit 本地事件处理。它只接收当前会话的可见遮罩事�
 内测包为 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-Editor-f151ed5f-20261206/UiPilot_tools.app`，源码 `f151ed5fd6f36908f98f79e569cf2e4774d456c4`，构建时工作树干净。主程序 SHA-256 `754e89659037363d114a9ce3769be6dc5fb56304d7831cf82eaa44db9f2ad06d`，交付清单 SHA-256 `53425066655c80a479fffe1f0165a43a5d4c54860fc6d9361b45969d2de6e5dc`。arm64、最低 macOS 15.7.4、深度严格本地签名及 54 项 Bundle 库存校验通过。嵌入的 mac_acc Provider 和 Finder 预览 Helper 复用前版已核验的字节，G0 维持 `g0_pending`。
 
 前端构建通过，选定前端回归 506 项通过、18 项既有跳过，macOS 截图 Rust 9 项、G0 Rust 64 项及 ACL 9 项通过。新工具真实交互待验收。首项在新版的选区中画一块实心矩形，观察标注是否随拖动绘制并保留。
+
+### 2026-12-06 无标题栏贴图与圆形选区锚点
+
+用户在前一版确认能生成贴图，并要求去掉截图上方的窗口标题栏。新版贴图以无标题栏原生浮窗显示，鼠标可直接拖动图片，右键关闭当前贴图，有焦点时也可按 Esc 关闭。八个锚点使用 8 像素绿边白底圆点，保留 16 像素操作区域。
+
+内测 App 位于 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-Pin-8fe61d80-20261206/UiPilot_tools.app`，源码 `8fe61d80239f458b8870689b865b3f02cf72a8e3`，构建时工作树干净。主程序 SHA-256 `e14c36089d1480b0d77edb0357c422a07283edcbfcb438bb47e0b14f276b36bc`，交付清单 SHA-256 `1eabf2a8f68e2b178e1381cd9b08847d7dff6c81d3a08845a9441785bc1369fa`。前端 14 项、原生截图 9 项、ACL 9 项及八个锚点的样式与可访问名称检查通过。生产前端构建、arm64、深度严格签名与 54 项 Bundle 库存通过。浮窗和锚点的真实交互待用户复测。
