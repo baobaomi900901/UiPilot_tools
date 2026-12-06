@@ -37,6 +37,7 @@ struct Session {
     startup: watch::Sender<Startup>,
     cancel: CancellationToken,
     writing: bool,
+    typing: bool,
     #[cfg(feature = "macos-screenshot-elements")]
     elements: Option<Arc<elements::Elements>>,
     #[cfg(feature = "macos-screenshot-elements")]
@@ -246,7 +247,7 @@ fn install_input_monitor(app: &AppHandle, token: String) -> bool {
             let state = app.state::<Controller>();
             let slot = state.0.lock().unwrap();
             let Some(session) = slot.as_ref().filter(|session|
-                session.token == token && !session.writing && !session.cancel.is_cancelled())
+                session.token == token && !session.writing && !session.typing && !session.cancel.is_cancelled())
             else { return event.as_ptr(); };
             let labels = session.displays.iter()
                 .map(|display| (session.label(display.id), display.clone()))
@@ -429,7 +430,7 @@ pub(crate) async fn start_screenshot(
                 token: owner.clone(),
                 theme: settings.theme,
                 displays: Vec::new(), frames: HashMap::new(), ready: HashSet::new(),
-                selection: None, startup, cancel: start_cancel, writing: false,
+                selection: None, startup, cancel: start_cancel, writing: false, typing: false,
                 #[cfg(feature = "macos-screenshot-elements")]
                 elements: None,
                 #[cfg(feature = "macos-screenshot-elements")]
@@ -696,6 +697,7 @@ pub(crate) fn mac_shot_select(window: WebviewWindow, region: Region) -> Result<P
         let display = session.display_for(window.label()).ok_or(RETIRED)?;
         let pixels = pixel_region(display, region).ok_or("请拖出有效的截图范围。")?;
         session.selection = Some((display.id, pixels));
+        session.typing = false;
         #[cfg(feature = "macos-screenshot-elements")]
         session.hover.clear();
         let labels = session.displays.iter().map(|d| session.label(d.id))
@@ -835,12 +837,56 @@ pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> 
     }).await
 }
 
+#[tauri::command]
+pub(crate) fn mac_shot_frame(window: WebviewWindow) -> Result<tauri::ipc::Response, String> {
+    let token = caller(&window)?;
+    let state = window.state::<Controller>();
+    let slot = state.0.lock().unwrap();
+    let session = owned(&slot, token)?;
+    let display = session.display_for(window.label()).ok_or(RETIRED)?;
+    let frame = session.frames.get(&display.id).ok_or(FRAME_DECODE)?.clone();
+    drop(slot);
+    Ok(tauri::ipc::Response::new(frame.as_ref().clone()))
+}
+
+#[tauri::command]
+pub(crate) fn mac_shot_typing(window: WebviewWindow, active: bool) -> Result<(), String> {
+    let token = caller(&window)?;
+    let state = window.state::<Controller>();
+    let mut slot = state.0.lock().unwrap();
+    let session = slot.as_mut().filter(|s| s.token == token && s.presented() && !s.writing).ok_or(RETIRED)?;
+    let display = session.display_for(window.label()).ok_or(RETIRED)?;
+    if session.selection.is_none_or(|(id, _)| id != display.id) {
+        if active { return Err(RETIRED.to_owned()); }
+        return Ok(());
+    }
+    session.typing = active;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Output { Copy, Save }
+pub(crate) enum Output { Copy, Save, Pin }
+
+const MAX_EDITED_PNG: usize = 80 * 1024 * 1024;
+
+fn decode_edited_png(bytes: &[u8], pixels: Pixels) -> Result<Vec<u8>, String> {
+    use image::{ImageReader, Limits};
+    const INVALID: &str = "标注截图尺寸或格式无效，请重试。";
+    if bytes.len() > MAX_EDITED_PNG { return Err(INVALID.into()); }
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(pixels.width);
+    limits.max_image_height = Some(pixels.height);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|_| INVALID)?;
+    if image.width() != pixels.width || image.height() != pixels.height { return Err(INVALID.into()); }
+    encode_png(&image.into_rgba8()).map_err(|_| INVALID.into())
+}
 
 fn crop_png(frame: &[u8], display: &Display, pixels: Pixels) -> Result<Vec<u8>, String> {
-    use image::{codecs::png::PngEncoder, ImageEncoder, ImageReader, Limits};
+    use image::{ImageReader, Limits};
     let mut reader = ImageReader::with_format(Cursor::new(frame), image::ImageFormat::Png);
     let mut limits = Limits::default();
     limits.max_image_width = Some(display.pixel_width as u32);
@@ -851,9 +897,14 @@ fn crop_png(frame: &[u8], display: &Display, pixels: Pixels) -> Result<Vec<u8>, 
     if (image.width(), image.height()) != (display.pixel_width as u32, display.pixel_height as u32) {
         return Err(LAYOUT.into());
     }
-    let image = image.crop_imm(pixels.x, pixels.y, pixels.width, pixels.height).into_rgba8();
+    encode_png(&image.crop_imm(pixels.x, pixels.y, pixels.width, pixels.height).into_rgba8())
+}
+
+fn encode_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    use image::{codecs::png::PngEncoder, ImageEncoder};
     let mut png = Vec::new();
-    PngEncoder::new(&mut png).write_image(&image, pixels.width, pixels.height, image::ExtendedColorType::Rgba8)
+    PngEncoder::new(&mut png)
+        .write_image(image, image.width(), image.height(), image::ExtendedColorType::Rgba8)
         .map_err(|_| "无法编码 PNG。")?;
     Ok(png)
 }
@@ -903,8 +954,61 @@ fn save_png<T>(directory: &Path, png: &[u8], admit: impl FnOnce() -> std::io::Re
     result
 }
 
+fn show_pin(app: &AppHandle, png: &[u8], display: &Display, pixels: Pixels) -> Result<(), String> {
+    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{NSImage, NSImageScaling, NSImageView, NSWindow};
+    use objc2_foundation::{NSData, NSPoint};
+    const ERROR: &str = "无法贴图，请重试。";
+    if app.windows().keys().filter(|label| label.starts_with("mac-pin-")).count() >= 8 {
+        return Err("贴图已达到上限，请先关闭一张。".into());
+    }
+    let main = MainThreadMarker::new().ok_or(ERROR)?;
+    let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))
+        .filter(|image| image.isValid()).ok_or(ERROR)?;
+    let sx = display.bounds.width / display.pixel_width as f64;
+    let sy = display.bounds.height / display.pixel_height as f64;
+    let window = tauri::window::WindowBuilder::new(app, format!("mac-pin-{}", native::token().map_err(|_| ERROR)?))
+        .title("UiPilot 贴图").visible(false).resizable(false).minimizable(false)
+        .inner_size(pixels.width as f64 * sx, pixels.height as f64 * sy)
+        .always_on_top(true).build().map_err(|_| ERROR)?;
+    let result = (|| {
+        let raw = window.ns_window().map_err(|_| ERROR)?.cast::<NSWindow>();
+        let native_window = unsafe { raw.as_ref() }.ok_or(ERROR)?;
+        let content = native_window.contentView().ok_or(ERROR)?;
+        let view = NSImageView::initWithFrame(NSImageView::alloc(main), content.bounds());
+        view.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+        view.setImage(Some(&image));
+        native_window.setContentView(Some(&view));
+        native_window.setFrameTopLeftPoint(NSPoint::new(
+            display.bounds.x + pixels.x as f64 * sx,
+            native::primary_height() - display.bounds.y - pixels.y as f64 * sy,
+        ));
+        window.show().map_err(|_| ERROR)
+    })();
+    if result.is_err() { let _ = window.destroy(); }
+    result.map_err(str::to_owned)
+}
+
 #[tauri::command]
 pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Result<(), String> {
+    write_output(window, action, None).await
+}
+
+#[tauri::command]
+pub(crate) async fn mac_shot_output_edited(
+    window: WebviewWindow, request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("标注截图格式无效。".into()); };
+    let Some((&kind, png)) = bytes.split_first() else { return Err("标注截图为空。".into()); };
+    let action = match kind {
+        0 => Output::Copy, 1 => Output::Save, 2 => Output::Pin,
+        _ => return Err("截图操作无效。".into()),
+    };
+    if png.is_empty() || png.len() > MAX_EDITED_PNG { return Err("标注截图尺寸无效。".into()); }
+    write_output(window, action, Some(png.to_vec())).await
+}
+
+async fn write_output(window: WebviewWindow, action: Output, edited: Option<Vec<u8>>) -> Result<(), String> {
     let token = caller(&window)?.to_owned();
     let app = window.app_handle().clone();
     let label = window.label().to_owned();
@@ -918,12 +1022,16 @@ pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Re
         let (id, pixels) = session.selection.ok_or("请先选择截图区域。")?;
         let frame = session.frames.get(&id).filter(|_| id == display.id).ok_or("请先选择截图区域。")?.clone();
         session.writing = true;
+        session.typing = false;
         Ok((frame, display, pixels))
     }).await??;
 
     let result = (async {
-        let png = tauri::async_runtime::spawn_blocking(move || crop_png(&frame, &display, pixels))
-            .await.map_err(|_| "无法处理截图。")??;
+        let source_display = display.clone();
+        let png = tauri::async_runtime::spawn_blocking(move || match edited {
+            Some(png) => decode_edited_png(&png, pixels),
+            None => crop_png(&frame, &source_display, pixels),
+        }).await.map_err(|_| "无法处理截图。")??;
         let owner = token.clone();
         match action {
             Output::Copy => main_thread(&app, move |app| {
@@ -933,6 +1041,14 @@ pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Re
                 if !still_visible(&app, session) { return Err(LAYOUT.into()); }
                 copy_png(&png)
             }).await?,
+            Output::Pin => main_thread(&app, move |app| {
+                let state = app.state::<Controller>();
+                let slot = state.0.lock().unwrap();
+                let session = owned(&slot, &owner)?;
+                if !still_visible(&app, session) { return Err(LAYOUT.into()); }
+                drop(slot);
+                show_pin(&app, &png, &display, pixels)
+            }).await?,
             Output::Save => {
                 let owner_for_check = owner.clone();
                 main_thread(&app, move |app| {
@@ -940,10 +1056,12 @@ pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Re
                     let slot = state.0.lock().unwrap();
                     if still_visible(&app, owned(&slot, &owner_for_check)?) { Ok(()) } else { Err(LAYOUT.to_string()) }
                 }).await??;
-                let desktop = app.path().desktop_dir().map_err(|_| "无法找到桌面文件夹。")?;
+                let directory = app.state::<SettingsStore>().snapshot()
+                    .screenshot_save_directory.or_else(|| app.path().desktop_dir().ok())
+                    .ok_or("无法找到截图保存位置。")?;
                 let state = app.state::<Controller>().inner().clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    save_png(&desktop, &png, || {
+                    save_png(&directory, &png, || {
                         let slot = state.0.lock().unwrap();
                         let session = owned(&slot, &owner).map_err(std::io::Error::other)?;
                         if !native::preflight() || native::layout().ok().as_ref() != Some(&session.displays) {
@@ -952,7 +1070,7 @@ pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Re
                         Ok(slot)
                     }).map(|_| ()).map_err(|error| {
                         if error.kind() == std::io::ErrorKind::Interrupted { LAYOUT.into() }
-                        else { "无法将 PNG 保存到桌面，请检查桌面访问权限后重试。".into() }
+                        else { "无法将 PNG 保存到选定位置，请检查目录和访问权限后重试。".into() }
                     })
                 }).await.map_err(|_| "无法保存 PNG。")?
             }
@@ -968,6 +1086,76 @@ pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Re
     result
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SaveDirectory { directory: Option<PathBuf>, path: Option<PathBuf> }
+
+fn save_directory(app: &AppHandle) -> SaveDirectory {
+    let directory = app.state::<SettingsStore>().snapshot().screenshot_save_directory;
+    let path = directory.clone().or_else(|| app.path().desktop_dir().ok());
+    SaveDirectory { directory, path }
+}
+
+thread_local! {
+    static SAVE_PANEL: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSOpenPanel>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[tauri::command]
+pub(crate) async fn select_screenshot_save_directory(window: WebviewWindow) -> Result<Option<SaveDirectory>, String> {
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSWindow};
+    use objc2_foundation::NSString;
+    const ERROR: &str = "无法选择截图保存文件夹。";
+    host_capabilities::require_main(&window).map_err(str::to_owned)?;
+    let app = window.app_handle().clone();
+    let receive = main_thread(&app, move |_| {
+        if SAVE_PANEL.with_borrow(Option::is_some) { return Err(ERROR); }
+        let main = objc2::MainThreadMarker::new().ok_or(ERROR)?;
+        let ptr = window.ns_window().map_err(|_| ERROR)?.cast::<NSWindow>();
+        let parent = unsafe { ptr.as_ref() }.ok_or(ERROR)?;
+        let panel = NSOpenPanel::openPanel(main);
+        panel.setTitle(Some(&NSString::from_str("选择截图保存文件夹")));
+        panel.setCanChooseDirectories(true);
+        panel.setCanChooseFiles(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setCanCreateDirectories(true);
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let send = std::cell::RefCell::new(Some(send));
+        SAVE_PANEL.with_borrow_mut(|slot| *slot = Some(panel.clone()));
+        let done = block2::RcBlock::new(move |response| {
+            let panel = SAVE_PANEL.with_borrow_mut(Option::take);
+            let path = if response == NSModalResponseOK {
+                panel.and_then(|panel| panel.URL()).and_then(|url| url.to_file_path())
+                    .map(Some).ok_or(ERROR)
+            } else { Ok(None) };
+            if let Some(send) = send.borrow_mut().take() { let _ = send.send(path); }
+        });
+        panel.beginSheetModalForWindow_completionHandler(parent, &done);
+        Ok(receive)
+    }).await??;
+    let Some(directory) = receive.await.map_err(|_| ERROR)?? else { return Ok(None); };
+    let destination = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        destination.state::<SettingsStore>().set_screenshot_save_directory(Some(directory))
+            .map_err(|_| ERROR.to_owned())?;
+        Ok(Some(save_directory(&destination)))
+    }).await.map_err(|_| ERROR)?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ResetSaveDirectory { directory: serde_json::Value }
+
+#[tauri::command]
+pub(crate) fn set_screenshot_save_directory(window: WebviewWindow, input: ResetSaveDirectory) -> Result<SaveDirectory, String> {
+    host_capabilities::require_main(&window).map_err(str::to_owned)?;
+    if !input.directory.is_null() { return Err("请通过文件夹选择器设置截图保存位置。".into()); }
+    let app = window.app_handle();
+    app.state::<SettingsStore>().set_screenshot_save_directory(None)
+        .map_err(|_| "无法恢复默认保存位置。")?;
+    Ok(save_directory(app))
+}
+
 #[tauri::command]
 pub(crate) async fn mac_shot_cancel(window: WebviewWindow) -> Result<(), String> {
     let token = caller(&window)?.to_owned();
@@ -980,6 +1168,18 @@ pub(crate) async fn mac_shot_cancel(window: WebviewWindow) -> Result<(), String>
 mod tests {
     use super::*;
     use crate::macos_capture::Rect;
+
+    #[test]
+    fn edited_png_is_reencoded_only_at_the_authorized_selection_dimensions() {
+        let rgba = image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8, y as u8, 90, 255]));
+        let encoded = encode_png(&rgba).unwrap();
+        let region = Pixels { x: 70, y: 52, width: 3, height: 2 };
+        let decoded = decode_edited_png(&encoded, region).unwrap();
+        assert_eq!(image::load_from_memory(&decoded).unwrap().into_rgba8(), rgba);
+        assert!(decode_edited_png(&encoded, Pixels { width: 2, ..region }).is_err());
+        assert!(decode_edited_png(&encoded, Pixels { height: 3, ..region }).is_err());
+        assert!(decode_edited_png(b"not a PNG", region).is_err());
+    }
 
     #[test]
     fn escape_admission_accepts_either_mask_and_early_windowless_events_only() {

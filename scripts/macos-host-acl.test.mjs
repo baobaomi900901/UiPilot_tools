@@ -141,7 +141,7 @@ test('Mac screenshot preview limits capture to the launcher and output to the ov
   const main = read('capabilities/macos-screenshot-main.json');
   const overlay = read('capabilities/macos-screenshot-overlay.json');
   assert.deepEqual(main.webviews, ['main']);
-  assert.deepEqual(main.permissions, ['allow-start-screenshot']);
+  assert.deepEqual(main.permissions, ['allow-start-screenshot', 'allow-select-screenshot-save-directory', 'allow-set-screenshot-save-directory']);
   assert.deepEqual(overlay.webviews, ['mac-shot-*']);
   for (const acl of [main, overlay]) {
     assert.deepEqual(acl.platforms, ['macOS']);
@@ -150,6 +150,6 @@ test('Mac screenshot preview limits capture to the launcher and output to the ov
     assert.ok(!read('tauri.macos.conf.json').app.security.capabilities.includes(acl.identifier));
   }
   assert.deepEqual(overlay.permissions.filter(p => !p.startsWith('core:')).sort(),
-    ['allow-mac-shot-cancel', 'allow-mac-shot-info', 'allow-mac-shot-output', 'allow-mac-shot-preview-painted', 'allow-mac-shot-probe', 'allow-mac-shot-ready', 'allow-mac-shot-select']);
+    ['allow-mac-shot-cancel', 'allow-mac-shot-frame', 'allow-mac-shot-info', 'allow-mac-shot-output', 'allow-mac-shot-output-edited', 'allow-mac-shot-preview-painted', 'allow-mac-shot-probe', 'allow-mac-shot-ready', 'allow-mac-shot-select', 'allow-mac-shot-typing']);
   assert.ok(!read('capabilities/macos-main.json').permissions.includes('allow-mac-shot-probe'));
 });

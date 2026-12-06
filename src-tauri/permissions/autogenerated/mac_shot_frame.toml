@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mac-shot-frame"
+description = "Enables the mac_shot_frame command without any pre-configured scope."
+commands.allow = ["mac_shot_frame"]
+
+[[permission]]
+identifier = "deny-mac-shot-frame"
+description = "Denies the mac_shot_frame command without any pre-configured scope."
+commands.deny = ["mac_shot_frame"]

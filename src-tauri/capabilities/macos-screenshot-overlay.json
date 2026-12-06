@@ -12,6 +12,9 @@
     "allow-mac-shot-probe",
     "allow-mac-shot-preview-painted",
     "allow-mac-shot-output",
+    "allow-mac-shot-frame",
+    "allow-mac-shot-typing",
+    "allow-mac-shot-output-edited",
     "allow-mac-shot-cancel"
   ]
 }

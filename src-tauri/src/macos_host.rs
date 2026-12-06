@@ -342,11 +342,12 @@ fn load_settings(window: WebviewWindow) -> Result<serde_json::Value, &'static st
         state.mark_ready()
     };
     if let Some(id) = pending { schedule_show(app, id); }
+    let screenshot_path = snapshot.screenshot_save_directory.clone().or_else(|| app.path().desktop_dir().ok());
     Ok(serde_json::json!({
         "hotkey": snapshot.hotkey, "autostart": snapshot.autostart, "theme": snapshot.theme,
         "webSearchEngine": snapshot.web_search_engine, "filePreviewEnabled": snapshot.file_preview_enabled,
         "screenshotHotkey": null, "screenshotHotkeyStatus": "unset",
-        "screenshotSaveDirectory": null, "screenshotSaveDirectoryPath": null
+        "screenshotSaveDirectory": snapshot.screenshot_save_directory, "screenshotSaveDirectoryPath": screenshot_path
     }))
 }
 
@@ -690,7 +691,12 @@ pub fn run() {
             #[cfg(feature = "macos-screenshot-elements")] crate::macos_screenshot::mac_shot_probe,
             #[cfg(feature = "macos-screenshot-elements")] crate::macos_screenshot::mac_shot_preview_painted,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_output,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_frame,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_typing,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_output_edited,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_cancel,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::select_screenshot_save_directory,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::set_screenshot_save_directory,
             set_builtin_feature_favorite,
             crate::macos_quicklinks::list_quicklinks, crate::macos_quicklinks::save_quicklink,
             crate::macos_quicklinks::delete_quicklink, crate::macos_quicklinks::choose_quicklink_icon,

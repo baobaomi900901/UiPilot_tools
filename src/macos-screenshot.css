@@ -49,3 +49,69 @@ button:disabled { opacity: .6; }
 }
 
 #capture[data-hover] #selection { box-shadow: none; }
+
+#edits { position: absolute; pointer-events: none; }
+#toolbar { flex-direction: column; align-items: end; gap: 2px; width: max-content; max-width: calc(100% - 16px); }
+.tool-row { display: flex; flex-wrap: wrap; justify-content: end; gap: 4px; }
+.tool-row button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; }
+.tool-row button[aria-pressed="true"] {
+  background: var(--uipilot-ui-selection);
+  border-color: var(--uipilot-ui-selection-border);
+}
+.tool-row label { display: flex; align-items: center; gap: 4px; padding-inline: 4px; }
+.tool-row select, #text-editor {
+  background: var(--uipilot-ui-surface-elevated);
+  color: var(--uipilot-ui-foreground);
+  border: 1px solid var(--uipilot-ui-hairline-strong);
+  border-radius: var(--uipilot-ui-radius-sm);
+  font: inherit;
+}
+#text-editor {
+  position: absolute;
+  padding: 2px;
+  min-width: 84px;
+  min-height: 24px;
+  margin: 0;
+  resize: none;
+  cursor: text;
+  user-select: text;
+}
+#selection [data-edge] {
+  display: none;
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: auto;
+  transform: translate(-50%, -50%);
+}
+#selection [data-edge]::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  background: var(--uipilot-ui-icon-green);
+  border: 1px solid var(--uipilot-ui-surface);
+  border-radius: 2px;
+}
+#capture[data-editing] #selection [data-edge] { display: block; }
+[data-edge="nw"], [data-edge="n"], [data-edge="ne"] { top: 0; }
+[data-edge="sw"], [data-edge="s"], [data-edge="se"] { top: 100%; }
+[data-edge="w"], [data-edge="e"] { top: 50%; }
+[data-edge="nw"], [data-edge="w"], [data-edge="sw"] { left: 0; }
+[data-edge="n"], [data-edge="s"] { left: 50%; }
+[data-edge="ne"], [data-edge="e"], [data-edge="se"] { left: 100%; }
+[data-edge="nw"], [data-edge="se"] { cursor: nwse-resize; }
+[data-edge="ne"], [data-edge="sw"] { cursor: nesw-resize; }
+[data-edge="w"], [data-edge="e"] { cursor: ew-resize; }
+[data-edge="n"], [data-edge="s"] { cursor: ns-resize; }
+
+#brush-cursor {
+  position: absolute;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  border: 1px solid #fff;
+  box-shadow: 0 0 0 1px #000;
+  border-radius: 50%;
+}

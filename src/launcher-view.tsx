@@ -2264,7 +2264,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     plugins?.status === 'error' || (plugins?.items.length ?? 0) > 0
   const busy = settings?.operation !== undefined
   const locked = busy || settings?.readOnly === true
-  const screenshotDirectoryAvailable = core.capabilities.platform === 'windows' && core.capabilities.screenshot
+  const screenshotDirectoryAvailable = core.capabilities.screenshot
   const screenshotDirectoryPath = screenshotDirectoryAvailable ? settings?.screenshotSaveDirectoryPath : '~/Desktop'
   const generalSettingsPanel = (
     <OverlayScrollbarsComponent className="settings-tab-panel settings-general-panel" options={settingsScrollbarOptions}>

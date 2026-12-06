@@ -9,13 +9,44 @@
   <main id="capture" tabindex="-1" aria-label="截图选区">
     <img id="frame" alt="" draggable="false">
     <div id="shade" aria-hidden="true"></div>
-    <div id="selection" hidden aria-hidden="true"></div>
+    <canvas id="edits" hidden aria-hidden="true"></canvas>
+    <div id="selection" hidden role="group" aria-label="调整选区">
+      <button type="button" data-edge="nw" aria-label="调整左上角"></button>
+      <button type="button" data-edge="n" aria-label="调整上边"></button>
+      <button type="button" data-edge="ne" aria-label="调整右上角"></button>
+      <button type="button" data-edge="e" aria-label="调整右边"></button>
+      <button type="button" data-edge="se" aria-label="调整右下角"></button>
+      <button type="button" data-edge="s" aria-label="调整下边"></button>
+      <button type="button" data-edge="sw" aria-label="调整左下角"></button>
+      <button type="button" data-edge="w" aria-label="调整左边"></button>
+    </div>
+    <div id="brush-cursor" aria-hidden="true" hidden></div>
+    <textarea id="text-editor" aria-label="截图文字" title="⌘Enter 提交，Esc 取消" placeholder="输入文字" maxlength="2048" hidden></textarea>
     <div id="hint">拖动选择区域 · Esc 取消</div>
     <div id="toolbar" role="group" aria-label="截图操作" hidden>
       <output id="size" aria-label="选区像素尺寸"></output>
-      <button id="copy" type="button" aria-keyshortcuts="Meta+C">复制</button>
-      <button id="save" type="button" aria-keyshortcuts="Meta+S" title="保存到桌面">保存 PNG</button>
-      <button id="cancel" type="button" aria-keyshortcuts="Escape">取消</button>
+      <div class="tool-row" role="group" aria-label="编辑和输出">
+        <button id="mosaic" type="button" aria-label="马赛克" title="马赛克" aria-pressed="false"></button>
+        <button id="text" type="button" aria-label="文字" title="文字" aria-pressed="false"></button>
+        <button id="rectangle" type="button" aria-label="实心矩形" title="实心矩形" aria-pressed="false"></button>
+        <button id="undo" type="button" aria-label="撤销" title="撤销 (⌘Z)" aria-keyshortcuts="Meta+Z"></button>
+        <button id="redo" type="button" aria-label="重做" title="重做 (⇧⌘Z)" aria-keyshortcuts="Meta+Shift+Z"></button>
+        <button id="cancel" type="button" aria-label="取消" title="取消 (Esc)" aria-keyshortcuts="Escape"></button>
+        <button id="pin" type="button" aria-label="贴图" title="贴图"></button>
+        <button id="save" type="button" aria-label="保存 PNG" title="保存 PNG (⌘S)" aria-keyshortcuts="Meta+S"></button>
+        <button id="copy" type="button" aria-label="复制" title="复制 (⌘C)" aria-keyshortcuts="Meta+C"></button>
+      </div>
+      <div id="tool-options" class="tool-row" hidden>
+        <label id="mosaic-options">笔刷
+          <select id="brush"><option value="9">小</option><option value="16" selected>中</option><option value="25">大</option></select>
+        </label>
+        <label id="text-options">字号
+          <select id="font-size"><option value="14">14</option><option value="18" selected>18</option><option value="24">24</option></select>
+        </label>
+        <label id="color-options">颜色
+          <select id="color"><option value="#e53434">红色</option><option value="#e9b829">黄色</option><option value="#4db98d">绿色</option><option value="#2f82ec">蓝色</option><option value="#ffffff">白色</option><option value="#101010">黑色</option></select>
+        </label>
+      </div>
     </div>
     <div id="status" role="status"></div>
   </main>
