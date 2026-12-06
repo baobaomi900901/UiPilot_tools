@@ -170,3 +170,9 @@ Esc 经 AppKit 本地事件处理。它只接收当前会话的可见遮罩事�
 共享桌面 `/Users/mobytang/Desktop/Mac桌面/UiPilot-Windows-x64-SizeBadge-eafe8616-QA/` 提供本轮的免安装 Windows x64 主程序。源码 `eafe86161ca4a26df0bad272db8be32dcee20260`，构建时工作树干净，目标 `x86_64-pc-windows-gnu`。前端生产构建、Release 交叉链接、PE32+ GUI、WebView2 DLL 及 11 项清单核验通过。Provider 沿用已实机验收的 0.22.2 Setup 内嵌版本，源码 `0bb397e0f9ea0caf1a05d25193f44a364c8de5dc`，SHA-256 `aecbeebf67793a9b7f0212c1887c5a20b69dddf9d92399447a48aaa54ccaefbd`。便携主程序 SHA-256 `b2626f85b32c6ea7e228d1e79603ea9c80ba9e9180a86826cc4eb672e19c38c3`，构建回执 SHA-256 `76cd184a4cf5f83987369cfce43b1a617558920c59bc946a401073900ad31259`。
 
 Windows 实机待验。先从托盘退出当前 UiPilot 并打开该目录下的主程序，下一项验证普通选区展开文字设置前后，`px` 尺寸标签始终在选区外侧且坐标不变。
+
+### 2026-12-07 Windows 元素虚线和贴图右键菜单
+
+用户使用 Windows 便携版报告探测到的元素仍画白色实线，右键贴图没有反应。新版绘制绿色虚线控件和已选区域，整窗悬停和窗口回退维持主题实线。原生绘制回归覆盖同矩形从控件样式切换为窗口样式时的像素与缓存失效。贴图的非客户区右键释放和键盘菜单事件共用原生菜单，当前菜单含「关闭贴图」。菜单循环中也处理宿主关闭信号。[Win32 非客户区右键消息](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-ncrbuttonup) · [Win32 菜单消息](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-contextmenu)
+
+新版便携包在 `/Users/mobytang/Desktop/Mac桌面/UiPilot-Windows-x64-PinOutline-081e175b-QA/`，源码 `081e175bdbde7883d7e4a98eaafa0dcef3ef95e4`，构建时工作树干净。Windows x64 代码及测试交叉编译、Release 链接、PE32+ GUI、新增原生 API 导入和 11 项包文件哈希校验通过。主程序 SHA-256 `7b58c4f4db2338655a6519984ecb882d09783204940ba1641702d920badecff1`，交付回执 SHA-256 `e56c61599a79e2046273ba7c471140bcb96d43cfe85485f258d15e108434b6c1`。复用已核对的 Windows Provider。元素虚线、贴图右键菜单和普通截图尺寸标签均待 Windows 实机确认。
