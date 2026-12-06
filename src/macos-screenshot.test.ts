@@ -43,6 +43,10 @@ it('edits on the image, dismisses typing with ⌘Enter, and separates dragging t
     pointer('pointermove', 290, 190)
     pointer('pointerup', 290, 190)
     await vi.waitFor(() => expect(button.disabled).toBe(false))
+    const size = document.querySelector<HTMLOutputElement>('#size')!
+    expect(size.value).toBe('280 × 180 pt')
+    expect(size.closest('#toolbar')).toBeNull()
+    expect(size.style.top).toBe('16px')
 
     button.click()
     pointer('pointerdown', 45, 50)

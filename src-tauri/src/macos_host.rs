@@ -711,6 +711,7 @@ pub fn run() {
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_output_edited,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::pin::mac_pin_edit_info,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::pin::mac_pin_edit_ready,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::pin::mac_pin_edit_chrome,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::pin::mac_pin_edit_frame,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::pin::mac_pin_edit_typing,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::pin::mac_pin_edit_output,

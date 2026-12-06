@@ -668,6 +668,56 @@ unsafe fn update_editor_cursor(state: &State, point: PhysicalPoint) {
     }
 }
 
+fn toolbar_layout(
+    state: &State,
+    rect: PhysicalRect,
+    monitors: &[(PhysicalRect, u32)],
+    property_count: usize,
+) -> (usize, annotation_ui::Layout) {
+    let target = annotation_ui::monitor_for(rect, monitors);
+    let avoid = state.text.borrow().as_ref().map(|text| text.input.bounds());
+    let (monitor, dpi) = monitors[target];
+    (target, annotation_ui::layout(rect, monitor, dpi, property_count, avoid))
+}
+
+fn size_badge(
+    state: &State,
+    selection: PhysicalRect,
+    editor: Option<&editor::Editor>,
+    index: usize,
+) -> Option<PhysicalRect> {
+    let monitors = editor_monitors(state);
+    let toolbar = editor.map(|editor| {
+        let properties = toolbar::Property::ALL.into_iter().filter(|p| p.visible(editor.tool)).count();
+        toolbar_layout(state, selection, &monitors, properties).1.rect
+    });
+    let (badge_monitor, mut badge) = annotation_ui::size_badge(selection, toolbar, &monitors);
+    if badge_monitor != index {
+        return None;
+    }
+    let (monitor, dpi) = monitors[index];
+    let hint = status_label_bounds(monitor, dpi, editor.is_some());
+    if badge.intersection(hint).is_some() {
+        let height = badge.bottom - badge.top;
+        badge.top = (hint.bottom + overlay_px(4, dpi)).min(monitor.bottom - height);
+        badge.bottom = badge.top + height;
+    }
+    Some(badge)
+}
+
+fn overlay_px(points: i32, dpi: u32) -> i32 {
+    ((points * dpi as i32 + 48) / 96).max(1)
+}
+
+fn status_label_bounds(monitor: PhysicalRect, dpi: u32, editing: bool) -> PhysicalRect {
+    PhysicalRect {
+        left: monitor.left + overlay_px(12, dpi),
+        top: monitor.top + overlay_px(12, dpi),
+        right: (monitor.left + overlay_px(if editing { 540 } else { 324 }, dpi)).min(monitor.right),
+        bottom: (monitor.top + overlay_px(44, dpi)).min(monitor.bottom),
+    }
+}
+
 fn sync_editor(
     state: &State,
     windows: &[OwnedWindow],
@@ -723,19 +773,11 @@ fn sync_editor(
         return Ok(());
     }
     let monitors = editor_monitors(state);
-    let target = annotation_ui::monitor_for(rect, &monitors);
     let visible_properties = toolbar::Property::ALL
         .into_iter()
         .filter(|p| p.visible(tool))
         .collect::<Vec<_>>();
-    let avoid = state.text.borrow().as_ref().map(|t| t.input.bounds());
-    let layout = annotation_ui::layout(
-        rect,
-        monitors[target].0,
-        monitors[target].1,
-        visible_properties.len(),
-        avoid,
-    );
+    let (target, layout) = toolbar_layout(state, rect, &monitors, visible_properties.len());
     unsafe {
         for (index, t) in buttons.iter().enumerate() {
             let monitor = monitors[index].0;
@@ -2138,6 +2180,7 @@ fn final_selection(
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SceneStamp {
     selected: Option<PhysicalRect>,
+    size_badge: Option<PhysicalRect>,
     masked: bool,
     editor: bool,
     tool: Option<editor::Tool>,
@@ -2159,8 +2202,10 @@ impl SceneStamp {
         let e = state.editor.borrow();
         let e = e.as_ref();
         let s = state.selection.borrow();
+        let selected = e.map(|e| e.geometry.rect()).or_else(|| s.highlight());
         Self {
-            selected: e.map(|e| e.geometry.rect()).or_else(|| s.highlight()),
+            selected,
+            size_badge: selected.and_then(|rect| size_badge(state, rect, e, index)),
             masked: e.is_some() || s.highlight().is_some() || state.locked.get(),
             editor: e.is_some(),
             tool: e.and_then(|e| e.tool),
@@ -2306,6 +2351,7 @@ fn scene_damage(
         new.selected.and_then(|r| r.intersection(monitor)),
     );
     for stamp in [old, new] {
+        dirty.extend(stamp.size_badge);
         if let Some(rect) = stamp.selected {
             dirty.extend(frame_damage(rect));
             if stamp.editor && stamp.tool.is_none() {
@@ -2347,13 +2393,7 @@ fn scene_damage(
             dirty.extend(new.preview_rect);
         }
     }
-    let px = |d: i32| ((d * new.dpi as i32 + 48) / 96).max(1);
-    dirty.push(PhysicalRect {
-        left: monitor.left + px(12),
-        top: monitor.top + px(12),
-        right: (monitor.left + px(540)).min(monitor.right),
-        bottom: (monitor.top + px(44)).min(monitor.bottom),
-    });
+    dirty.push(status_label_bounds(monitor, new.dpi, true));
     dirty
         .into_iter()
         .filter_map(|r| r.intersection(monitor))
@@ -3184,46 +3224,40 @@ unsafe fn draw_scene(
     }
     let scale = monitor.dpi_x as f64 / 96.0;
     let px = |value: f64| (value * scale).round().clamp(1.0, i32::MAX as f64) as i32;
+    let hint = status_label_bounds(monitor.rect, monitor.dpi_x, editor.is_some());
     let mut label = RECT {
-        left: px(12.0),
-        top: px(12.0),
-        right: (px(if editor.is_some() { 540.0 } else { 324.0 })).min(width as i32),
-        bottom: (px(44.0)).min(height as i32),
+        left: hint.left - monitor.rect.left,
+        top: hint.top - monitor.rect.top,
+        right: hint.right - monitor.rect.left,
+        bottom: hint.bottom - monitor.rect.top,
     };
     fill(dc, label, state.palette.surface)?;
     let text = if let Some(editor) = editor {
-        let (width, height) = editor.geometry.rect().dimensions()?;
         if let Some(error) = editor.error {
-            format!("{width} × {height} px · {error}")
+            error.to_owned()
         } else if editor.outputting {
-            format!(
-                "{width} × {height} px · {} · Esc 取消",
-                match editor.output_action {
-                    Some(editor::Action::Pin) => "贴图中…",
-                    Some(editor::Action::Copy) => "复制中…",
-                    _ => "保存中…",
-                }
-            )
+            let action = match editor.output_action {
+                Some(editor::Action::Pin) => "贴图中…",
+                Some(editor::Action::Copy) => "复制中…",
+                _ => "保存中…",
+            };
+            format!("{action} · Esc 取消")
         } else {
-            format!("{width} × {height} px · Tab 切换 · Enter 执行 · Ctrl+C 复制 · Esc 取消")
+            "Tab 切换 · Enter 执行 · Ctrl+C 复制 · Esc 取消".into()
+        }
+    } else if selected.is_some() {
+        if state.fallback.get() && selection.hovering() {
+            "窗口候选 · Enter 确认 · Esc 取消".into()
+        } else {
+            "Enter 确认 · Esc 取消".into()
         }
     } else {
-        match selected.and_then(|rect| rect.dimensions().ok()) {
-            Some((width, height)) => format!(
-                "{} {width} × {height} px · Enter 确认 · Esc 取消",
-                if state.fallback.get() && selection.hovering() {
-                    "窗口候选"
-                } else {
-                    ""
-                }
-            ),
-            None => match selection.mode {
-                ScreenshotMode::Region if state.fallback.get() => {
-                    "移动选择窗口或元素 · 拖动框选 · Esc 取消".into()
-                }
-                ScreenshotMode::Region => "单击元素 / 拖动选择 · Space 起点 · Esc 取消".into(),
-                ScreenshotMode::Window => "选择窗口 · 方向键切换 · Esc 取消".into(),
-            },
+        match selection.mode {
+            ScreenshotMode::Region if state.fallback.get() => {
+                "移动选择窗口或元素 · 拖动框选 · Esc 取消".into()
+            }
+            ScreenshotMode::Region => "单击元素 / 拖动选择 · Space 起点 · Esc 取消".into(),
+            ScreenshotMode::Window => "选择窗口 · 方向键切换 · Esc 取消".into(),
         }
     };
     let font = CreateFontW(
@@ -3269,6 +3303,21 @@ unsafe fn draw_scene(
     if let Some(editor) = editor {
         if editor.tool.is_none() {
             draw_handles(dc, state, editor, monitor.rect)?;
+        }
+    }
+    if let Some(rect) = selected {
+        if let Some(bounds) = size_badge(state, rect, editor, index) {
+            let (width, height) = rect.dimensions()?;
+            let mut label = RECT {
+                left: bounds.left - monitor.rect.left,
+                top: bounds.top - monitor.rect.top,
+                right: bounds.right - monitor.rect.left,
+                bottom: bounds.bottom - monitor.rect.top,
+            };
+            fill(dc, label, state.palette.surface)?;
+            SetTextColor(dc, color(state.palette.foreground));
+            let mut text: Vec<_> = format!("{width} × {height} px").encode_utf16().collect();
+            DrawTextW(dc, &mut text, &mut label, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
         }
     }
     Ok(())

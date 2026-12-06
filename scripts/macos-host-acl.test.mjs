@@ -155,7 +155,7 @@ test('Mac screenshot preview limits capture to the launcher and output to the ov
     ['allow-mac-shot-cancel', 'allow-mac-shot-frame', 'allow-mac-shot-info', 'allow-mac-shot-output', 'allow-mac-shot-output-edited', 'allow-mac-shot-preview-painted', 'allow-mac-shot-probe', 'allow-mac-shot-ready', 'allow-mac-shot-select', 'allow-mac-shot-typing']);
   assert.ok(!read('capabilities/macos-main.json').permissions.includes('allow-mac-shot-probe'));
   const editorPermissions = editor.permissions.filter(p => !p.startsWith('core:')).sort();
-  assert.deepEqual(editorPermissions, ['allow-mac-pin-edit-cancel', 'allow-mac-pin-edit-frame',
+  assert.deepEqual(editorPermissions, ['allow-mac-pin-edit-cancel', 'allow-mac-pin-edit-chrome', 'allow-mac-pin-edit-frame',
     'allow-mac-pin-edit-info', 'allow-mac-pin-edit-output', 'allow-mac-pin-edit-ready', 'allow-mac-pin-edit-typing']);
   for (const action of editorPermissions) {
     assert.ok(!main.permissions.includes(action) && !overlay.permissions.includes(action)

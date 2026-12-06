@@ -105,9 +105,99 @@ pub(super) fn monitor_for(selection: PhysicalRect, monitors: &[(PhysicalRect, u3
         .position(|(r, _)| r.contains(p))
         .unwrap_or(0)
 }
+pub(super) fn size_badge(
+    selection: PhysicalRect,
+    toolbar: Option<PhysicalRect>,
+    monitors: &[(PhysicalRect, u32)],
+) -> (usize, PhysicalRect) {
+    let toolbar_above = toolbar.is_some_and(|rect| {
+        i64::from(rect.top) + i64::from(rect.bottom)
+            < i64::from(selection.top) + i64::from(selection.bottom)
+    });
+    let toolbar_left = toolbar.is_some_and(|rect| rect.right <= selection.left);
+    let corner = PhysicalPoint {
+        x: if toolbar_left {
+            selection.right - 1
+        } else {
+            selection.left
+        },
+        y: if toolbar_above {
+            selection.bottom - 1
+        } else {
+            selection.top
+        },
+    };
+    let index = monitors
+        .iter()
+        .position(|(rect, _)| rect.contains(corner))
+        .unwrap_or_else(|| monitor_for(selection, monitors));
+    let (monitor, dpi) = monitors[index];
+    let px = |points: i32| ((points * dpi as i32 + 48) / 96).max(1);
+    let margin = px(6);
+    let width = px(124).min(monitor.right - monitor.left);
+    let height = px(24).min(monitor.bottom - monitor.top);
+    let left = if toolbar_left {
+        selection.right - width - margin
+    } else {
+        selection.left + margin
+    };
+    let top = if toolbar_above {
+        selection.bottom - height - margin
+    } else {
+        selection.top + margin
+    };
+    let left = left.clamp(monitor.left, monitor.right - width);
+    let top = top.clamp(monitor.top, monitor.bottom - height);
+    (
+        index,
+        PhysicalRect {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn size_badge_sits_diagonally_opposite_the_toolbar_at_monitor_scale() {
+        let left = PhysicalRect {
+            left: -1000,
+            top: 0,
+            right: 0,
+            bottom: 800,
+        };
+        let right = PhysicalRect {
+            left: 0,
+            top: 0,
+            right: 1000,
+            bottom: 800,
+        };
+        let monitors = [(left, 144), (right, 96)];
+        let selection = PhysicalRect {
+            left: -300,
+            top: 160,
+            right: 360,
+            bottom: 450,
+        };
+        let below = layout(selection, right, 96, 0, None).rect;
+        let (index, badge) = size_badge(selection, Some(below), &monitors);
+        assert_eq!(index, 0);
+        assert_eq!(badge.left, -291);
+        assert_eq!(badge.top, 169);
+        assert_eq!(badge.right - badge.left, 186);
+        let above = PhysicalRect {
+            top: 120,
+            bottom: 148,
+            ..below
+        };
+        let (_, badge) = size_badge(selection, Some(above), &monitors);
+        assert_eq!(badge.bottom, 441);
+    }
+
     #[test]
     fn nine_actions_and_property_row_wrap_inside_small_negative_monitor() {
         for dpi in [96, 144, 192] {

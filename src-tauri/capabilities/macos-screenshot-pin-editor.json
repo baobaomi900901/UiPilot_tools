@@ -12,6 +12,7 @@
     "core:event:allow-unlisten",
     "allow-mac-pin-edit-info",
     "allow-mac-pin-edit-ready",
+    "allow-mac-pin-edit-chrome",
     "allow-mac-pin-edit-frame",
     "allow-mac-pin-edit-typing",
     "allow-mac-pin-edit-output",

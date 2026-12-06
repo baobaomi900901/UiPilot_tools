@@ -12,6 +12,7 @@ use objc2_app_kit::{
     NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
 };
 use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
+use objc2_quartz_core::{CALayer, CATransaction};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Webview, WebviewBuilder,
     WebviewUrl, WindowEvent,
@@ -223,16 +224,103 @@ impl EditorLayout {
         }
     }
 
+    fn webview_size(self) -> LogicalSize<f64> {
+        LogicalSize::new(
+            self.frame.size.width - 2. * self.margin,
+            self.frame.size.height - 2. * self.margin,
+        )
+    }
+
     fn webview_bounds(self) -> Rect {
         Rect {
             position: LogicalPosition::new(self.margin, self.margin).into(),
-            size: LogicalSize::new(
-                self.frame.size.width - 2. * self.margin,
-                self.frame.size.height - 2. * self.margin,
-            )
-            .into(),
+            size: self.webview_size().into(),
         }
     }
+
+    fn image_in_window(self) -> NSRect {
+        let image = self.image;
+        NSRect::new(
+            NSPoint::new(
+                self.margin + image.left,
+                self.frame.size.height - self.margin - image.bottom,
+            ),
+            NSSize::new(image.right - image.left, image.bottom - image.top),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EditorChrome {
+    toolbar: Option<Region>,
+    size: Option<Region>,
+    status: Option<Region>,
+}
+
+fn chrome_rect(rect: Region, width: f64, height: f64, flipped: bool) -> Option<NSRect> {
+    if ![rect.left, rect.top, rect.right, rect.bottom]
+        .into_iter()
+        .all(f64::is_finite)
+    {
+        return None;
+    }
+    let left = rect.left.clamp(0., width);
+    let right = rect.right.clamp(left, width);
+    let top = rect.top.clamp(0., height);
+    let bottom = rect.bottom.clamp(top, height);
+    (right > left && bottom > top).then(|| {
+        NSRect::new(
+            NSPoint::new(left, if flipped { top } else { height - bottom }),
+            NSSize::new(right - left, bottom - top),
+        )
+    })
+}
+
+fn clip_editor(child: &Webview, layout: EditorLayout, chrome: EditorChrome) -> Result<(), String> {
+    child
+        .with_webview(move |handle| {
+            let Some(view) = (unsafe { handle.inner().cast::<NSView>().as_ref() }) else {
+                return;
+            };
+            view.setWantsLayer(true);
+            let Some(backing) = view.layer() else {
+                return;
+            };
+            let size = layout.webview_size();
+            let flipped = backing.isGeometryFlipped();
+            let mask = CALayer::new();
+            let opaque = NSColor::blackColor().CGColor();
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            mask.setFrame(NSRect::new(
+                NSPoint::ZERO,
+                NSSize::new(size.width, size.height),
+            ));
+            mask.setGeometryFlipped(flipped);
+            for (rect, radius) in [
+                (Some(layout.image), 0.),
+                (chrome.toolbar, 6.),
+                (chrome.size, 6.),
+                (chrome.status, 6.),
+            ] {
+                if let Some(frame) =
+                    rect.and_then(|rect| chrome_rect(rect, size.width, size.height, flipped))
+                {
+                    let tile = CALayer::new();
+                    tile.setFrame(frame);
+                    tile.setBackgroundColor(Some(&opaque));
+                    tile.setCornerRadius(radius);
+                    mask.addSublayer(&tile);
+                }
+            }
+            // A new, unattached layer is used solely as the alpha mask.
+            unsafe {
+                backing.setMask(Some(&mask));
+            }
+            CATransaction::commit();
+        })
+        .map_err(|_| EDITOR_LOAD_ERROR.into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -303,9 +391,12 @@ objc2::define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            let (image, shadowed, margin) = {
+            let (image, shadowed, margin, editing_layout) = {
                 let state = self.ivars().state.borrow();
-                (state.image.clone(), state.shadow, state.margin())
+                let layout = state.editor.as_ref()
+                    .filter(|editor| editor.phase != EditorPhase::Loading)
+                    .map(|editor| editor.layout);
+                (state.image.clone(), state.shadow, state.margin(), layout)
             };
             let bounds = self.bounds();
             NSColor::clearColor().setFill();
@@ -320,7 +411,8 @@ objc2::define_class!(
                 shadow.set();
             }
             image.drawInRect_fromRect_operation_fraction(
-                self.image_bounds(margin), NSRect::ZERO, NSCompositingOperation::SourceOver, 1.,
+                editing_layout.map_or_else(|| self.image_bounds(margin), EditorLayout::image_in_window),
+                NSRect::ZERO, NSCompositingOperation::SourceOver, 1.,
             );
             context.restoreGraphicsState();
         }
@@ -727,12 +819,13 @@ impl PinView {
             let child_label = label.clone();
             // Construct the child on AppKit's queue. Its initial frame is outside
             // the parent so a failed load leaves the original image visible.
+            let viewport = layout.webview_size();
             let created = tauri::async_runtime::spawn_blocking(move || {
                 window.add_child(
                     WebviewBuilder::new(&child_label, WebviewUrl::App(OVERLAY.into()))
                         .focused(false),
-                    LogicalPosition::new(-2., -2.),
-                    LogicalSize::new(1., 1.),
+                    LogicalPosition::new(-viewport.width - 2., -viewport.height - 2.),
+                    viewport,
                 )
             })
             .await;
@@ -1026,7 +1119,11 @@ pub(crate) async fn mac_pin_edit_frame(webview: Webview) -> Result<tauri::ipc::R
 }
 
 #[tauri::command]
-pub(crate) async fn mac_pin_edit_ready(webview: Webview, loaded: bool) -> Result<(), String> {
+pub(crate) async fn mac_pin_edit_ready(
+    webview: Webview,
+    loaded: bool,
+    chrome: Option<EditorChrome>,
+) -> Result<(), String> {
     let label = webview.label().to_owned();
     main_thread(webview.app_handle(), move |app| {
         let view = editor_view(&app, &label)?;
@@ -1048,12 +1145,43 @@ pub(crate) async fn mac_pin_edit_ready(webview: Webview, loaded: bool) -> Result
         parent.setFrame_display(layout.frame, false);
         parent.makeKeyAndOrderFront(None);
         let child = app.get_webview(&label).ok_or(EXPIRED)?;
-        if child.set_bounds(layout.webview_bounds()).is_err() {
+        if clip_editor(&child, layout, chrome.unwrap_or_default())
+            .and_then(|()| {
+                child
+                    .set_bounds(layout.webview_bounds())
+                    .map_err(|_| EDITOR_LOAD_ERROR.into())
+            })
+            .is_err()
+        {
             view.fail_editor(&label);
             return Err(EDITOR_LOAD_ERROR.into());
         }
+        view.setNeedsDisplay(true);
         let _ = child.set_focus();
         Ok(())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub(crate) async fn mac_pin_edit_chrome(
+    webview: Webview,
+    chrome: EditorChrome,
+) -> Result<(), String> {
+    let label = webview.label().to_owned();
+    main_thread(webview.app_handle(), move |app| {
+        let view = editor_view(&app, &label)?;
+        let layout = view
+            .ivars()
+            .state
+            .borrow()
+            .editor
+            .as_ref()
+            .filter(|editor| editor.phase != EditorPhase::Loading)
+            .ok_or(EXPIRED)?
+            .layout;
+        let child = app.get_webview(&label).ok_or(EXPIRED)?;
+        clip_editor(&child, layout, chrome)
     })
     .await?
 }
@@ -1254,6 +1382,28 @@ mod tests {
         assert_eq!(full.frame, screen);
         assert_eq!(full.toolbar.bottom, 800.);
         assert_eq!(full.image.top, 0.);
+    }
+
+    #[test]
+    fn pin_chrome_clip_uses_only_the_measured_rectangles() {
+        let rect = Region {
+            left: 220.,
+            top: 480.,
+            right: 530.,
+            bottom: 516.,
+        };
+        let nonflipped = chrome_rect(rect, 550., 540., false).unwrap();
+        assert_eq!(
+            nonflipped,
+            NSRect::new(NSPoint::new(220., 24.), NSSize::new(310., 36.))
+        );
+        assert_eq!(chrome_rect(rect, 550., 540., true).unwrap().origin.y, 480.);
+        let outside = Region {
+            left: -20.,
+            right: -10.,
+            ..rect
+        };
+        assert!(chrome_rect(outside, 550., 540., false).is_none());
     }
 
     #[test]

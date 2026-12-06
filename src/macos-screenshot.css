@@ -17,15 +17,22 @@ body {
   outline: 2px dashed var(--uipilot-ui-icon-green);
   box-shadow: 0 0 0 150vmax rgb(0 0 0 / 32%);
 }
-#hint, #toolbar, #status:not(:empty) {
+#hint, #toolbar, #size, #status:not(:empty) {
   position: absolute;
   background: var(--uipilot-ui-surface);
   border: 1px solid var(--uipilot-ui-border);
   border-radius: var(--uipilot-ui-control-radius);
 }
 #hint { top: 12px; left: 12px; padding: 7px 10px; pointer-events: none; }
-#toolbar { display: flex; align-items: center; gap: 4px; padding: 4px; white-space: nowrap; cursor: default; }
-#size { padding-inline: 6px; color: var(--uipilot-ui-muted-foreground); font-size: var(--uipilot-ui-font-meta); }
+#toolbar { display: flex; padding: 3px; white-space: nowrap; cursor: default; }
+#size {
+  padding: 3px 6px;
+  color: var(--uipilot-ui-foreground);
+  font-size: var(--uipilot-ui-font-meta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
 button {
   background: var(--uipilot-ui-surface-elevated);
   color: var(--uipilot-ui-foreground);
@@ -127,7 +134,8 @@ button:disabled { opacity: .6; }
   border-radius: 50%;
 }
 
-#capture[data-pin-editor] { background: var(--uipilot-ui-background); cursor: default; }
+body:has(#capture[data-pin-editor]) { background: transparent; }
+#capture[data-pin-editor] { cursor: default; }
 #capture[data-pin-editor] #frame { inset: auto; }
 #capture[data-pin-editor] #selection { outline: none; box-shadow: none; }
 #capture[data-pin-editor] #selection [data-edge] { display: none; }

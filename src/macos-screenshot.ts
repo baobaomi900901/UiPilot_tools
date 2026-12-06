@@ -64,6 +64,7 @@ let tool: Tool | undefined
 let editableFrame: HTMLImageElement | undefined
 let pinBounds: Region | undefined
 let pinToolbar: Region | undefined
+let chromePaint = 0
 let paintRequest = 0
 let textDraft: { edit: TextEdit; index?: number } | undefined
 let textDrag: { pointer: number; start: Point; hit: TextHit; edit: TextEdit } | undefined
@@ -95,7 +96,7 @@ function clear() {
   editor = undefined
   tool = undefined
   if (textDraft) finishText(false)
-  brushCursor.hidden = canvas.hidden = selection.hidden = toolbar.hidden = true
+  brushCursor.hidden = canvas.hidden = selection.hidden = toolbar.hidden = size.hidden = true
   canvas.width = canvas.height = 1
   delete capture.dataset.editing
   hover = undefined
@@ -174,24 +175,51 @@ async function probeHover() {
   }
 }
 
-function arrangeToolbar(rect: Region) {
+function arrangeToolbar(rect: Region): boolean {
   const margin = 8
   if (pinToolbar) {
     const desiredRight = Math.max(rect.right, 344)
     toolbar.style.right = `${Math.max(margin, pinToolbar.right - desiredRight + margin)}px`
     toolbar.style.top = `${pinToolbar.top + 5}px`
-    return
+    return pinToolbar.bottom <= rect.top
   }
   toolbar.style.left = `${Math.max(margin, Math.min(rect.right - toolbar.offsetWidth, innerWidth - toolbar.offsetWidth - margin))}px`
   const below = rect.bottom + margin
-  toolbar.style.top = `${below + toolbar.offsetHeight <= innerHeight - margin ? below : Math.max(margin, rect.top - toolbar.offsetHeight - margin)}px`
+  const above = below + toolbar.offsetHeight > innerHeight - margin
+  toolbar.style.top = `${above ? Math.max(margin, rect.top - toolbar.offsetHeight - margin) : below}px`
+  return above
+}
+
+function positionSize(rect: Region, toolbarAbove: boolean) {
+  const points = (extent: number) => Math.round(extent * 10) / 10
+  size.value = `${points(rect.right - rect.left)} × ${points(rect.bottom - rect.top)} pt`
+  size.hidden = false
+  const margin = 6
+  size.style.left = `${clamp(rect.left + margin, innerWidth - size.offsetWidth)}px`
+  const top = toolbarAbove ? rect.bottom - size.offsetHeight - margin : rect.top + margin
+  size.style.top = `${clamp(top, innerHeight - size.offsetHeight)}px`
+}
+
+function pinChrome() {
+  const visibleBounds = (node: HTMLElement): Region | null => {
+    const { left, top, right, bottom, width, height } = node.getBoundingClientRect()
+    return width > 0 && height > 0 ? { left, top, right, bottom } : null
+  }
+  return { toolbar: visibleBounds(toolbar), size: visibleBounds(size), status: visibleBounds(status) }
+}
+
+function schedulePinChrome() {
+  if (!pinned || !ready || chromePaint) return
+  chromePaint = requestAnimationFrame(() => {
+    chromePaint = 0
+    void invoke('mac_pin_edit_chrome', { chrome: pinChrome() }).catch(() => {})
+  })
 }
 
 function refresh() {
   if (!editor) return
-  const { region: bounds, pixels } = editor.current
+  const { region: bounds } = editor.current
   draw(bounds)
-  size.value = `${pixels.width} × ${pixels.height}`
   for (const name of tools) {
     const button = document.getElementById(name) as HTMLButtonElement
     button.setAttribute('aria-pressed', String(tool === name))
@@ -204,7 +232,8 @@ function refresh() {
   document.getElementById('color-options')!.hidden = tool !== 'text' && tool !== 'rectangle'
   undo.disabled = exporting || !editor.canUndo
   redo.disabled = exporting || !editor.canRedo
-  arrangeToolbar(bounds)
+  positionSize(bounds, arrangeToolbar(bounds))
+  schedulePinChrome()
   schedulePaint()
 }
 
@@ -729,8 +758,12 @@ async function initializePin() {
   editableFrame = frame
   positionOnScreen(frame, { left: 0, top: 0, right: width, bottom: height })
   showActions(pinBounds, { x: 0, y: 0, width, height })
-  await invoke('mac_pin_edit_ready', { loaded: true })
+  await invoke('mac_pin_edit_ready', { loaded: true, chrome: pinChrome() })
   ready = true
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(schedulePinChrome)
+    for (const node of [toolbar, size, status]) observer.observe(node)
+  }
 }
 
 void (pinned ? initializePin() : initialize()).catch(error => {

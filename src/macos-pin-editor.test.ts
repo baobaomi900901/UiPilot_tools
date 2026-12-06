@@ -53,7 +53,12 @@ it('reuses the annotation tools on the pin and sends only the marked PNG at the 
     expect(image.style.left).toBe('63px')
     expect(image.style.top).toBe('16px')
     expect(document.getElementById('toolbar')?.style.top).toBe('85px')
-    await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('mac_pin_edit_ready', { loaded: true }))
+    const size = document.querySelector<HTMLOutputElement>('#size')!
+    expect(size.value).toBe('96 × 64 pt')
+    expect(size.closest('#toolbar')).toBeNull()
+    expect(size.style.left).toBe('69px')
+    expect(size.style.top).toBe('22px')
+    await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('mac_pin_edit_ready', { loaded: true, chrome: { toolbar: null, size: null, status: null } }))
     expect(capture.hasAttribute('data-pin-editor')).toBe(true)
     document.getElementById('rectangle')!.click()
     const x = parseFloat(image.style.left), y = parseFloat(image.style.top)
@@ -70,7 +75,7 @@ it('reuses the annotation tools on the pin and sends only the marked PNG at the 
 
     apply.click()
     await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('mac_pin_edit_output', new Uint8Array([3, ...pngBytes])))
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+    expect(invoke.mock.calls.map(([command]) => command).filter(command => command !== 'mac_pin_edit_chrome')).toEqual([
       'mac_pin_edit_info', 'mac_pin_edit_frame', 'mac_pin_edit_ready', 'mac_pin_edit_output',
     ])
   } finally {
