@@ -142,3 +142,11 @@ Esc 经 AppKit 本地事件处理。它只接收当前会话的可见遮罩事�
 内测 App 位于 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-SizeBadge-9086c850-20261207/UiPilot_tools.app`，源码 `9086c8508c03e3c4286910e45a7373ef6ca8d255`，构建时工作树干净。主程序 SHA-256 `98d442b4c56819851bd7ce237d69498c85624038bbbe17b975a351ea2c34c865`，交付清单 SHA-256 `93d6d7cce5aa3faa4a46ab52044a40208c955f5ac9d2a50d07e37a36449a9ec2`。arm64、深度严格签名、54 项 Bundle 库存及嵌入辅助程序哈希校验通过。
 
 前端截图回归 18 项、macOS 截图回归 18 项、ACL 9 项及生产构建通过。隐藏的 AppKit／WKWebView 使用合成图像验证三块可见区域、斜对角 `pt` 标签和标注写回。Windows 交叉编译和四项离线布局测试通过，真机外观待验收。下一项手工复测为在新版贴图上右键选择「标注」，确认紧贴按钮的背景与斜对角的 `pt` 尺寸标签。
+
+### 2026-12-07 小贴图标注工具栏与尺寸标签裁切修复
+
+用户在 `9086c850` 上报告小贴图进入标注时，工具栏和尺寸标签显示不全。Core Animation 像素回归复现了 WKWebView 翻转坐标与遮罩重复翻转的裁切。修复后遮罩直接使用宿主图层的坐标，特别矮的贴图增加标签空间并维持原图位置。
+
+使用 188×172 和 24×12 的合成贴图完成隐藏 AppKit／WKWebView 测试。两种尺寸下按钮与 `pt` 标签完整落在可视范围内，标签与工具栏无交叠，点击勾形确认可写回预期标注像素。原生截图回归 20 项、前端定向回归 7 项、ACL 9 项及生产构建通过。小贴图外观待用户复测。
+
+内测 App 位于 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-SmallPin-9d2b55cc-20261207/UiPilot_tools.app`，源码 `9d2b55cca8249d65d9d5a7a038ae0bc2ab048163`，构建时工作树干净。主程序 SHA-256 `ce8133148f73a21334efb2868307c3e3fc67134d9b2637c1aa9c6857ea2b950a`，交付清单 SHA-256 `c9f44bebacd1cbbd2c012dcf62141d19efee568eff5464cd0fd5a084f01701f0`。arm64、深度严格签名、54 项 Bundle 文件与嵌入辅助程序哈希校验通过。
