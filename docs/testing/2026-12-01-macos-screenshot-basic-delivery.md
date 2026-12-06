@@ -158,3 +158,5 @@ Esc 经 AppKit 本地事件处理。它只接收当前会话的可见遮罩事�
 三次隐藏 AppKit／WKWebView 合成贴图检查覆盖普通位置、屏幕上缘和极小贴图靠近下缘。展开文字、马赛克和实心矩形设置时，标签坐标不变且与画面和工具栏分离，标注可写回。前端截图 7 项、原生截图 20 项、ACL 9 项与生产构建通过。Windows 交叉编译和五项离线布局检查通过，Windows 真机待验收。
 
 内测 App 位于 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-OutsideSize-c71bf7da-20261207/UiPilot_tools.app`，源码 `c71bf7da39210ba94c785de83ec41c4e7770f658`，构建时工作树干净。主程序 SHA-256 `e39a4b60781a90bb50ef17c252836c4299c2b4b61182675b37d756cbc4d7868f`，交付清单 SHA-256 `1c4de51ed564f89d5962941e7bac0c726abda92f171504cbf9a60997ee343edb`。arm64、深度严格签名、54 项 Bundle 文件及嵌入辅助程序哈希校验通过。
+
+用户在 `c71bf7da` 实测贴图标注，点击「文字」展开设置后，`pt` 尺寸标签仍在图像外侧且位置未移动。macOS 贴图尺寸标签这项标记为实机通过。
