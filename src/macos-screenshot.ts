@@ -281,7 +281,7 @@ async function changeSelection(bounds: Region, restore?: boolean) {
 
 function history(forward: boolean) {
   const target = editor?.target(forward)
-  if (target && !exporting && !markDrag && !resizeDrag) void changeSelection(target.region, forward)
+  if (target && ready && !exporting && !textDraft && !markDrag && !resizeDrag) void changeSelection(target.region, forward)
 }
 
 function editPointerDown(event: PointerEvent) {
@@ -515,7 +515,10 @@ async function initialize() {
   document.documentElement.dataset.colorScheme = info.theme === 'system'
     ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : info.theme
   const overlay = getCurrentWebviewWindow()
-  await overlay.listen('mac-shot://clear', () => { if (!drag && !exporting) clear() })
+  await Promise.all([
+    overlay.listen('mac-shot://clear', () => { if (!drag && !exporting) clear() }),
+    overlay.listen<boolean>('mac-shot://history', ({ payload }) => { if (typeof payload === 'boolean') history(payload) }),
+  ])
   frame.src = info.frame
   try {
     await frame.decode()

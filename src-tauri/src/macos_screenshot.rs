@@ -225,6 +225,14 @@ fn capture_owns_escape(active: bool, waiting: bool, event_window: Option<usize>,
     }
 }
 
+fn history_shortcut(character: &str, modifiers: objc2_app_kit::NSEventModifierFlags) -> Option<bool> {
+    use objc2_app_kit::NSEventModifierFlags as Flags;
+    (character.eq_ignore_ascii_case("z")
+        && modifiers.contains(Flags::Command)
+        && !modifiers.intersects(Flags::Option | Flags::Control))
+        .then(|| modifiers.contains(Flags::Shift))
+}
+
 fn install_input_monitor(app: &AppHandle, token: String) -> bool {
     use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWindow};
     let app = app.clone();
@@ -237,13 +245,17 @@ fn install_input_monitor(app: &AppHandle, token: String) -> bool {
         }
         let main_modifiers = NSEventModifierFlags::Command | NSEventModifierFlags::Option
             | NSEventModifierFlags::Control | NSEventModifierFlags::Shift;
+        let modifiers = e.modifierFlags();
+        let escape = e.keyCode() == 53 && !modifiers.intersects(main_modifiers);
+        let history = if modifiers.contains(NSEventModifierFlags::Command) {
+            e.charactersIgnoringModifiers()
+                .and_then(|character| history_shortcut(&character.to_string(), modifiers))
+        } else { None };
+        if !escape && history.is_none() { return event.as_ptr(); }
         let Some(main) = objc2::MainThreadMarker::new() else { return event.as_ptr(); };
-        if e.keyCode() != 53 || e.modifierFlags().intersects(main_modifiers) {
-            return event.as_ptr();
-        }
         let ns_app = NSApplication::sharedApplication(main);
         let event_window = e.window(main).or_else(|| ns_app.keyWindow()).map(|w| &*w as *const NSWindow as usize);
-        let (labels, waiting) = {
+        let (labels, waiting, selected_display) = {
             let state = app.state::<Controller>();
             let slot = state.0.lock().unwrap();
             let Some(session) = slot.as_ref().filter(|session|
@@ -253,8 +265,25 @@ fn install_input_monitor(app: &AppHandle, token: String) -> bool {
                 .map(|display| (session.label(display.id), display.clone()))
                 .collect::<Vec<_>>();
             let waiting = *session.startup.borrow() == Startup::Waiting;
-            (labels, waiting)
+            let selected_display = session.selection.map(|(id, _)| id);
+            (labels, waiting, selected_display)
         };
+        if let Some(redo) = history {
+            // AppKit can dispatch Undo as a key equivalent before WebKit receives keydown.
+            let Some((label, display)) = labels.iter().find(|(_, d)| Some(d.id) == selected_display)
+                else { return event.as_ptr(); };
+            let Some(window) = app.get_webview_window(label) else { return event.as_ptr(); };
+            if !ns_app.isActive() || event_window.is_none()
+                || window.ns_window().ok().map(|raw| raw as usize) != event_window
+                || !native::overlay_verified(&window, display)
+            {
+                return event.as_ptr();
+            }
+            if e.isARepeat() || window.emit_to(tauri::EventTarget::webview_window(label), "mac-shot://history", redo).is_ok() {
+                return std::ptr::null_mut();
+            }
+            return event.as_ptr();
+        }
         let masks = labels.into_iter().filter_map(|(label, display)| {
             let window = app.get_webview_window(&label)?;
             if !native::overlay_verified(&window, &display) { return None; }
@@ -1212,6 +1241,18 @@ pub(crate) async fn mac_shot_cancel(window: WebviewWindow) -> Result<(), String>
 mod tests {
     use super::*;
     use crate::macos_capture::Rect;
+
+    #[test]
+    fn native_history_shortcut_requires_command_z_and_shift_selects_redo() {
+        use objc2_app_kit::NSEventModifierFlags as Flags;
+        assert_eq!(history_shortcut("z", Flags::Command), Some(false));
+        assert_eq!(history_shortcut("Z", Flags::Command | Flags::Shift), Some(true));
+        assert_eq!(history_shortcut("z", Flags::Command | Flags::CapsLock), Some(false));
+        for modifiers in [Flags::empty(), Flags::Shift, Flags::Control | Flags::Command, Flags::Option | Flags::Command] {
+            assert_eq!(history_shortcut("z", modifiers), None);
+        }
+        assert_eq!(history_shortcut("y", Flags::Command), None);
+    }
 
     #[test]
     fn edited_png_is_reencoded_only_at_the_authorized_selection_dimensions() {
