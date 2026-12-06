@@ -135,7 +135,7 @@ test('G0 is an explicit local build with separate dashboard and input-only overl
 test('Mac screenshot preview limits capture to the launcher and output to the overlay', () => {
   const security = read('tauri.macos-screenshot.conf.json').app.security;
   const selected = security.capabilities;
-  assert.deepEqual(selected, ['macos-main', 'macos-screenshot-main', 'macos-screenshot-overlay']);
+  assert.deepEqual(selected, ['macos-main', 'macos-screenshot-main', 'macos-screenshot-overlay', 'macos-screenshot-pin-editor']);
   assert.equal(security.csp.replace(' mac-shot-frame:', ''), read('tauri.conf.json').app.security.csp);
   assert.equal(read('tauri.macos-screenshot.conf.json').identifier, undefined);
   const main = read('capabilities/macos-screenshot-main.json');
@@ -143,7 +143,9 @@ test('Mac screenshot preview limits capture to the launcher and output to the ov
   assert.deepEqual(main.webviews, ['main']);
   assert.deepEqual(main.permissions, ['allow-start-screenshot', 'allow-select-screenshot-save-directory', 'allow-set-screenshot-save-directory']);
   assert.deepEqual(overlay.webviews, ['mac-shot-*']);
-  for (const acl of [main, overlay]) {
+  const editor = read('capabilities/macos-screenshot-pin-editor.json');
+  assert.deepEqual(editor.webviews, ['mac-pin-editor-*']);
+  for (const acl of [main, overlay, editor]) {
     assert.deepEqual(acl.platforms, ['macOS']);
     assert.equal(acl.remote, undefined);
     assert.equal(acl.windows, undefined);
@@ -152,4 +154,11 @@ test('Mac screenshot preview limits capture to the launcher and output to the ov
   assert.deepEqual(overlay.permissions.filter(p => !p.startsWith('core:')).sort(),
     ['allow-mac-shot-cancel', 'allow-mac-shot-frame', 'allow-mac-shot-info', 'allow-mac-shot-output', 'allow-mac-shot-output-edited', 'allow-mac-shot-preview-painted', 'allow-mac-shot-probe', 'allow-mac-shot-ready', 'allow-mac-shot-select', 'allow-mac-shot-typing']);
   assert.ok(!read('capabilities/macos-main.json').permissions.includes('allow-mac-shot-probe'));
+  const editorPermissions = editor.permissions.filter(p => !p.startsWith('core:')).sort();
+  assert.deepEqual(editorPermissions, ['allow-mac-pin-edit-apply', 'allow-mac-pin-edit-cancel',
+    'allow-mac-pin-edit-frame', 'allow-mac-pin-edit-theme', 'allow-mac-pin-edit-typing']);
+  for (const action of editorPermissions) {
+    assert.ok(!main.permissions.includes(action) && !overlay.permissions.includes(action)
+      && !read('capabilities/macos-main.json').permissions.includes(action));
+  }
 });

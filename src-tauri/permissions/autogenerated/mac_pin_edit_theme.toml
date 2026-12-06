@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mac-pin-edit-theme"
+description = "Enables the mac_pin_edit_theme command without any pre-configured scope."
+commands.allow = ["mac_pin_edit_theme"]
+
+[[permission]]
+identifier = "deny-mac-pin-edit-theme"
+description = "Denies the mac_pin_edit_theme command without any pre-configured scope."
+commands.deny = ["mac_pin_edit_theme"]

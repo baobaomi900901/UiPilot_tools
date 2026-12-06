@@ -14,6 +14,9 @@ use tokio_util::sync::CancellationToken;
 use crate::macos_g0::screenshot as elements;
 use crate::{host_capabilities, macos_capture::{self as native, Display}, result_registry::ResultRegistries, settings::{ManagedBuiltinFeature, SettingsStore, ThemePreference}};
 
+#[path = "macos_screenshot/pin.rs"]
+pub(crate) mod pin;
+
 const OVERLAY: &str = "macos-screenshot.html";
 const PREFIX: &str = "mac-shot-";
 const PERMISSION: &str = "请在「系统设置 → 隐私与安全性 → 屏幕与系统录音」允许 UiPilot 后重试。";
@@ -983,85 +986,6 @@ fn save_png<T>(directory: &Path, png: &[u8], admit: impl FnOnce() -> std::io::Re
     result
 }
 
-objc2::define_class!(
-    #[unsafe(super(objc2_app_kit::NSImageView))]
-    #[thread_kind = objc2::MainThreadOnly]
-    struct ShotPinImageView;
-
-    impl ShotPinImageView {
-        #[unsafe(method(acceptsFirstResponder))]
-        fn accepts_first_responder(&self) -> bool { true }
-
-        #[unsafe(method(acceptsFirstMouse:))]
-        fn accepts_first_mouse(&self, _event: Option<&objc2_app_kit::NSEvent>) -> bool { true }
-
-        #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &objc2_app_kit::NSEvent) {
-            if let Some(window) = self.window() {
-                window.makeFirstResponder(Some(self));
-                window.performWindowDragWithEvent(event);
-            }
-        }
-
-        #[unsafe(method(rightMouseDown:))]
-        fn right_mouse_down(&self, _event: &objc2_app_kit::NSEvent) {
-            if let Some(window) = self.window() { window.close(); }
-        }
-
-        #[unsafe(method(keyDown:))]
-        fn key_down(&self, event: &objc2_app_kit::NSEvent) {
-            use objc2_app_kit::NSEventModifierFlags;
-            let modifiers = NSEventModifierFlags::Command | NSEventModifierFlags::Control
-                | NSEventModifierFlags::Option | NSEventModifierFlags::Shift;
-            if event.keyCode() == 53 && !event.modifierFlags().intersects(modifiers) {
-                if let Some(window) = self.window().filter(|window| !event.isARepeat() && window.isKeyWindow()) {
-                    window.close();
-                }
-            } else {
-                unsafe { objc2::msg_send![super(self), keyDown: event] }
-            }
-        }
-    }
-);
-
-fn show_pin(app: &AppHandle, png: &[u8], display: &Display, pixels: Pixels) -> Result<(), String> {
-    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSImage, NSImageScaling, NSWindow};
-    use objc2_foundation::{NSData, NSPoint};
-    const ERROR: &str = "无法贴图，请重试。";
-    if app.windows().keys().filter(|label| label.starts_with("mac-pin-")).count() >= 8 {
-        return Err("贴图已达到上限，请先关闭一张。".into());
-    }
-    let main = MainThreadMarker::new().ok_or(ERROR)?;
-    let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))
-        .filter(|image| image.isValid()).ok_or(ERROR)?;
-    let sx = display.bounds.width / display.pixel_width as f64;
-    let sy = display.bounds.height / display.pixel_height as f64;
-    let window = tauri::window::WindowBuilder::new(app, format!("mac-pin-{}", native::token().map_err(|_| ERROR)?))
-        .title("UiPilot 贴图").visible(false).decorations(false).resizable(false).minimizable(false)
-        .inner_size(pixels.width as f64 * sx, pixels.height as f64 * sy)
-        .always_on_top(true).build().map_err(|_| ERROR)?;
-    let result = (|| {
-        let raw = window.ns_window().map_err(|_| ERROR)?.cast::<NSWindow>();
-        let native_window = unsafe { raw.as_ref() }.ok_or(ERROR)?;
-        let content = native_window.contentView().ok_or(ERROR)?;
-        let view = ShotPinImageView::alloc(main).set_ivars(());
-        let view: objc2::rc::Retained<ShotPinImageView> =
-            unsafe { objc2::msg_send![super(view), initWithFrame: content.bounds()] };
-        view.setImageScaling(NSImageScaling::ScaleAxesIndependently);
-        view.setImage(Some(&image));
-        native_window.setContentView(Some(&view));
-        native_window.makeFirstResponder(Some(&view));
-        native_window.setFrameTopLeftPoint(NSPoint::new(
-            display.bounds.x + pixels.x as f64 * sx,
-            native::primary_height() - display.bounds.y - pixels.y as f64 * sy,
-        ));
-        window.show().map_err(|_| ERROR)
-    })();
-    if result.is_err() { let _ = window.destroy(); }
-    result.map_err(str::to_owned)
-}
-
 #[tauri::command]
 pub(crate) async fn mac_shot_output(window: WebviewWindow, action: Output) -> Result<(), String> {
     write_output(window, action, None).await
@@ -1120,7 +1044,7 @@ async fn write_output(window: WebviewWindow, action: Output, edited: Option<Vec<
                 let session = owned(&slot, &owner)?;
                 if !still_visible(&app, session) { return Err(LAYOUT.into()); }
                 drop(slot);
-                show_pin(&app, &png, &display, pixels)
+                pin::show(&app, png, &display, pixels)
             }).await?,
             Output::Save => {
                 let owner_for_check = owner.clone();
@@ -1174,37 +1098,45 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+type FolderChoice = tokio::sync::oneshot::Receiver<Result<Option<PathBuf>, &'static str>>;
+
+fn choose_save_folder(parent: &objc2_app_kit::NSWindow) -> Result<FolderChoice, &'static str> {
+    use objc2::{MainThreadOnly, rc::Retained};
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::NSString;
+    const ERROR: &str = "无法选择截图保存文件夹。";
+    if SAVE_PANEL.with_borrow(Option::is_some) { return Err(ERROR); }
+    let panel = NSOpenPanel::openPanel(parent.mtm());
+    panel.setTitle(Some(&NSString::from_str("选择截图保存文件夹")));
+    panel.setCanChooseDirectories(true);
+    panel.setCanChooseFiles(false);
+    panel.setAllowsMultipleSelection(false);
+    panel.setCanCreateDirectories(true);
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let send = std::cell::RefCell::new(Some(send));
+    SAVE_PANEL.with_borrow_mut(|slot| *slot = Some(panel.clone()));
+    let done = block2::RcBlock::new(move |response| {
+        let panel: Option<Retained<NSOpenPanel>> = SAVE_PANEL.with_borrow_mut(Option::take);
+        let path = if response == NSModalResponseOK {
+            panel.and_then(|panel| panel.URL()).and_then(|url| url.to_file_path())
+                .map(Some).ok_or(ERROR)
+        } else { Ok(None) };
+        if let Some(send) = send.borrow_mut().take() { let _ = send.send(path); }
+    });
+    panel.beginSheetModalForWindow_completionHandler(parent, &done);
+    Ok(receive)
+}
+
 #[tauri::command]
 pub(crate) async fn select_screenshot_save_directory(window: WebviewWindow) -> Result<Option<SaveDirectory>, String> {
-    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSWindow};
-    use objc2_foundation::NSString;
+    use objc2_app_kit::NSWindow;
     const ERROR: &str = "无法选择截图保存文件夹。";
     host_capabilities::require_main(&window).map_err(str::to_owned)?;
     let app = window.app_handle().clone();
     let receive = main_thread(&app, move |_| {
-        if SAVE_PANEL.with_borrow(Option::is_some) { return Err(ERROR); }
-        let main = objc2::MainThreadMarker::new().ok_or(ERROR)?;
         let ptr = window.ns_window().map_err(|_| ERROR)?.cast::<NSWindow>();
         let parent = unsafe { ptr.as_ref() }.ok_or(ERROR)?;
-        let panel = NSOpenPanel::openPanel(main);
-        panel.setTitle(Some(&NSString::from_str("选择截图保存文件夹")));
-        panel.setCanChooseDirectories(true);
-        panel.setCanChooseFiles(false);
-        panel.setAllowsMultipleSelection(false);
-        panel.setCanCreateDirectories(true);
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let send = std::cell::RefCell::new(Some(send));
-        SAVE_PANEL.with_borrow_mut(|slot| *slot = Some(panel.clone()));
-        let done = block2::RcBlock::new(move |response| {
-            let panel = SAVE_PANEL.with_borrow_mut(Option::take);
-            let path = if response == NSModalResponseOK {
-                panel.and_then(|panel| panel.URL()).and_then(|url| url.to_file_path())
-                    .map(Some).ok_or(ERROR)
-            } else { Ok(None) };
-            if let Some(send) = send.borrow_mut().take() { let _ = send.send(path); }
-        });
-        panel.beginSheetModalForWindow_completionHandler(parent, &done);
-        Ok(receive)
+        choose_save_folder(parent)
     }).await??;
     let Some(directory) = receive.await.map_err(|_| ERROR)?? else { return Ok(None); };
     let destination = app.clone();

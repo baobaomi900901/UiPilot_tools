@@ -126,3 +126,17 @@ button:disabled { opacity: .6; }
   box-shadow: 0 0 0 1px #000;
   border-radius: 50%;
 }
+
+#capture[data-pin-editor] { background: var(--uipilot-ui-background); cursor: default; }
+#capture[data-pin-editor] #frame { inset: auto; }
+#capture[data-pin-editor] #selection { outline: none; box-shadow: none; }
+#capture[data-pin-editor] #selection [data-edge] { display: none; }
+#capture[data-pin-editor] #toolbar { bottom: 12px; left: 50%; transform: translateX(-50%); }
+#capture[data-pin-editor] #apply {
+  width: auto;
+  padding-inline: 10px;
+  background: var(--uipilot-ui-primary);
+  color: var(--uipilot-ui-primary-foreground);
+}
+#capture[data-pin-editor][data-text-hit="content"] { cursor: text; }
+#capture[data-pin-editor][data-text-hit="border"] { cursor: move; }

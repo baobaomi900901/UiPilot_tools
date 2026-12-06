@@ -23,6 +23,9 @@ const frame = document.querySelector<HTMLImageElement>('#frame')!
 const selection = document.querySelector<HTMLElement>('#selection')!
 const toolbar = document.querySelector<HTMLElement>('#toolbar')!
 const size = document.querySelector<HTMLOutputElement>('#size')!
+const view = getCurrentWebviewWindow()
+const pinned = view.label?.startsWith('mac-pin-editor-') === true
+const apply = document.querySelector<HTMLButtonElement>('#apply')!
 const copy = document.querySelector<HTMLButtonElement>('#copy')!
 const save = document.querySelector<HTMLButtonElement>('#save')!
 const cancel = document.querySelector<HTMLButtonElement>('#cancel')!
@@ -58,6 +61,7 @@ let exporting = false
 let editor: ShotEditor | undefined
 let tool: Tool | undefined
 let editableFrame: HTMLImageElement | undefined
+let pinBounds: Region | undefined
 let paintRequest = 0
 let textDraft: { edit: TextEdit; index?: number } | undefined
 let textDrag: { pointer: number; start: Point; hit: TextHit; edit: TextEdit } | undefined
@@ -67,8 +71,19 @@ let hintText = hint.textContent ?? ''
 const finderHint = '访达控件预览 · 单击固定矩形或拖框 · Esc 取消'
 const visualHint = '访达控件预览 · 拖动选择区域 · Esc 取消'
 const point = (event: PointerEvent) => ({ x: clamp(event.clientX, innerWidth), y: clamp(event.clientY, innerHeight) })
-const physical = ({ x, y }: Point) => ({ x: Math.floor(x * frame.naturalWidth / innerWidth), y: Math.floor(y * frame.naturalHeight / innerHeight) })
-const scale = () => frame.naturalWidth / innerWidth
+const frameBounds = () => pinBounds ?? { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
+const scale = () => {
+  const bounds = frameBounds()
+  return frame.naturalWidth / (bounds.right - bounds.left)
+}
+const verticalScale = () => {
+  const bounds = frameBounds()
+  return frame.naturalHeight / (bounds.bottom - bounds.top)
+}
+const physical = ({ x, y }: Point) => {
+  const bounds = frameBounds()
+  return { x: Math.floor((x - bounds.left) * scale()), y: Math.floor((y - bounds.top) * verticalScale()) }
+}
 const errorMessage = (error: unknown) => typeof error === 'string' ? error : '截图操作未完成，请重试。'
 
 function clear() {
@@ -158,6 +173,7 @@ async function probeHover() {
 }
 
 function arrangeToolbar(rect: Region) {
+  if (pinned) return
   const margin = 8
   toolbar.style.left = `${Math.max(margin, Math.min(rect.right - toolbar.offsetWidth, innerWidth - toolbar.offsetWidth - margin))}px`
   const below = rect.bottom + margin
@@ -191,7 +207,7 @@ function showActions(rect: Region, pixels: Pixels) {
   hint.hidden = true
   toolbar.hidden = false
   refresh()
-  copy.focus({ preventScroll: true })
+  ;(pinned ? apply : copy).focus({ preventScroll: true })
 }
 
 function paint() {
@@ -204,9 +220,7 @@ function paint() {
   }
   if (textDraft?.index !== undefined) marks = marks.filter((_, index) => index !== textDraft?.index)
   if (!marks.length) { canvas.hidden = true; return }
-  const sx = innerWidth / frame.naturalWidth, sy = innerHeight / frame.naturalHeight
-  Object.assign(canvas.style, { left: `${pixels.x * sx}px`, top: `${pixels.y * sy}px`,
-    width: `${pixels.width * sx}px`, height: `${pixels.height * sy}px` })
+  positionOnScreen(canvas, pixelBounds(pixels))
   renderEdits(canvas, editableFrame, pixels, marks)
   canvas.hidden = false
 }
@@ -225,14 +239,14 @@ function commitMark(edit: Edit, index?: number) {
 }
 
 function positionOnScreen(node: HTMLElement, bounds: Region) {
-  const sx = innerWidth / frame.naturalWidth, sy = innerHeight / frame.naturalHeight
+  const image = frameBounds()
   Object.assign(node.style, {
-    left: `${bounds.left * sx}px`, top: `${bounds.top * sy}px`,
-    width: `${(bounds.right - bounds.left) * sx}px`, height: `${(bounds.bottom - bounds.top) * sy}px`,
+    left: `${image.left + bounds.left / scale()}px`, top: `${image.top + bounds.top / verticalScale()}px`,
+    width: `${(bounds.right - bounds.left) / scale()}px`, height: `${(bounds.bottom - bounds.top) / verticalScale()}px`,
   })
 }
 
-const textPadding = () => ({ x: 5 * scale(), y: 5 * frame.naturalHeight / innerHeight })
+const textPadding = () => ({ x: 5 * scale(), y: 5 * verticalScale() })
 
 function findText(at: Point) {
   if (!editor || !editableFrame || (tool && tool !== 'text') || !contains(editor.current.region, at)) return
@@ -255,6 +269,8 @@ function hoverText(at: Point) {
   showTextOutline(hit?.outline, hit?.part)
 }
 
+const setTyping = (active: boolean) => invoke(pinned ? 'mac_pin_edit_typing' : 'mac_shot_typing', { active })
+
 async function beginText(at: Point, hit?: TextHit) {
   if (!editor || textDraft) return
   const owner = editor
@@ -264,10 +280,10 @@ async function beginText(at: Point, hit?: TextHit) {
   }
   selecting = true
   showTextOutline()
-  try { await invoke('mac_shot_typing', { active: true }) }
+  try { await setTyping(true) }
   catch (error) { status.textContent = errorMessage(error); return }
   finally { selecting = false }
-  if (editor !== owner) { void invoke('mac_shot_typing', { active: false }).catch(() => {}); return }
+  if (editor !== owner) { void setTyping(false).catch(() => {}); return }
   textDraft = { edit, index: hit?.index }
   tool = 'text'
   textInput.textContent = edit.content
@@ -296,7 +312,7 @@ function layoutText() {
   positionOnScreen(textLayer, clip)
   Object.assign(textInput.style, {
     left: `${(edit.origin.x - clip.left) / scale()}px`,
-    top: `${(edit.origin.y - clip.top) * innerHeight / frame.naturalHeight}px`,
+    top: `${(edit.origin.y - clip.top) / verticalScale()}px`,
     fontSize: `${edit.fontSize / scale()}px`, fontFamily: textFontFamily,
     lineHeight: String(textLineHeight), color: edit.color,
   })
@@ -310,7 +326,7 @@ function finishText(saveText: boolean) {
   textDraft = undefined
   tool = undefined
   textLayer.hidden = true
-  void invoke('mac_shot_typing', { active: false }).catch(() => {})
+  void setTyping(false).catch(() => {})
   if (saveText && content.trim() && (previous?.kind !== 'text'
     || content !== previous.content || edit.fontSize !== previous.fontSize || edit.color !== previous.color)) {
     commitMark({ ...edit, content }, index)
@@ -338,7 +354,12 @@ async function changeSelection(bounds: Region, restore?: boolean) {
 
 function history(forward: boolean) {
   const target = editor?.target(forward)
-  if (target && ready && !exporting && !textDraft && !textDrag && !markDrag && !resizeDrag) void changeSelection(target.region, forward)
+  if (!target || !ready || exporting || textDraft || textDrag || markDrag || resizeDrag) return
+  if (pinned) {
+    editor?.restore(forward, target.pixels)
+    showTextOutline()
+    refresh()
+  } else void changeSelection(target.region, forward)
 }
 
 function editPointerDown(event: PointerEvent) {
@@ -407,7 +428,7 @@ capture.addEventListener('pointerdown', event => {
   if (!ready || exporting || selecting || drag || resizeDrag || markDrag || textDrag || event.button !== 0
     || (event.target as HTMLElement).closest('#toolbar, #text-editor')) return
   event.preventDefault()
-  if (editPointerDown(event)) return
+  if (editPointerDown(event) || pinned) return
   const start = point(event)
   const element = hover && hover.sequence !== null && contains(hover.region, start)
     && (hover.kind === 'verified' || paintedFinder === hover.sequence) ? hover : undefined
@@ -523,10 +544,10 @@ capture.addEventListener('pointerup', async event => {
 })
 
 function close() {
-  if (!exporting) void invoke('mac_shot_cancel').catch(error => { status.textContent = errorMessage(error) })
+  if (!exporting) void invoke(pinned ? 'mac_pin_edit_cancel' : 'mac_shot_cancel').catch(error => { status.textContent = errorMessage(error) })
 }
 
-type Output = 'copy' | 'save' | 'pin'
+type Output = 'copy' | 'save' | 'pin' | 'apply'
 
 async function output(action: Output) {
   if (!editor || exporting || selecting || markDrag || textDrag || resizeDrag) return
@@ -537,15 +558,22 @@ async function output(action: Output) {
   status.textContent = ''
   brushCursor.hidden = true
   try {
-    if (editor.current.edits.length) {
+    if (pinned && !editor.current.edits.length) {
+      await invoke('mac_pin_edit_cancel')
+    } else if (editor.current.edits.length) {
       paint()
       const png = await new Promise<Blob>((resolve, reject) =>
         canvas.toBlob(blob => blob ? resolve(blob) : reject('无法编码标注截图。'), 'image/png'))
       if (png.size > 80 * 1024 * 1024) throw '标注截图过大，请缩小选区。'
-      const bytes = new Uint8Array(png.size + 1)
-      bytes[0] = { copy: 0, save: 1, pin: 2 }[action]
-      bytes.set(new Uint8Array(await png.arrayBuffer()), 1)
-      await invoke('mac_shot_output_edited', bytes)
+      const buffer = await png.arrayBuffer()
+      if (action === 'apply') {
+        await invoke('mac_pin_edit_apply', new Uint8Array(buffer))
+      } else {
+        const bytes = new Uint8Array(png.size + 1)
+        bytes[0] = { copy: 0, save: 1, pin: 2 }[action]
+        bytes.set(new Uint8Array(buffer), 1)
+        await invoke('mac_shot_output_edited', bytes)
+      }
     } else {
       await invoke('mac_shot_output', { action })
     }
@@ -554,7 +582,7 @@ async function output(action: Output) {
     exporting = false
     toolbarControls.forEach(control => { control.disabled = false })
     refresh()
-    ;({ copy, save, pin }[action]).focus({ preventScroll: true })
+    ;({ copy, save, pin, apply }[action]).focus({ preventScroll: true })
   }
 }
 
@@ -570,6 +598,7 @@ redo.addEventListener('click', () => { finishText(true); history(true) })
 copy.addEventListener('click', () => void output('copy'))
 save.addEventListener('click', () => void output('save'))
 pin.addEventListener('click', () => void output('pin'))
+apply.addEventListener('click', () => void output('apply'))
 for (const option of [fontSize, color]) option.addEventListener('change', () => {
   if (!textDraft) return
   textDraft.edit.fontSize = Number(fontSize.value) * scale()
@@ -593,12 +622,17 @@ document.addEventListener('keydown', event => {
     close()
   } else if (event.metaKey && !event.altKey && !event.ctrlKey && editor) {
     const key = event.key.toLowerCase()
-    if (!['c', 's', 'z'].includes(key)) return
+    if (pinned && key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      if (!event.repeat) void output('apply')
+      return
+    }
+    if (pinned ? key !== 'z' : !['c', 's', 'z'].includes(key)) return
     event.preventDefault()
     if (event.repeat) return
     if (key === 'z') history(event.shiftKey)
     else if (!event.shiftKey) void output(key === 'c' ? 'copy' : 'save')
-  } else if (editor && !exporting && !event.metaKey && !event.ctrlKey && !event.altKey
+  } else if (!pinned && editor && !exporting && !event.metaKey && !event.ctrlKey && !event.altKey
     && !textDrag && (event.target === capture || event.target instanceof HTMLButtonElement)) {
     const amount = event.shiftKey ? 10 : 1
     const delta = { ArrowLeft: { x: -amount, y: 0 }, ArrowRight: { x: amount, y: 0 },
@@ -611,14 +645,18 @@ document.addEventListener('keydown', event => {
   }
 })
 
+type Theme = 'light' | 'dark' | 'system'
+function setTheme(theme: Theme) {
+  document.documentElement.dataset.colorScheme = theme === 'system'
+    ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme
+}
+
 async function initialize() {
-  const info = await invoke<{ frame: string; theme: 'light' | 'dark' | 'system'; elements: boolean }>('mac_shot_info')
-  document.documentElement.dataset.colorScheme = info.theme === 'system'
-    ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : info.theme
-  const overlay = getCurrentWebviewWindow()
+  const info = await invoke<{ frame: string; theme: Theme; elements: boolean }>('mac_shot_info')
+  setTheme(info.theme)
   await Promise.all([
-    overlay.listen('mac-shot://clear', () => { if (!drag && !exporting) clear() }),
-    overlay.listen<boolean>('mac-shot://history', ({ payload }) => { if (typeof payload === 'boolean') history(payload) }),
+    view.listen('mac-shot://clear', () => { if (!drag && !exporting) clear() }),
+    view.listen<boolean>('mac-shot://history', ({ payload }) => { if (typeof payload === 'boolean') history(payload) }),
   ])
   frame.src = info.frame
   try {
@@ -657,7 +695,34 @@ async function loadEditableFrame() {
   }
 }
 
-void initialize().catch(error => {
+async function initializePin() {
+  document.title = '贴图标注'
+  capture.setAttribute('data-pin-editor', '')
+  copy.hidden = save.hidden = pin.hidden = hint.hidden = true
+  apply.hidden = false
+  await view.listen<boolean>('mac-shot://history', ({ payload }) => { if (typeof payload === 'boolean') history(payload) })
+  const [theme, bytes] = await Promise.all([
+    invoke<Theme>('mac_pin_edit_theme'),
+    invoke<ArrayBuffer>('mac_pin_edit_frame'),
+  ])
+  setTheme(theme)
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+  try {
+    frame.src = url
+    await frame.decode()
+  } finally { URL.revokeObjectURL(url) }
+  const { naturalWidth: width, naturalHeight: height } = frame
+  if (!width || !height) throw '无法显示贴图。'
+  const factor = Math.min((innerWidth - 32) / width, (innerHeight - 110) / height, 3)
+  const left = (innerWidth - width * factor) / 2, top = (innerHeight - 80 - height * factor) / 2
+  pinBounds = { left, top, right: left + width * factor, bottom: top + height * factor }
+  editableFrame = frame
+  positionOnScreen(frame, { left: 0, top: 0, right: width, bottom: height })
+  ready = true
+  showActions(pinBounds, { x: 0, y: 0, width, height })
+}
+
+void (pinned ? initializePin() : initialize()).catch(error => {
   status.textContent = errorMessage(error)
-  void invoke('mac_shot_ready', { report: { status: 'initializationFailed' } }).catch(() => {})
+  if (!pinned) void invoke('mac_shot_ready', { report: { status: 'initializationFailed' } }).catch(() => {})
 })

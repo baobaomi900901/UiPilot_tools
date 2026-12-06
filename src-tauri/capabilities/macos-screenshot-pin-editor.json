@@ -1,0 +1,19 @@
+{
+  "identifier": "macos-screenshot-pin-editor",
+  "description": "Image and annotation commands for the current local Mac pin editor",
+  "platforms": [
+    "macOS"
+  ],
+  "webviews": [
+    "mac-pin-editor-*"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-mac-pin-edit-theme",
+    "allow-mac-pin-edit-frame",
+    "allow-mac-pin-edit-typing",
+    "allow-mac-pin-edit-apply",
+    "allow-mac-pin-edit-cancel"
+  ]
+}

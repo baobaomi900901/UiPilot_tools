@@ -2,7 +2,7 @@
   "build": { "beforeBuildCommand": "npm run build -- --mode macos-screenshot" },
   "app": {
     "security": {
-      "capabilities": ["macos-main", "macos-screenshot-main", "macos-screenshot-overlay"],
+      "capabilities": ["macos-main", "macos-screenshot-main", "macos-screenshot-overlay", "macos-screenshot-pin-editor"],
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: mac-shot-frame: uipilot-public-plugin: http://uipilot-public-plugin.localhost; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'"
     }
   },

@@ -41,7 +41,9 @@ macos-screenshot-elements = ["macos-screenshot-preview"]
 macos-screenshot-preview = [
     "dep:objc2-screen-capture-kit", "dep:objc2-core-graphics",
     "objc2-app-kit/NSImageView", "objc2-app-kit/NSControl", "objc2-app-kit/NSCell",
-    "objc2-app-kit/NSView",
+    "objc2-app-kit/NSView", "objc2-app-kit/NSAlert", "objc2-app-kit/NSColor",
+    "objc2-app-kit/NSGraphics", "objc2-app-kit/NSMenu", "objc2-app-kit/NSMenuItem",
+    "objc2-app-kit/NSShadow", "objc2-app-kit/NSScreen", "objc2-app-kit/NSCursor", "objc2-app-kit/NSTrackingArea",
 ]
 macos-find-system-qa = ["macos-find-preview"]
 macos-find-qa-probe = ["macos-find-system-qa"]
