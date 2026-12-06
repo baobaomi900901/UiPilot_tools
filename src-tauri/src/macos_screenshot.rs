@@ -954,9 +954,50 @@ fn save_png<T>(directory: &Path, png: &[u8], admit: impl FnOnce() -> std::io::Re
     result
 }
 
+objc2::define_class!(
+    #[unsafe(super(objc2_app_kit::NSImageView))]
+    #[thread_kind = objc2::MainThreadOnly]
+    struct ShotPinImageView;
+
+    impl ShotPinImageView {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool { true }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&objc2_app_kit::NSEvent>) -> bool { true }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &objc2_app_kit::NSEvent) {
+            if let Some(window) = self.window() {
+                window.makeFirstResponder(Some(self));
+                window.performWindowDragWithEvent(event);
+            }
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, _event: &objc2_app_kit::NSEvent) {
+            if let Some(window) = self.window() { window.close(); }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &objc2_app_kit::NSEvent) {
+            use objc2_app_kit::NSEventModifierFlags;
+            let modifiers = NSEventModifierFlags::Command | NSEventModifierFlags::Control
+                | NSEventModifierFlags::Option | NSEventModifierFlags::Shift;
+            if event.keyCode() == 53 && !event.modifierFlags().intersects(modifiers) {
+                if let Some(window) = self.window().filter(|window| !event.isARepeat() && window.isKeyWindow()) {
+                    window.close();
+                }
+            } else {
+                unsafe { objc2::msg_send![super(self), keyDown: event] }
+            }
+        }
+    }
+);
+
 fn show_pin(app: &AppHandle, png: &[u8], display: &Display, pixels: Pixels) -> Result<(), String> {
     use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSImage, NSImageScaling, NSImageView, NSWindow};
+    use objc2_app_kit::{NSImage, NSImageScaling, NSWindow};
     use objc2_foundation::{NSData, NSPoint};
     const ERROR: &str = "无法贴图，请重试。";
     if app.windows().keys().filter(|label| label.starts_with("mac-pin-")).count() >= 8 {
@@ -968,17 +1009,20 @@ fn show_pin(app: &AppHandle, png: &[u8], display: &Display, pixels: Pixels) -> R
     let sx = display.bounds.width / display.pixel_width as f64;
     let sy = display.bounds.height / display.pixel_height as f64;
     let window = tauri::window::WindowBuilder::new(app, format!("mac-pin-{}", native::token().map_err(|_| ERROR)?))
-        .title("UiPilot 贴图").visible(false).resizable(false).minimizable(false)
+        .title("UiPilot 贴图").visible(false).decorations(false).resizable(false).minimizable(false)
         .inner_size(pixels.width as f64 * sx, pixels.height as f64 * sy)
         .always_on_top(true).build().map_err(|_| ERROR)?;
     let result = (|| {
         let raw = window.ns_window().map_err(|_| ERROR)?.cast::<NSWindow>();
         let native_window = unsafe { raw.as_ref() }.ok_or(ERROR)?;
         let content = native_window.contentView().ok_or(ERROR)?;
-        let view = NSImageView::initWithFrame(NSImageView::alloc(main), content.bounds());
+        let view = ShotPinImageView::alloc(main).set_ivars(());
+        let view: objc2::rc::Retained<ShotPinImageView> =
+            unsafe { objc2::msg_send![super(view), initWithFrame: content.bounds()] };
         view.setImageScaling(NSImageScaling::ScaleAxesIndependently);
         view.setImage(Some(&image));
         native_window.setContentView(Some(&view));
+        native_window.makeFirstResponder(Some(&view));
         native_window.setFrameTopLeftPoint(NSPoint::new(
             display.bounds.x + pixels.x as f64 * sx,
             native::primary_height() - display.bounds.y - pixels.y as f64 * sy,
