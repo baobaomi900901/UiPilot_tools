@@ -2,7 +2,7 @@
 //! authorizes publication. Each worker pumps independently of screenshot sessions.
 use super::*;
 use std::sync::{mpsc, Mutex};
-use windows::Win32::Foundation::SIZE;
+use windows::Win32::{Foundation::SIZE, System::Threading::WaitForSingleObject};
 
 #[derive(Default)]
 pub(crate) struct PinManager {
@@ -55,7 +55,7 @@ impl PinManager {
                     let _dpi = DpiContext::enter().map_err(|_| "PinFailed".to_owned())?;
                     let mut message = MSG::default();
                     let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
-                    let pin = PreparedPin::new(rect, image, &budget)?;
+                    let pin = PreparedPin::new(rect, image, &budget, Some(worker_stop.clone()))?;
                     ready
                         .send(Ok((pin.image.0 as isize, pin.shadow.0 as isize)))
                         .map_err(|_| "Cancelled".to_owned())?;
@@ -212,6 +212,7 @@ struct PinContext {
     content: BackBuffer,
     _pixels: BudgetedImage,
     shadow: Cell<HWND>,
+    stop: Option<Arc<WakeEvent>>,
 }
 struct PreparedPin {
     image: HWND,
@@ -225,6 +226,7 @@ impl PreparedPin {
         rect: PhysicalRect,
         image: BudgetedImage,
         budget: &PixelBudget,
+        stop: Option<Arc<WakeEvent>>,
     ) -> Result<Self, String> {
         let (width, height) = rect.dimensions().map_err(|e| e.to_string())?;
         if (width, height) != (image.width(), image.height()) {
@@ -260,6 +262,7 @@ impl PreparedPin {
             content,
             _pixels: image,
             shadow: Cell::new(HWND::default()),
+            stop,
         });
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -392,6 +395,51 @@ unsafe fn bitmap_bytes<'a>(
         crate::screenshot::geometry::rgba_len(width, height).map_err(|e| e.to_string())?,
     ))
 }
+const MENU_STOP_TIMER: usize = 1;
+
+fn pin_stopping(context: &PinContext) -> bool {
+    context.stop.as_ref().is_some_and(|stop| unsafe {
+        WaitForSingleObject(stop.0, 0) == WAIT_OBJECT_0
+    })
+}
+
+unsafe fn show_pin_menu(hwnd: HWND, context: &PinContext, point: POINT) {
+    if pin_stopping(context) {
+        return;
+    }
+    let Ok(menu) = CreatePopupMenu() else {
+        return;
+    };
+    if AppendMenuW(menu, MF_STRING, 1, w!("关闭贴图")).is_err() {
+        let _ = DestroyMenu(menu);
+        return;
+    }
+    // TrackPopupMenuEx has its own message loop. Poll the worker's stop
+    // event while it is open so host shutdown can leave that loop.
+    let has_stop = context.stop.is_some();
+    if has_stop && SetTimer(Some(hwnd), MENU_STOP_TIMER, 100, None) == 0 {
+        let _ = DestroyMenu(menu);
+        return;
+    }
+    let _ = SetForegroundWindow(hwnd);
+    let action = TrackPopupMenuEx(
+        menu,
+        (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+        point.x,
+        point.y,
+        hwnd,
+        None,
+    )
+    .0;
+    if has_stop {
+        let _ = KillTimer(Some(hwnd), MENU_STOP_TIMER);
+    }
+    let _ = DestroyMenu(menu);
+    if action == 1 {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
 unsafe extern "system" fn pin_proc(
     hwnd: HWND,
     message: u32,
@@ -445,37 +493,29 @@ unsafe extern "system" fn pin_proc(
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
-        WM_CONTEXTMENU => {
-            if let Ok(menu) = CreatePopupMenu() {
-                if AppendMenuW(menu, MF_STRING, 1, w!("关闭贴图")).is_ok() {
-                    let point = if lparam.0 == -1 {
-                        let mut r = RECT::default();
-                        let _ = GetWindowRect(hwnd, &mut r);
-                        POINT {
-                            x: r.left,
-                            y: r.top,
-                        }
-                    } else {
-                        POINT {
-                            x: (lparam.0 as u16 as i16) as i32,
-                            y: ((lparam.0 >> 16) as u16 as i16) as i32,
-                        }
-                    };
-                    if TrackPopupMenu(
-                        menu,
-                        TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                        point.x,
-                        point.y,
-                        None,
-                        hwnd,
-                        None,
-                    )
-                    .0 == 1
-                    {
-                        let _ = DestroyWindow(hwnd);
-                    }
+        // The image hit-tests as a caption so left drag stays native. Its right
+        // button events therefore arrive on the nonclient route.
+        WM_NCRBUTTONDOWN => LRESULT(0),
+        WM_NCRBUTTONUP | WM_CONTEXTMENU => {
+            let point = if message == WM_CONTEXTMENU && lparam.0 == -1 {
+                let mut rect = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut rect);
+                POINT {
+                    x: rect.left,
+                    y: rect.top,
                 }
-                let _ = DestroyMenu(menu);
+            } else {
+                POINT {
+                    x: (lparam.0 as u16 as i16) as i32,
+                    y: ((lparam.0 >> 16) as u16 as i16) as i32,
+                }
+            };
+            show_pin_menu(hwnd, context, point);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == MENU_STOP_TIMER => {
+            if pin_stopping(context) {
+                let _ = EndMenu();
             }
             LRESULT(0)
         }
@@ -510,7 +550,7 @@ mod tests {
         for pixel in image.pixels_mut().chunks_exact_mut(4) {
             pixel.copy_from_slice(&[12, 34, 56, 255]);
         }
-        let pin = unsafe { PreparedPin::new(rect(), image, &budget).unwrap() };
+        let pin = unsafe { PreparedPin::new(rect(), image, &budget, None).unwrap() };
         unsafe {
             let mut actual = RECT::default();
             GetWindowRect(pin.image, &mut actual).unwrap();
@@ -613,6 +653,7 @@ mod tests {
                     },
                     image,
                     &budget,
+                    None,
                 )
                 .unwrap()
             };
@@ -776,6 +817,7 @@ mod tests {
                 },
                 BudgetedImage::allocate(80, 60, &budget).unwrap(),
                 &budget,
+                None,
             )
             .unwrap();
             pin.show().unwrap();

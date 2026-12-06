@@ -2147,10 +2147,27 @@ fn final_selection(
     }
 }
 
+fn is_window_preview(
+    state: &State,
+    selection: &SelectionState,
+    selected: Option<PhysicalRect>,
+    editing: bool,
+) -> bool {
+    !editing
+        && (selection.mode == ScreenshotMode::Window
+            || (selection.hovering()
+                && (state.fallback.get()
+                    || state
+                        .target
+                        .get()
+                        .is_some_and(|target| Some(target.rect) == selected))))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SceneStamp {
     selected: Option<PhysicalRect>,
     size_badge: Option<PhysicalRect>,
+    window_preview: bool,
     masked: bool,
     editor: bool,
     tool: Option<editor::Tool>,
@@ -2164,7 +2181,7 @@ struct SceneStamp {
     cursor: Option<PhysicalPoint>,
     fallback: bool,
     mode: ScreenshotMode,
-    palette: [u32; 8],
+    palette: [u32; 9],
     dpi: u32,
 }
 impl SceneStamp {
@@ -2176,6 +2193,7 @@ impl SceneStamp {
         Self {
             selected,
             size_badge: selected.and_then(|rect| size_badge(state, rect, index)),
+            window_preview: is_window_preview(state, &s, selected, e.is_some()),
             masked: e.is_some() || s.highlight().is_some() || state.locked.get(),
             editor: e.is_some(),
             tool: e.and_then(|e| e.tool),
@@ -2195,11 +2213,12 @@ impl SceneStamp {
         }
     }
 }
-fn palette_key(p: OverlayPalette) -> [u32; 8] {
+fn palette_key(p: OverlayPalette) -> [u32; 9] {
     [
         p.foreground,
         p.surface,
         p.selection_border,
+        p.selection_green,
         p.mask,
         p.mask_opacity as u32,
         p.primary,
@@ -2220,7 +2239,7 @@ struct ToolbarStamp {
     color: [u8; 4],
     avoid: Option<PhysicalRect>,
     enabled: [bool; 9],
-    palette: [u32; 8],
+    palette: [u32; 9],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BrushVisual {
@@ -3110,6 +3129,7 @@ unsafe fn draw_scene(
             )?;
         }
     }
+    let window_preview = is_window_preview(state, &selection, selected, editor.is_some());
     if let Some(selected) = selected.and_then(|selected| selected.intersection(monitor.rect)) {
         let local = RECT {
             left: selected.left - monitor.rect.left,
@@ -3129,19 +3149,7 @@ unsafe fn draw_scene(
                 }
             }
         }
-        let border = brush(state.palette.selection_border)?;
-        if FrameRect(dc, &local, HBRUSH(border.0 .0)) == 0 {
-            return Err(NativeError::OverlayFailed);
-        }
-        let inner = RECT {
-            left: local.left + 1,
-            top: local.top + 1,
-            right: local.right - 1,
-            bottom: local.bottom - 1,
-        };
-        if inner.right > inner.left && inner.bottom > inner.top {
-            FrameRect(dc, &inner, HBRUSH(border.0 .0));
-        }
+        draw_selection_outline(dc, local, state.palette, window_preview)?;
     }
     if editor.is_none()
         && selection.mode == ScreenshotMode::Region
@@ -3292,6 +3300,52 @@ unsafe fn draw_scene(
     }
     Ok(())
 }
+unsafe fn draw_selection_outline(
+    dc: HDC,
+    rect: RECT,
+    palette: OverlayPalette,
+    window_preview: bool,
+) -> Result<(), NativeError> {
+    if window_preview {
+        let border = brush(palette.selection_border)?;
+        if FrameRect(dc, &rect, HBRUSH(border.0 .0)) == 0 {
+            return Err(NativeError::OverlayFailed);
+        }
+        let inner = RECT {
+            left: rect.left + 1,
+            top: rect.top + 1,
+            right: rect.right - 1,
+            bottom: rect.bottom - 1,
+        };
+        if inner.right > inner.left && inner.bottom > inner.top {
+            FrameRect(dc, &inner, HBRUSH(border.0 .0));
+        }
+        return Ok(());
+    }
+
+    let green = LOGBRUSH {
+        lbStyle: BS_SOLID,
+        lbColor: color(palette.selection_green),
+        lbHatch: 0,
+    };
+    let pen = ExtCreatePen(
+        PS_GEOMETRIC | PS_USERSTYLE | PS_ENDCAP_FLAT | PS_JOIN_MITER,
+        2,
+        &green,
+        Some(&[5, 4]),
+    );
+    if pen.0.is_null() {
+        return Err(NativeError::OverlayFailed);
+    }
+    let pen = GdiObject(HGDIOBJ(pen.0));
+    let _saved = SavedDc::new(dc)?;
+    SelectObject(dc, pen.0);
+    SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+    Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom)
+        .ok()
+        .map_err(|_| NativeError::OverlayFailed)
+}
+
 unsafe fn draw_brush_cursor(dc: HDC, state: &State, index: usize) -> Result<(), NativeError> {
     let monitor = state.desktop.monitors[index];
     let editor = state.editor.borrow();
@@ -3519,6 +3573,7 @@ mod tests {
                 foreground: 0xffffff,
                 surface: 0x202020,
                 selection_border: 0x888888,
+                selection_green: 0x59d499,
                 mask: 0,
                 mask_opacity: 128,
                 primary: 0xffffff,
@@ -3811,6 +3866,7 @@ mod tests {
                     primary,
                     primary_foreground,
                     selection_border,
+                    selection_green: if name == "dark" { 0x59d499 } else { 0x168c59 },
                     mask: 0,
                     mask_opacity: 128,
                     destructive: 0xc62828,
@@ -4794,6 +4850,7 @@ mod native_perf {
                 foreground: 0xffffff,
                 surface: 0x202020,
                 selection_border: 0xffffff,
+                selection_green: 0x59d499,
                 mask: 0,
                 mask_opacity: 204,
                 primary: 0xffffff,
@@ -4810,6 +4867,49 @@ mod native_perf {
             closing: Cell::new(false),
         })
     }
+    #[test]
+    fn provider_preview_draws_green_dashes_while_window_outline_is_solid() {
+        let state = state(400, 320);
+        state.editor.replace(None);
+        state.locked.set(false);
+        let point = PhysicalPoint { x: 125, y: 145 };
+        {
+            let mut selection = state.selection.borrow_mut();
+            selection.reduce(SelectionInput::Move(point));
+            selection.set_candidate(
+                point,
+                Some(PhysicalRect {
+                    left: 90,
+                    top: 120,
+                    right: 240,
+                    bottom: 240,
+                }),
+            );
+        }
+        unsafe {
+            let before = SceneStamp::read(&state, 0);
+            let element = render_overlay(HDC::default(), &state, 0).unwrap();
+            let row = |dc| (100..220).map(|x| GetPixel(dc, x, 120)).collect::<Vec<_>>();
+            let pixels = row(element.dc);
+            assert!(pixels.contains(&color(state.palette.selection_green)));
+            assert!(pixels
+                .iter()
+                .any(|pixel| *pixel != color(state.palette.selection_green)));
+
+            state.target.set(Some(crate::screenshot::probe::ProbeTarget {
+                hwnd: 1,
+                pid: 2,
+                rect: state.selection.borrow().highlight().unwrap(),
+            }));
+            let after = SceneStamp::read(&state, 0);
+            assert!(!scene_damage(&state, 0, Some(&before), &after).is_empty());
+            let fallback = render_overlay(HDC::default(), &state, 0).unwrap();
+            assert!(row(fallback.dc)
+                .iter()
+                .all(|pixel| *pixel == color(state.palette.selection_border)));
+        }
+    }
+
     #[test]
     #[ignore = "controlled hidden native performance fixture; explicitly run with --ignored --nocapture"]
     fn native_mouse_frame_benchmark() {

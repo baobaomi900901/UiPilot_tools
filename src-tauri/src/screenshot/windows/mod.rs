@@ -58,6 +58,7 @@ pub struct OverlayPalette {
     pub foreground: u32,
     pub surface: u32,
     pub selection_border: u32,
+    pub selection_green: u32,
     pub mask: u32,
     pub mask_opacity: u8,
     pub primary: u32,
