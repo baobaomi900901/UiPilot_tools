@@ -150,3 +150,11 @@ Esc 经 AppKit 本地事件处理。它只接收当前会话的可见遮罩事�
 使用 188×172 和 24×12 的合成贴图完成隐藏 AppKit／WKWebView 测试。两种尺寸下按钮与 `pt` 标签完整落在可视范围内，标签与工具栏无交叠，点击勾形确认可写回预期标注像素。原生截图回归 20 项、前端定向回归 7 项、ACL 9 项及生产构建通过。小贴图外观待用户复测。
 
 内测 App 位于 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-SmallPin-9d2b55cc-20261207/UiPilot_tools.app`，源码 `9d2b55cca8249d65d9d5a7a038ae0bc2ab048163`，构建时工作树干净。主程序 SHA-256 `ce8133148f73a21334efb2868307c3e3fc67134d9b2637c1aa9c6857ea2b950a`，交付清单 SHA-256 `c9f44bebacd1cbbd2c012dcf62141d19efee568eff5464cd0fd5a084f01701f0`。arm64、深度严格签名、54 项 Bundle 文件与嵌入辅助程序哈希校验通过。
+
+### 2026-12-07 截图和贴图使用外侧固定尺寸标签
+
+用户提供的小贴图截图显示工具栏和尺寸标签均可见，并要求将标签移到图像外且在工具设置展开时固定。Mac 截图选区和贴图标注、Windows 截图选区均优先将标签放在工具栏斜对角的图像外侧。标签按选区和可用屏幕空间定位，靠近边缘时尝试侧边，无可用外侧位置时隐藏。Mac 显示 `pt`，Windows 显示 `px`。
+
+三次隐藏 AppKit／WKWebView 合成贴图检查覆盖普通位置、屏幕上缘和极小贴图靠近下缘。展开文字、马赛克和实心矩形设置时，标签坐标不变且与画面和工具栏分离，标注可写回。前端截图 7 项、原生截图 20 项、ACL 9 项与生产构建通过。Windows 交叉编译和五项离线布局检查通过，Windows 真机待验收。
+
+内测 App 位于 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-OutsideSize-c71bf7da-20261207/UiPilot_tools.app`，源码 `c71bf7da39210ba94c785de83ec41c4e7770f658`，构建时工作树干净。主程序 SHA-256 `e39a4b60781a90bb50ef17c252836c4299c2b4b61182675b37d756cbc4d7868f`，交付清单 SHA-256 `1c4de51ed564f89d5962941e7bac0c726abda92f171504cbf9a60997ee343edb`。arm64、深度严格签名、54 项 Bundle 文件及嵌入辅助程序哈希校验通过。
