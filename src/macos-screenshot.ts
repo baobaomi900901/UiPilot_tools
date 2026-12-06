@@ -4,8 +4,9 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Copy, Grid2X2, Pin, Redo2, Save, Square, Type, Undo2, X } from 'lucide-react'
 import {
-  ShotEditor, clamp, contains, pixelBounds, regionBetween as region, renderEdits, resizeRegion,
-  strokeLimit, textAt, type Edit, type Pixels, type Point, type Region, type Tool,
+  ShotEditor, clamp, contains, intersection, measureTextEdit, moveText, pixelBounds, regionBetween as region,
+  renderEdits, resizeRegion, strokeLimit, textAt, textFontFamily, textLimit, textLineHeight, textOutline,
+  type Edit, type Pixels, type Point, type Region, type TextEdit, type TextHit, type Tool,
 } from './macos-shot-editor'
 import './ui-theme.css'
 import './macos-screenshot.css'
@@ -30,7 +31,9 @@ const undo = document.querySelector<HTMLButtonElement>('#undo')!
 const redo = document.querySelector<HTMLButtonElement>('#redo')!
 const canvas = document.querySelector<HTMLCanvasElement>('#edits')!
 const brushCursor = document.querySelector<HTMLElement>('#brush-cursor')!
-const textInput = document.querySelector<HTMLTextAreaElement>('#text-editor')!
+const textLayer = document.querySelector<HTMLElement>('#text-layer')!
+const textInput = document.querySelector<HTMLElement>('#text-editor')!
+const textOutlineNode = document.querySelector<HTMLElement>('#text-outline')!
 const brush = document.querySelector<HTMLSelectElement>('#brush')!
 const fontSize = document.querySelector<HTMLSelectElement>('#font-size')!
 const color = document.querySelector<HTMLSelectElement>('#color')!
@@ -56,7 +59,8 @@ let editor: ShotEditor | undefined
 let tool: Tool | undefined
 let editableFrame: HTMLImageElement | undefined
 let paintRequest = 0
-let textDraft: { edit: Extract<Edit, { kind: 'text' }>; index?: number } | undefined
+let textDraft: { edit: TextEdit; index?: number } | undefined
+let textDrag: { pointer: number; start: Point; hit: TextHit; edit: TextEdit } | undefined
 let resizeDrag: { pointer: number; start: Point; region: Region; edge: string } | undefined
 let markDrag: { pointer: number; start: Point; edit: Exclude<Edit, { kind: 'text' }> } | undefined
 let hintText = hint.textContent ?? ''
@@ -69,7 +73,8 @@ const errorMessage = (error: unknown) => typeof error === 'string' ? error : 'æˆ
 
 function clear() {
   revision += 1
-  drag = resizeDrag = markDrag = undefined
+  drag = resizeDrag = markDrag = textDrag = undefined
+  showTextOutline()
   editor = undefined
   tool = undefined
   if (textDraft) finishText(false)
@@ -193,6 +198,10 @@ function paint() {
   if (!editor || !editableFrame) return
   const { pixels, edits } = editor.current
   let marks = markDrag ? [...edits, markDrag.edit] : edits
+  if (textDrag) {
+    const { hit, edit } = textDrag
+    marks = marks.map((mark, index) => index === hit.index ? edit : mark)
+  }
   if (textDraft?.index !== undefined) marks = marks.filter((_, index) => index !== textDraft?.index)
   if (!marks.length) { canvas.hidden = true; return }
   const sx = innerWidth / frame.naturalWidth, sy = innerHeight / frame.naturalHeight
@@ -215,50 +224,97 @@ function commitMark(edit: Edit, index?: number) {
   refresh()
 }
 
-async function beginText(at: Point) {
+function positionOnScreen(node: HTMLElement, bounds: Region) {
+  const sx = innerWidth / frame.naturalWidth, sy = innerHeight / frame.naturalHeight
+  Object.assign(node.style, {
+    left: `${bounds.left * sx}px`, top: `${bounds.top * sy}px`,
+    width: `${(bounds.right - bounds.left) * sx}px`, height: `${(bounds.bottom - bounds.top) * sy}px`,
+  })
+}
+
+const textPadding = () => ({ x: 5 * scale(), y: 5 * frame.naturalHeight / innerHeight })
+
+function findText(at: Point) {
+  if (!editor || !editableFrame || (tool && tool !== 'text') || !contains(editor.current.region, at)) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  return textAt(editor.current.edits, pixelBounds(editor.current.pixels), physical(at), textPadding(),
+    edit => measureTextEdit(ctx, edit))
+}
+
+function showTextOutline(bounds?: Region, part?: TextHit['part']) {
+  textOutlineNode.hidden = !bounds
+  if (bounds && part) {
+    positionOnScreen(textOutlineNode, bounds)
+    capture.dataset.textHit = part
+  } else delete capture.dataset.textHit
+}
+
+function hoverText(at: Point) {
+  const hit = findText(at)
+  showTextOutline(hit?.outline, hit?.part)
+}
+
+async function beginText(at: Point, hit?: TextHit) {
   if (!editor || textDraft) return
   const owner = editor
   const clip = pixelBounds(owner.current.pixels)
-  const origin = physical(at)
-  const index = textAt(canvas, owner.current.edits, origin)
-  const previous = owner.current.edits[index]
-  const edit: Extract<Edit, { kind: 'text' }> = previous?.kind === 'text' ? { ...previous } :
-    { kind: 'text', clip, origin, content: '', fontSize: Number(fontSize.value) * scale(), color: color.value }
+  const edit: TextEdit = hit ? { ...hit.edit } : {
+    kind: 'text', clip, origin: physical(at), content: '', fontSize: Number(fontSize.value) * scale(), color: color.value,
+  }
   selecting = true
+  showTextOutline()
   try { await invoke('mac_shot_typing', { active: true }) }
   catch (error) { status.textContent = errorMessage(error); return }
   finally { selecting = false }
   if (editor !== owner) { void invoke('mac_shot_typing', { active: false }).catch(() => {}); return }
-  textDraft = { edit, index: index < 0 ? undefined : index }
-  textInput.value = edit.content
+  textDraft = { edit, index: hit?.index }
+  tool = 'text'
+  textInput.textContent = edit.content
   fontSize.value = String(Math.round(edit.fontSize / scale()))
   color.value = edit.color
-  textInput.hidden = false
+  textLayer.hidden = false
   layoutText()
+  refresh()
   textInput.focus({ preventScroll: true })
-  textInput.select()
-  schedulePaint()
+  let caret = document.caretRangeFromPoint?.(at.x, at.y)
+  if (!caret || !textInput.contains(caret.startContainer)) {
+    caret = document.createRange()
+    caret.selectNodeContents(textInput)
+    caret.collapse(false)
+  }
+  const textSelection = document.getSelection()
+  textSelection?.removeAllRanges()
+  textSelection?.addRange(caret)
 }
 
 function layoutText() {
-  if (!textDraft) return
+  if (!textDraft || !editor) return
   const { edit } = textDraft
-  const x = edit.origin.x * innerWidth / frame.naturalWidth
-  const y = edit.origin.y * innerHeight / frame.naturalHeight
-  Object.assign(textInput.style, { left: `${Math.min(x, innerWidth - 90)}px`, top: `${Math.min(y, innerHeight - 28)}px`,
-    width: `${Math.max(84, Math.min(230, innerWidth - x - 8))}px`,
-    fontSize: `${edit.fontSize / scale()}px`, color: edit.color })
+  const clip = intersection(edit.clip, pixelBounds(editor.current.pixels))
+  if (!clip) return
+  positionOnScreen(textLayer, clip)
+  Object.assign(textInput.style, {
+    left: `${(edit.origin.x - clip.left) / scale()}px`,
+    top: `${(edit.origin.y - clip.top) * innerHeight / frame.naturalHeight}px`,
+    fontSize: `${edit.fontSize / scale()}px`, fontFamily: textFontFamily,
+    lineHeight: String(textLineHeight), color: edit.color,
+  })
 }
 
 function finishText(saveText: boolean) {
   if (!textDraft) return
   const { edit, index } = textDraft
+  const content = textInput.innerText.slice(0, textLimit).replace(/[\uD800-\uDBFF]$/u, '')
+  const previous = index === undefined ? undefined : editor?.current.edits[index]
   textDraft = undefined
-  textInput.hidden = true
+  tool = undefined
+  textLayer.hidden = true
   void invoke('mac_shot_typing', { active: false }).catch(() => {})
-  const content = textInput.value
-  if (saveText && content.trim()) commitMark({ ...edit, content }, index)
-  else schedulePaint()
+  if (saveText && content.trim() && (previous?.kind !== 'text'
+    || content !== previous.content || edit.fontSize !== previous.fontSize || edit.color !== previous.color)) {
+    commitMark({ ...edit, content }, index)
+  } else refresh()
   capture.focus({ preventScroll: true })
 }
 
@@ -266,6 +322,7 @@ async function changeSelection(bounds: Region, restore?: boolean) {
   const owner = editor
   if (!owner || selecting) return
   selecting = true
+  showTextOutline()
   try {
     const pixels = await invoke<Pixels>('mac_shot_select', { region: bounds })
     if (editor !== owner) return
@@ -281,7 +338,7 @@ async function changeSelection(bounds: Region, restore?: boolean) {
 
 function history(forward: boolean) {
   const target = editor?.target(forward)
-  if (target && ready && !exporting && !textDraft && !markDrag && !resizeDrag) void changeSelection(target.region, forward)
+  if (target && ready && !exporting && !textDraft && !textDrag && !markDrag && !resizeDrag) void changeSelection(target.region, forward)
 }
 
 function editPointerDown(event: PointerEvent) {
@@ -290,8 +347,17 @@ function editPointerDown(event: PointerEvent) {
   const current = point(event)
   const edge = (event.target as HTMLElement).dataset.edge
   if (edge) {
+    showTextOutline()
     resizeDrag = { pointer: event.pointerId, start: current, region: editor.current.region, edge }
     capture.setPointerCapture(event.pointerId)
+    return true
+  }
+  const hit = findText(current)
+  if (hit?.part === 'content') { void beginText(current, hit); return true }
+  if (hit) {
+    textDrag = { pointer: event.pointerId, start: physical(current), hit, edit: hit.edit }
+    capture.setPointerCapture(event.pointerId)
+    showTextOutline(hit.outline, 'border')
     return true
   }
   if (!tool || !editableFrame || !contains(editor.current.region, current)) return false
@@ -314,6 +380,16 @@ function editPointerMove(event: PointerEvent) {
     draw(resizeRegion(original, edge, { x: current.x - start.x, y: current.y - start.y }, innerWidth, innerHeight))
     return
   }
+  if (editor && event.pointerId === textDrag?.pointer) {
+    const { start, hit } = textDrag
+    const p = physical(current)
+    const delta = { x: p.x - start.x, y: p.y - start.y }
+    const clip = pixelBounds(editor.current.pixels)
+    textDrag.edit = delta.x || delta.y ? moveText(hit.edit, delta, hit.size, clip) : hit.edit
+    showTextOutline(textOutline(textDrag.edit, hit.size, clip, textPadding())?.outline, 'border')
+    schedulePaint()
+    return
+  }
   if (event.pointerId !== markDrag?.pointer) return
   const p = physical(current)
   const { edit, start } = markDrag
@@ -328,7 +404,7 @@ function editPointerMove(event: PointerEvent) {
 }
 
 capture.addEventListener('pointerdown', event => {
-  if (!ready || exporting || selecting || drag || resizeDrag || markDrag || event.button !== 0
+  if (!ready || exporting || selecting || drag || resizeDrag || markDrag || textDrag || event.button !== 0
     || (event.target as HTMLElement).closest('#toolbar, #text-editor')) return
   event.preventDefault()
   if (editPointerDown(event)) return
@@ -350,7 +426,13 @@ capture.addEventListener('pointermove', event => {
     Object.assign(brushCursor.style, { left: `${cursorPoint.x}px`, top: `${cursorPoint.y}px`,
       width: `${2 * radius}px`, height: `${2 * radius}px` })
   }
-  if (resizeDrag || markDrag) { editPointerMove(event); return }
+  if (resizeDrag || markDrag || textDrag) { editPointerMove(event); return }
+  if (editor) {
+    if (textDraft || exporting || selecting || overToolbar || (event.target as HTMLElement).dataset.edge)
+      showTextOutline()
+    else hoverText(cursorPoint)
+    return
+  }
   const current = point(event)
   if (drag && event.pointerId === drag.pointer) {
     if (!drag.element || Math.hypot(current.x - drag.start.x, current.y - drag.start.y) >= 3) drag.moved = true
@@ -362,12 +444,18 @@ capture.addEventListener('pointermove', event => {
 })
 capture.addEventListener('pointerleave', () => {
   brushCursor.hidden = true
+  if (!textDrag) showTextOutline()
   if (drag || selecting || !toolbar.hidden) return
   revision += 1
   dismissHover()
 })
 function cancelPointer(event: PointerEvent) {
   if (event.pointerId === drag?.pointer) clear()
+  if (event.pointerId === textDrag?.pointer) {
+    textDrag = undefined
+    showTextOutline()
+    schedulePaint()
+  }
   if (event.pointerId === resizeDrag?.pointer || event.pointerId === markDrag?.pointer) {
     resizeDrag = markDrag = undefined
     refresh()
@@ -381,6 +469,15 @@ capture.addEventListener('pointerup', async event => {
     resizeDrag = undefined
     const end = point(event)
     await changeSelection(resizeRegion(original, edge, { x: end.x - start.x, y: end.y - start.y }, innerWidth, innerHeight))
+    return
+  }
+  if (textDrag?.pointer === event.pointerId) {
+    editPointerMove(event)
+    const { hit, edit } = textDrag
+    textDrag = undefined
+    if (edit.origin.x !== hit.edit.origin.x || edit.origin.y !== hit.edit.origin.y) commitMark(edit, hit.index)
+    else schedulePaint()
+    hoverText(point(event))
     return
   }
   if (markDrag?.pointer === event.pointerId) {
@@ -432,8 +529,9 @@ function close() {
 type Output = 'copy' | 'save' | 'pin'
 
 async function output(action: Output) {
-  if (!editor || exporting || selecting || markDrag || resizeDrag) return
+  if (!editor || exporting || selecting || markDrag || textDrag || resizeDrag) return
   finishText(true)
+  showTextOutline()
   exporting = true
   toolbarControls.forEach(control => { control.disabled = true })
   status.textContent = ''
@@ -461,8 +559,10 @@ async function output(action: Output) {
 }
 
 for (const name of tools) document.getElementById(name)!.addEventListener('click', () => {
+  const next = tool === name ? undefined : name
   finishText(true)
-  tool = tool === name ? undefined : name
+  tool = next
+  showTextOutline()
   refresh()
 })
 undo.addEventListener('click', () => { finishText(true); history(false) })
@@ -480,8 +580,9 @@ for (const option of [fontSize, color]) option.addEventListener('change', () => 
 cancel.addEventListener('click', close)
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return
-  if (textDraft && (event.target === textInput || event.key === 'Escape')) {
-    if (event.key === 'Escape' || (event.key === 'Enter' && event.metaKey)) {
+  if (textDraft) {
+    if (event.key === 'Escape'
+      || (event.key === 'Enter' && event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey)) {
       event.preventDefault()
       finishText(event.key !== 'Escape')
     }
@@ -498,7 +599,7 @@ document.addEventListener('keydown', event => {
     if (key === 'z') history(event.shiftKey)
     else if (!event.shiftKey) void output(key === 'c' ? 'copy' : 'save')
   } else if (editor && !exporting && !event.metaKey && !event.ctrlKey && !event.altKey
-    && (event.target === capture || event.target instanceof HTMLButtonElement)) {
+    && !textDrag && (event.target === capture || event.target instanceof HTMLButtonElement)) {
     const amount = event.shiftKey ? 10 : 1
     const delta = { ArrowLeft: { x: -amount, y: 0 }, ArrowRight: { x: amount, y: 0 },
       ArrowUp: { x: 0, y: -amount }, ArrowDown: { x: 0, y: amount } }[event.key]

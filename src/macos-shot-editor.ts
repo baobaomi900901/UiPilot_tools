@@ -2,10 +2,11 @@ export type Point = { x: number; y: number }
 export type Region = { left: number; top: number; right: number; bottom: number }
 export type Pixels = { x: number; y: number; width: number; height: number }
 export type Tool = 'mosaic' | 'rectangle' | 'text'
+export type TextEdit = { kind: 'text'; clip: Region; origin: Point; content: string; fontSize: number; color: string }
 export type Edit =
   | { kind: 'mosaic'; clip: Region; points: readonly (Point | null)[]; radius: number }
   | { kind: 'rectangle'; clip: Region; bounds: Region; color: string }
-  | { kind: 'text'; clip: Region; origin: Point; content: string; fontSize: number; color: string }
+  | TextEdit
 
 type State = { region: Region; pixels: Pixels; edits: readonly Edit[] }
 const historyLimit = 48
@@ -91,33 +92,80 @@ export class ShotEditor {
   }
 }
 
-function intersection(a: Region, b: Region): Region | null {
+export function intersection(a: Region, b: Region): Region | null {
   const left = Math.max(a.left, b.left), top = Math.max(a.top, b.top)
   const right = Math.min(a.right, b.right), bottom = Math.min(a.bottom, b.bottom)
   return right > left && bottom > top ? { left, top, right, bottom } : null
 }
 
-function configureText(ctx: CanvasRenderingContext2D, edit: Extract<Edit, { kind: 'text' }>) {
-  ctx.textBaseline = 'top'
-  ctx.font = `${edit.fontSize}px -apple-system, system-ui, sans-serif`
-  ctx.fillStyle = edit.color
-  return edit.content.split('\n')
+export const textFontFamily = '-apple-system, system-ui, sans-serif'
+export const textLineHeight = 1.25
+
+export function measureTextEdit(ctx: CanvasRenderingContext2D, edit: TextEdit) {
+  ctx.font = `${edit.fontSize}px ${textFontFamily}`
+  ctx.textBaseline = 'alphabetic'
+  const lines = edit.content.split('\n')
+  const lineHeight = edit.fontSize * textLineHeight
+  const font = ctx.measureText('Mg字')
+  const ascent = font.fontBoundingBoxAscent ?? edit.fontSize * 0.8
+  const descent = font.fontBoundingBoxDescent ?? edit.fontSize * 0.2
+  return {
+    lines,
+    lineHeight,
+    firstBaseline: (lineHeight - ascent - descent) / 2 + ascent,
+    width: Math.max(...lines.map(line => ctx.measureText(line).width)),
+    height: lines.length * lineHeight,
+  }
 }
 
-export function textAt(canvas: HTMLCanvasElement, edits: readonly Edit[], point: Point) {
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return -1
+type TextSize = { width: number; height: number }
+export type TextHit = {
+  index: number
+  edit: TextEdit
+  part: 'content' | 'border'
+  size: TextSize
+  outline: Region
+}
+
+export function textOutline(edit: TextEdit, size: TextSize, selection: Region, padding: Point) {
+  const visible = intersection(edit.clip, selection)
+  if (!visible) return null
+  const { x, y } = edit.origin
+  const content = intersection(visible, { left: x, top: y, right: x + size.width, bottom: y + size.height })
+  if (!content) return null
+  const outline = intersection(selection, {
+    left: content.left - padding.x, top: content.top - padding.y,
+    right: content.right + padding.x, bottom: content.bottom + padding.y,
+  })
+  return outline ? { content, outline } : null
+}
+
+export function textAt(
+  edits: readonly Edit[], selection: Region, point: Point, padding: Point,
+  measure: (edit: TextEdit) => TextSize,
+): TextHit | undefined {
   for (let index = edits.length - 1; index >= 0; index--) {
     const edit = edits[index]
-    if (edit.kind !== 'text' || !contains(edit.clip, point)) continue
-    const lines = configureText(ctx, edit)
-    if (contains({
-      left: edit.origin.x, top: edit.origin.y,
-      right: edit.origin.x + Math.max(...lines.map(line => ctx.measureText(line).width)),
-      bottom: edit.origin.y + lines.length * edit.fontSize * 1.25,
-    }, point)) return index
+    if (edit.kind !== 'text') continue
+    const size = measure(edit)
+    const boxes = textOutline(edit, size, selection, padding)
+    if (boxes && contains(boxes.outline, point)) {
+      return { index, edit, size, outline: boxes.outline, part: contains(boxes.content, point) ? 'content' : 'border' }
+    }
   }
-  return -1
+}
+
+export function moveText(edit: TextEdit, delta: Point, size: TextSize, selection: Region): TextEdit {
+  const position = (start: number, amount: number, low: number, high: number, extent: number) =>
+    low + clamp(start + amount - low, high - low - Math.min(extent, high - low))
+  return {
+    ...edit,
+    clip: selection,
+    origin: {
+      x: position(edit.origin.x, delta.x, selection.left, selection.right, size.width),
+      y: position(edit.origin.y, delta.y, selection.top, selection.bottom, size.height),
+    },
+  }
 }
 
 export function renderEdits(
@@ -147,8 +195,10 @@ export function renderEdits(
       ctx.fillStyle = edit.color
       ctx.fillRect(r.left, r.top, r.right - r.left, r.bottom - r.top)
     } else if (edit.kind === 'text') {
-      configureText(ctx, edit).forEach((line, index) =>
-        ctx.fillText(line, edit.origin.x, edit.origin.y + index * edit.fontSize * 1.25))
+      const layout = measureTextEdit(ctx, edit)
+      ctx.fillStyle = edit.color
+      layout.lines.forEach((line, index) =>
+        ctx.fillText(line, edit.origin.x, edit.origin.y + layout.firstBaseline + index * layout.lineHeight))
     } else if (sampleCtx) {
       const cells = new Set<string>()
       const block = Math.max(4, Math.round(edit.radius / 2))

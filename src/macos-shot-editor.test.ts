@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ShotEditor, pixelBounds, resizeRegion, type Edit } from './macos-shot-editor'
+import { ShotEditor, moveText, pixelBounds, resizeRegion, textAt, type Edit, type TextEdit } from './macos-shot-editor'
 
 const selected = { left: 20, top: 30, right: 60, bottom: 80 }
 const pixels = { x: 40, y: 60, width: 80, height: 100 }
@@ -43,4 +43,30 @@ describe('Mac screenshot editor', () => {
     expect(editor.add(mark)).toBe(false)
     expect(editor.current.edits).toHaveLength(48)
   })
+  it('hit-tests only the visible portion of the topmost text and clips its border to the selection', () => {
+    const clip = pixelBounds(pixels)
+    const text: TextEdit = { kind: 'text', clip, origin: { x: 35, y: 70 }, content: 'abc', fontSize: 18, color: '#ffffff' }
+    const edits = [text, { ...text, color: '#000000' }]
+    const measure = () => ({ width: 30, height: 18 })
+    const padding = { x: 5, y: 5 }
+    expect(textAt(edits, clip, { x: 39, y: 71 }, padding, measure)).toBeUndefined()
+    expect(textAt(edits, clip, { x: 41, y: 71 }, padding, measure)).toMatchObject({
+      index: 1, part: 'content', outline: { left: 40, top: 65, right: 70, bottom: 93 },
+    })
+    expect(textAt(edits, clip, { x: 67, y: 71 }, padding, measure)?.part).toBe('border')
+  })
+
+  it('limits text movement to the current selection and restores the original mark with one undo', () => {
+    const clip = pixelBounds(pixels)
+    const text: TextEdit = { kind: 'text', clip, origin: { x: 50, y: 70 }, content: 'abc', fontSize: 18, color: '#ffffff' }
+    const editor = new ShotEditor(selected, pixels)
+    editor.add(text)
+    const moved = moveText(text, { x: 200, y: -200 }, { width: 30, height: 18 }, clip)
+    expect(moved).toEqual({ ...text, origin: { x: 90, y: 60 } })
+    editor.add(moved, 0)
+    expect(editor.current.edits).toEqual([moved])
+    editor.restore(false, pixels)
+    expect(editor.current.edits).toEqual([text])
+  })
+
 })

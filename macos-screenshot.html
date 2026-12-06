@@ -21,7 +21,11 @@
       <button type="button" data-edge="w" aria-label="调整左边"></button>
     </div>
     <div id="brush-cursor" aria-hidden="true" hidden></div>
-    <textarea id="text-editor" aria-label="截图文字" title="⌘Enter 提交，Esc 取消" placeholder="输入文字" maxlength="2048" hidden></textarea>
+    <div id="text-outline" aria-hidden="true" hidden></div>
+    <div id="text-layer" hidden>
+      <div id="text-editor" contenteditable="plaintext-only" role="textbox" aria-label="截图文字"
+        aria-multiline="true" aria-keyshortcuts="Meta+Enter Escape" spellcheck="false"></div>
+    </div>
     <div id="hint">拖动选择区域 · Esc 取消</div>
     <div id="toolbar" role="group" aria-label="截图操作" hidden>
       <output id="size" aria-label="选区像素尺寸"></output>
