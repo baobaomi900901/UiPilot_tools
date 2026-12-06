@@ -30,6 +30,14 @@
 
 Tauri 打包时写入 NSIS 类型标记，随后还原构建目录中的主程序。将提取的 EXE 中唯一的 NSIS 标记恢复为初始标记后，SHA-256 与构建输出一致。既有回执保留原样，新回执使用 `host_build_output_sha256` 明确哈希范围。覆盖升级和设置保留待验证。
 
+### 2026-12-06 Windows 覆盖升级基线
+
+用户已在原生安装的 0.22.1 中将 `/quicklinks` 设为常用，并确认启动器显示星标。
+
+0.22.2 仅用于本轮覆盖升级验收。独立分支 `codex/windows-nsis-upgrade-qa` 的提交 `8c4dc0aab5959b161eb7fb8b5e03a55816852423` 基于同一个 0.22.1 源码，只同步了 npm、Cargo 和 Tauri 的版本元数据。安装标识、NSIS 模板、安装钩子、应用代码、Provider 和 Node.js 均沿用基线。锁文件版本一致，源码与构建输入校验、前端类型检查和生产构建通过。
+
+新构建包位于共享桌面的 `UiPilot-0.22.2-Windows-NSIS-Upgrade-QA-8c4dc0aa`，清单 SHA-256 为 `9faebe9d3b76e611d86c9dd4419504c6279537264932de77d589d736d33a4b0d`。在 Windows 运行包内 `Build-Windows-Installer.cmd` 生成 Setup，构建脚本不会启动安装。待原生制品核验后，再覆盖安装并检查星标。
+
 ## 2026-12-02　双平台源码发行候选 0.22.0
 
 宿主冻结在 `9cac0299`。剪贴板历史 1.2.2、Notes 1.2.13、OCR 1.1.1、番茄钟 1.2.1、翻译 1.5.1 均由各自的发布源码目录打包。五个包都声明 Windows 和 macOS。Windows 便携验收包携带的插件与 Mac 启动器实装的插件逐字节一致。四个包使用新的插件版本，Notes 沿用已发布归档。[版本与制品校验](../packaging-tool.md) · [五个归档的 SHA-256](../releases/desktop-business-0.22.0.SHA256SUMS)
