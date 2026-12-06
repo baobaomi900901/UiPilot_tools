@@ -99,4 +99,4 @@ Esc 经 AppKit 本地事件处理。它只接收当前会话的可见遮罩事�
 
 文字在截图选区内直接输入，多行文字按标注样式显示。⌘Enter 提交并退出编辑，Esc 放弃本次修改。悬停已有文字显示白色虚线框，拖动边框移动文字，点击文字区域重新编辑。拖动松手产生一条撤销记录。导出使用画布中的标注内容，光标和悬停边框由界面单独绘制。
 
-内测 App 位于 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-InlineText-1ddfc3cb-20261206/UiPilot_tools.app`，源码 `1ddfc3cb0eb7d82af0b2772bc9a56a5e1a61a3dc`，构建时工作树干净。主程序 SHA-256 `eb35f83bbf916cc157d70a415fd4d91ed252b9e57af725923bad708619c5e0a1`，交付清单 SHA-256 `61e1293bde5421e41380c8221937f3b26fe7300de47aa6827bc827fa591b2af5`。完整前端回归 1,105 项通过、18 项跳过，原生截图 10 项、ACL 9 项和生产构建通过。arm64、本地 ad-hoc 深度严格签名、54 项 Bundle 库存及嵌入 Provider 和 Finder helper 哈希核验通过。实机首项在选区中用「文字」原位输入并按 ⌘Enter，确认提交后文字留在原处。
+内测 App 位于 `/Users/mobytang/Documents/UiPilot-Mac-Screenshot-InlineText-1ddfc3cb-20261206/UiPilot_tools.app`，源码 `1ddfc3cb0eb7d82af0b2772bc9a56a5e1a61a3dc`，构建时工作树干净。主程序 SHA-256 `eb35f83bbf916cc157d70a415fd4d91ed252b9e57af725923bad708619c5e0a1`，交付清单 SHA-256 `61e1293bde5421e41380c8221937f3b26fe7300de47aa6827bc827fa591b2af5`。完整前端回归 1,105 项通过、18 项跳过，原生截图 10 项、ACL 9 项和生产构建通过。arm64、本地 ad-hoc 深度严格签名、54 项 Bundle 库存及嵌入 Provider 和 Finder helper 哈希核验通过。用户实机确认文字直接输入到截图上，未出现独立输入框。按一次 ⌘Enter 后，光标消失，文字留在原位。原位输入和提交实机通过。下一项验收悬停文字时是否显示白色虚线框。
