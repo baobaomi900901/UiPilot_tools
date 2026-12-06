@@ -590,6 +590,28 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(not(feature = "macos-g0-validator"))]
+pub(crate) fn local_navigation_allowed(
+    label: &str, _parent: &str, url: &tauri::Url, config: &tauri::Config,
+) -> bool {
+    #[cfg(feature = "macos-screenshot-preview")]
+    if crate::host_capabilities::screenshot_page(label, url, config)
+        || crate::host_capabilities::pin_editor_page(label, _parent, url, config) {
+        return true;
+    }
+    crate::host_capabilities::trusted_page(label, url, config)
+}
+
+#[cfg(not(feature = "macos-g0-validator"))]
+pub(crate) fn local_navigation_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::<tauri::Wry, ()>::new("local-navigation")
+        .on_navigation(|webview, url| {
+            let parent = webview.window();
+            local_navigation_allowed(webview.label(), parent.label(), url, webview.app_handle().config())
+        })
+        .build()
+}
+
+#[cfg(not(feature = "macos-g0-validator"))]
 pub fn run() {
     let context = tauri::generate_context!();
     #[cfg(feature = "macos-plugin-local-qa")]
@@ -622,14 +644,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(crate::webview_reload_guard::init())
-        .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("local-navigation")
-            .on_navigation(|webview, url| {
-                let config = webview.app_handle().config();
-                #[cfg(feature = "macos-screenshot-preview")]
-                if crate::host_capabilities::screenshot_page(webview.label(), url, config) { return true; }
-                crate::host_capabilities::trusted_page(webview.label(), url, config)
-            })
-            .build())
+        .plugin(local_navigation_plugin())
         .manage(command_hotkeys::Registry::default())
         .manage(hotkey::LauncherHotkey::default())
         .manage(Mutex::new(Presentation::default()))

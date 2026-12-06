@@ -805,12 +805,24 @@ fn pin_view(app: &AppHandle, label: &str) -> Option<Retained<PinView>> {
         .filter(|view| view.window().is_some())
 }
 
+fn editor_pin_id(label: &str) -> Option<&str> {
+    let (pin_id, nonce) = label.strip_prefix(EDITOR_PREFIX)?.split_once('-')?;
+    let is_token =
+        |part: &str| part.len() == 48 && part.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (is_token(pin_id) && is_token(nonce)).then_some(pin_id)
+}
+
+pub(crate) fn editor_belongs_to(label: &str, parent: &str) -> bool {
+    editor_pin_id(label).is_some_and(|id| parent.strip_prefix(PREFIX) == Some(id))
+}
+
 fn editor_view(app: &AppHandle, label: &str) -> Result<Retained<PinView>, String> {
-    let (pin_id, _) = label
-        .strip_prefix(EDITOR_PREFIX)
-        .and_then(|suffix| suffix.split_once('-'))
-        .ok_or(EXPIRED)?;
-    let view = pin_view(app, &format!("{PREFIX}{pin_id}")).ok_or(EXPIRED)?;
+    let child = app.get_webview(label).ok_or(EXPIRED)?;
+    let parent = child.window();
+    if !editor_belongs_to(label, parent.label()) {
+        return Err(EXPIRED.into());
+    }
+    let view = pin_view(app, parent.label()).ok_or(EXPIRED)?;
     let matches = view
         .ivars()
         .state
@@ -818,7 +830,7 @@ fn editor_view(app: &AppHandle, label: &str) -> Result<Retained<PinView>, String
         .editor
         .as_ref()
         .is_some_and(|editor| editor.label == label);
-    if !matches || app.get_webview(label).is_none() {
+    if !matches {
         return Err(EXPIRED.into());
     }
     Ok(view)
@@ -1036,14 +1048,11 @@ pub(crate) async fn mac_pin_edit_ready(webview: Webview, loaded: bool) -> Result
         parent.setFrame_display(layout.frame, false);
         parent.makeKeyAndOrderFront(None);
         let child = app.get_webview(&label).ok_or(EXPIRED)?;
-        if child
-            .set_bounds(layout.webview_bounds())
-            .and_then(|()| child.set_focus())
-            .is_err()
-        {
+        if child.set_bounds(layout.webview_bounds()).is_err() {
             view.fail_editor(&label);
             return Err(EDITOR_LOAD_ERROR.into());
         }
+        let _ = child.set_focus();
         Ok(())
     })
     .await?

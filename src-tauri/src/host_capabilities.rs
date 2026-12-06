@@ -73,8 +73,18 @@ pub(crate) fn mac_screenshot_enabled() -> bool {
 
 #[cfg(all(target_os = "macos", feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
 pub(crate) fn screenshot_page(label: &str, page: &url::Url, config: &tauri::Config) -> bool {
-    label.starts_with("mac-shot-") && page.path() == "/macos-screenshot.html"
-        && page.query().is_none() && page.fragment().is_none()
+    label.starts_with("mac-shot-") && local_screenshot_document(label, page, config)
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+pub(crate) fn pin_editor_page(label: &str, parent: &str, page: &url::Url, config: &tauri::Config) -> bool {
+    crate::macos_screenshot::pin::editor_belongs_to(label, parent)
+        && local_screenshot_document(label, page, config)
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+fn local_screenshot_document(label: &str, page: &url::Url, config: &tauri::Config) -> bool {
+    page.path() == "/macos-screenshot.html" && page.query().is_none() && page.fragment().is_none()
         && trusted_caller(label, label, page, config)
 }
 
@@ -143,4 +153,30 @@ mod platform_bootstrap {
         assert!(!local_webview("main", "main", &dev, &packaged));
         assert!(!local_webview("main", "main", &url("tauri://localhost.attacker.test"), &packaged));
     }
+
+    #[cfg(all(target_os = "macos", feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+    #[test]
+    fn local_navigation_allows_only_the_bound_pin_editors_exact_screenshot_document() {
+        let mut config = tauri::Config::default();
+        config.build.dev_url = Some(url::Url::parse("http://127.0.0.1:14321").unwrap());
+        let origin = launcher_origin(&config).unwrap();
+        let page = origin.join("/macos-screenshot.html").unwrap();
+        let parent = format!("mac-pin-{}", "a".repeat(48));
+        let editor = format!("mac-pin-editor-{}-{}", "a".repeat(48), "b".repeat(48));
+        let can_open = |label: &str, owner: &str, url: &url::Url|
+            crate::macos_host::local_navigation_allowed(label, owner, url, &config);
+        assert!(can_open(&editor, &parent, &page));
+        assert!(can_open("mac-shot-1-fixture", "mac-shot-1-fixture", &page));
+        assert!(!screenshot_page(&editor, &page, &config));
+        assert!(!can_open(&editor, "main", &page));
+        assert!(!can_open(&editor, &format!("mac-pin-{}", "c".repeat(48)), &page));
+        assert!(!can_open(&parent, &parent, &page));
+        assert!(!can_open("mac-pin-editor-short-label", &parent, &page));
+        for path in ["/index.html", "/macos-screenshot.html?draft=1", "/macos-screenshot.html#draft"] {
+            assert!(!can_open(&editor, &parent, &origin.join(path).unwrap()));
+        }
+        let remote = url::Url::parse("https://example.invalid/macos-screenshot.html").unwrap();
+        assert!(!can_open(&editor, &parent, &remote));
+    }
+
 }
