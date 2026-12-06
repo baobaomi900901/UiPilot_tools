@@ -13,12 +13,14 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
 use tauri::{
-    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Webview, WebviewBuilder,
+    WebviewUrl, WindowEvent,
 };
 
 use super::{
     choose_save_folder, copy_png, decode_edited_png, encode_png, history_shortcut, main_thread,
-    native, save_png, Display, Pixels, SettingsStore, ThemePreference, MAX_EDITED_PNG, OVERLAY,
+    native, save_png, Display, Pixels, Region, SettingsStore, ThemePreference, MAX_EDITED_PNG,
+    OVERLAY,
 };
 
 const PREFIX: &str = "mac-pin-";
@@ -155,10 +157,97 @@ impl Resize {
     }
 }
 
+const TOOLBAR_WIDTH: f64 = 344.;
+const TOOLBAR_HEIGHT: f64 = 86.;
+const EDITOR_LOAD_ERROR: &str = "无法加载贴图标注工具栏，请重试。";
+
+#[derive(Clone, Copy)]
+struct EditorLayout {
+    frame: NSRect,
+    image: Region,
+    toolbar: Region,
+    margin: f64,
+}
+
+impl EditorLayout {
+    fn new(original: NSRect, visible: NSRect, margin: f64) -> Self {
+        let image_left = original.origin.x + margin;
+        let image_bottom = original.origin.y + margin;
+        let image_width = (original.size.width - 2. * margin).max(1.);
+        let image_height = (original.size.height - 2. * margin).max(1.);
+        let image_right = image_left + image_width;
+        let image_top = image_bottom + image_height;
+        let width = image_width.max(TOOLBAR_WIDTH);
+        let left = (image_right - width)
+            .max(visible.origin.x + margin)
+            .min(image_left);
+        let room_below = image_bottom - visible.origin.y - margin;
+        let room_above = visible.origin.y + visible.size.height - margin - image_top;
+        let (bottom, height, image_y, toolbar_y) = if room_below >= TOOLBAR_HEIGHT {
+            (
+                image_bottom - TOOLBAR_HEIGHT,
+                image_height + TOOLBAR_HEIGHT,
+                0.,
+                image_height,
+            )
+        } else if room_above >= TOOLBAR_HEIGHT {
+            (
+                image_bottom,
+                image_height + TOOLBAR_HEIGHT,
+                TOOLBAR_HEIGHT,
+                0.,
+            )
+        } else {
+            let height = image_height.max(TOOLBAR_HEIGHT);
+            (image_top - height, height, 0., height - TOOLBAR_HEIGHT)
+        };
+        let image_x = image_left - left;
+        Self {
+            frame: NSRect::new(
+                NSPoint::new(left - margin, bottom - margin),
+                NSSize::new(width + 2. * margin, height + 2. * margin),
+            ),
+            image: Region {
+                left: image_x,
+                top: image_y,
+                right: image_x + image_width,
+                bottom: image_y + image_height,
+            },
+            toolbar: Region {
+                left: 0.,
+                right: width,
+                top: toolbar_y,
+                bottom: toolbar_y + TOOLBAR_HEIGHT,
+            },
+            margin,
+        }
+    }
+
+    fn webview_bounds(self) -> Rect {
+        Rect {
+            position: LogicalPosition::new(self.margin, self.margin).into(),
+            size: LogicalSize::new(
+                self.frame.size.width - 2. * self.margin,
+                self.frame.size.height - 2. * self.margin,
+            )
+            .into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorPhase {
+    Loading,
+    Ready,
+    Writing,
+}
+
 struct Editor {
     label: String,
+    original: NSRect,
+    layout: EditorLayout,
+    phase: EditorPhase,
     typing: bool,
-    committed: bool,
     monitor: Option<Retained<AnyObject>>,
 }
 
@@ -246,6 +335,7 @@ objc2::define_class!(
                 return;
             }
             let Some(window) = self.window() else { return; };
+            if self.ivars().state.borrow().editor.is_some() { return; }
             window.makeFirstResponder(Some(self));
             let edge = self.edge(event);
             if edge == (0, 0) {
@@ -290,7 +380,14 @@ objc2::define_class!(
                 | NSEventModifierFlags::Option | NSEventModifierFlags::Shift;
             if event.keyCode() == 53 && !event.modifierFlags().intersects(modifiers) {
                 if let Some(window) = self.window().filter(|window| !event.isARepeat() && window.isKeyWindow()) {
-                    window.close();
+                    let editor = self.ivars().state.borrow().editor.as_ref().map(|editor| (editor.label.clone(), editor.phase));
+                    match editor {
+                        Some((label, phase)) if phase != EditorPhase::Writing => {
+                            if let Err(error) = self.finish_editor(&label) { self.report_error(&error); }
+                        }
+                        Some(_) => {}
+                        None => window.close(),
+                    }
                 }
             } else {
                 let (): () = unsafe { objc2::msg_send![super(self), keyDown: event] };
@@ -607,70 +704,96 @@ impl PinView {
 
     fn edit(&self, parent: &NSWindow) -> Result<(), String> {
         let ivars = self.ivars();
-        let token = ivars.label.strip_prefix(PREFIX).ok_or(FAILURE)?;
+        let pin = ivars.label.clone();
+        let token = pin.strip_prefix(PREFIX).ok_or(FAILURE)?;
         let nonce = native::token().map_err(|_| FAILURE)?;
         let label = format!("{EDITOR_PREFIX}{token}-{nonce}");
         let visible = parent.screen().ok_or(FAILURE)?.visibleFrame();
-        let window = WebviewWindowBuilder::new(&ivars.app, &label, WebviewUrl::App(OVERLAY.into()))
-            .title("贴图标注")
-            .always_on_top(true)
-            .focused(true)
-            .visible(false)
-            .resizable(false)
-            .inner_size(
-                (visible.size.width - 48.).min(1250.),
-                (visible.size.height - 48.).min(900.),
-            )
-            .build()
-            .map_err(|_| "无法打开贴图标注。")?;
-        if let Ok(raw) = window.ns_window() {
-            if let Some(window) = unsafe { raw.cast::<NSWindow>().as_ref() } {
-                let size = window.frame().size;
-                window.setFrameTopLeftPoint(NSPoint::new(
-                    visible.origin.x + (visible.size.width - size.width) / 2.,
-                    visible.origin.y + (visible.size.height + size.height) / 2.,
-                ));
-            }
-        }
+        let original = parent.frame();
+        let margin = ivars.state.borrow().margin();
+        let layout = EditorLayout::new(original, visible, margin);
+        let window = ivars.app.get_window(&pin).ok_or(EXPIRED)?;
         ivars.state.borrow_mut().editor = Some(Editor {
-            monitor: install_history_monitor(&ivars.app, &label),
             label: label.clone(),
+            original,
+            layout,
+            phase: EditorPhase::Loading,
             typing: false,
-            committed: false,
+            monitor: install_history_monitor(&ivars.app, &label),
         });
 
         let app = ivars.app.clone();
-        let pin_label = ivars.label.clone();
-        window.on_window_event(move |event| {
-            if !matches!(event, WindowEvent::Destroyed) {
-                return;
+        tauri::async_runtime::spawn(async move {
+            let child_label = label.clone();
+            // Construct the child on AppKit's queue. Its initial frame is outside
+            // the parent so a failed load leaves the original image visible.
+            let created = tauri::async_runtime::spawn_blocking(move || {
+                window.add_child(
+                    WebviewBuilder::new(&child_label, WebviewUrl::App(OVERLAY.into()))
+                        .focused(false),
+                    LogicalPosition::new(-2., -2.),
+                    LogicalSize::new(1., 1.),
+                )
+            })
+            .await;
+            if matches!(created, Ok(Ok(_))) {
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
             }
-            if let Some(view) = pin_view(&app, &pin_label) {
-                let editor = {
-                    let mut state = view.ivars().state.borrow_mut();
-                    if state
-                        .editor
-                        .as_ref()
-                        .is_some_and(|editor| editor.label == label)
-                    {
-                        state.editor.take()
-                    } else {
-                        None
-                    }
-                };
-                if editor.is_some() {
-                    drop(editor);
-                    if let Some(window) = view.window() {
-                        window.makeKeyAndOrderFront(None);
+            let _ = main_thread(&app, move |app| {
+                if let Some(view) = pin_view(&app, &pin) {
+                    let loading =
+                        view.ivars()
+                            .state
+                            .borrow()
+                            .editor
+                            .as_ref()
+                            .is_some_and(|editor| {
+                                editor.label == label && editor.phase == EditorPhase::Loading
+                            });
+                    if loading {
+                        view.fail_editor(&label);
                     }
                 }
-            }
+                // A canceled session may have been retired while add_child
+                // was in flight. Close its specific child after attachment.
+                if editor_view(&app, &label).is_err() {
+                    if let Some(child) = app.get_webview(&label) {
+                        let _ = child.close();
+                    }
+                }
+            })
+            .await;
         });
-        if window.show().and_then(|()| window.set_focus()).is_err() {
-            let _ = window.destroy();
-            return Err("无法显示贴图标注。".into());
+        Ok(())
+    }
+
+    fn fail_editor(&self, label: &str) {
+        let _ = self.finish_editor(label);
+        self.report_error(EDITOR_LOAD_ERROR);
+    }
+
+    fn finish_editor(&self, label: &str) -> Result<(), String> {
+        let ivars = self.ivars();
+        let original = ivars
+            .state
+            .borrow()
+            .editor
+            .as_ref()
+            .filter(|editor| editor.label == label)
+            .ok_or(EXPIRED)?
+            .original;
+        if let Some(child) = ivars.app.get_webview(label) {
+            child.close().map_err(|_| FAILURE)?;
         }
-        parent.orderOut(None);
+        let editor = ivars.state.borrow_mut().editor.take();
+        drop(editor);
+        if let Some(parent) = self.window() {
+            if parent.frame() != original {
+                parent.setFrame_display(original, false);
+            }
+            parent.makeFirstResponder(Some(self));
+        }
+        self.setNeedsDisplay(true);
         Ok(())
     }
 }
@@ -694,8 +817,8 @@ fn editor_view(app: &AppHandle, label: &str) -> Result<Retained<PinView>, String
         .borrow()
         .editor
         .as_ref()
-        .is_some_and(|editor| editor.label == label && !editor.committed);
-    if !matches || app.get_webview_window(label).is_none() {
+        .is_some_and(|editor| editor.label == label);
+    if !matches || app.get_webview(label).is_none() {
         return Err(EXPIRED.into());
     }
     Ok(view)
@@ -709,13 +832,13 @@ fn install_history_monitor(app: &AppHandle, label: &str) -> Option<Retained<AnyO
         let Some(main) = MainThreadMarker::new() else {
             return event.as_ptr();
         };
-        let Some(window) = app.get_webview_window(&label) else {
+        let Ok(view) = editor_view(&app, &label) else {
             return event.as_ptr();
         };
-        let target = e
-            .window(main)
-            .map(|window| Retained::as_ptr(&window) as usize);
-        if target.is_none() || window.ns_window().ok().map(|p| p as usize) != target {
+        let (Some(parent), Some(target)) = (view.window(), e.window(main)) else {
+            return event.as_ptr();
+        };
+        if Retained::as_ptr(&parent) != Retained::as_ptr(&target) {
             return event.as_ptr();
         }
         let Some(redo) = e
@@ -724,21 +847,18 @@ fn install_history_monitor(app: &AppHandle, label: &str) -> Option<Retained<AnyO
         else {
             return event.as_ptr();
         };
-        let Ok(view) = editor_view(&app, &label) else {
-            return event.as_ptr();
-        };
-        let typing = view
+        let can_undo = view
             .ivars()
             .state
             .borrow()
             .editor
             .as_ref()
-            .is_some_and(|editor| editor.typing);
-        if !typing
+            .is_some_and(|editor| !editor.typing && editor.phase == EditorPhase::Ready);
+        if can_undo
             && (e.isARepeat()
-                || window
+                || app
                     .emit_to(
-                        tauri::EventTarget::webview_window(&label),
+                        tauri::EventTarget::webview(&label),
                         "mac-shot://history",
                         redo,
                     )
@@ -757,23 +877,40 @@ pub(super) fn show(
     display: &Display,
     pixels: Pixels,
 ) -> Result<(), String> {
+    let sx = display.bounds.width / display.pixel_width as f64;
+    let sy = display.bounds.height / display.pixel_height as f64;
+    show_picture(
+        app,
+        Picture {
+            png: Arc::new(png),
+            pixels,
+        },
+        sx,
+        NSPoint::new(
+            display.bounds.x + f64::from(pixels.x) * sx,
+            native::primary_height() - display.bounds.y - f64::from(pixels.y) * sy,
+        ),
+    )
+}
+
+fn show_picture(
+    app: &AppHandle,
+    picture: Picture,
+    scale: f64,
+    top_left: NSPoint,
+) -> Result<(), String> {
     let main = MainThreadMarker::new().ok_or(FAILURE)?;
     if app
         .windows()
         .keys()
-        .filter(|label| label.starts_with(PREFIX) && !label.starts_with(EDITOR_PREFIX))
+        .filter(|label| label.starts_with(PREFIX))
         .count()
         >= 8
     {
         return Err("贴图已达到上限，请先关闭一张。".into());
     }
-    let picture = Picture {
-        png: Arc::new(png),
-        pixels,
-    };
+    let pixels = picture.pixels;
     let image = picture.native_image()?;
-    let sx = display.bounds.width / display.pixel_width as f64;
-    let sy = display.bounds.height / display.pixel_height as f64;
     let label = format!("{PREFIX}{}", native::token().map_err(|_| FAILURE)?);
     let window = tauri::window::WindowBuilder::new(app, &label)
         .title("UiPilot 贴图")
@@ -782,8 +919,8 @@ pub(super) fn show(
         .resizable(false)
         .minimizable(false)
         .inner_size(
-            f64::from(pixels.width) * sx + 2. * SHADOW_MARGIN,
-            f64::from(pixels.height) * sx + 2. * SHADOW_MARGIN,
+            f64::from(pixels.width) * scale + 2. * SHADOW_MARGIN,
+            f64::from(pixels.height) * scale + 2. * SHADOW_MARGIN,
         )
         .always_on_top(true)
         .build()
@@ -802,7 +939,7 @@ pub(super) fn show(
             state: RefCell::new(PinState {
                 picture,
                 image,
-                point_scale: sx,
+                point_scale: scale,
                 zoom: 1.,
                 shadow: true,
                 resize: None,
@@ -823,8 +960,8 @@ pub(super) fn show(
         });
         native_window.makeFirstResponder(Some(&view));
         native_window.setFrameTopLeftPoint(NSPoint::new(
-            display.bounds.x + f64::from(pixels.x) * sx - SHADOW_MARGIN,
-            native::primary_height() - display.bounds.y - f64::from(pixels.y) * sy + SHADOW_MARGIN,
+            top_left.x - SHADOW_MARGIN,
+            top_left.y + SHADOW_MARGIN,
         ));
         window.show().map_err(|_| FAILURE)
     })();
@@ -835,22 +972,39 @@ pub(super) fn show(
     result.map_err(str::to_owned)
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct PinEditorInfo {
+    theme: ThemePreference,
+    image: Region,
+    toolbar: Region,
+}
+
 #[tauri::command]
-pub(crate) async fn mac_pin_edit_theme(window: WebviewWindow) -> Result<ThemePreference, String> {
-    let label = window.label().to_owned();
-    main_thread(window.app_handle(), move |app| {
-        editor_view(&app, &label)?;
-        Ok(app.state::<SettingsStore>().snapshot().theme)
+pub(crate) async fn mac_pin_edit_info(webview: Webview) -> Result<PinEditorInfo, String> {
+    let label = webview.label().to_owned();
+    main_thread(webview.app_handle(), move |app| {
+        let view = editor_view(&app, &label)?;
+        let layout = view
+            .ivars()
+            .state
+            .borrow()
+            .editor
+            .as_ref()
+            .ok_or(EXPIRED)?
+            .layout;
+        Ok(PinEditorInfo {
+            theme: app.state::<SettingsStore>().snapshot().theme,
+            image: layout.image,
+            toolbar: layout.toolbar,
+        })
     })
     .await?
 }
 
 #[tauri::command]
-pub(crate) async fn mac_pin_edit_frame(
-    window: WebviewWindow,
-) -> Result<tauri::ipc::Response, String> {
-    let label = window.label().to_owned();
-    let png = main_thread(window.app_handle(), move |app| {
+pub(crate) async fn mac_pin_edit_frame(webview: Webview) -> Result<tauri::ipc::Response, String> {
+    let label = webview.label().to_owned();
+    let png = main_thread(webview.app_handle(), move |app| {
         let view = editor_view(&app, &label)?;
         let png = view.ivars().state.borrow().picture.png.clone();
         Ok::<_, String>(png)
@@ -860,73 +1014,200 @@ pub(crate) async fn mac_pin_edit_frame(
 }
 
 #[tauri::command]
-pub(crate) async fn mac_pin_edit_typing(window: WebviewWindow, active: bool) -> Result<(), String> {
-    let label = window.label().to_owned();
-    main_thread(window.app_handle(), move |app| {
+pub(crate) async fn mac_pin_edit_ready(webview: Webview, loaded: bool) -> Result<(), String> {
+    let label = webview.label().to_owned();
+    main_thread(webview.app_handle(), move |app| {
         let view = editor_view(&app, &label)?;
-        let mut state = view.ivars().state.borrow_mut();
-        state.editor.as_mut().ok_or(EXPIRED)?.typing = active;
+        let layout = {
+            let mut state = view.ivars().state.borrow_mut();
+            let editor = state
+                .editor
+                .as_mut()
+                .filter(|editor| editor.phase == EditorPhase::Loading)
+                .ok_or(EXPIRED)?;
+            editor.phase = EditorPhase::Ready;
+            editor.layout
+        };
+        if !loaded {
+            view.fail_editor(&label);
+            return Ok(());
+        }
+        let parent = view.window().ok_or(EXPIRED)?;
+        parent.setFrame_display(layout.frame, false);
+        parent.makeKeyAndOrderFront(None);
+        let child = app.get_webview(&label).ok_or(EXPIRED)?;
+        if child
+            .set_bounds(layout.webview_bounds())
+            .and_then(|()| child.set_focus())
+            .is_err()
+        {
+            view.fail_editor(&label);
+            return Err(EDITOR_LOAD_ERROR.into());
+        }
         Ok(())
     })
     .await?
 }
 
 #[tauri::command]
-pub(crate) async fn mac_pin_edit_apply(
-    window: WebviewWindow,
-    request: tauri::ipc::Request<'_>,
-) -> Result<(), String> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err(FAILURE.into());
-    };
-    if bytes.is_empty() || bytes.len() > MAX_EDITED_PNG {
-        return Err(FAILURE.into());
-    }
-    let label = window.label().to_owned();
-    let owner = label.clone();
-    let pixels = main_thread(window.app_handle(), move |app| {
-        let view = editor_view(&app, &owner)?;
-        let pixels = view.ivars().state.borrow().picture.pixels;
-        Ok::<_, String>(pixels)
-    })
-    .await??;
-    let bytes = bytes.clone();
-    let png = tauri::async_runtime::spawn_blocking(move || decode_edited_png(&bytes, pixels))
-        .await
-        .map_err(|_| FAILURE)??;
-    main_thread(window.app_handle(), move |app| {
+pub(crate) async fn mac_pin_edit_typing(webview: Webview, active: bool) -> Result<(), String> {
+    let label = webview.label().to_owned();
+    main_thread(webview.app_handle(), move |app| {
         let view = editor_view(&app, &label)?;
-        view.set_picture(Picture {
-            pixels,
-            png: Arc::new(png),
-        })?;
-        view.ivars()
-            .state
-            .borrow_mut()
+        let mut state = view.ivars().state.borrow_mut();
+        let editor = state
             .editor
             .as_mut()
-            .ok_or(EXPIRED)?
-            .committed = true;
-        let result = app.get_webview_window(&label).ok_or(EXPIRED)?.destroy();
-        if result.is_err() {
-            if let Some(editor) = view.ivars().state.borrow_mut().editor.as_mut() {
-                editor.committed = false;
-            }
-        }
-        result.map_err(|_| FAILURE.into())
+            .filter(|editor| editor.phase == EditorPhase::Ready)
+            .ok_or(EXPIRED)?;
+        editor.typing = active;
+        Ok(())
     })
     .await?
 }
 
+enum EditorOutput {
+    Copy,
+    Save,
+    Pin,
+    Apply,
+}
+
 #[tauri::command]
-pub(crate) async fn mac_pin_edit_cancel(window: WebviewWindow) -> Result<(), String> {
-    let label = window.label().to_owned();
-    main_thread(window.app_handle(), move |app| {
-        editor_view(&app, &label)?;
-        app.get_webview_window(&label)
-            .ok_or(EXPIRED)?
-            .destroy()
-            .map_err(|_| FAILURE.into())
+pub(crate) async fn mac_pin_edit_output(
+    webview: Webview,
+    request: tauri::ipc::Request<'_>,
+) -> Result<bool, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(FAILURE.into());
+    };
+    let Some((&kind, png)) = bytes.split_first() else {
+        return Err(FAILURE.into());
+    };
+    if png.len() > MAX_EDITED_PNG {
+        return Err(FAILURE.into());
+    }
+    let action = match kind {
+        0 => EditorOutput::Copy,
+        1 => EditorOutput::Save,
+        2 => EditorOutput::Pin,
+        3 => EditorOutput::Apply,
+        _ => return Err(FAILURE.into()),
+    };
+    let label = webview.label().to_owned();
+    let owner = label.clone();
+    let app = webview.app_handle().clone();
+    let original = main_thread(&app, move |app| {
+        let view = editor_view(&app, &owner)?;
+        let mut state = view.ivars().state.borrow_mut();
+        let editor = state
+            .editor
+            .as_mut()
+            .filter(|editor| editor.phase == EditorPhase::Ready)
+            .ok_or(EXPIRED)?;
+        editor.phase = EditorPhase::Writing;
+        editor.typing = false;
+        Ok::<_, String>(state.picture.clone())
+    })
+    .await??;
+    let result = (async {
+        let picture = if png.is_empty() {
+            original
+        } else {
+            let png = png.to_vec();
+            let pixels = original.pixels;
+            let png = tauri::async_runtime::spawn_blocking(move || decode_edited_png(&png, pixels))
+                .await
+                .map_err(|_| FAILURE)??;
+            Picture {
+                pixels,
+                png: Arc::new(png),
+            }
+        };
+        let owner = label.clone();
+        match action {
+            EditorOutput::Save => {
+                let receive = main_thread(&app, move |app| {
+                    let window = editor_view(&app, &owner)?.window().ok_or(EXPIRED)?;
+                    choose_save_folder(&window).map_err(str::to_owned)
+                })
+                .await??;
+                let Some(directory) = receive.await.map_err(|_| FAILURE)?? else {
+                    return Ok(false);
+                };
+                tauri::async_runtime::spawn_blocking(move || {
+                    save_png(&directory, &picture.png, || Ok(()))
+                        .map_err(|_| "无法保存贴图，请检查文件夹权限。")
+                })
+                .await
+                .map_err(|_| FAILURE)??;
+            }
+            _ => {
+                main_thread(&app, move |app| {
+                    let view = editor_view(&app, &owner)?;
+                    match action {
+                        EditorOutput::Copy => copy_png(&picture.png),
+                        EditorOutput::Apply => view.set_picture(picture),
+                        EditorOutput::Pin => {
+                            let (scale, position) = {
+                                let state = view.ivars().state.borrow();
+                                let frame = state.editor.as_ref().ok_or(EXPIRED)?.original;
+                                (
+                                    state.point_scale * state.zoom,
+                                    NSPoint::new(
+                                        frame.origin.x + state.margin() + 24.,
+                                        frame.origin.y + frame.size.height - state.margin() - 24.,
+                                    ),
+                                )
+                            };
+                            show_picture(&app, picture, scale, position)
+                        }
+                        EditorOutput::Save => unreachable!(),
+                    }
+                })
+                .await??
+            }
+        }
+        Ok::<_, String>(true)
+    })
+    .await;
+    let close = result.as_ref().is_ok_and(|completed| *completed);
+    main_thread(&app, move |app| {
+        let view = editor_view(&app, &label)?;
+        if close {
+            view.finish_editor(&label)
+        } else {
+            view.ivars()
+                .state
+                .borrow_mut()
+                .editor
+                .as_mut()
+                .ok_or(EXPIRED)?
+                .phase = EditorPhase::Ready;
+            Ok(())
+        }
+    })
+    .await??;
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn mac_pin_edit_cancel(webview: Webview) -> Result<(), String> {
+    let label = webview.label().to_owned();
+    main_thread(webview.app_handle(), move |app| {
+        let view = editor_view(&app, &label)?;
+        let writing = view
+            .ivars()
+            .state
+            .borrow()
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.phase == EditorPhase::Writing);
+        if writing {
+            Err("正在处理贴图，请稍候。".into())
+        } else {
+            view.finish_editor(&label)
+        }
     })
     .await?
 }
@@ -935,6 +1216,36 @@ pub(crate) async fn mac_pin_edit_cancel(window: WebviewWindow) -> Result<(), Str
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn inline_toolbar_extends_below_narrow_pin_without_resizing_or_moving_the_image() {
+        let original = NSRect::new(NSPoint::new(410., 380.), NSSize::new(144., 104.));
+        let screen = NSRect::new(NSPoint::ZERO, NSSize::new(1024., 768.));
+        let layout = EditorLayout::new(original, screen, 12.);
+        assert_eq!(layout.frame.origin.y, original.origin.y - TOOLBAR_HEIGHT);
+        assert_eq!(layout.image.right - layout.image.left, 120.);
+        assert_eq!(layout.image.bottom - layout.image.top, 80.);
+        assert_eq!(layout.frame.origin.x + layout.image.left, original.origin.x);
+        assert_eq!(
+            layout.frame.origin.y + layout.frame.size.height - layout.image.top,
+            original.origin.y + original.size.height
+        );
+        assert_eq!(layout.toolbar.top, layout.image.bottom);
+    }
+
+    #[test]
+    fn inline_toolbar_selects_top_near_screen_bottom_or_overlaps_at_full_screen() {
+        let screen = NSRect::new(NSPoint::new(-1200., -500.), NSSize::new(1200., 800.));
+        let near_bottom = NSRect::new(screen.origin, NSSize::new(600., 400.));
+        let layout = EditorLayout::new(near_bottom, screen, 0.);
+        assert_eq!(layout.frame.origin, near_bottom.origin);
+        assert_eq!(layout.image.top, TOOLBAR_HEIGHT);
+        assert_eq!(layout.toolbar.bottom, layout.image.top);
+        let full = EditorLayout::new(screen, screen, 0.);
+        assert_eq!(full.frame, screen);
+        assert_eq!(full.toolbar.bottom, 800.);
+        assert_eq!(full.image.top, 0.);
+    }
 
     #[test]
     fn rotates_and_flips_actual_pixels_without_resampling() {

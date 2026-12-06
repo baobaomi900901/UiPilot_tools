@@ -1,8 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { Copy, Grid2X2, Pin, Redo2, Save, Square, Type, Undo2, X } from 'lucide-react'
+import { Check, Copy, Grid2X2, Pin, Redo2, Save, Square, Type, Undo2, X } from 'lucide-react'
 import {
   ShotEditor, clamp, contains, intersection, measureTextEdit, moveText, pixelBounds, regionBetween as region,
   renderEdits, resizeRegion, strokeLimit, textAt, textFontFamily, textLimit, textLineHeight, textOutline,
@@ -23,7 +24,7 @@ const frame = document.querySelector<HTMLImageElement>('#frame')!
 const selection = document.querySelector<HTMLElement>('#selection')!
 const toolbar = document.querySelector<HTMLElement>('#toolbar')!
 const size = document.querySelector<HTMLOutputElement>('#size')!
-const view = getCurrentWebviewWindow()
+const view = getCurrentWebview()
 const pinned = view.label?.startsWith('mac-pin-editor-') === true
 const apply = document.querySelector<HTMLButtonElement>('#apply')!
 const copy = document.querySelector<HTMLButtonElement>('#copy')!
@@ -43,7 +44,7 @@ const color = document.querySelector<HTMLSelectElement>('#color')!
 const tools = ['mosaic', 'text', 'rectangle'] as const
 const toolsBox = document.querySelector<HTMLElement>('#tool-options')!
 const toolbarControls = toolbar.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button, select')
-const icons = { mosaic: Grid2X2, text: Type, rectangle: Square, undo: Undo2, redo: Redo2, cancel: X, pin: Pin, save: Save, copy: Copy }
+const icons = { mosaic: Grid2X2, text: Type, rectangle: Square, undo: Undo2, redo: Redo2, cancel: X, pin: Pin, save: Save, copy: Copy, apply: Check }
 for (const [id, icon] of Object.entries(icons)) {
   document.getElementById(id)!.innerHTML = renderToStaticMarkup(createElement(icon, { size: 17, 'aria-hidden': true }))
 }
@@ -62,6 +63,7 @@ let editor: ShotEditor | undefined
 let tool: Tool | undefined
 let editableFrame: HTMLImageElement | undefined
 let pinBounds: Region | undefined
+let pinToolbar: Region | undefined
 let paintRequest = 0
 let textDraft: { edit: TextEdit; index?: number } | undefined
 let textDrag: { pointer: number; start: Point; hit: TextHit; edit: TextEdit } | undefined
@@ -173,8 +175,13 @@ async function probeHover() {
 }
 
 function arrangeToolbar(rect: Region) {
-  if (pinned) return
   const margin = 8
+  if (pinToolbar) {
+    const desiredRight = Math.max(rect.right, 344)
+    toolbar.style.right = `${Math.max(margin, pinToolbar.right - desiredRight + margin)}px`
+    toolbar.style.top = `${pinToolbar.top + 5}px`
+    return
+  }
   toolbar.style.left = `${Math.max(margin, Math.min(rect.right - toolbar.offsetWidth, innerWidth - toolbar.offsetWidth - margin))}px`
   const below = rect.bottom + margin
   toolbar.style.top = `${below + toolbar.offsetHeight <= innerHeight - margin ? below : Math.max(margin, rect.top - toolbar.offsetHeight - margin)}px`
@@ -558,32 +565,35 @@ async function output(action: Output) {
   status.textContent = ''
   brushCursor.hidden = true
   try {
-    if (pinned && !editor.current.edits.length) {
-      await invoke('mac_pin_edit_cancel')
-    } else if (editor.current.edits.length) {
+    let buffer = new ArrayBuffer(0)
+    if (editor.current.edits.length) {
       paint()
       const png = await new Promise<Blob>((resolve, reject) =>
         canvas.toBlob(blob => blob ? resolve(blob) : reject('无法编码标注截图。'), 'image/png'))
       if (png.size > 80 * 1024 * 1024) throw '标注截图过大，请缩小选区。'
-      const buffer = await png.arrayBuffer()
-      if (action === 'apply') {
-        await invoke('mac_pin_edit_apply', new Uint8Array(buffer))
+      buffer = await png.arrayBuffer()
+    }
+    if (pinned || buffer.byteLength) {
+      const packet = new Uint8Array(buffer.byteLength + 1)
+      packet[0] = { copy: 0, save: 1, pin: 2, apply: 3 }[action]
+      packet.set(new Uint8Array(buffer), 1)
+      if (pinned) {
+        if (await invoke<boolean>('mac_pin_edit_output', packet)) return
       } else {
-        const bytes = new Uint8Array(png.size + 1)
-        bytes[0] = { copy: 0, save: 1, pin: 2 }[action]
-        bytes.set(new Uint8Array(buffer), 1)
-        await invoke('mac_shot_output_edited', bytes)
+        await invoke('mac_shot_output_edited', packet)
+        return
       }
     } else {
       await invoke('mac_shot_output', { action })
+      return
     }
   } catch (error) {
     status.textContent = errorMessage(error)
-    exporting = false
-    toolbarControls.forEach(control => { control.disabled = false })
-    refresh()
-    ;({ copy, save, pin, apply }[action]).focus({ preventScroll: true })
   }
+  exporting = false
+  toolbarControls.forEach(control => { control.disabled = false })
+  refresh()
+  ;({ copy, save, pin, apply }[action]).focus({ preventScroll: true })
 }
 
 for (const name of tools) document.getElementById(name)!.addEventListener('click', () => {
@@ -627,7 +637,7 @@ document.addEventListener('keydown', event => {
       if (!event.repeat) void output('apply')
       return
     }
-    if (pinned ? key !== 'z' : !['c', 's', 'z'].includes(key)) return
+    if (!['c', 's', 'z'].includes(key)) return
     event.preventDefault()
     if (event.repeat) return
     if (key === 'z') history(event.shiftKey)
@@ -654,9 +664,10 @@ function setTheme(theme: Theme) {
 async function initialize() {
   const info = await invoke<{ frame: string; theme: Theme; elements: boolean }>('mac_shot_info')
   setTheme(info.theme)
+  const overlay = getCurrentWebviewWindow()
   await Promise.all([
-    view.listen('mac-shot://clear', () => { if (!drag && !exporting) clear() }),
-    view.listen<boolean>('mac-shot://history', ({ payload }) => { if (typeof payload === 'boolean') history(payload) }),
+    overlay.listen('mac-shot://clear', () => { if (!drag && !exporting) clear() }),
+    overlay.listen<boolean>('mac-shot://history', ({ payload }) => { if (typeof payload === 'boolean') history(payload) }),
   ])
   frame.src = info.frame
   try {
@@ -698,14 +709,14 @@ async function loadEditableFrame() {
 async function initializePin() {
   document.title = '贴图标注'
   capture.setAttribute('data-pin-editor', '')
-  copy.hidden = save.hidden = pin.hidden = hint.hidden = true
+  hint.hidden = true
   apply.hidden = false
-  await view.listen<boolean>('mac-shot://history', ({ payload }) => { if (typeof payload === 'boolean') history(payload) })
-  const [theme, bytes] = await Promise.all([
-    invoke<Theme>('mac_pin_edit_theme'),
+  const [info, bytes] = await Promise.all([
+    invoke<{ theme: Theme; image: Region; toolbar: Region }>('mac_pin_edit_info'),
     invoke<ArrayBuffer>('mac_pin_edit_frame'),
   ])
-  setTheme(theme)
+  setTheme(info.theme)
+  await view.listen<boolean>('mac-shot://history', ({ payload }) => { if (typeof payload === 'boolean') history(payload) })
   const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
   try {
     frame.src = url
@@ -713,16 +724,17 @@ async function initializePin() {
   } finally { URL.revokeObjectURL(url) }
   const { naturalWidth: width, naturalHeight: height } = frame
   if (!width || !height) throw '无法显示贴图。'
-  const factor = Math.min((innerWidth - 32) / width, (innerHeight - 110) / height, 3)
-  const left = (innerWidth - width * factor) / 2, top = (innerHeight - 80 - height * factor) / 2
-  pinBounds = { left, top, right: left + width * factor, bottom: top + height * factor }
+  pinBounds = info.image
+  pinToolbar = info.toolbar
   editableFrame = frame
   positionOnScreen(frame, { left: 0, top: 0, right: width, bottom: height })
-  ready = true
   showActions(pinBounds, { x: 0, y: 0, width, height })
+  await invoke('mac_pin_edit_ready', { loaded: true })
+  ready = true
 }
 
 void (pinned ? initializePin() : initialize()).catch(error => {
   status.textContent = errorMessage(error)
-  if (!pinned) void invoke('mac_shot_ready', { report: { status: 'initializationFailed' } }).catch(() => {})
+  if (pinned) void invoke('mac_pin_edit_ready', { loaded: false }).catch(() => {})
+  else void invoke('mac_shot_ready', { report: { status: 'initializationFailed' } }).catch(() => {})
 })

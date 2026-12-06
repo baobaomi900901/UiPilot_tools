@@ -3,12 +3,17 @@ import { readFileSync } from 'node:fs'
 import { expect, it, vi } from 'vitest'
 
 const invoke = vi.hoisted(() => vi.fn(async (command: string, _args?: unknown): Promise<unknown> => {
-  if (command === 'mac_pin_edit_theme') return 'light'
+  if (command === 'mac_pin_edit_info') return {
+    theme: 'light',
+    image: { left: 63, top: 16, right: 159, bottom: 80 },
+    toolbar: { left: 0, top: 80, right: 344, bottom: 166 },
+  }
+  if (command === 'mac_pin_edit_output') return true
   if (command === 'mac_pin_edit_frame') return new ArrayBuffer(0)
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
-vi.mock('@tauri-apps/api/webviewWindow', () => ({
-  getCurrentWebviewWindow: () => ({ label: 'mac-pin-editor-test-1', listen: vi.fn() }),
+vi.mock('@tauri-apps/api/webview', () => ({
+  getCurrentWebview: () => ({ label: 'mac-pin-editor-test-1', listen: vi.fn() }),
 }))
 
 it('reuses the annotation tools on the pin and sends only the marked PNG at the original pixel size', async () => {
@@ -41,7 +46,14 @@ it('reuses the annotation tools on the pin and sends only the marked PNG at the 
     const canvas = document.querySelector<HTMLCanvasElement>('#edits')!
     await vi.waitFor(() => expect(document.activeElement).toBe(apply))
     expect(document.documentElement.dataset.colorScheme).toBe('light')
-    expect(document.getElementById('copy')?.hidden).toBe(true)
+    expect(document.getElementById('copy')?.hidden).toBe(false)
+    expect(apply.parentElement?.lastElementChild).toBe(apply)
+    expect(apply.querySelector('svg')).not.toBeNull()
+    expect(apply.getAttribute('aria-label')).toBe('应用标注')
+    expect(image.style.left).toBe('63px')
+    expect(image.style.top).toBe('16px')
+    expect(document.getElementById('toolbar')?.style.top).toBe('85px')
+    await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('mac_pin_edit_ready', { loaded: true }))
     expect(capture.hasAttribute('data-pin-editor')).toBe(true)
     document.getElementById('rectangle')!.click()
     const x = parseFloat(image.style.left), y = parseFloat(image.style.top)
@@ -57,9 +69,9 @@ it('reuses the annotation tools on the pin and sends only the marked PNG at the 
     expect([canvas.width, canvas.height]).toEqual([192, 128])
 
     apply.click()
-    await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('mac_pin_edit_apply', pngBytes))
+    await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('mac_pin_edit_output', new Uint8Array([3, ...pngBytes])))
     expect(invoke.mock.calls.map(([command]) => command)).toEqual([
-      'mac_pin_edit_theme', 'mac_pin_edit_frame', 'mac_pin_edit_apply',
+      'mac_pin_edit_info', 'mac_pin_edit_frame', 'mac_pin_edit_ready', 'mac_pin_edit_output',
     ])
   } finally {
     vi.restoreAllMocks()

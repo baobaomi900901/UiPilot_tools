@@ -8,6 +8,7 @@ const invoke = vi.hoisted(() => vi.fn(async (command: string, _args?: unknown): 
   if (command === 'mac_shot_select') return { x: 10, y: 10, width: 280, height: 180 }
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
+vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ listen: vi.fn() }) }))
 vi.mock('@tauri-apps/api/webviewWindow', () => ({ getCurrentWebviewWindow: () => ({ listen: vi.fn() }) }))
 
 it('edits on the image, dismisses typing with ⌘Enter, and separates dragging the border from editing the content', async () => {
