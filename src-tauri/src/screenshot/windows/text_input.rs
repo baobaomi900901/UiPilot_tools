@@ -588,16 +588,14 @@ pub(super) fn rasterize_text(
     if measured <= 0 {
         return Err("无法排版文字".into());
     }
-    let width = maximum.0;
+    let layout_width = maximum.0;
     let height = (rect.bottom.max(1) as u32).min(maximum.1);
-    // Both the final RGBA image and temporary DIB mask hold leases before either allocates.
-    let mut image = BudgetedImage::allocate(width, height, budget).map_err(|e| e.to_string())?;
-    let mask_len = rgba_len(width, height).map_err(|e| e.to_string())?;
+    let mask_len = rgba_len(layout_width, height).map_err(|e| e.to_string())?;
     let _mask_lease = budget.reserve(mask_len).map_err(|e| e.to_string())?;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width as i32,
+            biWidth: layout_width as i32,
             biHeight: -(height as i32),
             biPlanes: 1,
             biBitCount: 32,
@@ -621,7 +619,7 @@ pub(super) fn rasterize_text(
         let mut bounds = RECT {
             left: 0,
             top: 0,
-            right: width as i32,
+            right: layout_width as i32,
             // Describe the complete layout and let the DIB clip it. DT_EDITCONTROL
             // otherwise suppresses a partially visible final line at the creation clip.
             bottom: rect.bottom,
@@ -629,13 +627,27 @@ pub(super) fn rasterize_text(
         let _ = DrawTextW(dc.0, &mut utf16, &mut bounds, flags);
         let _ = GdiFlush();
     }
-    for (pixel, coverage) in image
-        .pixels_mut()
-        .chunks_exact_mut(4)
-        .zip(mask.chunks_exact(4))
+    // Keep the native wrapping and line height, but drop the unused space to the right.
+    let stride = layout_width as usize * 4;
+    let ink_width = mask
+        .chunks_exact(stride)
+        .filter_map(|row| {
+            row.chunks_exact(4)
+                .rposition(|pixel| pixel[..3].iter().any(|&channel| channel != 0))
+                .map(|column| column + 1)
+        })
+        .max()
+        .unwrap_or(1);
+    let mut image =
+        BudgetedImage::allocate(ink_width as u32, height, budget).map_err(|e| e.to_string())?;
+    for (row, image_row) in mask
+        .chunks_exact(stride)
+        .zip(image.pixels_mut().chunks_exact_mut(ink_width * 4))
     {
-        let alpha = coverage[0].max(coverage[1]).max(coverage[2]);
-        pixel.copy_from_slice(&[color[0], color[1], color[2], alpha]);
+        for (pixel, coverage) in image_row.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+            let alpha = coverage[0].max(coverage[1]).max(coverage[2]);
+            pixel.copy_from_slice(&[color[0], color[1], color[2], alpha]);
+        }
     }
     Ok(Arc::new(image))
 }
@@ -661,6 +673,10 @@ mod tests {
         let text = "中文测试\n第二行";
         let image = rasterize_text(text, 96, 20, [210, 25, 40, 255], (300, 150), &budget).unwrap();
         assert!(image.height() >= 40);
+        assert!(
+            image.width() < 300,
+            "the raster excludes unused horizontal space"
+        );
         assert!(image.image().pixels.chunks_exact(4).any(|p| p[3] == 0));
         assert!(image.image().pixels.chunks_exact(4).any(|p| p[3] > 0));
         for pixel in image.image().pixels.chunks_exact(4).filter(|p| p[3] != 0) {

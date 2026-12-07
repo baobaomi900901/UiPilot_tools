@@ -653,6 +653,26 @@ fn editor_monitors(state: &State) -> Vec<(PhysicalRect, u32)> {
         .collect()
 }
 
+fn editor_dpi(state: &State, point: PhysicalPoint) -> u32 {
+    state
+        .desktop
+        .monitors
+        .iter()
+        .find(|m| m.rect.contains(point))
+        .map(|m| m.dpi_x)
+        .unwrap_or(96)
+}
+
+fn text_outline(state: &State, editor: &editor::Editor) -> Option<PhysicalRect> {
+    if state.text.borrow().is_some() {
+        return None;
+    }
+    let point = editor.cursor?;
+    editor
+        .text_target(point, editor_dpi(state, point))
+        .map(|(outline, _)| outline)
+}
+
 unsafe fn update_editor_cursor(state: &State, point: PhysicalPoint) {
     let editor = state.editor.borrow();
     let Some(editor) = editor.as_ref() else {
@@ -670,6 +690,16 @@ unsafe fn update_editor_cursor(state: &State, point: PhysicalPoint) {
         Some(Handle::NorthEast | Handle::SouthWest) => IDC_SIZENESW,
         Some(Handle::North | Handle::South) => IDC_SIZENS,
         Some(Handle::East | Handle::West) => IDC_SIZEWE,
+        None if state.text.borrow().is_none() => {
+            match editor
+                .text_target(point, editor_dpi(state, point))
+                .map(|(_, part)| part)
+            {
+                Some(editor::TextPart::Content) => IDC_IBEAM,
+                Some(editor::TextPart::Border) => IDC_SIZEALL,
+                None => IDC_ARROW,
+            }
+        }
         None => IDC_ARROW,
     };
     if let Ok(cursor) = LoadCursorW(None, id) {
@@ -1583,6 +1613,24 @@ fn run_session(
                             }
                         }
                         Event::Tick => {
+                            if !capture.active {
+                                let outside_canvas = cursor().is_ok_and(|point| {
+                                    let target = unsafe {
+                                        WindowFromPoint(POINT {
+                                            x: point.x,
+                                            y: point.y,
+                                        })
+                                    };
+                                    !windows.iter().any(|window| window.hwnd == target)
+                                });
+                                if outside_canvas {
+                                    let mut editor = state.editor.borrow_mut();
+                                    let editor = editor.as_mut().unwrap();
+                                    if !editor.dragging() {
+                                        changed = editor.cursor.take().is_some();
+                                    }
+                                }
+                            }
                             if !display_is_current() {
                                 cancellation.cancel(CancelReason::DisplayChanged);
                             }
@@ -1606,40 +1654,41 @@ fn run_session(
                             {
                                 continue;
                             }
-                            let text_tool = state.editor.borrow().as_ref().is_some_and(|e| {
-                                e.tool == Some(editor::Tool::Text) && !e.outputting
-                            });
-                            if text_tool {
-                                let parents = windows.iter().map(|w| w.hwnd).collect::<Vec<_>>();
-                                changed = begin_text(&state, &parents, point);
-                                focus = changed && state.text.borrow().is_none();
-                            } else if commit_text(&state) {
-                                let dpi = state
-                                    .desktop
-                                    .monitors
-                                    .iter()
-                                    .find(|m| m.rect.contains(point))
-                                    .map(|m| m.dpi_x)
-                                    .unwrap_or(96);
-                                state.editor.borrow_mut().as_mut().unwrap().drag_tolerance =
-                                    Some(unsafe {
+                            let was_typing = state.text.borrow().is_some();
+                            if commit_text(&state) {
+                                changed = was_typing;
+                                focus = was_typing;
+                                let dpi = editor_dpi(&state, point);
+                                let (drag, edit_text) = {
+                                    let mut editing = state.editor.borrow_mut();
+                                    let e = editing.as_mut().unwrap();
+                                    let edit_text = !e.outputting
+                                        && !e.dragging()
+                                        && (e.tool == Some(editor::Tool::Text)
+                                            || e.text_target(point, dpi).is_some_and(
+                                                |(_, part)| part == editor::TextPart::Content,
+                                            ));
+                                    e.drag_tolerance = Some(unsafe {
                                         (
                                             GetSystemMetricsForDpi(SM_CXDRAG, dpi).max(1),
                                             GetSystemMetricsForDpi(SM_CYDRAG, dpi).max(1),
                                         )
                                     });
-                                changed = state
-                                    .editor
-                                    .borrow_mut()
-                                    .as_mut()
-                                    .unwrap()
-                                    .down(point, &editor_monitors(&state));
-                                if changed {
+                                    (e.down(point, &editor_monitors(&state)), edit_text)
+                                };
+                                if drag {
                                     unsafe {
                                         let _ = SetFocus(Some(hwnd));
+                                        update_editor_cursor(&state, point);
                                     }
                                     capture.acquire(hwnd.0 as usize)?;
+                                    changed = true;
                                     focus = true;
+                                } else if edit_text {
+                                    let parents =
+                                        windows.iter().map(|w| w.hwnd).collect::<Vec<_>>();
+                                    changed |= begin_text(&state, &parents, point);
+                                    focus = changed && state.text.borrow().is_none();
                                 }
                             }
                         }
@@ -1650,15 +1699,20 @@ fn run_session(
                                 let mut ed = state.editor.borrow_mut();
                                 let e = ed.as_mut().unwrap();
                                 e.commit_pending(state.desktop.frames.frames(), &state.budget)
-                                    .and_then(|_| {
+                                    .and_then(|committed| {
                                         e.finish_selection_rendered(
                                             state.desktop.frames.frames(),
                                             &state.budget,
                                         )
+                                        .map(|selection| committed || selection)
                                     })
                             };
-                            if let Err(error) = result {
-                                edit_error(&state, error);
+                            match result {
+                                Ok(committed) => changed |= committed,
+                                Err(error) => {
+                                    edit_error(&state, error);
+                                    changed = true;
+                                }
                             }
                             focus = changed;
                             unsafe {
@@ -2447,6 +2501,7 @@ fn is_window_preview(
 struct SceneStamp {
     selected: Option<PhysicalRect>,
     size_badge: Option<PhysicalRect>,
+    text_outline: Option<PhysicalRect>,
     window_preview: bool,
     masked: bool,
     editor: bool,
@@ -2473,6 +2528,7 @@ impl SceneStamp {
         Self {
             selected,
             size_badge: selected.and_then(|rect| size_badge(state, rect, index)),
+            text_outline: e.and_then(|editor| text_outline(state, editor)),
             window_preview: is_window_preview(state, &s, selected, e.is_some()),
             masked: e.is_some() || s.highlight().is_some() || state.locked.get(),
             editor: e.is_some(),
@@ -2622,6 +2678,9 @@ fn scene_damage(
     );
     for stamp in [old, new] {
         dirty.extend(stamp.size_badge);
+        if let Some(rect) = stamp.text_outline {
+            dirty.extend(frame_damage(rect));
+        }
         if let Some(rect) = stamp.selected {
             dirty.extend(frame_damage(rect));
             if stamp.editor && stamp.tool.is_none() {
@@ -3569,6 +3628,28 @@ unsafe fn draw_scene(
     if let Some(editor) = editor {
         if editor.tool.is_none() && !editor.fixed_frame {
             draw_handles(dc, state, editor, monitor.rect)?;
+        }
+    }
+    if let Some(outline) = editor.and_then(|editor| text_outline(state, editor)) {
+        if outline.intersection(monitor.rect).is_some() {
+            let pen = CreatePen(PS_DASH, 1, color(0xffffff));
+            if pen.0.is_null() {
+                return Err(NativeError::OverlayFailed);
+            }
+            let pen = GdiObject(HGDIOBJ(pen.0));
+            let _restore = SavedDc::new(dc)?;
+            SelectObject(dc, pen.0);
+            SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+            SetBkMode(dc, TRANSPARENT);
+            Rectangle(
+                dc,
+                outline.left - monitor.rect.left,
+                outline.top - monitor.rect.top,
+                outline.right - monitor.rect.left,
+                outline.bottom - monitor.rect.top,
+            )
+            .ok()
+            .map_err(|_| NativeError::OverlayFailed)?;
         }
     }
     if let Some(rect) = selected {

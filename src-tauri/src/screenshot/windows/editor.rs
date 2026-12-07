@@ -1,5 +1,7 @@
 use crate::screenshot::{
-    annotations::{Annotation, AnnotationHistory, MosaicStroke, TextAnnotation},
+    annotations::{
+        Annotation, AnnotationHistory, AnnotationSnapshot, MosaicStroke, TextAnnotation,
+    },
     editing::{hit_handle_on_monitors, EditingSelection, Handle},
     geometry::{BudgetedImage, PixelBudget},
     model::{MonitorFrame, PhysicalPoint, PhysicalRect, ScreenshotError},
@@ -89,8 +91,118 @@ fn drag_endpoint(mut point: PhysicalPoint, bounds: PhysicalRect) -> PhysicalPoin
     point
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextPart {
+    Content,
+    Border,
+}
+
+struct TextHit<'a> {
+    index: usize,
+    text: &'a TextAnnotation,
+    outline: PhysicalRect,
+    part: TextPart,
+}
+
+fn text_boxes(
+    text: &TextAnnotation,
+    selection: PhysicalRect,
+    dpi: u32,
+) -> Option<(PhysicalRect, PhysicalRect)> {
+    let content = text
+        .bounds()
+        .ok()?
+        .intersection(text.clip)?
+        .intersection(selection)?;
+    let padding = ((5 * dpi + 48) / 96).max(2) as i32;
+    let outline = PhysicalRect {
+        left: content.left.saturating_sub(padding),
+        top: content.top.saturating_sub(padding),
+        right: content.right.saturating_add(padding),
+        bottom: content.bottom.saturating_add(padding),
+    }
+    .intersection(selection)?;
+    Some((content, outline))
+}
+
+fn text_hit(
+    snapshot: &AnnotationSnapshot,
+    selection: PhysicalRect,
+    point: PhysicalPoint,
+    dpi: u32,
+) -> Option<TextHit<'_>> {
+    if !selection.contains(point) {
+        return None;
+    }
+    snapshot
+        .annotations()
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, annotation)| {
+            let Annotation::Text(text) = annotation.as_ref() else {
+                return None;
+            };
+            let (content, outline) = text_boxes(text, selection, dpi)?;
+            outline.contains(point).then_some(TextHit {
+                index,
+                text,
+                outline,
+                part: if content.contains(point) {
+                    TextPart::Content
+                } else {
+                    TextPart::Border
+                },
+            })
+        })
+}
+
+fn moved_text(
+    text: &TextAnnotation,
+    start: PhysicalPoint,
+    point: PhysicalPoint,
+    selection: PhysicalRect,
+) -> Option<TextAnnotation> {
+    if start == point {
+        return None;
+    }
+    let axis = |origin: i32, low: i32, high: i32, size: u32, from: i32, to: i32| {
+        let extent = (i64::from(high) - i64::from(low)).min(i64::from(size));
+        (i64::from(origin) + i64::from(to) - i64::from(from))
+            .clamp(i64::from(low), i64::from(high) - extent) as i32
+    };
+    let origin = PhysicalPoint {
+        x: axis(
+            text.origin.x,
+            selection.left,
+            selection.right,
+            text.raster.width(),
+            start.x,
+            point.x,
+        ),
+        y: axis(
+            text.origin.y,
+            selection.top,
+            selection.bottom,
+            text.raster.height(),
+            start.y,
+            point.y,
+        ),
+    };
+    (origin != text.origin).then(|| TextAnnotation {
+        origin,
+        clip: selection,
+        ..text.clone()
+    })
+}
+
 enum Gesture {
     Mosaic(MosaicStroke),
+    TextMove {
+        index: usize,
+        start: PhysicalPoint,
+        text: TextAnnotation,
+    },
     Rectangle {
         start: PhysicalPoint,
         end: PhysicalPoint,
@@ -108,6 +220,7 @@ pub(super) struct Editor {
     pub brush_size: u32,
     pub cursor: Option<PhysicalPoint>,
     pub pending: Option<Annotation>,
+    pending_text_index: Option<usize>,
     gesture: Option<Gesture>,
     pub preview: Option<Arc<BudgetedImage>>,
     pub preview_rect: PhysicalRect,
@@ -161,6 +274,7 @@ impl Editor {
             brush_size: 24,
             cursor: None,
             pending: None,
+            pending_text_index: None,
             gesture: None,
             preview: None,
             committed_preview: None,
@@ -190,22 +304,62 @@ impl Editor {
             }
         }
     }
+    pub fn text_target(&self, point: PhysicalPoint, dpi: u32) -> Option<(PhysicalRect, TextPart)> {
+        if self.outputting || self.geometry.resizing() {
+            return None;
+        }
+        let selection = self.geometry.rect();
+        if let Some(Gesture::TextMove { text, .. }) = &self.gesture {
+            let current = if let Some(Annotation::Text(pending)) = &self.pending {
+                pending
+            } else {
+                text
+            };
+            let (_, outline) = text_boxes(current, selection, dpi)?;
+            return Some((outline, TextPart::Border));
+        }
+        if self.gesture.is_some() {
+            return None;
+        }
+        let snapshot = self.history.snapshot();
+        text_hit(&snapshot, selection, point, dpi).map(|hit| (hit.outline, hit.part))
+    }
+
     pub fn down(&mut self, point: PhysicalPoint, monitors: &[(PhysicalRect, u32)]) -> bool {
         self.keyboard_focus = false;
         if self.outputting || self.gesture.is_some() {
             return false;
         }
         let _ = self.finish_nudge();
+        self.cursor = Some(point);
+        let dpi = monitors
+            .iter()
+            .find(|(r, _)| r.contains(point))
+            .map(|(_, dpi)| *dpi)
+            .unwrap_or(96);
+        let handle = if self.tool.is_none() && !self.fixed_frame {
+            hit_handle_on_monitors(self.geometry.rect(), point, monitors)
+        } else {
+            None
+        };
+        if handle.is_none() {
+            let snapshot = self.history.snapshot();
+            if let Some(hit) = text_hit(&snapshot, self.geometry.rect(), point, dpi) {
+                if hit.part == TextPart::Border {
+                    self.gesture = Some(Gesture::TextMove {
+                        index: hit.index,
+                        start: point,
+                        text: hit.text.clone(),
+                    });
+                    return true;
+                }
+                return false; // The native text input owns clicks inside the annotation.
+            }
+        }
         if let Some(tool) = self.tool {
             if !self.geometry.rect().contains(point) {
                 return false;
             }
-            self.cursor = Some(point);
-            let dpi = monitors
-                .iter()
-                .find(|(r, _)| r.contains(point))
-                .map(|(_, d)| *d)
-                .unwrap_or(96);
             self.gesture = match tool {
                 Tool::Mosaic => {
                     let Ok(mut stroke) = MosaicStroke::new(
@@ -237,7 +391,7 @@ impl Editor {
         if self.fixed_frame {
             return false;
         }
-        let Some(handle) = hit_handle_on_monitors(self.geometry.rect(), point, monitors) else {
+        let Some(handle) = handle else {
             return false;
         };
         // Hit testing uses the physical pixel under the pointer. The drag
@@ -263,6 +417,8 @@ impl Editor {
                     }
                 }
                 Gesture::Rectangle { end, .. } => *end = point,
+                Gesture::TextMove { .. } if !cursor_changed => return false,
+                Gesture::TextMove { .. } => {}
             }
             self.update_pending();
             return true;
@@ -272,7 +428,7 @@ impl Editor {
         }
 
         let Some(handle) = self.geometry.drag_to(self.pointer_point(point)) else {
-            return false;
+            return cursor_changed;
         };
         self.focus = Focus::Handle(handle);
         true
@@ -467,8 +623,16 @@ impl Editor {
             }
     }
     fn update_pending(&mut self) {
+        self.pending_text_index = None;
         self.pending = match self.gesture.as_ref() {
             Some(Gesture::Mosaic(s)) => Some(Annotation::Mosaic(s.clone())),
+            Some(Gesture::TextMove { index, start, text }) => self
+                .cursor
+                .and_then(|point| moved_text(text, *start, point, self.geometry.rect()))
+                .map(|text| {
+                    self.pending_text_index = Some(*index);
+                    Annotation::Text(text)
+                }),
             Some(Gesture::Rectangle {
                 start,
                 end,
@@ -504,6 +668,7 @@ impl Editor {
         self.preview_pending_bounds = None;
         self.gesture = None;
         self.pending = None;
+        self.pending_text_index = None;
         if self.geometry.resizing() {
             self.restore_geometry();
         }
@@ -548,7 +713,15 @@ impl Editor {
             self.committed_preview = Some(Arc::new(image));
             self.preview_rect = self.geometry.rect();
         }
-        let image = if let Some(pending) = self.pending.as_ref() {
+        let image = if let Some(index) = self.pending_text_index {
+            snapshot.compose_preview(
+                frames,
+                budget,
+                Some(self.geometry.rect()),
+                self.pending.as_ref(),
+                Some(index),
+            )?
+        } else if let Some(pending) = self.pending.as_ref() {
             if let (Annotation::Mosaic(stroke), Some(processed)) = (pending, self.mosaic_processed)
             {
                 if let Some(mut previous) = self.preview.take() {
@@ -629,7 +802,12 @@ impl Editor {
             self.cancel_drag();
             return Err(e);
         }
-        let result = self.history.append(self.pending.take().unwrap());
+        let pending = self.pending.take().unwrap();
+        let result = match (self.pending_text_index.take(), pending) {
+            (Some(index), Annotation::Text(text)) => self.history.replace_text(index, text),
+            (None, pending) => self.history.append(pending),
+            _ => Err(ScreenshotError::InvalidGeometry),
+        };
         if result.is_ok() {
             self.error = None;
             self.mosaic_processed = None;
@@ -746,6 +924,82 @@ mod tests {
     fn editor() -> Editor {
         Editor::new(r(20, 20, 80, 80), r(0, 0, 100, 100)).unwrap()
     }
+
+    #[test]
+    fn text_outline_moves_annotation_and_records_one_undo() {
+        let mut editor = editor();
+        let monitors = [(r(0, 0, 100, 100), 96)];
+        let frames = [MonitorFrame {
+            rect: monitors[0].0,
+            image: crate::screenshot::model::RgbaImage {
+                width: 100,
+                height: 100,
+                pixels: [8, 8, 8, 255].repeat(100 * 100),
+            },
+        }];
+        let budget = PixelBudget::new(1024 * 1024);
+        let point = |x, y| PhysicalPoint { x, y };
+        let color = [250, 10, 20, 255];
+        let mut raster = BudgetedImage::allocate(12, 8, &budget).unwrap();
+        for pixel in raster.pixels_mut().chunks_exact_mut(4) {
+            pixel.copy_from_slice(&color);
+        }
+        let original = point(30, 33);
+        let moved = point(46, 45);
+        let text = TextAnnotation {
+            origin: original,
+            clip: editor.geometry.rect(),
+            content: "Text".into(),
+            color,
+            font_size_dip: 18,
+            raster: Arc::new(raster),
+        };
+        assert!(editor.commit_text(text, None, &frames, &budget).unwrap());
+        let content = point(33, 36);
+        let border = point(44, 36);
+        let end = point(60, 48);
+        assert!(matches!(
+            editor.text_target(content, 96),
+            Some((_, TextPart::Content))
+        ));
+        assert!(matches!(
+            editor.text_target(border, 96),
+            Some((_, TextPart::Border))
+        ));
+        assert!(!editor.down(content, &monitors));
+        editor.tool = Some(Tool::Rectangle);
+        assert!(editor.down(border, &monitors));
+        assert!(editor.moved(end));
+        editor.refresh_preview(&frames, &budget).unwrap();
+        let pixel = |image: &BudgetedImage, at: PhysicalPoint| {
+            let index = ((at.y - 20) as usize * image.width() as usize + (at.x - 20) as usize) * 4;
+            <[u8; 4]>::try_from(&image.image().pixels[index..index + 4]).unwrap()
+        };
+        let preview = editor.preview.as_ref().unwrap();
+        assert_eq!(pixel(preview, original), [8, 8, 8, 255]);
+        assert_eq!(pixel(preview, moved), color);
+        assert!(editor.history.snapshot().hit_text(original).is_some());
+
+        editor.cancel_drag();
+        assert_eq!(pixel(editor.preview.as_ref().unwrap(), original), color);
+        assert!(editor.history.snapshot().hit_text(moved).is_none());
+        assert!(editor.down(border, &monitors));
+        assert!(editor.up(end));
+        assert!(editor.commit_pending(&frames, &budget).unwrap());
+        let snapshot = editor.history.snapshot();
+        let (_, annotation) = snapshot.hit_text(moved).unwrap();
+        assert_eq!(annotation.content, "Text");
+        assert_eq!(annotation.origin, moved);
+        assert_eq!(snapshot.annotations().len(), 1);
+        let output = snapshot.compose(&frames, &budget).unwrap();
+        assert_eq!(pixel(&output, moved), color);
+        assert_eq!(pixel(&output, original), [8, 8, 8, 255]);
+        assert!(editor.history.undo());
+        assert!(editor.history.snapshot().hit_text(original).is_some());
+        assert!(editor.history.undo());
+        assert!(editor.history.snapshot().annotations().is_empty());
+    }
+
     #[test]
     fn toolbar_keyboard_focus_skips_unavailable_history_and_space_activates_default_save() {
         let mut editor = editor();
