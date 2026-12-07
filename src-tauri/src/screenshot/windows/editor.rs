@@ -100,6 +100,7 @@ enum Gesture {
     },
 }
 pub(super) struct Editor {
+    pub fixed_frame: bool,
     pub history: AnnotationHistory,
     pub tool: Option<Tool>,
     pub color: [u8; 4],
@@ -152,6 +153,7 @@ impl Editor {
     pub fn new(rect: PhysicalRect, bounds: PhysicalRect) -> Option<Self> {
         EditingSelection::new(rect, bounds).map(|geometry| Self {
             geometry,
+            fixed_frame: false,
             history: AnnotationHistory::new(rect).expect("validated selection"),
             tool: None,
             color: [239, 68, 68, 255],
@@ -232,6 +234,9 @@ impl Editor {
             self.update_pending();
             return true;
         }
+        if self.fixed_frame {
+            return false;
+        }
         let Some(handle) = hit_handle_on_monitors(self.geometry.rect(), point, monitors) else {
             return false;
         };
@@ -291,11 +296,15 @@ impl Editor {
             9 => {
                 self.keyboard_focus = true;
                 let mut stops = Vec::with_capacity(28);
-                if self.tool.is_none() {
+                if self.tool.is_none() && !self.fixed_frame {
                     stops.extend(Handle::ALL.into_iter().map(Focus::Handle));
                 }
+                let mut buttons = Button::ALL;
+                if self.fixed_frame {
+                    buttons[6..].rotate_left(1);
+                }
                 stops.extend(
-                    Button::ALL
+                    buttons
                         .into_iter()
                         .filter(|b| self.enabled(*b))
                         .map(Focus::Button),
@@ -315,6 +324,7 @@ impl Editor {
                 };
                 Action::Changed
             }
+            13 if ctrl && self.fixed_frame => Action::Pin,
             13 => match self.focus {
                 Focus::Button(button) => button.action(),
                 _ => Action::Save,
@@ -328,7 +338,7 @@ impl Editor {
             90 if ctrl && shift => Action::Redo,
             90 if ctrl => Action::Undo,
             89 if ctrl => Action::Redo,
-            37..=40 if self.tool.is_none() => {
+            37..=40 if self.tool.is_none() && !self.fixed_frame => {
                 self.nudge_active = true;
                 let Focus::Handle(handle) = self.focus else {
                     return Action::None;

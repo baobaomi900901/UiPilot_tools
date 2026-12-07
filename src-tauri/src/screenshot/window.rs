@@ -742,7 +742,7 @@ fn theme(app: &AppHandle) -> String {
     }
     .into()
 }
-fn palette(theme: &str) -> OverlayPalette {
+pub(super) fn palette(theme: &str) -> OverlayPalette {
     if theme == "dark" {
         OverlayPalette {
             foreground: 0xf4f4f6,

@@ -239,6 +239,92 @@ impl AnnotationSnapshot {
     pub fn annotations(&self) -> &[Arc<Annotation>] {
         &self.annotations
     }
+    #[cfg(any(windows, test))]
+    pub(crate) fn compose_pin(
+        &self,
+        original: &BudgetedImage,
+        budget: &PixelBudget,
+    ) -> Result<BudgetedImage, ScreenshotError> {
+        let (width, height) = self.selection.dimensions()?;
+        let (w, h) = (original.width(), original.height());
+        let (sx, sy) = (
+            f64::from(w) / f64::from(width),
+            f64::from(h) / f64::from(height),
+        );
+        let mut image = geometry::scale_image(original, w, h, budget)?;
+        let bounds = PhysicalRect {
+            left: 0,
+            top: 0,
+            right: w as i32,
+            bottom: h as i32,
+        };
+        let x = |value: i32| (f64::from(value - self.selection.left) * sx).round() as i32;
+        let y = |value: i32| (f64::from(value - self.selection.top) * sy).round() as i32;
+        let rect = |value: PhysicalRect| PhysicalRect {
+            left: x(value.left),
+            top: y(value.top),
+            right: x(value.right),
+            bottom: y(value.bottom),
+        };
+        let operations = self.annotations.iter().map(|annotation| {
+            Ok::<_, ScreenshotError>(match annotation.as_ref() {
+                Annotation::Rectangle {
+                    rect: r,
+                    clip,
+                    color,
+                } => Annotation::Rectangle {
+                    rect: rect(*r),
+                    clip: rect(*clip),
+                    color: *color,
+                },
+                Annotation::Mosaic(stroke) => {
+                    let scale = |length: u32| {
+                        (f64::from(length) * sx.min(sy)).round().clamp(1., 1024.) as u32
+                    };
+                    let mut resized = MosaicStroke::new(
+                        rect(stroke.clip),
+                        scale(stroke.radius),
+                        scale(stroke.block_size),
+                    )?;
+                    resized
+                        .points
+                        .try_reserve_exact(stroke.points.len())
+                        .map_err(|_| ScreenshotError::AllocationFailed)?;
+                    resized.points.extend(stroke.points.iter().map(|point| {
+                        point.map(|p| PhysicalPoint {
+                            x: x(p.x),
+                            y: y(p.y),
+                        })
+                    }));
+                    Annotation::Mosaic(resized)
+                }
+                Annotation::Text(text) => {
+                    let size = rect(text.bounds()?);
+                    let width = (size.right - size.left).max(1) as u32;
+                    let height = (size.bottom - size.top).max(1) as u32;
+                    Annotation::Text(TextAnnotation {
+                        origin: PhysicalPoint {
+                            x: size.left,
+                            y: size.top,
+                        },
+                        clip: rect(text.clip),
+                        raster: Arc::new(geometry::scale_image(
+                            &text.raster,
+                            width,
+                            height,
+                            budget,
+                        )?),
+                        ..text.clone()
+                    })
+                }
+            })
+        });
+        for operation in operations {
+            let operation = operation?;
+            render(&mut image, bounds, &operation, budget)?;
+        }
+        Ok(image)
+    }
     pub fn hit_text(&self, point: PhysicalPoint) -> Option<(usize, &TextAnnotation)> {
         if !self.selection.contains(point) {
             return None;
@@ -625,6 +711,48 @@ fn render_from(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pin_annotations_use_original_pixels_at_any_display_zoom() {
+        let budget = PixelBudget::new(2 * 1024 * 1024);
+        let mut original = BudgetedImage::allocate(80, 60, &budget).unwrap();
+        for (index, pixel) in original.pixels_mut().chunks_exact_mut(4).enumerate() {
+            pixel.copy_from_slice(&[index as u8, 45, 120, 255]);
+        }
+        for (w, h) in [(40, 30), (80, 60), (160, 120)] {
+            let clip = PhysicalRect {
+                left: -230,
+                top: 123,
+                right: -230 + w,
+                bottom: 123 + h,
+            };
+            let mut history = AnnotationHistory::new(clip).unwrap();
+            let mark = PhysicalRect {
+                left: clip.left + w / 4,
+                top: clip.top + h / 5,
+                right: clip.left + w / 2,
+                bottom: clip.top + h / 2,
+            };
+            history
+                .append(Annotation::Rectangle {
+                    rect: mark,
+                    clip,
+                    color: [239, 0, 0, 255],
+                })
+                .unwrap();
+            let edited = history.snapshot().compose_pin(&original, &budget).unwrap();
+            assert_eq!((edited.width(), edited.height()), (80, 60));
+            let target = ((24 * 80 + 30) * 4) as usize;
+            assert_eq!(
+                &edited.image().pixels[target..target + 4],
+                &[239, 0, 0, 255]
+            );
+            assert_eq!(
+                &edited.image().pixels[..80 * 4],
+                &original.image().pixels[..80 * 4]
+            );
+        }
+    }
+
     use super::*;
     fn r(l: i32, t: i32, rr: i32, b: i32) -> PhysicalRect {
         PhysicalRect {

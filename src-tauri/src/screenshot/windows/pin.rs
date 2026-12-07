@@ -1,8 +1,23 @@
 //! Host-owned pin workers. Hidden preparation owns all pixels before the gate
 //! authorizes publication. Each worker pumps independently of screenshot sessions.
 use super::*;
-use std::sync::{mpsc, Mutex};
-use windows::Win32::{Foundation::SIZE, System::Threading::WaitForSingleObject};
+use std::{
+    path::PathBuf,
+    sync::{mpsc, Mutex},
+};
+use windows::Win32::{
+    Foundation::{ERROR_CANCELLED, SIZE},
+    System::{
+        Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_APARTMENTTHREADED,
+        },
+        Threading::WaitForSingleObject,
+    },
+    UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    },
+};
 
 #[derive(Default)]
 pub(crate) struct PinManager {
@@ -18,6 +33,7 @@ struct PinHandle {
     thread: std::thread::JoinHandle<()>,
 }
 impl PinManager {
+    #[cfg(test)]
     pub(crate) fn publish(
         &self,
         image: BudgetedImage,
@@ -25,7 +41,23 @@ impl PinManager {
         budget: &PixelBudget,
         gate: Arc<OutputGate>,
     ) -> Result<(), String> {
-        self.publish_prepared(image, rect, budget, gate, |_, _| {})
+        self.publish_with_palette(
+            image,
+            rect,
+            budget,
+            gate,
+            crate::screenshot::window::palette("dark"),
+        )
+    }
+    pub(super) fn publish_with_palette(
+        &self,
+        image: BudgetedImage,
+        rect: PhysicalRect,
+        budget: &PixelBudget,
+        gate: Arc<OutputGate>,
+        palette: OverlayPalette,
+    ) -> Result<(), String> {
+        self.publish_prepared(image, rect, budget, gate, palette, |_, _| {})
     }
     fn publish_prepared(
         &self,
@@ -33,6 +65,7 @@ impl PinManager {
         rect: PhysicalRect,
         budget: &PixelBudget,
         gate: Arc<OutputGate>,
+        palette: OverlayPalette,
         before_commit: impl FnOnce(isize, isize),
     ) -> Result<(), String> {
         gate.begin()?;
@@ -56,6 +89,7 @@ impl PinManager {
                     let mut message = MSG::default();
                     let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
                     let pin = PreparedPin::new(rect, image, &budget, Some(worker_stop.clone()))?;
+                    pin.context.palette.set(palette);
                     ready
                         .send(Ok((pin.image.0 as isize, pin.shadow.0 as isize)))
                         .map_err(|_| "Cancelled".to_owned())?;
@@ -80,6 +114,13 @@ impl PinManager {
                             }
                             let _ = TranslateMessage(&message);
                             DispatchMessageW(&message);
+                        }
+                        if let Some(action) = pin.context.action.take() {
+                            if IsWindow(Some(pin.image)).as_bool()
+                                && apply_pin_action(pin.image, &pin.context, action).is_err()
+                            {
+                                show_pin_error(pin.image, &pin.context);
+                            }
                         }
                     }
                     Ok::<_, String>(())
@@ -208,17 +249,40 @@ impl Drop for PinClass {
         }
     }
 }
+struct PinPicture {
+    pixels: BudgetedImage,
+    buffer: BackBuffer,
+}
+
 struct PinContext {
-    content: BackBuffer,
-    _pixels: BudgetedImage,
+    picture: RefCell<PinPicture>,
+    action: Cell<Option<usize>>,
+    editing: Cell<bool>,
+    palette: Cell<OverlayPalette>,
     shadow: Cell<HWND>,
+    shadow_buffer: RefCell<BackBuffer>,
+    shadow_enabled: Cell<bool>,
+    zoom: Cell<f64>,
+    resize: Cell<Option<PinResize>>,
+    budget: PixelBudget,
+    dialog: RefCell<Option<IFileOpenDialog>>,
+    output: RefCell<Option<PinOutput>>,
     stop: Option<Arc<WakeEvent>>,
+}
+
+struct PinOutput {
+    gate: Arc<OutputGate>,
+    result: mpsc::Receiver<Result<OutputSuccess, String>>,
+}
+impl Drop for PinOutput {
+    fn drop(&mut self) {
+        self.gate.cancel();
+    }
 }
 struct PreparedPin {
     image: HWND,
     shadow: HWND,
     context: Box<PinContext>,
-    _shadow_buffer: BackBuffer,
     _class: PinClass,
 }
 impl PreparedPin {
@@ -232,36 +296,22 @@ impl PreparedPin {
         if (width, height) != (image.width(), image.height()) {
             return Err("PinFailed".into());
         }
-        let shadow_width = width
-            .checked_add((SHADOW_PAD * 2) as u32)
-            .ok_or("ResourceLimit")?;
-        let shadow_height = height
-            .checked_add((SHADOW_PAD * 2) as u32)
-            .ok_or("ResourceLimit")?;
-        let mut content =
-            BackBuffer::new(HDC::default(), width, height, budget).map_err(pin_error)?;
-        let mut shadow_buffer =
-            BackBuffer::new(HDC::default(), shadow_width, shadow_height, budget)
-                .map_err(pin_error)?;
-        // Both native DIBs have separate leases in addition to frozen pixels.
-        let content_bits = bitmap_bytes(&mut content, width, height)?;
-        for (dst, src) in content_bits
-            .chunks_exact_mut(4)
-            .zip(image.image().pixels.chunks_exact(4))
-        {
-            dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
-        }
-        let shadow_bits = bitmap_bytes(&mut shadow_buffer, shadow_width, shadow_height)?;
-        for (index, pixel) in shadow_bits.chunks_exact_mut(4).enumerate() {
-            let x = (index % shadow_width as usize) as i32 - SHADOW_PAD;
-            let y = (index / shadow_width as usize) as i32 - SHADOW_PAD;
-            pixel.copy_from_slice(&[0, 0, 0, shadow_alpha(x, y, width as i32, height as i32)]);
-        }
+        let picture = pin_picture(image, budget)?;
+        let shadow_buffer = pin_shadow(width, height, budget)?;
         let class = PinClass::new()?;
         let context = Box::new(PinContext {
-            content,
-            _pixels: image,
+            picture: RefCell::new(picture),
+            action: Cell::new(None),
+            editing: Cell::new(false),
+            palette: Cell::new(crate::screenshot::window::palette("dark")),
             shadow: Cell::new(HWND::default()),
+            shadow_buffer: RefCell::new(shadow_buffer),
+            shadow_enabled: Cell::new(true),
+            zoom: Cell::new(1.),
+            resize: Cell::new(None),
+            budget: budget.clone(),
+            dialog: RefCell::new(None),
+            output: RefCell::new(None),
             stop,
         });
         let hwnd = CreateWindowExW(
@@ -283,7 +333,6 @@ impl PreparedPin {
             image: hwnd,
             shadow: HWND::default(),
             context,
-            _shadow_buffer: shadow_buffer,
             _class: class,
         };
         // A layered WS_EX_TRANSPARENT window passes hit testing through even
@@ -295,8 +344,8 @@ impl PreparedPin {
             WS_POPUP,
             rect.left.saturating_sub(SHADOW_PAD),
             rect.top.saturating_sub(SHADOW_PAD),
-            shadow_width as i32,
-            shadow_height as i32,
+            width as i32 + SHADOW_PAD * 2,
+            height as i32 + SHADOW_PAD * 2,
             Some(pin.image),
             None,
             Some(pin._class.instance),
@@ -304,29 +353,7 @@ impl PreparedPin {
         )
         .map_err(|_| "PinFailed".to_owned())?;
         pin.context.shadow.set(pin.shadow);
-        UpdateLayeredWindow(
-            pin.shadow,
-            None,
-            Some(&POINT {
-                x: rect.left.saturating_sub(SHADOW_PAD),
-                y: rect.top.saturating_sub(SHADOW_PAD),
-            }),
-            Some(&SIZE {
-                cx: shadow_width as i32,
-                cy: shadow_height as i32,
-            }),
-            Some(pin._shadow_buffer.dc),
-            Some(&POINT::default()),
-            COLORREF(0),
-            Some(&BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            }),
-            ULW_ALPHA,
-        )
-        .map_err(|_| "PinFailed".to_owned())?;
+        apply_shadow(pin.shadow, &pin.context.shadow_buffer.borrow(), rect)?;
         Ok(pin)
     }
     unsafe fn show(&self) -> Result<(), String> {
@@ -403,41 +430,611 @@ fn pin_stopping(context: &PinContext) -> bool {
     })
 }
 
-unsafe fn show_pin_menu(hwnd: HWND, context: &PinContext, point: POINT) {
-    if pin_stopping(context) {
+struct Popup(HMENU);
+impl Popup {
+    unsafe fn new() -> windows::core::Result<Self> {
+        CreatePopupMenu().map(Self)
+    }
+    unsafe fn add(
+        &self,
+        id: usize,
+        text: PCWSTR,
+        flags: MENU_ITEM_FLAGS,
+    ) -> windows::core::Result<()> {
+        AppendMenuW(self.0, MF_STRING | flags, id, text)
+    }
+    unsafe fn submenu(&self, menu: Popup, title: PCWSTR) -> windows::core::Result<()> {
+        AppendMenuW(self.0, MF_POPUP, menu.0 .0 as usize, title)?;
+        std::mem::forget(menu);
+        Ok(())
+    }
+}
+impl Drop for Popup {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyMenu(self.0);
+        }
+    }
+}
+
+const COPY: usize = 1;
+const SHADOW: usize = 2;
+const ANNOTATE: usize = 3;
+const SAVE: usize = 4;
+const CLOSE: usize = 5;
+const ROTATE_FIRST: usize = 10;
+const ZOOM_FIRST: usize = 20;
+const ZOOMS: [u32; 4] = [25, 50, 100, 200];
+const OUTPUT_TIMER: usize = 2;
+const ERROR_TIMER: usize = 3;
+
+unsafe fn show_pin_error(hwnd: HWND, context: &PinContext) {
+    if pin_stopping(context) || SetTimer(Some(hwnd), ERROR_TIMER, 100, None) == 0 {
         return;
     }
-    let Ok(menu) = CreatePopupMenu() else {
+    MessageBoxW(
+        Some(hwnd),
+        w!("无法完成贴图操作，请重试。"),
+        w!("UiPilot 贴图"),
+        MB_OK | MB_ICONERROR,
+    );
+    let _ = KillTimer(Some(hwnd), ERROR_TIMER);
+}
+
+unsafe fn pin_menu(context: &PinContext) -> windows::core::Result<Popup> {
+    let menu = Popup::new()?;
+    let busy = context.output.borrow().is_some();
+    let available = if busy { MF_GRAYED } else { MF_ENABLED };
+    menu.add(COPY, w!("复制图像并关闭"), available)?;
+    menu.add(
+        SHADOW,
+        w!("窗口阴影"),
+        if context.shadow_enabled.get() {
+            MF_CHECKED
+        } else {
+            MF_UNCHECKED
+        },
+    )?;
+    menu.add(ANNOTATE, w!("标注"), available)?;
+
+    let rotate = Popup::new()?;
+    for (i, title) in [
+        w!("左转 90°"),
+        w!("右转 90°"),
+        w!("水平翻转"),
+        w!("垂直翻转"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rotate.add(ROTATE_FIRST + i, title, available)?;
+    }
+    menu.submenu(rotate, w!("旋转"))?;
+
+    let zoom = Popup::new()?;
+    let ratio = (context.zoom.get() * 100.).round() as u32;
+    for (i, (level, title)) in ZOOMS
+        .into_iter()
+        .zip([w!("25%"), w!("50%"), w!("100%"), w!("200%")])
+        .enumerate()
+    {
+        zoom.add(
+            ZOOM_FIRST + i,
+            title,
+            if ratio == level {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            },
+        )?;
+    }
+    AppendMenuW(zoom.0, MF_SEPARATOR, 0, PCWSTR::null())?;
+    let current: Vec<_> = format!("当前比例 {ratio}%")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    zoom.add(0, PCWSTR(current.as_ptr()), MF_GRAYED)?;
+    menu.submenu(zoom, w!("缩放"))?;
+    menu.add(SAVE, w!("保存 PNG…"), available)?;
+    AppendMenuW(menu.0, MF_SEPARATOR, 0, PCWSTR::null())?;
+    menu.add(CLOSE, w!("关闭贴图"), MF_ENABLED)?;
+    Ok(menu)
+}
+
+unsafe fn show_pin_menu(hwnd: HWND, context: &PinContext, point: POINT) {
+    if context.editing.get() || pin_stopping(context) {
+        return;
+    }
+    let Ok(menu) = pin_menu(context) else {
         return;
     };
-    if AppendMenuW(menu, MF_STRING, 1, w!("关闭贴图")).is_err() {
-        let _ = DestroyMenu(menu);
-        return;
-    }
-    // TrackPopupMenuEx has its own message loop. Poll the worker's stop
-    // event while it is open so host shutdown can leave that loop.
-    let has_stop = context.stop.is_some();
-    if has_stop && SetTimer(Some(hwnd), MENU_STOP_TIMER, 100, None) == 0 {
-        let _ = DestroyMenu(menu);
+    if SetTimer(Some(hwnd), MENU_STOP_TIMER, 100, None) == 0 {
         return;
     }
     let _ = SetForegroundWindow(hwnd);
     let action = TrackPopupMenuEx(
-        menu,
+        menu.0,
         (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
         point.x,
         point.y,
         hwnd,
         None,
     )
-    .0;
-    if has_stop {
-        let _ = KillTimer(Some(hwnd), MENU_STOP_TIMER);
+    .0 as usize;
+    let _ = KillTimer(Some(hwnd), MENU_STOP_TIMER);
+    drop(menu);
+    if action != 0 && !pin_stopping(context) {
+        context.action.set(Some(action));
     }
-    let _ = DestroyMenu(menu);
-    if action == 1 {
-        let _ = DestroyWindow(hwnd);
+}
+
+#[derive(Clone, Copy)]
+enum Transform {
+    Left,
+    Right,
+    Horizontal,
+    Vertical,
+}
+impl Transform {
+    const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Horizontal, Self::Vertical];
+    fn apply(self, input: &BudgetedImage, budget: &PixelBudget) -> Result<BudgetedImage, String> {
+        let (w, h) = (input.width(), input.height());
+        let (width, height) = match self {
+            Self::Left | Self::Right => (h, w),
+            Self::Horizontal | Self::Vertical => (w, h),
+        };
+        let mut output =
+            BudgetedImage::allocate(width, height, budget).map_err(|e| e.to_string())?;
+        let source = &input.image().pixels;
+        for (index, pixel) in output.pixels_mut().chunks_exact_mut(4).enumerate() {
+            let (x, y) = (index as u32 % width, index as u32 / width);
+            let (sx, sy) = match self {
+                Self::Left => (w - y - 1, x),
+                Self::Right => (y, h - x - 1),
+                Self::Horizontal => (w - x - 1, y),
+                Self::Vertical => (x, h - y - 1),
+            };
+            let offset = (sy as usize * w as usize + sx as usize) * 4;
+            pixel.copy_from_slice(&source[offset..offset + 4]);
+        }
+        Ok(output)
     }
+}
+
+fn physical(rect: RECT) -> PhysicalRect {
+    PhysicalRect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
+
+unsafe fn window_rect(hwnd: HWND) -> Result<PhysicalRect, String> {
+    let mut rect = RECT::default();
+    GetWindowRect(hwnd, &mut rect).map_err(|_| "PinFailed".to_owned())?;
+    Ok(physical(rect))
+}
+
+unsafe fn work_area(hwnd: HWND) -> Result<PhysicalRect, String> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
+        .ok()
+        .map_err(|_| "PinFailed".to_owned())?;
+    Ok(physical(info.rcWork))
+}
+
+fn fit_zoom(width: u32, height: u32, area: PhysicalRect, requested: f64) -> (f64, i32, i32) {
+    let ratio = requested
+        .min(f64::from(area.right - area.left) / f64::from(width))
+        .min(f64::from(area.bottom - area.top) / f64::from(height));
+    let scaled = |size| (f64::from(size) * ratio).round().max(1.) as i32;
+    (ratio, scaled(width), scaled(height))
+}
+
+#[derive(Clone, Copy)]
+struct PinResize {
+    initial: PhysicalRect,
+    area: PhysicalRect,
+    pointer: PhysicalPoint,
+    edge: (i32, i32),
+    zoom: f64,
+}
+
+fn edge_for_hit(code: u32) -> Option<(i32, i32)> {
+    Some(match code {
+        HTLEFT => (-1, 0),
+        HTRIGHT => (1, 0),
+        HTTOP => (0, -1),
+        HTBOTTOM => (0, 1),
+        HTTOPLEFT => (-1, -1),
+        HTTOPRIGHT => (1, -1),
+        HTBOTTOMLEFT => (-1, 1),
+        HTBOTTOMRIGHT => (1, 1),
+        _ => return None,
+    })
+}
+
+fn pin_hit(rect: PhysicalRect, pointer: PhysicalPoint, dpi: u32) -> u32 {
+    let gap = ((6 * dpi + 48) / 96) as i32;
+    let direction = |point, start: i32, end: i32| {
+        let edge = gap.min((end - start) / 3);
+        if point < start + edge {
+            -1
+        } else if point >= end - edge {
+            1
+        } else {
+            0
+        }
+    };
+    match (
+        direction(pointer.x, rect.left, rect.right),
+        direction(pointer.y, rect.top, rect.bottom),
+    ) {
+        (-1, 0) => HTLEFT,
+        (1, 0) => HTRIGHT,
+        (0, -1) => HTTOP,
+        (0, 1) => HTBOTTOM,
+        (-1, -1) => HTTOPLEFT,
+        (1, -1) => HTTOPRIGHT,
+        (-1, 1) => HTBOTTOMLEFT,
+        (1, 1) => HTBOTTOMRIGHT,
+        _ => HTCAPTION,
+    }
+}
+
+impl PinResize {
+    fn at(self, point: PhysicalPoint) -> (PhysicalRect, f64) {
+        let rect = self.initial;
+        let area = self.area;
+        let (w, h) = (
+            f64::from(rect.right - rect.left),
+            f64::from(rect.bottom - rect.top),
+        );
+        let (sx, sy) = self.edge;
+        let dx = f64::from(point.x - self.pointer.x) * f64::from(sx);
+        let dy = f64::from(point.y - self.pointer.y) * f64::from(sy);
+        let delta = match self.edge {
+            (0, _) => dy / h,
+            (_, 0) => dx / w,
+            _ => (dx * w + dy * h) / (w * w + h * h),
+        };
+        let room = |edge, lo: i32, hi: i32, min: i32, max: i32| match edge {
+            -1 => f64::from(hi - min),
+            1 => f64::from(max - lo),
+            _ => f64::from((lo - min).min(max - hi)) * 2. + f64::from(hi - lo),
+        };
+        let limit = (room(sx, rect.left, rect.right, area.left, area.right) / w)
+            .min(room(sy, rect.top, rect.bottom, area.top, area.bottom) / h)
+            .min(8. / self.zoom)
+            .max(1.);
+        let scale = (1. + delta).clamp((0.10 / self.zoom).min(1.), limit);
+        let width = (w * scale).round().max(1.) as i32;
+        let height = (h * scale).round().max(1.) as i32;
+        let left = rect.left + (rect.right - rect.left - width) * (1 - sx) / 2;
+        let top = rect.top + (rect.bottom - rect.top - height) * (1 - sy) / 2;
+        (
+            PhysicalRect {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            },
+            self.zoom * scale,
+        )
+    }
+}
+
+unsafe fn finish_pin_resize(hwnd: HWND, context: &PinContext, commit: bool) {
+    let Some(resize) = context.resize.take() else {
+        return;
+    };
+    if GetCapture() == hwnd {
+        let _ = ReleaseCapture();
+    }
+    let result = (|| -> Result<bool, String> {
+        if !commit {
+            return Ok(false);
+        }
+        let (rect, zoom) = resize.at(cursor().map_err(pin_error)?);
+        let (w, h) = rect.dimensions().map_err(|e| e.to_string())?;
+        let shadow = pin_shadow(w, h, &context.budget)?;
+        position(hwnd, rect)?;
+        apply_shadow(context.shadow.get(), &shadow, rect)?;
+        context.shadow_buffer.replace(shadow);
+        context.zoom.set(zoom);
+        Ok(true)
+    })();
+    if result != Ok(true) {
+        let _ = position(hwnd, resize.initial);
+    }
+    if context.shadow_enabled.get() {
+        let _ = ShowWindow(context.shadow.get(), SW_SHOWNOACTIVATE);
+    }
+    let _ = InvalidateRect(Some(hwnd), None, false);
+}
+
+unsafe fn position(hwnd: HWND, rect: PhysicalRect) -> Result<(), String> {
+    SetWindowPos(
+        hwnd,
+        None,
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    )
+    .map_err(|_| "PinFailed".into())
+}
+
+unsafe fn update_pin(
+    hwnd: HWND,
+    context: &PinContext,
+    pixels: Option<BudgetedImage>,
+    zoom: f64,
+) -> Result<(), String> {
+    let old = window_rect(hwnd)?;
+    if zoom == context.zoom.get()
+        && pixels.as_ref().is_some_and(|image| {
+            let picture = context.picture.borrow();
+            (image.width(), image.height()) == (picture.pixels.width(), picture.pixels.height())
+        })
+    {
+        let image = pixels.expect("checked present pin pixels");
+        let picture = pin_picture(image, &context.budget)?;
+        context.picture.replace(picture);
+        let _ = InvalidateRect(Some(hwnd), None, false);
+        return Ok(());
+    }
+    let area = work_area(hwnd)?;
+    let (width, height) = {
+        let picture = context.picture.borrow();
+        let pixels = pixels.as_ref().unwrap_or(&picture.pixels);
+        (pixels.width(), pixels.height())
+    };
+    let (zoom, width, height) = fit_zoom(width, height, area, zoom);
+    let left = old.left.clamp(area.left, area.right - width);
+    let top = old.top.clamp(area.top, area.bottom - height);
+    let next = PhysicalRect {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    };
+    let picture = pixels
+        .map(|p| pin_picture(p, &context.budget))
+        .transpose()?;
+    if next != old {
+        let shadow = pin_shadow(width as u32, height as u32, &context.budget)?;
+        position(hwnd, next)?;
+        if let Err(error) = apply_shadow(context.shadow.get(), &shadow, next) {
+            let _ = position(hwnd, old);
+            return Err(error);
+        }
+        context.shadow_buffer.replace(shadow);
+    }
+    if let Some(picture) = picture {
+        context.picture.replace(picture);
+    }
+    context.zoom.set(zoom);
+    let _ = InvalidateRect(Some(hwnd), None, false);
+    Ok(())
+}
+
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+unsafe fn choose_folder(hwnd: HWND, context: &PinContext) -> Result<Option<PathBuf>, String> {
+    use std::os::windows::ffi::OsStringExt;
+    CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+        .ok()
+        .map_err(|_| "PinFailed".to_owned())?;
+    let _apt = Apartment;
+    let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+        .map_err(|_| "PinFailed".to_owned())?;
+    dialog
+        .SetTitle(w!("选择贴图的保存文件夹"))
+        .map_err(|_| "PinFailed".to_owned())?;
+    let options = dialog.GetOptions().map_err(|_| "PinFailed".to_owned())?;
+    dialog
+        .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+        .map_err(|_| "PinFailed".to_owned())?;
+    if SetTimer(Some(hwnd), MENU_STOP_TIMER, 100, None) == 0 {
+        return Err("PinFailed".into());
+    }
+    context.dialog.replace(Some(dialog.clone()));
+    let shown = dialog.Show(Some(hwnd));
+    context.dialog.replace(None);
+    let _ = KillTimer(Some(hwnd), MENU_STOP_TIMER);
+    if let Err(error) = shown {
+        return if error.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) {
+            Ok(None)
+        } else {
+            Err("PinFailed".into())
+        };
+    }
+    let item = dialog.GetResult().map_err(|_| "PinFailed".to_owned())?;
+    let value = item
+        .GetDisplayName(SIGDN_FILESYSPATH)
+        .map_err(|_| "PinFailed".to_owned())?;
+    let path = PathBuf::from(std::ffi::OsString::from_wide(value.as_wide()));
+    CoTaskMemFree(Some(value.0.cast()));
+    Ok(Some(path))
+}
+
+unsafe fn output_pin(
+    hwnd: HWND,
+    context: &PinContext,
+    kind: OutputKind,
+    folder: Option<PathBuf>,
+) -> Result<(), String> {
+    let image = {
+        let picture = context.picture.borrow();
+        let pixels = &picture.pixels;
+        let mut image = BudgetedImage::allocate(pixels.width(), pixels.height(), &context.budget)
+            .map_err(|e| e.to_string())?;
+        image.pixels_mut().copy_from_slice(&pixels.image().pixels);
+        image
+    };
+    if SetTimer(Some(hwnd), OUTPUT_TIMER, 50, None) == 0 {
+        return Err("PinFailed".into());
+    }
+    let (sender, result) = mpsc::sync_channel(1);
+    let gate = Arc::new(OutputGate::new());
+    let worker_gate = gate.clone();
+    let budget = context.budget.clone();
+    if std::thread::Builder::new()
+        .name("screenshot-pin-output".into())
+        .spawn(move || {
+            let result = desktop_output::perform(
+                kind,
+                image,
+                &budget,
+                folder.ok_or_else(|| "SaveDirectoryUnavailable".into()),
+                worker_gate,
+            );
+            let _ = sender.send(result);
+        })
+        .is_err()
+    {
+        let _ = KillTimer(Some(hwnd), OUTPUT_TIMER);
+        return Err("PinFailed".into());
+    }
+    context.output.replace(Some(PinOutput { gate, result }));
+    Ok(())
+}
+
+unsafe fn apply_pin_action(hwnd: HWND, context: &PinContext, action: usize) -> Result<(), String> {
+    if pin_stopping(context) {
+        return Ok(());
+    }
+    match action {
+        CLOSE => DestroyWindow(hwnd).map_err(|_| "PinFailed".into()),
+        SHADOW => {
+            let visible = !context.shadow_enabled.get();
+            context.shadow_enabled.set(visible);
+            let _ = ShowWindow(
+                context.shadow.get(),
+                if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
+            );
+            Ok(())
+        }
+        ANNOTATE if context.output.borrow().is_none() => {
+            let rect = window_rect(hwnd)?;
+            let work = work_area(hwnd)?;
+            context.editing.set(true);
+            let image = {
+                let picture = context.picture.borrow();
+                annotate_pin(
+                    hwnd,
+                    rect,
+                    work,
+                    &picture.pixels,
+                    &context.budget,
+                    context.palette.get(),
+                    context.stop.as_deref(),
+                )
+            };
+            context.editing.set(false);
+            if let Some(image) = image?.filter(|_| !pin_stopping(context)) {
+                update_pin(hwnd, context, Some(image), context.zoom.get())?;
+            }
+            if !pin_stopping(context) {
+                let _ = SetForegroundWindow(hwnd);
+            }
+            Ok(())
+        }
+        COPY if context.output.borrow().is_none() => {
+            output_pin(hwnd, context, OutputKind::Copy, None)
+        }
+        SAVE if context.output.borrow().is_none() => {
+            if let Some(dir) = choose_folder(hwnd, context)?.filter(|_| !pin_stopping(context)) {
+                output_pin(hwnd, context, OutputKind::SaveDesktop, Some(dir))?;
+            }
+            Ok(())
+        }
+        _ => {
+            if let Some(transform) = action
+                .checked_sub(ROTATE_FIRST)
+                .and_then(|index| Transform::ALL.get(index))
+            {
+                let image = transform.apply(&context.picture.borrow().pixels, &context.budget)?;
+                return update_pin(hwnd, context, Some(image), context.zoom.get());
+            }
+            if let Some(level) = action
+                .checked_sub(ZOOM_FIRST)
+                .and_then(|index| ZOOMS.get(index))
+            {
+                return update_pin(hwnd, context, None, f64::from(*level) / 100.);
+            }
+            Ok(())
+        }
+    }
+}
+
+unsafe fn pin_picture(pixels: BudgetedImage, budget: &PixelBudget) -> Result<PinPicture, String> {
+    let (width, height) = (pixels.width(), pixels.height());
+    let mut buffer = BackBuffer::new(HDC::default(), width, height, budget).map_err(pin_error)?;
+    let dib = bitmap_bytes(&mut buffer, width, height)?;
+    for (target, source) in dib
+        .chunks_exact_mut(4)
+        .zip(pixels.image().pixels.chunks_exact(4))
+    {
+        target.copy_from_slice(&[source[2], source[1], source[0], 255]);
+    }
+    Ok(PinPicture { pixels, buffer })
+}
+
+unsafe fn pin_shadow(width: u32, height: u32, budget: &PixelBudget) -> Result<BackBuffer, String> {
+    let padding = (SHADOW_PAD * 2) as u32;
+    let padded_width = width.checked_add(padding).ok_or("ResourceLimit")?;
+    let padded_height = height.checked_add(padding).ok_or("ResourceLimit")?;
+    let mut buffer =
+        BackBuffer::new(HDC::default(), padded_width, padded_height, budget).map_err(pin_error)?;
+    for (index, pixel) in bitmap_bytes(&mut buffer, padded_width, padded_height)?
+        .chunks_exact_mut(4)
+        .enumerate()
+    {
+        let x = (index % padded_width as usize) as i32 - SHADOW_PAD;
+        let y = (index / padded_width as usize) as i32 - SHADOW_PAD;
+        let a = shadow_alpha(x, y, width as i32, height as i32);
+        // Premultiplied blue for the layered shadow window.
+        pixel.copy_from_slice(&[a, a / 2, 0, a]);
+    }
+    Ok(buffer)
+}
+
+unsafe fn apply_shadow(hwnd: HWND, buffer: &BackBuffer, rect: PhysicalRect) -> Result<(), String> {
+    UpdateLayeredWindow(
+        hwnd,
+        None,
+        Some(&POINT {
+            x: rect.left - SHADOW_PAD,
+            y: rect.top - SHADOW_PAD,
+        }),
+        Some(&SIZE {
+            cx: rect.right - rect.left + SHADOW_PAD * 2,
+            cy: rect.bottom - rect.top + SHADOW_PAD * 2,
+        }),
+        Some(buffer.dc),
+        Some(&POINT::default()),
+        COLORREF(0),
+        Some(&BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        }),
+        ULW_ALPHA,
+    )
+    .map_err(|_| "PinFailed".into())
 }
 
 unsafe extern "system" fn pin_proc(
@@ -458,22 +1055,81 @@ unsafe extern "system" fn pin_proc(
     match message {
         WM_PAINT => {
             if let Ok(paint) = Paint::begin(hwnd) {
-                let _ = BitBlt(
-                    paint.dc,
-                    0,
-                    0,
-                    context._pixels.width() as i32,
-                    context._pixels.height() as i32,
-                    Some(context.content.dc),
-                    0,
-                    0,
-                    SRCCOPY,
-                );
+                let picture = context.picture.borrow();
+                let mut client = RECT::default();
+                if GetClientRect(hwnd, &mut client).is_ok() {
+                    SetStretchBltMode(paint.dc, HALFTONE);
+                    let _ = StretchBlt(
+                        paint.dc,
+                        0,
+                        0,
+                        client.right,
+                        client.bottom,
+                        Some(picture.buffer.dc),
+                        0,
+                        0,
+                        picture.pixels.width() as i32,
+                        picture.pixels.height() as i32,
+                        SRCCOPY,
+                    );
+                }
             }
             LRESULT(0)
         }
         WM_ERASEBKGND | WM_DPICHANGED => LRESULT(1),
-        WM_NCHITTEST => LRESULT(HTCAPTION as isize),
+        WM_NCHITTEST => {
+            let point = client_message_point(lparam);
+            let hit = window_rect(hwnd).map_or(HTCAPTION, |rect| {
+                pin_hit(rect, point, GetDpiForWindow(hwnd).max(96))
+            });
+            LRESULT(hit as isize)
+        }
+        WM_SETCURSOR if edge_for_hit(lparam.0 as u16 as u32).is_some() => {
+            let icon = match lparam.0 as u16 as u32 {
+                HTTOP | HTBOTTOM => IDC_SIZENS,
+                HTLEFT | HTRIGHT => IDC_SIZEWE,
+                HTTOPLEFT | HTBOTTOMRIGHT => IDC_SIZENWSE,
+                _ => IDC_SIZENESW,
+            };
+            if let Ok(cursor) = LoadCursorW(None, icon) {
+                SetCursor(Some(cursor));
+            }
+            LRESULT(1)
+        }
+        WM_NCLBUTTONDOWN if edge_for_hit(wparam.0 as u32).is_some() => {
+            if !context.editing.get() {
+                if let (Ok(initial), Ok(area)) = (window_rect(hwnd), work_area(hwnd)) {
+                    let resize = PinResize {
+                        initial,
+                        area,
+                        pointer: client_message_point(lparam),
+                        edge: edge_for_hit(wparam.0 as u32).unwrap(),
+                        zoom: context.zoom.get(),
+                    };
+                    SetCapture(hwnd);
+                    if GetCapture() == hwnd {
+                        context.resize.set(Some(resize));
+                        let _ = ShowWindow(context.shadow.get(), SW_HIDE);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE if context.resize.get().is_some() => {
+            if let (Some(resize), Ok(point)) = (context.resize.get(), cursor()) {
+                let _ = position(hwnd, resize.at(point).0);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP if context.resize.get().is_some() => {
+            finish_pin_resize(hwnd, context, true);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE if context.resize.get().is_some() => {
+            finish_pin_resize(hwnd, context, false);
+            LRESULT(0)
+        }
         WM_WINDOWPOSCHANGED => {
             let mut rect = RECT::default();
             if GetWindowRect(hwnd, &mut rect).is_ok() && !context.shadow.get().0.is_null() {
@@ -489,7 +1145,7 @@ unsafe extern "system" fn pin_proc(
             }
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 && !context.editing.get() => {
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
@@ -515,7 +1171,42 @@ unsafe extern "system" fn pin_proc(
         }
         WM_TIMER if wparam.0 == MENU_STOP_TIMER => {
             if pin_stopping(context) {
-                let _ = EndMenu();
+                let dialog = context.dialog.borrow().clone();
+                if let Some(dialog) = dialog {
+                    let _ = dialog.Close(windows::core::HRESULT::from_win32(ERROR_CANCELLED.0));
+                } else {
+                    let _ = EndMenu();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == ERROR_TIMER => {
+            if pin_stopping(context) {
+                let popup = GetLastActivePopup(hwnd);
+                if popup != hwnd {
+                    let _ = PostMessageW(Some(popup), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == OUTPUT_TIMER => {
+            let result = context
+                .output
+                .borrow()
+                .as_ref()
+                .map(|job| job.result.try_recv());
+            if let Some(result) = result {
+                if result != Err(mpsc::TryRecvError::Empty) {
+                    context.output.replace(None);
+                    let _ = KillTimer(Some(hwnd), OUTPUT_TIMER);
+                    match result {
+                        Ok(Ok(OutputSuccess::Copied)) => {
+                            let _ = DestroyWindow(hwnd);
+                        }
+                        Ok(Ok(_)) => {}
+                        _ => show_pin_error(hwnd, context),
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -543,6 +1234,67 @@ mod tests {
         }
     }
     #[test]
+    fn repeated_flips_and_turns_keep_the_expected_original_bytes() {
+        let budget = PixelBudget::new(1024);
+        let mut image = BudgetedImage::allocate(3, 2, &budget).unwrap();
+        for (index, rgba) in image.pixels_mut().chunks_exact_mut(4).enumerate() {
+            rgba.copy_from_slice(&[index as u8, 0, 0, 255]);
+        }
+        let original = image.image().pixels.clone();
+        let turned = Transform::Right.apply(&image, &budget).unwrap();
+        assert_eq!((turned.width(), turned.height()), (2, 3));
+        assert_eq!(
+            turned
+                .image()
+                .pixels
+                .chunks_exact(4)
+                .map(|p| p[0])
+                .collect::<Vec<_>>(),
+            [3, 0, 4, 1, 5, 2]
+        );
+        image = Transform::Left.apply(&turned, &budget).unwrap();
+        for _ in 0..40 {
+            image = Transform::Horizontal.apply(&image, &budget).unwrap();
+        }
+        assert_eq!(image.image().pixels, original);
+    }
+
+    #[test]
+    fn corner_resize_preserves_aspect_ratio_and_monitor_anchor() {
+        let initial = PhysicalRect {
+            left: 50,
+            top: 50,
+            right: 250,
+            bottom: 150,
+        };
+        let area = PhysicalRect {
+            left: 0,
+            top: 0,
+            right: 450,
+            bottom: 350,
+        };
+        let resize = PinResize {
+            initial,
+            area,
+            pointer: PhysicalPoint { x: 250, y: 150 },
+            edge: (1, 1),
+            zoom: 1.,
+        };
+        let (rect, zoom) = resize.at(PhysicalPoint { x: 650, y: 650 });
+        assert_eq!((rect.left, rect.top), (50, 50));
+        assert_eq!(rect.dimensions().unwrap(), (400, 200));
+        assert_eq!(zoom, 2.);
+        assert_eq!(
+            pin_hit(initial, PhysicalPoint { x: 249, y: 149 }, 96),
+            HTBOTTOMRIGHT
+        );
+        assert_eq!(
+            pin_hit(initial, PhysicalPoint { x: 150, y: 100 }, 96),
+            HTCAPTION
+        );
+    }
+
+    #[test]
     fn native_pin_preserves_exact_pixels_position_and_physical_size_on_dpi_change() {
         let _dpi = DpiContext::enter().unwrap();
         let budget = PixelBudget::new(1024 * 1024);
@@ -558,7 +1310,10 @@ mod tests {
                 (actual.left, actual.top, actual.right, actual.bottom),
                 (-30000, -30000, -29920, -29940)
             );
-            assert_eq!(GetPixel(pin.context.content.dc, 0, 0), color(0x0c2238));
+            assert_eq!(
+                GetPixel(pin.context.picture.borrow().buffer.dc, 0, 0),
+                color(0x0c2238)
+            );
             let suggested = RECT {
                 left: 100,
                 top: 100,
@@ -608,6 +1363,7 @@ mod tests {
                 rect(),
                 &budget,
                 gate.clone(),
+                crate::screenshot::window::palette("dark"),
                 |image, shadow| unsafe {
                     handles.set((image, shadow));
                     assert!(!IsWindowVisible(HWND(image as *mut _)).as_bool());
@@ -676,7 +1432,7 @@ mod tests {
                     60 - SHADOW_PAD,
                     200 + SHADOW_PAD * 2,
                     120 + SHADOW_PAD * 2,
-                    pin._shadow_buffer.dc,
+                    pin.context.shadow_buffer.borrow().dc,
                     0,
                     0,
                     200 + SHADOW_PAD * 2,
@@ -695,7 +1451,7 @@ mod tests {
                     60,
                     200,
                     120,
-                    Some(pin.context.content.dc),
+                    Some(pin.context.picture.borrow().buffer.dc),
                     0,
                     0,
                     SRCCOPY,
@@ -718,7 +1474,8 @@ mod tests {
                 std::fs::write(path, png).unwrap();
                 // The native window's source is exactly the crop, without its
                 // external shadow or any added content inset.
-                let bytes = bitmap_bytes(&mut pin.context.content, 200, 120).unwrap();
+                let bytes =
+                    bitmap_bytes(&mut pin.context.picture.get_mut().buffer, 200, 120).unwrap();
                 assert_eq!(&bytes[..4], &[170, 142, 116, 255]);
             }
             drop(pin);

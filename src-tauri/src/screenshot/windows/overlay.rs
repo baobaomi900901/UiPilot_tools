@@ -60,6 +60,7 @@ enum Event {
 const WM_PROBE_READY: u32 = WM_APP + 19;
 const WM_OUTPUT_READY: u32 = WM_APP + 20;
 struct State {
+    pin_size: Option<(u32, u32)>,
     desktop: Arc<capture::Desktop>,
     budget: PixelBudget,
     selection: RefCell<SelectionState>,
@@ -536,7 +537,15 @@ unsafe extern "system" fn window_proc(
                     item.itemState.0 |= windows::Win32::UI::Controls::ODS_SELECTED.0;
                 }
             }
-            if toolbar::draw(state.palette, outputting, keyboard_focus, &item).is_err() {
+            if toolbar::draw(
+                state.palette,
+                outputting,
+                keyboard_focus,
+                &item,
+                state.pin_size.is_some(),
+            )
+            .is_err()
+            {
                 state.events.borrow_mut().push_back(Event::PaintFailed);
             }
             return LRESULT(1);
@@ -649,7 +658,7 @@ unsafe fn update_editor_cursor(state: &State, point: PhysicalPoint) {
     let Some(editor) = editor.as_ref() else {
         return;
     };
-    let handle = if editor.outputting || editor.tool.is_some() {
+    let handle = if editor.fixed_frame || editor.outputting || editor.tool.is_some() {
         None
     } else {
         editor.geometry.active_handle().or_else(|| {
@@ -686,6 +695,37 @@ fn size_badge(state: &State, selection: PhysicalRect, index: usize) -> Option<Ph
     let monitors = editor_monitors(state);
     let (badge_monitor, badge) = annotation_ui::size_badge(selection, &monitors)?;
     (badge_monitor == index).then_some(badge)
+}
+
+unsafe fn clip_pin_editor(
+    state: &State,
+    hwnd: HWND,
+    viewport: PhysicalRect,
+    image: PhysicalRect,
+    toolbar: Option<PhysicalRect>,
+) -> Result<(), NativeError> {
+    let mut regions = vec![image];
+    regions.extend(toolbar);
+    regions.extend(size_badge(state, image, 0));
+    if state
+        .editor
+        .borrow()
+        .as_ref()
+        .is_some_and(|editor| editor.error.is_some())
+    {
+        regions.push(annotation_ui::status_label_bounds(
+            viewport,
+            state.desktop.monitors[0].dpi_x,
+            true,
+        ));
+    }
+    let region = damage_region(&regions, viewport)?;
+    if SetWindowRgn(hwnd, Some(HRGN(region.0 .0)), true) == 0 {
+        return Err(NativeError::OverlayFailed);
+    }
+    // SetWindowRgn takes ownership after a successful call.
+    std::mem::forget(region);
+    Ok(())
 }
 
 fn sync_editor(
@@ -732,6 +772,11 @@ fn sync_editor(
             font: e.font_size,
             color: e.color,
             avoid: state.text.borrow().as_ref().map(|t| t.input.bounds()),
+            error: if state.pin_size.is_some() {
+                e.error
+            } else {
+                None
+            },
             enabled,
             palette: palette_key(state.palette),
         }
@@ -751,9 +796,23 @@ fn sync_editor(
     unsafe {
         for (index, t) in buttons.iter().enumerate() {
             let monitor = monitors[index].0;
+            if state.pin_size.is_some() && controls_changed {
+                clip_pin_editor(
+                    state,
+                    windows[index].hwnd,
+                    monitor,
+                    rect,
+                    (!hidden).then_some(layout.rect),
+                )?;
+            }
             for (i, b) in t.buttons.iter().enumerate() {
                 if index == target && !hidden {
-                    let c = layout.cells[i];
+                    let slot = if state.pin_size.is_some() && i >= 6 {
+                        6 + (i - 6 + 2) % 3
+                    } else {
+                        i
+                    };
+                    let c = layout.cells[slot];
                     if controls_changed {
                         b.theme(state.palette);
                         let _ = EnableWindow(b.hwnd, enabled[i]);
@@ -1009,6 +1068,7 @@ fn start_output(
     desktop_directory: Option<std::path::PathBuf>,
     action: editor::Action,
     pins: Arc<pin::PinManager>,
+    pin_original: Option<&BudgetedImage>,
 ) -> Result<Option<OutputFlight>, NativeError> {
     if !commit_text(state) {
         return Ok(None);
@@ -1029,11 +1089,22 @@ fn start_output(
         }
         (editor.geometry.rect(), editor.history.snapshot())
     };
+    let pin_image = match pin_original
+        .map(|original| snapshot.compose_pin(original, &state.budget))
+        .transpose()
+    {
+        Ok(image) => image,
+        Err(error) => {
+            edit_error(state, error);
+            return Ok(None);
+        }
+    };
     let gate = Arc::new(OutputGate::new());
     cancellation.register_output(gate.clone());
     let worker_gate = gate.clone();
     let desktop = state.desktop.clone();
     let budget = state.budget.clone();
+    let palette = state.palette;
     let thread_id = unsafe { GetCurrentThreadId() };
     let (sender, result) = std::sync::mpsc::channel();
     let spawn = std::thread::Builder::new()
@@ -1043,12 +1114,15 @@ fn start_output(
                 if worker_gate.is_cancelled() {
                     return Err("Cancelled".into());
                 }
-                let image = snapshot
-                    .compose(desktop.frames.frames(), &budget)
-                    .map_err(|e| e.to_string())?;
+                let image = match pin_image {
+                    Some(image) => image,
+                    None => snapshot
+                        .compose(desktop.frames.frames(), &budget)
+                        .map_err(|e| e.to_string())?,
+                };
                 if action == editor::Action::Pin {
                     return pins
-                        .publish(image, rect, &budget, worker_gate)
+                        .publish_with_palette(image, rect, &budget, worker_gate, palette)
                         .map(|_| OutputSuccess::Pinned);
                 }
                 desktop_output::perform(
@@ -1090,6 +1164,132 @@ pub(super) fn run(
     desktop_directory: Option<std::path::PathBuf>,
     pins: Arc<pin::PinManager>,
     cancellation: &Cancellation,
+) -> Result<SelectionResult, NativeError> {
+    run_session(
+        mode,
+        budget,
+        palette,
+        excluded,
+        provider,
+        desktop_directory,
+        pins,
+        cancellation,
+        None,
+    )
+}
+
+struct EditPin<'a> {
+    owner: HWND,
+    displayed: PhysicalRect,
+    work_area: PhysicalRect,
+    original: &'a BudgetedImage,
+    stop: Option<&'a WakeEvent>,
+}
+
+pub(super) fn annotate_pin(
+    owner: HWND,
+    rect: PhysicalRect,
+    work_area: PhysicalRect,
+    original: &BudgetedImage,
+    budget: &PixelBudget,
+    palette: OverlayPalette,
+    stop: Option<&WakeEvent>,
+) -> Result<Option<BudgetedImage>, String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    };
+    let wake =
+        unsafe { CreateEventW(None, true, false, None) }.map_err(|_| "PinFailed".to_owned())?;
+    let cancellation = Cancellation {
+        wake: Some(WakeEvent(wake)),
+        ..Cancellation::default()
+    };
+    let input = EditPin {
+        owner,
+        displayed: rect,
+        work_area,
+        original,
+        stop,
+    };
+    let desktop_directory = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None)
+            .ok()
+            .map(|path| {
+                let value = std::ffi::OsString::from_wide(path.as_wide());
+                CoTaskMemFree(Some(path.0.cast()));
+                std::path::PathBuf::from(value)
+            })
+    };
+    match run_session(
+        ScreenshotMode::Region,
+        budget,
+        palette,
+        &[],
+        None,
+        desktop_directory,
+        Arc::new(pin::PinManager::default()),
+        &cancellation,
+        Some(input),
+    ) {
+        Ok(SelectionResult::Selected { image, .. }) => Ok(Some(image)),
+        Ok(_) => Ok(None),
+        Err(NativeError::Pixels(error)) => Err(error.to_string()),
+        Err(_) => Err("PinFailed".into()),
+    }
+}
+
+// Only the pin pixels populate this bounded editing surface.
+fn pin_desktop(input: &EditPin<'_>, budget: &PixelBudget) -> Result<capture::Desktop, NativeError> {
+    let rect = input.displayed;
+    let work = input.work_area;
+    let dpi = unsafe { GetDpiForWindow(input.owner) }.max(96);
+    let scale = |length| (length * dpi as i32 + 48) / 96;
+    let width = (rect.right - rect.left)
+        .max(scale(312))
+        .min(work.right - work.left);
+    let left = (rect.right - width).max(work.left).min(rect.left);
+    let canvas = PhysicalRect {
+        left,
+        top: (rect.top - scale(76)).max(work.top).min(rect.top),
+        right: (left + width).max(rect.right),
+        bottom: (rect.bottom + scale(76)).min(work.bottom).max(rect.bottom),
+    };
+    let (width, height) = canvas.dimensions()?;
+    let (w, h) = rect.dimensions()?;
+    let scaled = crate::screenshot::geometry::scale_image(input.original, w, h, budget)?;
+    let mut image = BudgetedImage::allocate(width, height, budget)?;
+    let stride = width as usize * 4;
+    let row_bytes = w as usize * 4;
+    let first = (rect.top - canvas.top) as usize * stride + (rect.left - canvas.left) as usize * 4;
+    for (i, row) in scaled.image().pixels.chunks_exact(row_bytes).enumerate() {
+        let start = first + i * stride;
+        image.pixels_mut()[start..start + row_bytes].copy_from_slice(row);
+    }
+    Ok(capture::Desktop {
+        monitors: vec![capture::Monitor {
+            rect: canvas,
+            dpi_x: dpi,
+            dpi_y: dpi,
+        }],
+        frames: crate::screenshot::geometry::FrameSet::new(vec![(canvas, image)])?,
+        candidates: Vec::new(),
+        bounds: canvas,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_session(
+    mode: ScreenshotMode,
+    budget: &PixelBudget,
+    palette: OverlayPalette,
+    excluded: &[isize],
+    provider: Option<std::path::PathBuf>,
+    desktop_directory: Option<std::path::PathBuf>,
+    pins: Arc<pin::PinManager>,
+    cancellation: &Cancellation,
+    edit_pin: Option<EditPin<'_>>,
 ) -> Result<SelectionResult, NativeError> {
     crate::screenshot::probe::trace(format!("selection starting mode={mode:?}"));
     let _dpi = DpiContext::enter()?;
@@ -1138,7 +1338,10 @@ pub(super) fn run(
     {
         return Err(NativeError::CaptureFailed);
     }
-    let captured = capture::desktop(excluded, budget, cancellation);
+    let captured = match &edit_pin {
+        Some(pin) => pin_desktop(pin, budget),
+        None => capture::desktop(excluded, budget, cancellation),
+    };
     if let Some(reason) = cancellation.reason() {
         return Ok(SelectionResult::Cancelled(reason));
     }
@@ -1152,16 +1355,35 @@ pub(super) fn run(
     if let Some(reason) = cancellation.reason() {
         return Ok(SelectionResult::Cancelled(reason));
     }
-    if !capture::layout().is_ok_and(|current| current == desktop.monitors) {
+    let display_layout = if edit_pin.is_some() {
+        capture::layout()?
+    } else {
+        desktop.monitors.clone()
+    };
+    let display_is_current = || capture::layout().is_ok_and(|current| current == display_layout);
+    if !display_is_current() {
         return Ok(SelectionResult::Cancelled(CancelReason::DisplayChanged));
     }
     let point = bounded_cursor(cursor()?, desktop.bounds);
     let selection = SelectionState::new(mode, point, desktop.candidates.clone());
+    let initial_editor = edit_pin
+        .as_ref()
+        .map(|pin| {
+            let mut editor = editor::Editor::new(pin.displayed, desktop.bounds)
+                .ok_or(NativeError::OverlayFailed)?;
+            editor.fixed_frame = true;
+            editor.focus = editor::Focus::Button(editor::Button::Pin);
+            Ok::<_, NativeError>(editor)
+        })
+        .transpose()?;
     let state = Box::new(State {
+        pin_size: edit_pin
+            .as_ref()
+            .map(|pin| (pin.original.width(), pin.original.height())),
         budget: budget.clone(),
         desktop: Arc::new(desktop),
         selection: RefCell::new(selection),
-        editor: RefCell::new(None),
+        editor: RefCell::new(initial_editor),
         text: RefCell::new(None),
         presentation: RefCell::new(NativePresentation::default()),
         palette,
@@ -1185,13 +1407,17 @@ pub(super) fn run(
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             PCWSTR(class.name.as_ptr()),
-            w!("UiPilot 截图选择"),
+            if edit_pin.is_some() {
+                w!("UiPilot 贴图标注")
+            } else {
+                w!("UiPilot 截图选择")
+            },
             WS_POPUP | WS_CLIPCHILDREN,
             monitor.rect.left,
             monitor.rect.top,
             width as i32,
             height as i32,
-            None,
+            edit_pin.as_ref().map(|pin| pin.owner),
             None,
             Some(class.instance),
             Some(&*context as *const _ as *const _),
@@ -1218,12 +1444,31 @@ pub(super) fn run(
     });
     let mut pending_probe: Option<(u64, PhysicalPoint)> = None;
     let mut applied_sequence = 0;
-    let mut observer = Some(MouseObserver::start(
-        windows.iter().map(|w| w.hwnd.0 as isize).collect(),
-    )?);
+    let mut observer = if edit_pin.is_none() {
+        Some(MouseObserver::start(
+            windows.iter().map(|w| w.hwnd.0 as isize).collect(),
+        )?)
+    } else {
+        None
+    };
     let buttons = collect_overlays(windows.len(), |index| unsafe {
-        toolbar::Toolbar::new(windows[index].hwnd)
+        if edit_pin.is_some() {
+            toolbar::Toolbar::for_pin(windows[index].hwnd)
+        } else {
+            toolbar::Toolbar::new(windows[index].hwnd)
+        }
     })?;
+    if let Some(pin) = &edit_pin {
+        unsafe {
+            clip_pin_editor(
+                &state,
+                windows[0].hwnd,
+                state.desktop.bounds,
+                pin.displayed,
+                None,
+            )?
+        };
+    }
     let mut output: Option<OutputFlight> = None;
     let mut deferred_cancel = false;
     let mut gesture_id = None;
@@ -1249,16 +1494,32 @@ pub(super) fn run(
             if GetForegroundWindow() != active.hwnd {
                 return Ok(SelectionResult::Cancelled(CancelReason::LostCapture));
             }
-            capture.acquire(active.hwnd.0 as usize)?;
+            if edit_pin.is_none() {
+                capture.acquire(active.hwnd.0 as usize)?;
+            }
             if SetTimer(Some(active.hwnd), 1, 50, None) == 0 {
                 return Err(NativeError::OverlayFailed);
             }
         }
-        present(&state, &windows, &probe_excluded)?;
+        if edit_pin.is_some() {
+            sync_editor(&state, &windows, &buttons, true)?;
+        } else {
+            present(&state, &windows, &probe_excluded)?;
+        }
         if let Some(worker) = probe.as_ref().filter(|_| mode == ScreenshotMode::Region) {
             pending_probe = Some((worker.request(point), point));
         }
         loop {
+            if edit_pin
+                .as_ref()
+                .and_then(|pin| pin.stop)
+                .is_some_and(|stop| unsafe {
+                    windows::Win32::System::Threading::WaitForSingleObject(stop.0, 0)
+                        == WAIT_OBJECT_0
+                })
+            {
+                cancellation.cancel(CancelReason::Shutdown);
+            }
             if let Some(flight) = &output {
                 let completed = match flight.result.try_recv() {
                     Ok(result) => Some(result),
@@ -1322,9 +1583,7 @@ pub(super) fn run(
                             }
                         }
                         Event::Tick => {
-                            if !capture::layout()
-                                .is_ok_and(|current| current == state.desktop.monitors)
-                            {
+                            if !display_is_current() {
                                 cancellation.cancel(CancelReason::DisplayChanged);
                             }
                             if !windows
@@ -1525,11 +1784,32 @@ pub(super) fn run(
                                 }
                             }
                         }
+                        editor::Action::Pin if edit_pin.is_some() => {
+                            if commit_text(&state) && display_is_current() {
+                                let snapshot =
+                                    state.editor.borrow().as_ref().unwrap().history.snapshot();
+                                match snapshot
+                                    .compose_pin(edit_pin.as_ref().unwrap().original, &state.budget)
+                                {
+                                    Ok(image) => {
+                                        let rect = PhysicalRect {
+                                            left: 0,
+                                            top: 0,
+                                            right: image.width() as i32,
+                                            bottom: image.height() as i32,
+                                        };
+                                        return Ok(SelectionResult::Selected { rect, image });
+                                    }
+                                    Err(error) => {
+                                        edit_error(&state, error);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
                         editor::Action::Save | editor::Action::Copy | editor::Action::Pin => {
                             if cancellation.reason().is_none() {
-                                if !capture::layout()
-                                    .is_ok_and(|current| current == state.desktop.monitors)
-                                {
+                                if !display_is_current() {
                                     cancellation.cancel(CancelReason::DisplayChanged);
                                 } else if output.is_none() {
                                     output = start_output(
@@ -1538,6 +1818,7 @@ pub(super) fn run(
                                         desktop_directory.clone(),
                                         action,
                                         pins.clone(),
+                                        edit_pin.as_ref().map(|pin| pin.original),
                                     )?;
                                     changed = true;
                                 }
@@ -1595,8 +1876,7 @@ pub(super) fn run(
                         continue;
                     }
                     Event::Tick | Event::ProbeReady => {
-                        if !capture::layout().is_ok_and(|current| current == state.desktop.monitors)
-                        {
+                        if !display_is_current() {
                             return Ok(SelectionResult::Cancelled(CancelReason::DisplayChanged));
                         }
                         if !state.locked.get() {
@@ -2238,6 +2518,7 @@ struct ToolbarStamp {
     font: u32,
     color: [u8; 4],
     avoid: Option<PhysicalRect>,
+    error: Option<&'static str>,
     enabled: [bool; 9],
     palette: [u32; 9],
 }
@@ -3149,7 +3430,9 @@ unsafe fn draw_scene(
                 }
             }
         }
-        draw_selection_outline(dc, local, state.palette, window_preview)?;
+        if !state.pin_size.is_some() {
+            draw_selection_outline(dc, local, state.palette, window_preview)?;
+        }
     }
     if editor.is_none()
         && selection.mode == ScreenshotMode::Region
@@ -3209,7 +3492,10 @@ unsafe fn draw_scene(
         right: hint.right - monitor.rect.left,
         bottom: hint.bottom - monitor.rect.top,
     };
-    fill(dc, label, state.palette.surface)?;
+    let show_hint = !state.pin_size.is_some() || editor.is_some_and(|e| e.error.is_some());
+    if show_hint {
+        fill(dc, label, state.palette.surface)?;
+    }
     let text = if let Some(editor) = editor {
         if let Some(error) = editor.error {
             error.to_owned()
@@ -3272,20 +3558,22 @@ unsafe fn draw_scene(
     label.left += px(8.0);
     label.right -= px(8.0);
     let mut text: Vec<u16> = text.encode_utf16().collect();
-    DrawTextW(
-        dc,
-        &mut text,
-        &mut label,
-        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
-    );
+    if show_hint {
+        DrawTextW(
+            dc,
+            &mut text,
+            &mut label,
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+        );
+    }
     if let Some(editor) = editor {
-        if editor.tool.is_none() {
+        if editor.tool.is_none() && !editor.fixed_frame {
             draw_handles(dc, state, editor, monitor.rect)?;
         }
     }
     if let Some(rect) = selected {
         if let Some(bounds) = size_badge(state, rect, index) {
-            let (width, height) = rect.dimensions()?;
+            let (width, height) = state.pin_size.unwrap_or(rect.dimensions()?);
             let mut label = RECT {
                 left: bounds.left - monitor.rect.left,
                 top: bounds.top - monitor.rect.top,
@@ -3542,6 +3830,7 @@ mod tests {
         }
         let frames = crate::screenshot::geometry::FrameSet::new(vec![(bounds, image)]).unwrap();
         let mut state = Box::new(State {
+            pin_size: None,
             desktop: Arc::new(capture::Desktop {
                 monitors: vec![capture::Monitor {
                     rect: bounds,
@@ -4108,6 +4397,7 @@ mod tests {
             Some(temporary.join("missing")),
             editor::Action::Save,
             Arc::new(pin::PinManager::default()),
+            None,
         )
         .unwrap()
         .unwrap();
@@ -4136,6 +4426,7 @@ mod tests {
             Some(temporary.clone()),
             editor::Action::Save,
             Arc::new(pin::PinManager::default()),
+            None,
         )
         .unwrap()
         .unwrap();
@@ -4827,6 +5118,7 @@ mod native_perf {
         editor.activate(editor::Button::Mosaic);
         editor.cursor = Some(PhysicalPoint { x: 200, y: 200 });
         Box::new(State {
+            pin_size: None,
             desktop: Arc::new(capture::Desktop {
                 monitors: vec![capture::Monitor {
                     rect,

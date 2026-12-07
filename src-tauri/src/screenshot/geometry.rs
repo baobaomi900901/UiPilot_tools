@@ -146,6 +146,26 @@ impl BudgetedImage {
 }
 
 /// Frozen frames carry their aggregate allocation leases until the capture is dropped.
+#[cfg(any(windows, test))]
+pub(crate) fn scale_image(
+    image: &BudgetedImage,
+    width: u32,
+    height: u32,
+    budget: &PixelBudget,
+) -> Result<BudgetedImage, ScreenshotError> {
+    let mut scaled = BudgetedImage::allocate(width, height, budget)?;
+    let (source_width, source_height) = (u64::from(image.width()), u64::from(image.height()));
+    for (i, pixel) in scaled.pixels_mut().chunks_exact_mut(4).enumerate() {
+        let x = i % width as usize;
+        let y = i / width as usize;
+        let sx = x as u64 * source_width / u64::from(width);
+        let sy = y as u64 * source_height / u64::from(height);
+        let offset = ((sy * source_width + sx) * 4) as usize;
+        pixel.copy_from_slice(&image.image().pixels[offset..offset + 4]);
+    }
+    Ok(scaled)
+}
+
 #[derive(Debug)]
 pub struct FrameSet {
     frames: Vec<MonitorFrame>,

@@ -141,6 +141,12 @@ pub(super) struct Toolbar {
 }
 impl Toolbar {
     pub unsafe fn new(parent: HWND) -> Result<Self, NativeError> {
+        Self::create(parent, false)
+    }
+    pub unsafe fn for_pin(parent: HWND) -> Result<Self, NativeError> {
+        Self::create(parent, true)
+    }
+    unsafe fn create(parent: HWND, pin: bool) -> Result<Self, NativeError> {
         InitCommonControlsEx(&INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_WIN95_CLASSES,
@@ -149,7 +155,13 @@ impl Toolbar {
         .map_err(|_| NativeError::OverlayFailed)?;
         let buttons = Button::ALL
             .into_iter()
-            .map(|b| NativeButton::new(parent, b))
+            .map(|b| {
+                if pin && b == Button::Pin {
+                    NativeButton::named(parent, id(b), "应用标注 (Ctrl+Enter)")
+                } else {
+                    NativeButton::new(parent, b)
+                }
+            })
             .collect::<Result<_, _>>()?;
         let properties = Property::ALL
             .into_iter()
@@ -172,13 +184,15 @@ pub(super) unsafe fn draw(
     outputting: bool,
     keyboard_focus: bool,
     item: &DRAWITEMSTRUCT,
+    pin: bool,
 ) -> Result<(), NativeError> {
-    draw_at_dpi(
+    draw_button_at_dpi(
         palette,
         outputting,
         keyboard_focus,
         item,
         GetDpiForWindow(item.hwndItem).max(96),
+        pin,
     )
 }
 pub(super) unsafe fn draw_at_dpi(
@@ -187,6 +201,17 @@ pub(super) unsafe fn draw_at_dpi(
     keyboard_focus: bool,
     item: &DRAWITEMSTRUCT,
     dpi: u32,
+) -> Result<(), NativeError> {
+    draw_button_at_dpi(palette, outputting, keyboard_focus, item, dpi, false)
+}
+
+unsafe fn draw_button_at_dpi(
+    palette: OverlayPalette,
+    outputting: bool,
+    keyboard_focus: bool,
+    item: &DRAWITEMSTRUCT,
+    dpi: u32,
+    pin: bool,
 ) -> Result<(), NativeError> {
     let Some(button) = from_id(item.CtlID as usize) else {
         return Ok(());
@@ -204,7 +229,12 @@ pub(super) unsafe fn draw_at_dpi(
     // Preblend the antialiased canonical mask against this button's surface;
     // GDI never needs a runtime SVG parser or an unbounded image allocation.
     let mut pixels = [0u8; 64 * 64 * 4];
-    for (alpha, pixel) in icon(button).iter().zip(pixels.chunks_exact_mut(4)) {
+    let mask = if pin && button == Button::Pin {
+        include_bytes!("../../../resources/screenshot-icons/check.alpha")
+    } else {
+        icon(button)
+    };
+    for (alpha, pixel) in mask.iter().zip(pixels.chunks_exact_mut(4)) {
         let alpha = u32::from(*alpha)
             * if outputting || item.itemState.0 & ODS_DISABLED.0 != 0 {
                 90
