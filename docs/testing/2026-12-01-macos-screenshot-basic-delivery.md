@@ -176,3 +176,11 @@ Windows 实机待验。先从托盘退出当前 UiPilot 并打开该目录下的
 用户使用 Windows 便携版报告探测到的元素仍画白色实线，右键贴图没有反应。新版绘制绿色虚线控件和已选区域，整窗悬停和窗口回退维持主题实线。原生绘制回归覆盖同矩形从控件样式切换为窗口样式时的像素与缓存失效。贴图的非客户区右键释放和键盘菜单事件共用原生菜单，当前菜单含「关闭贴图」。菜单循环中也处理宿主关闭信号。[Win32 非客户区右键消息](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-ncrbuttonup) · [Win32 菜单消息](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-contextmenu)
 
 新版便携包在 `/Users/mobytang/Desktop/Mac桌面/UiPilot-Windows-x64-PinOutline-081e175b-QA/`，源码 `081e175bdbde7883d7e4a98eaafa0dcef3ef95e4`，构建时工作树干净。Windows x64 代码及测试交叉编译、Release 链接、PE32+ GUI、新增原生 API 导入和 11 项包文件哈希校验通过。主程序 SHA-256 `7b58c4f4db2338655a6519984ecb882d09783204940ba1641702d920badecff1`，交付回执 SHA-256 `e56c61599a79e2046273ba7c471140bcb96d43cfe85485f258d15e108434b6c1`。复用已核对的 Windows Provider。元素虚线、贴图右键菜单和普通截图尺寸标签均待 Windows 实机确认。
+
+### 2026-12-07 Windows 贴图右键菜单补齐
+
+用户在 `081e175b` 实测资源管理器内部按钮显示绿色虚线，标记为通过。用户确认贴图可以打开原生右键菜单，并反馈当时菜单只有「关闭贴图」。新版提供复制图像并关闭、蓝色窗口阴影开关、原位标注、左右旋转 90°、水平和垂直翻转、25%／50%／100%／200% 缩放与当前比例、选择保存文件夹，以及关闭。边缘拖动等比缩放，图内拖动仍移动贴图。标注复用截图编辑器，右端勾形按钮将标注合成到原图像素；缩放只改变显示尺寸。
+
+Windows x64 交叉编译、Release 链接、内嵌菜单文字和 Win32 导入、11 项便携包文件哈希校验通过。12 项离线像素合成测试通过，覆盖在 50%、100% 和 200% 显示比例下标注后保持原图尺寸和未标注像素。新增旋转、翻转和边缘缩放原生回归已编译，待 Windows 执行。菜单条目和各动作待实机逐项验收。首先检查右键菜单完整显示。
+
+便携包位于共享桌面 `/Users/mobytang/Desktop/Mac桌面/UiPilot-Windows-x64-PinMenu-bdf3b5f4-QA/`，源码 `bdf3b5f4e8267d21e1806ee22cd4a903ce490465`，构建时工作树干净。主程序 SHA-256 `ad2151aabf65f2fe73a33c6c5d60bccb3f2c80d82775c83a2a2466bbb1f2413a`，构建回执 SHA-256 `4939c71ad8eee98015b97616a751eb5b431114b3bebb5601a6f3c82c1b604625`。
