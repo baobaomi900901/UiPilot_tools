@@ -551,6 +551,7 @@ pub(crate) struct LifecycleCoordinator {
     window_move_active: AtomicBool,
     settings_pinned: AtomicBool,
     transient_focus_suppressions: AtomicUsize,
+    main_activation_focus: launcher_readiness::MainActivationFocus,
     readiness: Mutex<Readiness>,
     exit_gate: Mutex<ExitGate>,
     critical_changed: Condvar,
@@ -579,6 +580,7 @@ impl Default for LifecycleCoordinator {
             window_move_active: AtomicBool::new(false),
             settings_pinned: AtomicBool::new(false),
             transient_focus_suppressions: AtomicUsize::new(0),
+            main_activation_focus: Default::default(),
             readiness: Mutex::new(Readiness::default()),
             exit_gate: Mutex::new(ExitGate::default()),
             critical_changed: Condvar::new(),
@@ -1129,6 +1131,17 @@ impl LifecycleCoordinator {
 
     pub(crate) fn transient_focus_loss_suppressed(&self) -> bool {
         self.transient_focus_suppressions.load(Ordering::Acquire) > 0
+    }
+
+    pub(crate) fn observe_main_activation_focus(&self, owns_foreground: bool) {
+        self.main_activation_focus
+            .observe_foreground(owns_foreground);
+    }
+
+    pub(crate) fn main_activation_blur_suppressed(&self) -> bool {
+        cfg!(windows)
+            && (self.transient_focus_loss_suppressed()
+                || !self.main_activation_focus.was_foreground())
     }
 
     pub(crate) fn file_index_phase(&self) -> FileIndexPhase {
@@ -2155,6 +2168,12 @@ impl LifecycleCoordinator {
             return Ok(ShowOutcome::Ignored);
         };
 
+        // Ignore reentrant focus loss from the native show/resize sequence. The
+        // following Focused event can finish activation if Windows defers it.
+        let _activation = self
+            .suppress_transient_focus_loss()
+            .map_err(|_| LifecycleError::WindowFailed)?;
+        self.main_activation_focus.begin();
         self.capture_foreground_for_show(window.is_visible().unwrap_or(false));
         let saved_position = app.state::<SettingsStore>().window_position();
         let panel_controller = Arc::clone(app.state::<Arc<PluginPanelController>>().inner());
@@ -2175,15 +2194,19 @@ impl LifecycleCoordinator {
         let mut always_on_top = || window.set_always_on_top(true).map_err(|_| ());
         let mut show = || window.show().map_err(|_| ());
         let mut focus = || {
+            let show_generation = panel_controller.host_shown().ok_or(())?;
             window.set_focus().map_err(|_| ())?;
             window.as_ref().set_focus().map_err(|_| ())?;
-            let show_generation = panel_controller.host_shown().ok_or(())?;
             crate::plugin_panel::trace_panel_focus(
                 app,
                 panel_controller.as_ref(),
                 "host-shown",
                 || format!("target={target:?} showGeneration={show_generation}"),
             );
+            let owns_foreground = main_window_owns_native_foreground(app);
+            if cfg!(windows) && !owns_foreground {
+                return Ok(());
+            }
             panel_controller
                 .main_content_got_focus_for_show(show_generation)
                 .then_some(())
@@ -2222,7 +2245,17 @@ impl LifecycleCoordinator {
             emit: &mut emit,
             clear_and_hide: &mut clear_window,
         };
-        self.show_main_core(target, &mut operations)
+        let outcome = self.show_main_core(target, &mut operations);
+        if outcome == Ok(ShowOutcome::Shown) {
+            self.main_activation_focus
+                .finish(main_window_owns_native_foreground(app));
+            crate::dev_startup::note(if self.main_activation_focus.was_foreground() {
+                "launcher: visible; foreground confirmed"
+            } else {
+                "launcher: visible; waiting for native foreground"
+            });
+        }
+        outcome
     }
 
     fn show_main_with_resolver<T, O, R>(
@@ -3860,10 +3893,14 @@ mod tests {
         let focus_ownership = show_main
             .find(".main_content_got_focus_for_show(show_generation)")
             .expect("main content focus ownership confirmation is missing");
+        let native_ownership = show_main
+            .find("let owns_foreground = main_window_owns_native_foreground(app)")
+            .expect("main focus ownership must be confirmed by Windows");
         assert!(
-            window_focus < webview_focus
-                && webview_focus < show_generation
-                && show_generation < focus_ownership
+            show_generation < window_focus
+                && window_focus < webview_focus
+                && webview_focus < native_ownership
+                && native_ownership < focus_ownership
         );
     }
 

@@ -3367,9 +3367,13 @@ pub(crate) fn register_main_focus_events(
     let (sender, receiver) = mpsc::sync_channel(1);
     let got_app = app.clone();
     let got_controller = Arc::clone(&controller);
+    let got_lifecycle = Arc::clone(&lifecycle);
     let lost_app = app.clone();
     main.with_webview(move |platform| {
         let got = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            got_lifecycle.observe_main_activation_focus(
+                crate::lifecycle::main_window_owns_native_foreground(&got_app),
+            );
             let accepted = got_controller.main_content_got_focus();
             trace_panel_focus(&got_app, got_controller.as_ref(), "main-got-focus", || {
                 format!("accepted={accepted}")
@@ -3381,7 +3385,7 @@ pub(crate) fn register_main_focus_events(
                 lost_app.state::<Arc<crate::window_transfer::MainWindowTransferCoordinator>>();
             let expected_transfer_blur = transfers.consume_expected_main_webview_blur();
             let transient_focus_suppressed =
-                lifecycle.transient_focus_loss_suppressed() || lifecycle.settings_pinned();
+                lifecycle.main_activation_blur_suppressed() || lifecycle.settings_pinned();
             let ticket = controller
                 .main_content_lost_focus(expected_transfer_blur || transient_focus_suppressed);
             trace_panel_focus(&lost_app, controller.as_ref(), "main-lost-focus", || {

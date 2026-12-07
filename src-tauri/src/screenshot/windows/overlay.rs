@@ -3632,24 +3632,16 @@ unsafe fn draw_scene(
     }
     if let Some(outline) = editor.and_then(|editor| text_outline(state, editor)) {
         if outline.intersection(monitor.rect).is_some() {
-            let pen = CreatePen(PS_DASH, 1, color(0xffffff));
-            if pen.0.is_null() {
-                return Err(NativeError::OverlayFailed);
-            }
-            let pen = GdiObject(HGDIOBJ(pen.0));
-            let _restore = SavedDc::new(dc)?;
-            SelectObject(dc, pen.0);
-            SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
-            SetBkMode(dc, TRANSPARENT);
-            Rectangle(
+            draw_dashed_outline(
                 dc,
-                outline.left - monitor.rect.left,
-                outline.top - monitor.rect.top,
-                outline.right - monitor.rect.left,
-                outline.bottom - monitor.rect.top,
-            )
-            .ok()
-            .map_err(|_| NativeError::OverlayFailed)?;
+                RECT {
+                    left: outline.left - monitor.rect.left,
+                    top: outline.top - monitor.rect.top,
+                    right: outline.right - monitor.rect.left,
+                    bottom: outline.bottom - monitor.rect.top,
+                },
+                0xffffff,
+            )?;
         }
     }
     if let Some(rect) = selected {
@@ -3692,15 +3684,19 @@ unsafe fn draw_selection_outline(
         return Ok(());
     }
 
-    let green = LOGBRUSH {
+    draw_dashed_outline(dc, rect, palette.selection_green)
+}
+
+unsafe fn draw_dashed_outline(dc: HDC, rect: RECT, stroke_color: u32) -> Result<(), NativeError> {
+    let stroke = LOGBRUSH {
         lbStyle: BS_SOLID,
-        lbColor: color(palette.selection_green),
+        lbColor: color(stroke_color),
         lbHatch: 0,
     };
     let pen = ExtCreatePen(
         PS_GEOMETRIC | PS_USERSTYLE | PS_ENDCAP_FLAT | PS_JOIN_MITER,
         2,
-        &green,
+        &stroke,
         Some(&[5, 4]),
     );
     if pen.0.is_null() {
@@ -3710,6 +3706,7 @@ unsafe fn draw_selection_outline(
     let _saved = SavedDc::new(dc)?;
     SelectObject(dc, pen.0);
     SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+    SetBkMode(dc, TRANSPARENT);
     Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom)
         .ok()
         .map_err(|_| NativeError::OverlayFailed)
@@ -5280,6 +5277,40 @@ mod native_perf {
             assert!(row(fallback.dc)
                 .iter()
                 .all(|pixel| *pixel == color(state.palette.selection_border)));
+        }
+    }
+
+    #[test]
+    fn text_and_selection_dashes_have_identical_stroke_pixels() {
+        let state = state(400, 320);
+        let rect = RECT {
+            left: 90,
+            top: 120,
+            right: 240,
+            bottom: 240,
+        };
+        unsafe {
+            let selection = BackBuffer::new(HDC::default(), 400, 320, &state.budget).unwrap();
+            let text = BackBuffer::new(HDC::default(), 400, 320, &state.budget).unwrap();
+            let background = RECT {
+                left: 0,
+                top: 0,
+                right: 400,
+                bottom: 320,
+            };
+            fill(selection.dc, background, 0).unwrap();
+            fill(text.dc, background, 0).unwrap();
+            draw_selection_outline(selection.dc, rect, state.palette, false).unwrap();
+            draw_dashed_outline(text.dc, rect, 0xffffff).unwrap();
+            let stroke = |dc, color| {
+                (118..124)
+                    .flat_map(|y| (100..220).map(move |x| GetPixel(dc, x, y) == color))
+                    .collect::<Vec<_>>()
+            };
+            let green = stroke(selection.dc, color(state.palette.selection_green));
+            assert_eq!(green, stroke(text.dc, color(0xffffff)));
+            assert!(green.iter().any(|&pixel| pixel));
+            assert!(green[2 * 120..3 * 120].iter().any(|&pixel| !pixel));
         }
     }
 

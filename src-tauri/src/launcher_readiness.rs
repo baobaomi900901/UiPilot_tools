@@ -1,8 +1,36 @@
 // Windows launcher startup. Only an explicit tray action can restart the hidden
 // WebView. A ready document owns its invocation and must never be reloaded here.
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 const STARTUP_GRACE: Duration = Duration::from_secs(8);
+
+/// Windows can report a blur before the foreground switch has completed.
+/// Only a launcher that acquired native foreground can lose it.
+#[derive(Debug, Default)]
+pub(crate) struct MainActivationFocus(AtomicBool);
+
+impl MainActivationFocus {
+    pub(crate) fn begin(&self) {
+        self.finish(false);
+    }
+
+    pub(crate) fn finish(&self, owns_foreground: bool) {
+        self.0.store(owns_foreground, Ordering::Release);
+    }
+
+    pub(crate) fn observe_foreground(&self, owns_foreground: bool) {
+        if owns_foreground {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn was_foreground(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 enum TrayRetry {
@@ -117,6 +145,31 @@ impl<Request> LauncherReadiness<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_activation_cannot_be_blurred_until_native_foreground_is_observed() {
+        let focus = MainActivationFocus::default();
+        focus.begin();
+        focus.observe_foreground(false);
+        assert!(!focus.was_foreground());
+        focus.observe_foreground(true);
+        focus.finish(false);
+        assert!(
+            !focus.was_foreground(),
+            "brief focus during show is not confirmation"
+        );
+        focus.observe_foreground(true);
+        focus.observe_foreground(false);
+        assert!(
+            focus.was_foreground(),
+            "a real loss can now dismiss the launcher"
+        );
+        focus.begin();
+        assert!(
+            !focus.was_foreground(),
+            "a new show cannot inherit the earlier focus"
+        );
+    }
 
     #[test]
     fn repeated_tray_clicks_recover_the_latest_target_and_ignore_old_document_acks() {

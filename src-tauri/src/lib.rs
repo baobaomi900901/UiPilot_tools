@@ -219,12 +219,17 @@ fn setup_production_lifecycle(
                 event_app.state::<Arc<window_transfer::MainWindowTransferCoordinator>>();
             let expected_blur = !*focused && transfers.consume_expected_main_blur();
             let main_owns_native_foreground =
-                !*focused && lifecycle::main_window_owns_native_foreground(&event_app);
+                lifecycle::main_window_owns_native_foreground(&event_app);
+            event_coordinator.observe_main_activation_focus(main_owns_native_foreground);
             if lifecycle::should_ignore_main_focus_loss(
                 *focused,
                 expected_blur,
                 main_owns_native_foreground,
             ) {
+                return;
+            }
+            if !*focused && !expected_blur && event_coordinator.main_activation_blur_suppressed() {
+                dev_startup::note("launcher: ignored blur during activation");
                 return;
             }
             event_app
@@ -243,6 +248,7 @@ fn setup_production_lifecycle(
             let effect = controller.observe_focus(WindowLabel::Main, *focused);
             if effect == FocusEffect::ClearAndHideMain {
                 let _ = event_coordinator.handle_focus_event_with(*focused, || {
+                    dev_startup::note("launcher: hiding after confirmed foreground loss");
                     commands::clear_and_hide(registries.main(), &event_window).map_err(|_| ())
                 });
             } else {
@@ -1646,11 +1652,19 @@ mod tests {
         let filter = focused_branch
             .find("should_ignore_main_focus_loss(")
             .expect("spurious main blur filter is missing");
+        let activation = focused_branch
+            .find("main_activation_blur_suppressed()")
+            .expect("early blur must be checked before it can dismiss a new activation");
         let early_return = focused_branch
             .find("if expected_blur")
             .expect("expected blur early return is missing");
 
-        assert!(consume < filter && filter < observe && observe < early_return);
+        assert!(
+            consume < filter
+                && filter < activation
+                && activation < observe
+                && observe < early_return
+        );
     }
 
     #[test]
@@ -1725,6 +1739,25 @@ mod tests {
         assert!(!setup.contains("start_enabled_runtimes"));
         assert!(!setup.contains(".create_runtime("));
     }
+
+    #[test]
+    fn background_runtime_creation_does_not_request_webview_focus() {
+        for (source, constructor) in [
+            (include_str!("public_plugins.rs"), "fn create_runtime("),
+            (include_str!("plugins.rs"), "fn create_runtime_window("),
+        ] {
+            let builder = source
+                .split_once(constructor)
+                .and_then(|(_, body)| body.split_once("WebviewWindowBuilder::new("))
+                .and_then(|(_, builder)| builder.split_once(".build()"))
+                .expect("background runtime builder is missing")
+                .0;
+            assert!(builder.contains(".visible(false)"));
+            assert!(builder.contains(".focused(false)"));
+            assert!(builder.contains(".focusable(false)"));
+        }
+    }
+
     #[test]
     fn tray_show_does_not_wait_for_application_discovery() {
         let source = include_str!("lib.rs").replace("\r\n", "\n");

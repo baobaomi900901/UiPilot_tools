@@ -2147,6 +2147,8 @@ impl PublicPluginService {
             WebviewUrl::CustomProtocol(inert_url),
         )
         .visible(false)
+        // WebView2 can request focus during construction even for a hidden host window.
+        .focused(false)
         .focusable(false)
         .skip_taskbar(true)
         .incognito(true)

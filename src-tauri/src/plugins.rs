@@ -621,6 +621,7 @@ impl PluginManager {
             WebviewUrl::CustomProtocol(url),
         )
         .visible(false)
+        .focused(false)
         .focusable(false)
         .skip_taskbar(true)
         .incognito(true)
