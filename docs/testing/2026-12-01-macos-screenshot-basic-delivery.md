@@ -199,6 +199,16 @@ Windows x64 交叉编译、Release 链接、内嵌菜单文字和 Win32 导入�
 
 用户另报 Windows 程序启动后立即打开主界面时窗口消失。代码核对发现隐藏插件 WebView 的默认构建仍会申请焦点，主界面也可能在收到原生焦点确认前处理失焦并隐藏。后台 WebView 现显式禁用初始焦点。主窗口首次获得原生前台焦点前忽略失焦隐藏，获得焦点后恢复正常处理。用户在 `ef1a1d03` 确认冷启动后立即从托盘打开主界面符合预期，标记为实机通过。
 
-53 项截图离线回归、5 项启动状态测试、5 项接线检查通过。Windows x64 源码及原生像素测试通过交叉编译，前端生产构建、Release 链接、PE32+ GUI、相关 Win32 导入及 11 项便携包文件哈希校验通过。文字与截图选区的虚线样式待实机对照。
+53 项截图离线回归、5 项启动状态测试、5 项接线检查通过。Windows x64 源码及原生像素测试通过交叉编译，前端生产构建、Release 链接、PE32+ GUI、相关 Win32 导入及 11 项便携包文件哈希校验通过。用户确认白色文字框与绿色选区框的线宽、线段长度和间隔一致，标记为实机通过。
 
 便携包位于共享桌面 `/Users/mobytang/Desktop/Mac桌面/UiPilot-Windows-x64-StartupOutline-ef1a1d03-QA/`，源码 `ef1a1d03c08afe34af618b880fe683784136fdfd`，构建时工作树干净。主程序 SHA-256 `98bf019c8aac4a02d78455e14c15ed6941613e1c4a657824ed48ce451ee2aa2f`，交付回执 SHA-256 `badd1600d9b2edf086a1c3a62d3cbb886e01d032c48096b47417c97b9e3dbcbb`。
+
+### 2026-12-07 Windows Chrome 网页探测与选区指针
+
+用户报告 Chrome 网页控件无法吸附，截图期间持续显示加载指针。Chromium 窗口的鼠标下原生子窗口缺少有效控件几何时，宿主改用同窗口的完整 UIA 树，只接受当次鼠标所在子窗口范围内的几何。未获得结果可在同一范围内重试一次，目录不完整或几何歧义仍回退到窗口和自由拖选。复用已核验的 Windows Provider。Chrome 实际返回的根节点及预算情况仍待实机确认。[Chromium Windows UIA 文档](https://developer.chrome.com/blog/windows-uia-support-update)
+
+选区遮罩获得鼠标捕获时直接设置十字指针，选择期间恢复被替换的指针，进入标注后恢复按位置判断的指针。[Win32 光标设置](https://learn.microsoft.com/en-us/windows/win32/learnwin32/setting-the-cursor-image)
+
+12 项离线探测和几何回归、Windows x64 源码及测试交叉编译、前端生产构建、Release 链接、PE32+、Win32 导入和 12 项包文件哈希校验通过。先验实际十字指针，再用同目录内的 `chrome-screenshot-test.html` 验证网页按钮吸附。
+
+便携包位于共享桌面 `/Users/mobytang/Desktop/Mac桌面/UiPilot-Windows-x64-ChromeCursor-048cc593-QA/`，源码 `048cc5931c9c35b92178af509b50de290ae5e491`，构建时工作树干净。主程序 SHA-256 `41a0410bce494c804c75ede76b6b2f91c9476eff5b5f216fe628a159bf0d02bf`，交付回执 SHA-256 `43ee4e9d13911c53fef226f85cb4cef758039cd6c7737f872da9dd10a7013980`。
