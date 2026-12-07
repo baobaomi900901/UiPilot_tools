@@ -26,6 +26,7 @@ const MAX_DEPTH: usize = 64;
 const MAX_CACHED_WINDOWS: usize = 8;
 const HARD_TIMEOUT: Duration = Duration::from_secs(3);
 const MIN_INTERVAL: Duration = Duration::from_millis(50);
+const CHROMIUM_RETRY_DELAY: Duration = Duration::from_millis(350);
 
 pub(crate) fn trace(message: impl AsRef<str>) {
     #[cfg(debug_assertions)]
@@ -426,8 +427,74 @@ fn scope_at(point: PhysicalPoint, excluded: &[isize], provider_pid: u32) -> Opti
 
 struct GeometryCache {
     scope: ProbeScope,
-    // Empty also records a failed/incomplete collection; never retry every mouse move.
-    rectangles: Vec<PhysicalRect>,
+    chromium: bool,
+    seed_rectangles: Vec<PhysicalRect>,
+    frame_rectangles: Option<Vec<PhysicalRect>>,
+    retry_after: Option<Instant>,
+}
+
+impl GeometryCache {
+    fn bounds(&self) -> Option<PhysicalRect> {
+        self.scope.seed.rect.intersection(self.scope.top.rect)
+    }
+
+    fn detail_in_scope(&self, rect: PhysicalRect, bounds: PhysicalRect) -> bool {
+        rect.intersection(bounds) == Some(rect) && (!self.chromium || rect != bounds)
+    }
+
+    fn seed_covers(&self, point: PhysicalPoint) -> bool {
+        self.bounds().is_some_and(|bounds| {
+            self.seed_rectangles
+                .iter()
+                .any(|&rect| self.detail_in_scope(rect, bounds) && rect.contains(point))
+        })
+    }
+
+    fn candidate(&self, point: PhysicalPoint) -> Option<PhysicalRect> {
+        let bounds = self.bounds()?;
+        let rectangles = if self.chromium && !self.seed_covers(point) {
+            self.frame_rectangles.as_deref().unwrap_or_default()
+        } else {
+            &self.seed_rectangles
+        };
+        smallest_at(
+            rectangles
+                .iter()
+                .copied()
+                .filter(|&rect| self.detail_in_scope(rect, bounds)),
+            point,
+            bounds,
+        )
+    }
+
+    fn take_retry(&mut self, point: PhysicalPoint, now: Instant) -> bool {
+        if self.retry_after.is_some_and(|deadline| now >= deadline)
+            && self.candidate(point).is_none()
+            && (self.scope.seed == self.scope.top || self.frame_rectangles.is_some())
+        {
+            self.retry_after = None;
+            return true;
+        }
+        false
+    }
+
+    fn needs_frame(&self, point: PhysicalPoint) -> bool {
+        self.chromium
+            && self.scope.seed != self.scope.top
+            && self.frame_rectangles.is_none()
+            && !self.seed_covers(point)
+    }
+}
+
+fn chromium_frame(hwnd: isize) -> bool {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetClassNameW};
+    let mut class = [0; 64];
+    let n = unsafe { GetClassNameW(HWND(hwnd as *mut _), &mut class) } as usize;
+    String::from_utf16_lossy(&class[..n])
+        .strip_prefix("Chrome_WidgetWin_")
+        .is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 async fn tree_rpc(pipe: &mut NamedPipeClient, id: &mut u64, params: Value) -> Result<Value, ()> {
@@ -630,15 +697,49 @@ fn run_worker(exe: PathBuf, excluded: Vec<isize>, shared: &Shared) -> Result<(),
                     scope.top.hwnd != scope.seed.hwnd,
                     scope.seed.rect
                 ));
-                let rectangles = runtime.block_on(bounded(
+                let seed_rectangles = runtime.block_on(bounded(
                     shared,
                     collect_geometry(&mut pipe, &mut rpc_id, scope.seed),
                 ))?;
                 trace(format!(
                     "provider tree collected rectangles={}",
+                    seed_rectangles.len()
+                ));
+                let chromium = chromium_frame(scope.top.hwnd);
+                cache.push(GeometryCache {
+                    scope,
+                    chromium,
+                    seed_rectangles,
+                    frame_rectangles: None,
+                    retry_after: chromium.then(|| Instant::now() + CHROMIUM_RETRY_DELAY),
+                });
+            }
+            let entry = cache.iter_mut().find(|entry| entry.scope == scope).unwrap();
+            if entry.take_retry(request.point, Instant::now()) {
+                // Chromium exposes accessibility lazily. Try a cold/empty
+                // viewport once more without rewalking it on every hover.
+                entry.seed_rectangles = runtime.block_on(bounded(
+                    shared,
+                    collect_geometry(&mut pipe, &mut rpc_id, scope.seed),
+                ))?;
+                entry.frame_rectangles = None;
+                trace(format!(
+                    "chromium retry rectangles={}",
+                    entry.seed_rectangles.len()
+                ));
+            }
+            if entry.needs_frame(request.point) {
+                // The frame can expose the document even when the renderer
+                // has only returned a proxy element for its native child.
+                let rectangles = runtime.block_on(bounded(
+                    shared,
+                    collect_geometry(&mut pipe, &mut rpc_id, scope.top),
+                ))?;
+                trace(format!(
+                    "chromium frame fallback rectangles={}",
                     rectangles.len()
                 ));
-                cache.push(GeometryCache { scope, rectangles });
+                entry.frame_rectangles = Some(rectangles);
             }
         }
         // A window can move/close/change stacking while the Provider is collecting.
@@ -646,14 +747,7 @@ fn run_worker(exe: PathBuf, excluded: Vec<isize>, shared: &Shared) -> Result<(),
             scope.filter(|scope| scope_at(request.point, &excluded, child.0.id()) == Some(*scope));
         let rect = scope
             .and_then(|scope| cache.iter().find(|entry| entry.scope == scope))
-            .and_then(|entry| {
-                entry
-                    .scope
-                    .seed
-                    .rect
-                    .intersection(entry.scope.top.rect)
-                    .and_then(|bounds| smallest_at(&entry.rectangles, request.point, bounds))
-            });
+            .and_then(|entry| entry.candidate(request.point));
         let target = scope.map(|scope| scope.top);
         let mut mailbox = shared.mailbox.lock().map_err(|_| ())?;
         if shared.cancelled.load(Ordering::Acquire) {
@@ -865,14 +959,14 @@ fn decode_tree(value: &Value, snapshot: i64) -> Result<Vec<PhysicalRect>, ()> {
 }
 
 fn smallest_at(
-    rectangles: &[PhysicalRect],
+    rectangles: impl IntoIterator<Item = PhysicalRect>,
     point: PhysicalPoint,
     bounds: PhysicalRect,
 ) -> Option<PhysicalRect> {
     let mut selected = None;
     let mut minimum = i64::MAX;
     let mut ambiguous = false;
-    for rect in rectangles.iter().copied().filter(|rect| {
+    for rect in rectangles.into_iter().filter(|rect| {
         rect.contains(point)
             && rect.left >= bounds.left
             && rect.top >= bounds.top
@@ -895,6 +989,88 @@ fn smallest_at(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn chromium_geometry_fixture() -> GeometryCache {
+        let rect = |left, top, right, bottom| PhysicalRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let scope = ProbeScope {
+            top: ProbeTarget {
+                hwnd: 1,
+                pid: 42,
+                rect: rect(0, 0, 200, 200),
+            },
+            seed: ProbeTarget {
+                hwnd: 2,
+                pid: 42,
+                rect: rect(0, 50, 200, 200),
+            },
+            provider_pid: 55,
+        };
+        GeometryCache {
+            scope,
+            chromium: true,
+            seed_rectangles: vec![scope.seed.rect],
+            frame_rectangles: None,
+            retry_after: None,
+        }
+    }
+
+    #[test]
+    fn chromium_uses_complete_frame_geometry_inside_a_proxy_viewport() {
+        let mut cache = chromium_geometry_fixture();
+        let center = PhysicalPoint { x: 50, y: 90 };
+        let button = PhysicalRect {
+            left: 25,
+            top: 75,
+            right: 110,
+            bottom: 110,
+        };
+        let crosses_toolbar = PhysicalRect {
+            left: 49,
+            top: 49,
+            right: 51,
+            bottom: 91,
+        };
+        assert_eq!(cache.candidate(center), None);
+        assert!(cache.needs_frame(center));
+        cache.frame_rectangles = Some(vec![cache.scope.top.rect, crosses_toolbar, button]);
+        assert!(!cache.needs_frame(center));
+        assert_eq!(cache.candidate(center), Some(button));
+        assert_eq!(cache.candidate(PhysicalPoint { x: 50, y: 40 }), None);
+
+        let another = PhysicalRect {
+            left: 35,
+            right: 120,
+            ..button
+        };
+        cache.seed_rectangles.extend([another, button]);
+        assert_eq!(
+            cache.candidate(center),
+            None,
+            "frame cannot override an ambiguous seed"
+        );
+    }
+
+    #[test]
+    fn chromium_retries_a_cold_viewport_only_once_after_trying_the_frame() {
+        let mut cache = chromium_geometry_fixture();
+        let point = PhysicalPoint { x: 50, y: 90 };
+        let start = Instant::now();
+        let deadline = start + CHROMIUM_RETRY_DELAY;
+        cache.retry_after = Some(deadline);
+        assert!(!cache.take_retry(point, deadline));
+        cache.frame_rectangles = Some(vec![]);
+        assert!(!cache.take_retry(point, start));
+        assert!(cache.take_retry(point, deadline));
+        assert!(!cache.take_retry(point, deadline + CHROMIUM_RETRY_DELAY));
+
+        cache.chromium = false;
+        assert_eq!(cache.candidate(point), Some(cache.scope.seed.rect));
+    }
     #[test]
     fn seed_root_geometry_requires_exact_identity_and_valid_contained_bounds() {
         let target = ProbeTarget {
@@ -961,7 +1137,7 @@ mod tests {
         assert_eq!(geometry.len(), 2);
         assert_eq!(
             smallest_at(
-                &geometry,
+                geometry,
                 PhysicalPoint { x: 55, y: 55 },
                 PhysicalRect {
                     left: 0,
@@ -1053,7 +1229,7 @@ mod tests {
             bottom: 30,
         };
         assert_eq!(
-            smallest_at(&[outside, bounds], PhysicalPoint { x: 10, y: 20 }, bounds),
+            smallest_at([outside, bounds], PhysicalPoint { x: 10, y: 20 }, bounds),
             Some(bounds)
         );
     }
@@ -1078,8 +1254,8 @@ mod tests {
             bottom: 35,
         };
         let point = PhysicalPoint { x: 20, y: 20 };
-        assert_eq!(smallest_at(&[a, b], point, bounds), None);
-        assert_eq!(smallest_at(&[a, a], point, bounds), Some(a));
+        assert_eq!(smallest_at([a, b], point, bounds), None);
+        assert_eq!(smallest_at([a, a], point, bounds), Some(a));
     }
     #[test]
     fn in_flight_a_keeps_only_latest_pending_position_and_failure_does_not_queue() {

@@ -111,6 +111,7 @@ impl Drop for OwnedWindow {
 struct WindowClass {
     name: Vec<u16>,
     instance: HINSTANCE,
+    selection_cursor: HCURSOR,
 }
 impl WindowClass {
     fn register() -> Result<Self, NativeError> {
@@ -124,17 +125,23 @@ impl WindowClass {
                 .encode_utf16()
                 .chain(Some(0))
                 .collect();
+            let selection_cursor =
+                LoadCursorW(None, IDC_CROSS).map_err(|_| NativeError::OverlayFailed)?;
             let class = WNDCLASSW {
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance,
                 lpszClassName: PCWSTR(name.as_ptr()),
-                hCursor: LoadCursorW(None, IDC_CROSS).map_err(|_| NativeError::OverlayFailed)?,
+                hCursor: selection_cursor,
                 ..Default::default()
             };
             if RegisterClassW(&class) == 0 {
                 return Err(NativeError::OverlayFailed);
             }
-            Ok(Self { name, instance })
+            Ok(Self {
+                name,
+                instance,
+                selection_cursor,
+            })
         }
     }
 }
@@ -550,9 +557,13 @@ unsafe extern "system" fn window_proc(
             }
             return LRESULT(1);
         }
-        WM_SETCURSOR if state.editor.borrow().is_some() => {
-            if let Ok(point) = cursor() {
-                update_editor_cursor(state, point);
+        WM_SETCURSOR => {
+            if state.editor.borrow().is_some() {
+                if let Ok(point) = cursor() {
+                    update_editor_cursor(state, point);
+                }
+            } else if let Ok(cross) = LoadCursorW(None, IDC_CROSS) {
+                SetCursor(Some(cross));
             }
             return LRESULT(1);
         }
@@ -1526,6 +1537,9 @@ fn run_session(
             }
             if edit_pin.is_none() {
                 capture.acquire(active.hwnd.0 as usize)?;
+                // Capture bypasses WM_SETCURSOR delivery. Set the cursor now
+                // instead of inheriting the launcher's or target's last cursor.
+                SetCursor(Some(class.selection_cursor));
             }
             if SetTimer(Some(active.hwnd), 1, 50, None) == 0 {
                 return Err(NativeError::OverlayFailed);
@@ -1933,6 +1947,11 @@ fn run_session(
                         if !display_is_current() {
                             return Ok(SelectionResult::Cancelled(CancelReason::DisplayChanged));
                         }
+                        unsafe {
+                            if capture.active && GetCursor() != class.selection_cursor {
+                                SetCursor(Some(class.selection_cursor));
+                            }
+                        }
                         if !state.locked.get() {
                             let before = (
                                 state.selection.borrow().highlight(),
@@ -2185,6 +2204,9 @@ fn run_session(
                         drop(observer.take());
                         gesture_id = None;
                         capture.release();
+                        if let Ok(point) = cursor() {
+                            unsafe { update_editor_cursor(&state, point) };
+                        }
                         sync_editor(&state, &windows, &buttons, true)?;
                         continue;
                     }
