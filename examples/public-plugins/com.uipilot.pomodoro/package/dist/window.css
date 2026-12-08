@@ -34,7 +34,9 @@ main {
   font-size: 12px;
 }
 
-.duration-picker select {
+#duration {
+  position: relative;
+  text-align: left;
   width: 108px;
   height: 36px;
   border: 1px solid var(--uipilot-color-border);
@@ -48,10 +50,52 @@ main {
   cursor: pointer;
 }
 
-.duration-picker select:disabled {
+#duration[aria-disabled="true"] {
   cursor: default;
   opacity: 0.55;
 }
+
+#duration::after {
+  content: '';
+  position: absolute;
+  right: 12px;
+  top: 13px;
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+#duration-menu {
+  position: absolute;
+  z-index: 1;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 100%;
+  max-height: max(32px, calc(100vh - 84px));
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--uipilot-color-border, GrayText);
+  border-radius: 8px;
+  background: var(--uipilot-color-surface, Canvas);
+  color: var(--uipilot-color-text, CanvasText);
+}
+
+#duration-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0 8px;
+}
+#duration-menu button:hover, #duration-menu button:focus-visible {
+  background: var(--uipilot-color-background, ButtonFace);
+  outline-offset: -2px;
+}
+#duration-menu [aria-checked="true"]::after { content: '✓'; float: right; }
 
 .eyebrow {
   margin: 0 0 8px;

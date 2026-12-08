@@ -268,13 +268,77 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   let viewEpoch = 0
   let model = null
 
+  const trigger = elements.duration
+  const picker = trigger.parentElement
+  const valueLabel = document.querySelector('#duration-value')
+  const menu = document.querySelector('#duration-menu')
+  const choices = DURATION_OPTIONS.map(minutes => {
+    const option = document.createElement('button')
+    option.type = 'button'
+    option.tabIndex = -1
+    option.setAttribute('role', 'menuitemradio')
+    option.textContent = minutes + '分钟'
+    option.addEventListener('click', () => {
+      if (menu.hidden) return
+      closeMenu(true)
+      if (minutes !== model.getSnapshot().selectedDurationMinutes) void model.selectDuration(minutes)
+    })
+    menu.append(option)
+    return option
+  })
+
+  function closeMenu(restoreFocus = false) {
+    if (menu.hidden) return
+    menu.hidden = true
+    trigger.setAttribute('aria-expanded', 'false')
+    if (restoreFocus) trigger.focus()
+  }
+
+  function openMenu() {
+    if (!model || trigger.disabled || trigger.getAttribute('aria-disabled') === 'true') return
+    menu.hidden = false
+    trigger.setAttribute('aria-expanded', 'true')
+    choices[DURATION_OPTIONS.indexOf(model.getSnapshot().selectedDurationMinutes)].focus()
+  }
+
+  trigger.addEventListener('click', () => menu.hidden ? openMenu() : closeMenu(true))
+  trigger.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      openMenu()
+    }
+  })
+  menu.addEventListener('keydown', event => {
+    const index = choices.indexOf(document.activeElement)
+    switch (event.key) {
+      case 'Escape': closeMenu(true); break
+      case 'Home': choices[0].focus(); break
+      case 'End': choices[choices.length - 1].focus(); break
+      case 'ArrowDown': choices[(index + 1) % choices.length].focus(); break
+      case 'ArrowUp': choices[(index - 1 + choices.length) % choices.length].focus(); break
+      default: return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+  })
+  document.addEventListener('pointerdown', event => {
+    if (!picker.contains(event.target)) closeMenu()
+  })
+  picker.addEventListener('focusout', event => {
+    if (!picker.contains(event.relatedTarget)) closeMenu()
+  })
+  window.addEventListener('blur', () => closeMenu())
+
   const render = () => {
     if (!model) return
     const snapshot = model.getSnapshot()
     const phase = snapshot.timerState?.phase ?? 'idle'
-    elements.duration.value = String(snapshot.selectedDurationMinutes)
-    elements.duration.disabled = snapshot.durationReadPending
-      || snapshot.pendingDurationMinutes !== null
+    const minutes = snapshot.selectedDurationMinutes
+    const label = minutes + '分钟'
+    if (valueLabel.textContent !== label) valueLabel.textContent = label
+    trigger.disabled = snapshot.durationReadPending
+    trigger.setAttribute('aria-disabled', String(trigger.disabled || snapshot.pendingDurationMinutes !== null))
+    choices.forEach((option, index) => option.setAttribute('aria-checked', String(DURATION_OPTIONS[index] === minutes)))
     elements.time.textContent = formatDuration(model.sampledRemaining())
     elements.status.textContent = {
       idle: '准备',
@@ -296,14 +360,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     elements.error.textContent = snapshot.error
   }
 
-  elements.duration.addEventListener('change', () => {
-    void model?.selectDuration(Number(elements.duration.value))
-  })
   elements.start.addEventListener('click', () => void model?.start())
   elements.pause.addEventListener('click', () => void model?.pause())
   elements.reset.addEventListener('click', () => void model?.reset())
 
   window.uipilotPluginWindow.onUpdate(async (update) => {
+    closeMenu()
     const epoch = ++viewEpoch
     model?.dispose()
     const timer = window.uipilotPluginWindow.timer

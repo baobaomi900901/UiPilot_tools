@@ -64,7 +64,7 @@ const fakeTimer = (initialState = idle()) => {
 test('manifest declares the host-owned Pomodoro contract', async () => {
   const manifest = JSON.parse(await readFile(new URL('plugin.json', packageRoot), 'utf8'))
   assert.equal(manifest.pluginId, 'com.uipilot.pomodoro')
-  assert.equal(manifest.version, '1.2.1')
+  assert.equal(manifest.version, '1.2.2')
   assert.equal(manifest.command.defaultName, 'pomodoro')
   assert.equal(manifest.command.activationMode, 'submit')
   assert.equal(manifest.command.outputMode, 'window')
@@ -127,17 +127,66 @@ test('denied timer capability explains required permissions without exposing the
 
 test('window renders the exact duration selector and default ten minutes', async () => {
   const html = await readFile(new URL('../package/dist/window.html', import.meta.url), 'utf8')
-  const options = [...html.matchAll(/<option value="(\d+)">([^<]+)<\/option>/g)]
-    .map((match) => [Number(match[1]), match[2]])
-  assert.deepEqual(options, [
-    [10, '10分钟'],
-    [15, '15分钟'],
-    [25, '25分钟'],
-    [30, '30分钟'],
-    [45, '45分钟'],
-  ])
-  assert.match(html, /<select id="duration"[^>]*disabled/)
+  const { DURATION_OPTIONS } = await import(new URL('dist/window.js', packageRoot))
+  assert.deepEqual(DURATION_OPTIONS, [10, 15, 25, 30, 45])
+  assert.match(html, /id="duration-value">10分钟</)
+  assert.match(html, /id="duration-menu" role="menu"[^>]*hidden/)
   assert.match(html, /<output id="time"[^>]*>10:00<\/output>/)
+})
+
+test('duration choices open in the page, dismiss, and commit the chosen minutes', async (t) => {
+  const { JSDOM } = await import('jsdom')
+  const html = await readFile(new URL('dist/window.html', packageRoot), 'utf8')
+  const dom = new JSDOM(html)
+  const { window } = dom
+  const { document } = window
+  const writes = []
+  let initialize
+  window.uipilotPluginWindow = {
+    onUpdate(callback) { initialize = callback },
+    timer: fakeTimer(),
+    storage: {
+      async get() { return 15 },
+      async set(key, value) { writes.push([key, value]) },
+    },
+  }
+  globalThis.window = window
+  globalThis.document = document
+  t.after(() => {
+    delete globalThis.document
+    delete globalThis.window
+    window.close()
+  })
+  t.mock.method(globalThis, 'setInterval', () => 0)
+  await import(new URL('dist/window.js?duration-menu', packageRoot))
+  await initialize({ data: {} })
+
+  const trigger = document.querySelector('#duration')
+  const menu = document.querySelector('#duration-menu')
+  trigger.click()
+  const options = [...menu.querySelectorAll('[role="menuitemradio"]')]
+  assert.equal(menu.hidden, false)
+  assert.deepEqual(options.map(option => option.textContent), ['10分钟', '15分钟', '25分钟', '30分钟', '45分钟'])
+  assert.equal(document.activeElement, options[1])
+  const press = key => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }))
+  press('ArrowDown')
+  assert.equal(document.activeElement, options[2])
+  press('Escape')
+  assert.equal(menu.hidden, true)
+  assert.equal(document.activeElement, trigger)
+  assert.deepEqual(writes, [])
+
+  trigger.click()
+  document.body.dispatchEvent(new window.Event('pointerdown', { bubbles: true }))
+  assert.equal(menu.hidden, true)
+  trigger.click()
+  options[2].click()
+  await Promise.resolve()
+  assert.deepEqual(writes, [['pomodoro.duration-minutes', 25]])
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  assert.equal(menu.hidden, true)
+  assert.equal(options[2].getAttribute('aria-checked'), 'true')
+  assert.equal(document.querySelector('#time').textContent, '25:00')
 })
 
 test('window model restores only legal stored durations and reads in parallel after subscribing', async () => {

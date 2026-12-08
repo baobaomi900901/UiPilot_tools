@@ -18,6 +18,8 @@ The timer is process-local. Exiting UiPilot discards active rounds without recov
 
 ## Desktop release candidate
 
+Version 1.2.2 renders the duration menu inside the plugin window. Open it with a click or an arrow key, choose a duration with Enter, or dismiss it with Escape.
+
 Version 1.2.1 packages the same Window, alarm and duration preferences from this directory for Windows and Mac. The older 1.2.0 Mac QA archive is retained for upgrade regression. The signed Mac Window role and current notification and timer grants are required for use.
 
 ## Verify
