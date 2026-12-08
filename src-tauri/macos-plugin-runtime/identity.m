@@ -170,17 +170,6 @@ static NSData *localTreeStamp(NSURL *host) {
     return valid ? [out copy] : nil;
 }
 
-static BOOL localServiceEntitlements(id value) {
-    if (![value isKindOfClass:NSDictionary.class]) return NO;
-    NSDictionary *entitlements = value;
-    id sandbox = entitlements[@"com.apple.security.app-sandbox"];
-    NSArray *codeRead = entitlements[@"com.apple.security.temporary-exception.files.absolute-path.read-only"];
-    NSString *expected = [localHostURL().path stringByAppendingString:@"/"];
-    return entitlements.count == 2 && sandbox &&
-        CFGetTypeID((__bridge CFTypeRef)sandbox) == CFBooleanGetTypeID() &&
-        (__bridge CFTypeRef)sandbox == kCFBooleanTrue &&
-        [codeRead isKindOfClass:NSArray.class] && [codeRead isEqualToArray:@[expected]];
-}
 #endif
 BOOL uipilot_runtime_entitlements_valid(id value, BOOL service, BOOL productHost, NSString *signedTeam) {
     if (![value isKindOfClass:NSDictionary.class]) return NO;
@@ -220,7 +209,7 @@ static NSDictionary *checkedInfo(SecStaticCodeRef code, BOOL service, BOOL produ
     NSData *hash=d[(__bridge NSString *)kSecCodeInfoUnique];
     id entitlements=d[(__bridge NSString *)kSecCodeInfoEntitlementsDict] ?: @{};
 #ifdef UIPILOT_RUNTIME_LOCAL_QA
-    BOOL profile = service ? localServiceEntitlements(entitlements) : uipilot_runtime_entitlements_valid(entitlements,NO,productHost,nil);
+    BOOL profile = uipilot_runtime_entitlements_valid(entitlements,service,productHost,nil);
     if (![flags isKindOfClass:NSNumber.class] || !(flags.unsignedIntValue&kSecCodeSignatureAdhoc) ||
         (team && (![team isKindOfClass:NSString.class] || team.length != 0)) ||
         ![hash isKindOfClass:NSData.class] || hash.length == 0 || !profile) return nil;

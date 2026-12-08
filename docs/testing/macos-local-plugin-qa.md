@@ -2,14 +2,14 @@
 
 该构建用于当前开发机器上验证正常启动器的三种插件形态。通过 `macos-plugin-local-qa` 显式启用，使用临时签名和系统 XPC。默认构建继续使用现有准入规则。
 
-本机包安装到打包时确定的绝对路径。移动、修改嵌套服务、放宽服务授权或破坏资源密封均会导致身份校验失败。App 包只承载代码与固定资源。本机构建使用独立身份 `com.uipilot.launcher.local-qa`，插件安装、用户设置、存储和日志位于其独立的应用数据目录，不读取或迁移普通版库存。
+本机包可以移入「应用程序」。每次启动时从当前 App 的相对布局验证宿主、服务和工作进程。修改嵌套服务、放宽服务授权或破坏资源密封会导致身份校验失败。App 包只承载代码与固定资源。本机构建使用独立身份 `com.uipilot.launcher.local-qa`，插件安装、用户设置、存储和日志位于其独立的应用数据目录，不读取或迁移普通版库存。
 
 ## 单独检查插件验收包
 
-将 `NEW_FIXED_PATH_APP` 设为本机 QA App 的固定绝对路径，`PACKAGE` 设为待检 `.uipilot-plugin` 归档的绝对路径，然后运行：
+将 `LOCAL_APP` 设为本机 QA App 的当前路径，`PACKAGE` 设为待检 `.uipilot-plugin` 归档的绝对路径，然后运行：
 
 ```sh
-"$NEW_FIXED_PATH_APP/Contents/MacOS/UiPilot_tools" --plugin-local-qa-validate "$PACKAGE"
+"$LOCAL_APP/Contents/MacOS/UiPilot_tools" --plugin-local-qa-validate "$PACKAGE"
 ```
 
 这条命令校验本机宿主身份，使用安装预览的同一份 Rust 归档读取器和权限规则核对清单、版本与资源。成功时以退出码 0 输出 `localQaPackageValid`、插件 ID、版本和快照摘要，拒绝时以退出码 4 输出原因。过程只读，不创建库存、不执行插件。可以分别传入剪贴板历史、番茄钟、OCR 和翻译的 Mac QA 包。正式发布包的兼容性仍使用插件 CLI 的 `validate --platform macos` 检查；插件的实际运行及凭据可用性通过后面的启动器场景验收。
@@ -39,7 +39,7 @@ manifest.supportedPlatforms.push('macos')
 fs.writeFileSync(path, JSON.stringify(manifest, null, 2) + '\n')
 JS
 (cd "$work/package" && zip -q -X "$work/$name" plugin.json)
-"$NEW_FIXED_PATH_APP/Contents/MacOS/UiPilot_tools" --plugin-local-qa-validate "$work/$name"
+"$LOCAL_APP/Contents/MacOS/UiPilot_tools" --plugin-local-qa-validate "$work/$name"
 cp "$work/$name" "src-tauri/tests/fixtures/launcher-local-qa/$name"
 npm test --workspace @uipilot/plugin-cli -- macos-business-archives
 ```
@@ -50,7 +50,7 @@ npm test --workspace @uipilot/plugin-cli -- macos-business-archives
 
 - 宿主和嵌入式 XPC 服务分别验证静态签名、当前运行代码、角色标识和 CodeDirectory 哈希。宿主资源密封覆盖嵌套代码，运行中宿主的哈希须与深度验证后的磁盘代码一致。
 - XPC 每次宿主请求使用一份仅在该请求内存活的校验收据，保存已验证的服务签名要求、工作进程代码哈希、固定路径和精确继承权限；工作进程仍在挂起时验证实际父进程、运行代码和路径。收据不跨请求复用。XPC 每条连接只配置一次系统代码签名要求，限制对端为本次已验证角色的精确代码哈希。
-- 服务保留 App Sandbox，额外只读路径恰好为该 App 包。该范围允许服务验证宿主与嵌套代码，不允许读取 App 外的用户设置或插件数据。插件数据调用继续由宿主逐请求授权。
+- 服务只声明 App Sandbox 权限。插件数据调用继续由宿主逐请求授权。
 - 本机 XPC 服务是可信调度器，每条请求通过私有 socket 交给全新的 `PluginEngine`。工作进程仅有 App Sandbox 和继承授权。宿主在进程仍挂起时核对其父进程、精确代码哈希及权限，并安装内核退出观察后才允许继续。调度器与宿主分别确认工作进程正常退出，随后发布结果。调度器保持运行以避免 launchd 对短命服务的重启节流。
 - CEF 子进程需要单独通过代码身份、媒体隔离、文档身份和呈现会话验证。XPC 连接成功不会使 Panel 或 Window 自动可用。
 - 本机 APFS 卷内，每次重新读取 App 的全部普通文件并计算 SHA-256，同时核对物理路径、文件身份、权限、纳秒时间戳和符号链接。与先前成功验签的快照完全一致时，才复用静态签名结果；冷启动、任意变化或遍历失败均不能命中，其他文件系统继续完整验签。深度验签前后的完整快照必须一致。运行角色和工作进程仍逐次检查，请求收据仍不跨请求复用。
@@ -67,17 +67,17 @@ npm test --workspace @uipilot/plugin-cli -- macos-business-archives
 npm run tauri -- build --target aarch64-apple-darwin --bundles app \
   --features macos-plugin-local-qa \
   --config src-tauri/tauri.macos-internal.conf.json -- --locked
-python3 scripts/stage-macos-plugin-local-qa.py "$SOURCE_APP" "$NEW_FIXED_PATH_APP"
-"$NEW_FIXED_PATH_APP/Contents/MacOS/UiPilot_tools" --plugin-runtime-local-qa-preflight
-"$NEW_FIXED_PATH_APP/Contents/MacOS/UiPilot_tools" --plugin-runtime-local-qa-smoke
+python3 scripts/stage-macos-plugin-local-qa.py "$SOURCE_APP" "$LOCAL_APP"
+"$LOCAL_APP/Contents/MacOS/UiPilot_tools" --plugin-runtime-local-qa-preflight
+"$LOCAL_APP/Contents/MacOS/UiPilot_tools" --plugin-runtime-local-qa-smoke
 ```
 
-目标路径必须尚不存在。组包完成后运行精确路径检查。Smoke 使用临时插件库存、受控文件和本地监听端口，验证真实 XPC 往返及系统拒绝。正常启动器通过身份检查后使用同一 XPC 传输。
+目标路径必须尚不存在。组包完成后运行签名身份检查。Smoke 使用临时插件库存、受控文件和本地监听端口，验证真实 XPC 往返及系统拒绝。正常启动器通过身份检查后使用同一 XPC 传输。
 
 包含 CEF 组件时，组包增加 `--cef-archive <固定版本官方归档> --cmake <cmake 可执行文件>`。同包呈现器检查使用以下命令，依次验证真实 Panel 与 Window 子进程的身份、媒体隔离、空白页握手和回收，不执行插件命令。
 
 ```sh
-"$NEW_FIXED_PATH_APP/Contents/MacOS/UiPilot_tools" --plugin-runtime-local-qa-renderer-smoke
+"$LOCAL_APP/Contents/MacOS/UiPilot_tools" --plugin-runtime-local-qa-renderer-smoke
 ```
 
 ## 本轮正常启动器范围
@@ -127,7 +127,7 @@ Panel 正文获得焦点时，Esc 由操作菜单优先处理。菜单关闭后�
 ## 同包正常入口检查
 
 ```sh
-open -n -W -a "$NEW_FIXED_PATH_APP" \
+open -n -W -a "$LOCAL_APP" \
   --stdout "$QA_OUTPUT/launcher.stdout.log" \
   --stderr "$QA_OUTPUT/launcher.stderr.log" \
   --args --plugin-local-qa-launcher-smoke
@@ -160,6 +160,6 @@ open -n -W -a "$NEW_FIXED_PATH_APP" \
 
 ### 在同一候选上重复运行桌面回归
 
-在已解锁的专用 Mac 桌面运行 `python3 scripts/verify-macos-launcher-qa.py "$NEW_FIXED_PATH_APP" "$QA_OUTPUT/new-logs"`。最后一个参数为尚未创建的日志目录。脚本依次检查预检、XPC 和七个启动器场景；每个场景核对独有的检查点、进程退出状态和真实焦点回执。番茄钟在这里使用三秒计时，完整十分钟到期另行验收。
+在已解锁的专用 Mac 桌面运行 `python3 scripts/verify-macos-launcher-qa.py "$LOCAL_APP" "$QA_OUTPUT/new-logs"`。最后一个参数为尚未创建的日志目录。脚本依次检查预检、XPC 和七个启动器场景；每个场景核对独有的检查点、进程退出状态和真实焦点回执。番茄钟在这里使用三秒计时，完整十分钟到期另行验收。
 
 手动触发 Desktop port verification 工作流时可选 `macos_launcher_qa`。在相应 Mac runner 上准备固定校验值的 arm64 CEF 压缩包与 CMake，通过仓库变量 `UIPILOT_CEF_ARCHIVE` 和 `UIPILOT_CMAKE_BIN` 指定两者在 runner 上的绝对路径。工作流临时构建固定路径的 QA App，上传逐场景日志。普通内测 DMG 由同一工作流先行独立构建。

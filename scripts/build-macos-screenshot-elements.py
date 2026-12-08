@@ -127,7 +127,6 @@ def build(source, from_app, preview_source, output, app_version=None, cef_archiv
         print(run(["node", "scripts/verify-macos-bundle.mjs", "--documents",
                    *(["--app-version", app_version] if app_version else []), app], env=env))
         if cef_archive:
-            # The XPC sandbox entitlement must name the final App, even during preflight.
             output.mkdir()
             cleanup.callback(shutil.rmtree, output)
             print("正在构建插件 XPC 服务、执行引擎和面板呈现器", flush=True)

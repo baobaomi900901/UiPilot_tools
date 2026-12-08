@@ -38,11 +38,12 @@ with tempfile.TemporaryDirectory(dir=Path.home() / "Library/Caches") as director
     profile = work / "service.plist"
     profile.write_bytes(plistlib.dumps({
         "com.apple.security.app-sandbox": True,
-        "com.apple.security.temporary-exception.files.absolute-path.read-only": [str(host) + "/"],
     }))
     native = Path(__file__).resolve().parents[1] / "src-tauri/macos-plugin-runtime"
     run("xcrun", "clang", "-Werror", "-fobjc-arc", "-fblocks", "-DUIPILOT_RUNTIME_LOCAL_QA",
         native / "tests/local_cache.m", "-framework", "Foundation", "-framework", "Security", "-o", binary)
     run("codesign", "-fs", "-", "--identifier", service_id, "--entitlements", profile, service)
     run("codesign", "-fs", "-", "--identifier", host_id, host)
-    run(binary)
+    moved = work / "Relocated.app"
+    host.rename(moved)
+    run(moved / binary.relative_to(host))

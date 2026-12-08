@@ -79,7 +79,7 @@ def build_mac(reviewed_app, version):
         run(sys.executable, "scripts/build-macos-screenshot-elements.py",
             "--reviewed-g0-app", reviewed_app, "--output", destination, "--app-version", version, *local_runtime, env=env)
         if local_runtime:
-            print("本机开发版的插件服务绑定产物路径，请直接从该位置启动。")
+            print("可将此 App 拖入「应用程序」后使用。")
         return destination / "UiPilot_tools.app"
 
     run("node", "scripts/platform-launcher.mjs", "tauri", "build", "--bundles", "app",

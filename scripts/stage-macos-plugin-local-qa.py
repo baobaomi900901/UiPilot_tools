@@ -1,4 +1,4 @@
-"""Assemble a new fixed-path developer App using exact-code XPC peers."""
+"""Assemble a relocatable developer App using exact-code XPC peers."""
 from pathlib import Path
 import argparse
 import base64
@@ -140,7 +140,6 @@ def stage(source, destination, cef_archive=None, cmake=None):
         service_entitlements = work / "service.entitlements"
         service_entitlements.write_bytes(plistlib.dumps({
             "com.apple.security.app-sandbox": True,
-            "com.apple.security.temporary-exception.files.absolute-path.read-only": [str(destination) + "/"],
         }))
         subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", SERVICE_ID, "--entitlements", service_entitlements, service], check=True)
         if cef_archive is not None:
@@ -149,7 +148,7 @@ def stage(source, destination, cef_archive=None, cmake=None):
         host_profile.write_bytes(plistlib.dumps(host_entitlements))
         subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", HOST_ID, "--entitlements", host_profile, app], check=True)
         run("codesign", "--verify", "--deep", "--strict", app)
-        # Publish exclusively. The profile names this final path and never a parent directory.
+        # Publish exclusively after verifying the assembled bundle.
         libc = ctypes.CDLL(None, use_errno=True)
         rename = libc.renamex_np
         rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
