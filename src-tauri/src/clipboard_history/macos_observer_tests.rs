@@ -253,6 +253,18 @@ fn native_unique_board_text_and_mixed_format_classification() {
         let count = source.change_count().unwrap();
         assert!(matches!(sample(&mut source, count), ReadOutcome::Unsupported));
 
+        owner.0.clearContents();
+        assert!(owner.0.setString_forType(&NSString::from_str("浏览器草稿"), &text_type));
+        for kind in ["public.html", "org.chromium.internal.source-rfh-token",
+            "org.chromium.web-custom-data", "org.chromium.source-url"] {
+            assert!(owner.0.setData_forType(Some(&NSData::with_bytes(&[0xff])), &NSString::from_str(kind)));
+        }
+        let count = source.change_count().unwrap();
+        assert!(matches!(sample(&mut source, count), ReadOutcome::Text { text, .. } if text == "浏览器草稿"));
+        assert!(owner.0.setData_forType(Some(&NSData::with_bytes(b"1")), &NSString::from_str("org.nspasteboard.ConcealedType")));
+        let count = source.change_count().unwrap();
+        assert!(matches!(sample(&mut source, count), ReadOutcome::Unsupported));
+
         // Each worker opens its own object for this unique name, never general.
         let name = owner.0.name().to_string();
         let (tx, rx) = mpsc::channel();
