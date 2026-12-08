@@ -4460,11 +4460,11 @@ fn current_host_matches_compiled_release_version() {
         "{}.{}.{}",
         current.version[0], current.version[1], current.version[2]
     );
-    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(version, env!("UIPILOT_HOST_RELEASE"));
     let tauri: Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
     let frontend: Value = serde_json::from_str(include_str!("../../../package.json")).unwrap();
-    assert_eq!(tauri["version"], version);
-    assert_eq!(frontend["version"], version);
+    assert_eq!(tauri["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(frontend["version"], tauri["version"]);
 }
 
 #[test]

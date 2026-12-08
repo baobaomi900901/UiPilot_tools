@@ -440,7 +440,7 @@ impl Management {
     pub(crate) fn diagnostic(&mut self, id: &str) -> Result<super::diagnostics::DiagnosticReport> {
         if !super::manifest::valid_plugin_id(id) { return Err(Error::InvalidPackage); }
         Ok(super::diagnostics::DiagnosticReport {
-            schema_version: 1, host_version: env!("CARGO_PKG_VERSION").into(),
+            schema_version: 1, host_version: env!("UIPILOT_HOST_RELEASE").into(),
             platform: PublicPlatform::Macos, plugin_id: id.into(), state: self.host.diagnostic_state(id),
             last_operation: self.observations.latest(id),
         })

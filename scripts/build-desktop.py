@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -49,21 +50,22 @@ def mac_build_environment():
                      "请启用 rust-toolchain.toml 指定的原生 Rust 工具链后重试。")
 
 
-def build_mac(reviewed_app):
+def build_mac(reviewed_app, version):
     env = mac_build_environment()
     parent = OUTPUT / "macos"
     parent.mkdir(parents=True, exist_ok=True)
     if reviewed_app:
         # The existing builder verifies the upstream manifest, embedded helpers and signature.
-        destination = parent / ("elements-" + uuid4().hex)
+        destination = parent / (f"elements-{version}-" + uuid4().hex[:12])
         run(sys.executable, "scripts/build-macos-screenshot-elements.py",
-            "--reviewed-g0-app", reviewed_app, "--output", destination, env=env)
+            "--reviewed-g0-app", reviewed_app, "--output", destination, "--app-version", version, env=env)
         return destination / "UiPilot_tools.app"
 
     run("node", "scripts/platform-launcher.mjs", "tauri", "build", "--bundles", "app",
         "--features", "macos-screenshot-preview,macos-find-preview",
         "--config", "src-tauri/tauri.macos-screenshot.conf.json",
-        "--config", "src-tauri/tauri.macos-find-documents.conf.json", "--", "--locked", env=env)
+        "--config", "src-tauri/tauri.macos-find-documents.conf.json",
+        "--config", json.dumps({"version": version}), "--", "--locked", env=env)
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--no-deps", "--format-version", "1",
          "--manifest-path", "src-tauri/Cargo.toml"], cwd=ROOT, env=env)
@@ -72,8 +74,8 @@ def build_mac(reviewed_app):
     with tempfile.TemporaryDirectory(dir=parent) as staging:
         candidate = Path(staging) / app.name
         run("ditto", app, candidate)
-        run("node", "scripts/verify-macos-bundle.mjs", "--documents", candidate)
-        destination = parent / ("UiPilot-" + uuid4().hex[:12] + ".app")
+        run("node", "scripts/verify-macos-bundle.mjs", "--documents", "--app-version", version, candidate)
+        destination = parent / (f"UiPilot-{version}-" + uuid4().hex[:12] + ".app")
         candidate.rename(destination)
     return destination
 
@@ -91,6 +93,28 @@ def menu(mode, labels):
     result = subprocess.check_output(
         ["node", "scripts/build-menu.mjs", mode, *labels], cwd=ROOT, text=True)
     return json.loads(result)
+
+
+def select_host_version(current):
+    choice = menu("edition", [f"测试版（{current}-dev）", "正式版"])
+    if choice is None:
+        return None
+    if choice == [0]:
+        return current + "-dev"
+    print(f"当前主程序版本：{current}")
+    while True:
+        try:
+            value = input(f"请输入正式版版本号（回车使用 {current}，q 取消）：").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if value.lower() == "q":
+            return None
+        value = value or current
+        if (re.fullmatch(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}", value)
+                and all(int(part) <= 65535 for part in value.split("."))):
+            return value
+        print("请输入三段数字，如 0.22.2，每段为 0–65535 且无多余的前导零。")
 
 
 def build_plugins(sources, *, declared_platforms=False):
@@ -163,15 +187,22 @@ def main():
         if choices is None:
             return 0
         sources = [entries[index][0] for index in choices]
+    if args.target in ("windows", "macos"):
+        version = package.read_json(ROOT / "src-tauri/tauri.conf.json")["version"]
+        if interactive:
+            version = select_host_version(version)
+            if version is None:
+                return 0
+        print(f"开始打包主程序 {version}", flush=True)
     node = shutil.which("node")
     if not node or int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"])) < 22:
         parser.error("请先启用 Node.js 22 或更新版本")
     if not (ROOT / "node_modules/@tauri-apps/cli/package.json").is_file():
         parser.error("请先在仓库根目录运行 npm ci --include=dev")
     if args.target == "windows":
-        return package.execute(package.new_run(ROOT, "setup"), verbose=True)
+        return package.execute(package.new_run(ROOT, "setup", app_version=version), verbose=True)
     if args.target == "macos":
-        result = build_mac(args.reviewed_g0_app.resolve(strict=True) if args.reviewed_g0_app else None)
+        result = build_mac(args.reviewed_g0_app.resolve(strict=True) if args.reviewed_g0_app else None, version)
     else:
         result = build_plugins(sources, declared_platforms=interactive and not args.source)
     print(f"构建与校验成功。产物位置：{result}")

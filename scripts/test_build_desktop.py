@@ -19,6 +19,21 @@ class DesktopBuildTests(unittest.TestCase):
             with self.subTest(host=host):
                 self.assertEqual([key for key, _ in build["menu_targets"](host)], expected)
 
+    def test_interactive_host_versions(self):
+        choose = build["select_host_version"]
+        cases = [
+            ([0], [], "0.22.1-dev"),
+            (None, [], None),
+            ([1], [""], "0.22.1"),
+            ([1], ["0.22.x", "0.22.2-dev", "65536.0.0", "00.22.2", "0.22.2"], "0.22.2"),
+            ([1], ["q"], None),
+        ]
+        for selection, responses, version in cases:
+            with self.subTest(selection=selection, responses=responses):
+                with patch.dict(choose.__globals__, {"menu": lambda *_: selection}), \
+                     patch("builtins.input", side_effect=responses), patch("builtins.print"):
+                    self.assertEqual(choose("0.22.1"), version)
+
     @unittest.skipIf(os.name == "nt", "uses POSIX executable fixtures for the Mac build")
     def test_cached_arm_compiler_after_incompatible_path_compiler(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -1,4 +1,14 @@
 fn main() {
+    // Tauri supplies the merged CLI overrides to Cargo. Plugin v1 reports and
+    // compares only the numeric release, including for development builds.
+    println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
+    let overrides: serde_json::Value = std::env::var("TAURI_CONFIG")
+        .ok()
+        .map(|s| serde_json::from_str(&s).expect("invalid TAURI_CONFIG"))
+        .unwrap_or_default();
+    let version = overrides["version"].as_str().unwrap_or(env!("CARGO_PKG_VERSION"));
+    let release = version.split(['-', '+']).next().unwrap();
+    println!("cargo:rustc-env=UIPILOT_HOST_RELEASE={release}");
     if std::env::var_os("CARGO_FEATURE_MACOS_G0_VALIDATOR").is_some()
         || std::env::var_os("CARGO_FEATURE_MACOS_SCREENSHOT_ELEMENTS").is_some()
     {

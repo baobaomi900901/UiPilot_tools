@@ -67,13 +67,13 @@ function signedEntitlements(file) {
     {input: plist, encoding: 'utf8'}))
 }
 
-async function inspectApp(app, documents, expectedIdentifier) {
+async function inspectApp(app, documents, expectedIdentifier, expectedVersion) {
   app = realpathSync(app)
   const info = JSON.parse(run('plutil', '-convert','json','-o','-',path.join(app,'Contents/Info.plist')))
   const base = json(path.join(root,'src-tauri/tauri.conf.json'))
   const minimum = json(path.join(root,'src-tauri/tauri.macos.conf.json')).bundle.macOS.minimumSystemVersion
   if (info.CFBundleIdentifier !== (expectedIdentifier ?? base.identifier) || info.CFBundleExecutable !== base.mainBinaryName ||
-      info.CFBundleShortVersionString !== base.version || info.LSMinimumSystemVersion !== minimum) {
+      info.CFBundleShortVersionString !== (expectedVersion ?? base.version) || info.LSMinimumSystemVersion !== minimum) {
     throw new Error('Incorrect application identity, version or deployment target')
   }
   if (path.basename(info.CFBundleIconFile) !== info.CFBundleIconFile ||
@@ -99,9 +99,9 @@ async function inspectApp(app, documents, expectedIdentifier) {
   run('codesign','--verify','--deep','--strict',app)
   console.log('Verified signed arm64 app; minimum', minimum, 'executable SHA-256', await digest(main))
 }
-async function verify(input, documents, expectedIdentifier) {
+async function verify(input, documents, expectedIdentifier, expectedVersion) {
   if (process.platform !== 'darwin') throw new Error('Run on macOS')
-  if (input.endsWith('.app')) return inspectApp(input, documents, expectedIdentifier)
+  if (input.endsWith('.app')) return inspectApp(input, documents, expectedIdentifier, expectedVersion)
   if (!input.endsWith('.dmg') || !lstatSync(input).isFile()) throw new Error('Expected a regular .dmg file or an .app')
   const mount = mkdtempSync(path.join(realpathSync(tmpdir()),'uipilot-dmg-'))
   let attached = false
@@ -110,7 +110,7 @@ async function verify(input, documents, expectedIdentifier) {
     attached = true
     const apps = readdirSync(mount,{withFileTypes:true}).filter(entry => entry.isDirectory() && entry.name.endsWith('.app'))
     if (apps.length !== 1) throw new Error('Expected one top-level app in DMG')
-    await inspectApp(path.join(mount,apps[0].name), documents, expectedIdentifier)
+    await inspectApp(path.join(mount,apps[0].name), documents, expectedIdentifier, expectedVersion)
   } finally {
     if (attached) run('hdiutil','detach',mount)
     if (existsSync(mount)) rmdirSync(mount)
@@ -124,7 +124,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (documents) args.shift()
     let expectedIdentifier
     if (args[0] === '--identifier') { args.shift(); expectedIdentifier = args.shift(); if (!expectedIdentifier) throw new Error('Missing identifier') }
-    if (args.length > 1) throw new Error('Usage: node scripts/verify-macos-bundle.mjs [--documents] [--identifier id] [artifact]')
+    let expectedVersion
+    if (args[0] === '--app-version') { args.shift(); expectedVersion = args.shift(); if (!expectedVersion) throw new Error('Missing app version') }
+    if (args.length > 1) throw new Error('Usage: node scripts/verify-macos-bundle.mjs [--documents] [--identifier id] [--app-version version] [artifact]')
     let input = args[0]
     if (!input) {
       const dir = path.join(process.env.CARGO_TARGET_DIR ?? path.join(root,'src-tauri/target'),'aarch64-apple-darwin/release/bundle/dmg')
@@ -132,6 +134,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (files.length !== 1) throw new Error('Provide the exact DMG path for this build')
       input = path.join(dir,files[0])
     }
-    await verify(path.resolve(input), documents, expectedIdentifier)
+    await verify(path.resolve(input), documents, expectedIdentifier, expectedVersion)
   } catch (error) { console.error(error.message); process.exitCode = 1 }
 }

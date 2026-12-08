@@ -20,12 +20,8 @@ impl PublicPluginHost {
     pub(crate) fn current(platform: PublicPlatform) -> Self {
         // Installation compatibility must use the same release as the running
         // application, rather than a second manually maintained version.
-        let version = [
-            env!("CARGO_PKG_VERSION_MAJOR"),
-            env!("CARGO_PKG_VERSION_MINOR"),
-            env!("CARGO_PKG_VERSION_PATCH"),
-        ]
-        .map(|part| part.parse::<u32>().expect("Cargo release version must fit u32"));
+        let version = parse_canonical_version(env!("UIPILOT_HOST_RELEASE"))
+            .expect("host release must be a numeric version triple");
         Self {
             platform,
             version,

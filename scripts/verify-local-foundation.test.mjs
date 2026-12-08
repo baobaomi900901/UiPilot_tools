@@ -253,10 +253,6 @@ test('Host release versions agree while the CLI package version stays independen
   assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, root.version);
   assert.equal(read('src-tauri/Cargo.toml').match(/\[package\][\s\S]*?\nversion = "([^"]+)"/)?.[1], root.version);
   assert.equal(read('src-tauri/Cargo.lock').match(/name = "uipilot"\nversion = "([^"]+)"/)?.[1], root.version);
-  const manifest = read('src-tauri/src/public_plugins/manifest.rs');
-  for (const part of ['MAJOR', 'MINOR', 'PATCH']) {
-    assert.ok(manifest.includes('env!("CARGO_PKG_VERSION_' + part + '")'));
-  }
   assert.equal(JSON.parse(read('packages/plugin-cli/package.json')).version, '0.1.0');
   assert.equal(lock.packages['packages/plugin-cli'].version, '0.1.0');
 });

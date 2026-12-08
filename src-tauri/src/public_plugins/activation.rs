@@ -3625,7 +3625,7 @@ impl PublicPluginManager {
         .ok();
         let report = DiagnosticReport {
             schema_version: 1,
-            host_version: env!("CARGO_PKG_VERSION").into(),
+            host_version: env!("UIPILOT_HOST_RELEASE").into(),
             platform: self.host.platform,
             plugin_id: plugin_id.into(),
             state,

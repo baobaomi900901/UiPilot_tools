@@ -71,7 +71,7 @@ def embed(app, package, basename, resource, manifest, env):
     return {"upstream_sha256": upstream_sha, "embedded_sha256": digest, "signing": attrs}
 
 
-def build(source, from_app, preview_source, output):
+def build(source, from_app, preview_source, output, app_version=None):
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("Build on an Apple Silicon Mac")
     if output.exists() or output.is_symlink():
@@ -104,6 +104,8 @@ def build(source, from_app, preview_source, output):
             "--bundles", "app", "--config", "src-tauri/tauri.macos-screenshot.conf.json",
             "--config", "src-tauri/tauri.macos-find-documents.conf.json",
         ]
+        if app_version:
+            command.extend(["--config", json.dumps({"version": app_version}, separators=(",", ":"))])
         print("Building UiPilot macOS launcher with screenshot element selection", flush=True)
         subprocess.run(command, cwd=ROOT, env=env, check=True)
 
@@ -116,7 +118,8 @@ def build(source, from_app, preview_source, output):
         run(["codesign", "--force", "--sign", "-", "--timestamp=none", "--entitlements",
              ROOT / "src-tauri/FindDocuments.entitlements", app], env=env)
         run(["codesign", "--verify", "--deep", "--strict", app], env=env)
-        print(run(["node", "scripts/verify-macos-bundle.mjs", "--documents", app], env=env))
+        print(run(["node", "scripts/verify-macos-bundle.mjs", "--documents",
+                   *(["--app-version", app_version] if app_version else []), app], env=env))
         if run(["git", "rev-parse", "HEAD"]) != commit or run(["git", "status", "--porcelain"]):
             raise ValueError("Source changed during the build")
 
@@ -146,12 +149,13 @@ if __name__ == "__main__":
     source.add_argument("--reviewed-g0-app", type=Path, help="existing G0 app containing the exact reviewed package")
     parser.add_argument("--hover-preview", type=Path, help="reviewed Finder preview package when building from Provider directories")
     parser.add_argument("--output", type=Path, required=True, help="new delivery directory")
+    parser.add_argument("--app-version", help="version for this application bundle")
     args = parser.parse_args()
     if args.provider and not args.hover_preview:
         parser.error("--provider requires --hover-preview")
     try:
         source = (args.provider or args.reviewed_g0_app).resolve(strict=True)
         preview = args.hover_preview.resolve(strict=True) if args.hover_preview else source
-        build(source, args.reviewed_g0_app is not None, preview, args.output.expanduser().absolute())
+        build(source, args.reviewed_g0_app is not None, preview, args.output.expanduser().absolute(), args.app_version)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n{getattr(error, 'output', '') or ''}")

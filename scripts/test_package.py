@@ -85,6 +85,18 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fresh"):
             pack.build(again, self.tools, lambda *_: 0)
 
+    def test_setup_build_uses_the_version_selected_for_this_run(self):
+        for version in ("0.14.0-dev", "0.15.0"):
+            with self.subTest(version=version):
+                req = pack.new_run(self.root, "setup", app_version=version)
+                result = pack.build(req, self.tools, self.command)
+                args = self.calls[-1]
+                config = Path(args[args.index("--config") + 1])
+                self.assertEqual(config.parent, Path(req["runDirectory"]))
+                self.assertEqual(pack.read_json(config), {"version": version})
+                self.assertEqual(pack.publish(req, result).name, f"UiPilot_tools_{version}_x64-setup.exe")
+                self.assertEqual(pack.read_json(self.root / "src-tauri/tauri.conf.json")["version"], "0.14.0")
+
     def test_invalid_metadata_and_nonordinary_output(self):
         for name in ("../escape", "CON", "a:b", "trailing."):
             pack.write_json(self.source / "plugin.json", {"pluginId": name, "version": "1.0.0"})

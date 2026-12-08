@@ -1726,7 +1726,7 @@ fn builtin_feature_views(settings: &Settings) -> Vec<BuiltinFeatureView> {
                 } else {
                     vec![settings.builtin_command(feature)]
                 },
-                version: env!("CARGO_PKG_VERSION"),
+                version: env!("UIPILOT_HOST_RELEASE"),
                 enabled: settings.builtin_feature_enabled(feature),
             }
         })
@@ -10222,7 +10222,7 @@ mod tests {
         assert_eq!(value[1].examples, vec!["/quicklinks"]);
         assert!(value.iter().all(|item| item.enabled
             && !item.examples.is_empty()
-            && item.version == env!("CARGO_PKG_VERSION")));
+            && item.version == env!("UIPILOT_HOST_RELEASE")));
     }
 
     #[test]

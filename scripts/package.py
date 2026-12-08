@@ -64,7 +64,7 @@ def manifest(source):
     return value
 
 
-def new_run(root, mode, source=None):
+def new_run(root, mode, source=None, *, app_version=None):
     root = Path(root).absolute()
     if mode not in ("setup", "plugin"):
         raise ValueError("Invalid package mode")
@@ -75,7 +75,8 @@ def new_run(root, mode, source=None):
         if output.is_relative_to(source):
             raise ValueError("Output must be outside plugin source")
     config = read_json(root / "src-tauri/tauri.conf.json")
-    if not re.fullmatch(VERSION, config["version"]) or not re.fullmatch(r"[A-Za-z0-9_-]+", config["productName"]):
+    version = config["version"] if app_version is None else app_version
+    if not re.fullmatch(VERSION, version) or not re.fullmatch(r"[A-Za-z0-9_-]+", config["productName"]):
         raise ValueError("Invalid product filename")
     run_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex
     directory = output / f"{mode}-{run_id}"
@@ -83,7 +84,7 @@ def new_run(root, mode, source=None):
     ordinary_directory(directory)
     return {"schemaVersion": 1, "runId": run_id, "mode": mode, "root": str(root),
             "source": str(source) if source else None, "runDirectory": str(directory),
-            "version": config["version"], "productName": config["productName"]}
+            "version": version, "productName": config["productName"]}
 
 
 def cancelled(req):
@@ -152,7 +153,12 @@ def build(req, tools, command=run_command):
         candidate = setup_candidate(req)
         before = evidence(candidate)
         artifact = directory / candidate.name
-        steps = [("构建生产 Setup", [node, npm_cli, "run", "tauri", "--", "build", "--bundles", "nsis"])]
+        args = [node, npm_cli, "run", "tauri", "--", "build", "--bundles", "nsis"]
+        if req["version"] != read_json(root / "src-tauri/tauri.conf.json")["version"]:
+            config = directory / "version.json"
+            write_json(config, {"version": req["version"]})
+            args.extend(["--config", str(config)])
+        steps = [("构建生产 Setup", args)]
     else:
         value = manifest(req["source"])
         artifact = directory / f"{value['pluginId']}-{value['version']}.uipilot-plugin"
