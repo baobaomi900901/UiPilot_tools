@@ -50,13 +50,37 @@ def mac_build_environment():
                      "请启用 rust-toolchain.toml 指定的原生 Rust 工具链后重试。")
 
 
-def build_mac(reviewed_app, version):
+def build_mac(reviewed_app, version, component_mode=None):
+    cache = ROOT / "artifacts/provider-build/mac-acc"
+    current = cache / "current.json"
+    source_build = None
     local_runtime = []
     inputs = ["--reviewed-g0-app", reviewed_app] if reviewed_app else []
-    if version.endswith("-dev"):
+    if version.endswith("-dev") or component_mode in ("reuse", "rebuild"):
         config = ROOT / ".uipilot-local.json"
         saved = package.read_json(config) if config.is_file() else {}
-        if reviewed_app is None:
+        if component_mode == "rebuild":
+            checkout = Path(os.getenv("UIPILOT_MAC_ACC_ROOT") or saved.get("mac_acc") or ROOT.parent / "mac_acc").expanduser().resolve()
+            script = checkout / "scripts/build-package.py"
+            if not script.is_file():
+                raise ValueError(f"找不到 mac_acc 构建脚本：{script}；请设置 UIPILOT_MAC_ACC_ROOT")
+            target = cache / uuid4().hex
+            print(f"从本机源码编译 mac_acc：{checkout}", flush=True)
+            report = json.loads(subprocess.check_output(
+                ["uv", "run", str(script), "screenshot", "--output", str(target)], cwd=checkout, text=True))
+            if Path(report["output"]).resolve() != target or package.hash_file(target / "manifest.json") != report["manifest_sha256"]:
+                raise ValueError("mac_acc 本次构建清单不匹配")
+            source_build = {"directory": target.name, "sha256": report["manifest_sha256"]}
+        elif reviewed_app is None and not os.getenv("UIPILOT_REVIEWED_G0_APP") and current.is_file():
+            source_build = package.read_json(current)
+        if source_build:
+            directory = source_build["directory"]
+            if not re.fullmatch(r"[0-9a-f]{32}", directory):
+                raise ValueError("mac_acc 构建记录无效")
+            base = cache / directory / "screenshot"
+            inputs = ["--provider", base / "provider", "--hover-preview", base / "hover-preview",
+                      "--source-receipt", source_build["sha256"]]
+        elif reviewed_app is None:
             explicit = os.environ.get("UIPILOT_REVIEWED_G0_APP")
             packages = saved.get("macos_screenshot_packages")
             if packages and not explicit:
@@ -68,13 +92,14 @@ def build_mac(reviewed_app, version):
                     raise ValueError(f"找不到已审核的截图组件来源（{source or '未配置'}）。"
                                      "请检查 .uipilot-local.json 的 macos_screenshot_packages 或 macos_reviewed_g0_app。")
                 inputs = ["--reviewed-g0-app", (ROOT / Path(source).expanduser()).resolve(strict=True)]
-        archive = os.getenv("UIPILOT_CEF_ARCHIVE") or saved.get("macos_cef_archive")
-        cmake = os.getenv("UIPILOT_CMAKE") or saved.get("macos_cmake") or shutil.which("cmake")
-        if not archive or not cmake:
-            raise ValueError("Mac 插件开发版需要固定版本的 CEF 归档及 CMake。"
-                             "请在 .uipilot-local.json 设置 macos_cef_archive 和 macos_cmake。")
-        local_runtime = ["--cef-archive", (ROOT / Path(archive).expanduser()).resolve(strict=True),
-                         "--cmake", (ROOT / Path(cmake).expanduser()).resolve(strict=True)]
+        if version.endswith("-dev"):
+            archive = os.getenv("UIPILOT_CEF_ARCHIVE") or saved.get("macos_cef_archive")
+            cmake = os.getenv("UIPILOT_CMAKE") or saved.get("macos_cmake") or shutil.which("cmake")
+            if not archive or not cmake:
+                raise ValueError("Mac 插件开发版需要固定版本的 CEF 归档及 CMake。"
+                                 "请在 .uipilot-local.json 设置 macos_cef_archive 和 macos_cmake。")
+            local_runtime = ["--cef-archive", (ROOT / Path(archive).expanduser()).resolve(strict=True),
+                             "--cmake", (ROOT / Path(cmake).expanduser()).resolve(strict=True)]
     env = mac_build_environment()
     parent = OUTPUT / "macos"
     parent.mkdir(parents=True, exist_ok=True)
@@ -84,6 +109,10 @@ def build_mac(reviewed_app, version):
         destination = parent / (f"elements-{version}-" + uuid4().hex[:12])
         run(sys.executable, "scripts/build-macos-screenshot-elements.py",
             *inputs, "--output", destination, "--app-version", version, *local_runtime, env=env)
+        if component_mode == "rebuild":
+            pending = cache / (directory + ".json")
+            package.write_json(pending, source_build)
+            pending.replace(current)
         if local_runtime:
             print("可将此 App 拖入「应用程序」后使用。")
         return destination / "UiPilot_tools.app"
@@ -183,6 +212,8 @@ def main():
     parser.add_argument("target", nargs="?", choices=("windows", "macos", "plugins"))
     parser.add_argument("--source", type=Path, help="仅打包此插件目录（包含 plugin.json）")
     parser.add_argument("--reviewed-g0-app", type=Path, help="从已审核的 Mac App 嵌入截图元素探测组件")
+    parser.add_argument("--screenshot-components", choices=("reuse", "rebuild"),
+                        help="复用现有截图组件，或从当前平台的本地源码重新编译")
     args = parser.parse_args()
     interactive = args.target is None
     sources = [args.source.resolve()] if args.source else []
@@ -196,6 +227,10 @@ def main():
         if choice is None:
             return 0
         args.target = targets[choice[0]][0]
+    if args.screenshot_components and args.target == "plugins":
+        parser.error("--screenshot-components 仅用于主程序")
+    if args.screenshot_components == "rebuild" and args.reviewed_g0_app:
+        parser.error("不能同时指定新编译组件和旧 App")
     if args.source and args.target != "plugins":
         parser.error("--source 仅用于 plugins")
     if args.reviewed_g0_app and args.target != "macos":
@@ -220,6 +255,20 @@ def main():
             version = select_host_version(version)
             if version is None:
                 return 0
+            if not args.screenshot_components and not args.reviewed_g0_app:
+                component = "rust_uia" if args.target == "windows" else "mac_acc"
+                modes = ["reuse", "rebuild"]
+                labels = [f"复用现有 {component} 截图组件", f"从本机源码重新编译并嵌入 {component}"]
+                if args.target == "windows" and not (ROOT / "src-tauri/resources/provider/asset-manifest.json").is_file():
+                    modes.reverse()
+                    labels.reverse()
+                if args.target == "macos" and not version.endswith("-dev"):
+                    labels.insert(0, "普通正式版（仅自由框选）")
+                    modes.insert(0, None)
+                choice = menu("components", labels)
+                if choice is None:
+                    return 0
+                args.screenshot_components = modes[choice[0]]
         print(f"开始打包主程序 {version}", flush=True)
     node = shutil.which("node")
     if not node or int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"])) < 22:
@@ -227,9 +276,11 @@ def main():
     if not (ROOT / "node_modules/@tauri-apps/cli/package.json").is_file():
         parser.error("请先在仓库根目录运行 npm ci --include=dev")
     if args.target == "windows":
+        if args.screenshot_components:
+            os.environ["UIPILOT_SCREENSHOT_COMPONENT_MODE"] = args.screenshot_components
         return package.execute(package.new_run(ROOT, "setup", app_version=version), verbose=True)
     if args.target == "macos":
-        result = build_mac(args.reviewed_g0_app.resolve(strict=True) if args.reviewed_g0_app else None, version)
+        result = build_mac(args.reviewed_g0_app.resolve(strict=True) if args.reviewed_g0_app else None, version, args.screenshot_components)
     else:
         result = build_plugins(sources, declared_platforms=interactive and not args.source)
     print(f"构建与校验成功。产物位置：{result}")

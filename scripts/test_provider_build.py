@@ -40,6 +40,10 @@ class ProviderTests(unittest.TestCase):
             m=p.validate(exe.parent)
             self.assertEqual(m['capabilities'], ORIGINAL_CAPABILITIES)
             self.assertTrue(m['source']['dirty']); self.assertEqual(calls[0][:4],['cargo','build','--release','--locked'])
+            with patch.dict(p.os.environ, UIPILOT_SCREENSHOT_COMPONENT_MODE="reuse"), \
+                 patch.object(p, "prepare") as compiler, patch.object(p, "ping", return_value=ORIGINAL_CAPABILITIES):
+                self.assertEqual(p.prepare_for_host(root, exe.parent), exe)
+                compiler.assert_not_called()
             exe.write_bytes(b'broken')
             with self.assertRaisesRegex(ValueError,'hash|size'): p.validate(exe.parent)
     def test_wrong_capability_build_never_replaces_previous_stage(self):

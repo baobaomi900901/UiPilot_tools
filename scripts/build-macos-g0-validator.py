@@ -32,17 +32,18 @@ def sha(path: Path) -> str:
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
-def validate_package(root: Path) -> dict:
+def validate_package(root: Path, *, manifest_pins=None, helper_sha=CANDIDATE2_HELPER_SHA) -> dict:
+    pins = MANIFEST_PINS if manifest_pins is None else manifest_pins
     root = root.resolve(strict=True)
     manifest_path = root / 'manifest.json'
     if manifest_path.is_symlink():
         raise ValueError('Symlink in package')
     content = manifest_path.read_bytes()
     manifest_digest = hashlib.sha256(content).hexdigest()
-    if manifest_digest not in MANIFEST_PINS.values():
+    if manifest_digest not in pins.values():
         raise ValueError('Unreviewed Provider manifest')
     manifest = json.loads(content)
-    if MANIFEST_PINS.get(manifest.get('package_version')) != manifest_digest:
+    if pins.get(manifest.get('package_version')) != manifest_digest:
         raise ValueError('Provider package version does not match its manifest pin')
     if (manifest['redistribution'] != 'uipilot_internal_only'
         or manifest['candidate_contract'] != ('g0-candidate-2' if manifest['package_version'] == CANDIDATE2_VERSION else 'g0-candidate-1')
@@ -53,7 +54,7 @@ def validate_package(root: Path) -> dict:
         raise ValueError('Provider manifest inventories disagree')
     if manifest['package_version'] == CANDIDATE2_VERSION:
         feature = manifest['features']['screenshot_probe_v1']
-        if (manifest['binary']['sha256'] != CANDIDATE2_HELPER_SHA
+        if (manifest['binary']['sha256'] != helper_sha
             or feature.get('contract_revision') != 'g0-candidate-2'
             or feature.get('domain_id') != 'axwindow_rooted_v1'
             or feature.get('association_policy') != 'reject_if_exclusions_v1'

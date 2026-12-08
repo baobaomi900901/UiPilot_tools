@@ -18,8 +18,8 @@ use tauri::WebviewWindow;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-const PROVIDER_SHA: &str = "83c9e8c44ed4550bfe292724a81e28973f894df9abcca738a4dc044dd00e982c";
-const FINDER_SHA: &str = "9affc745bbc769a15a7c304e80f6dc02a772088a5a849186d8cc9e6306ead416";
+const PROVIDER_SHA: &str = env!("UIPILOT_EMBEDDED_PROVIDER_SHA");
+const FINDER_SHA: &str = env!("UIPILOT_EMBEDDED_FINDER_SHA");
 const RPC: Duration = Duration::from_millis(850);
 
 fn embedded_helper(name: &str, pin: &str) -> Option<PathBuf> {

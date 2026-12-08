@@ -102,7 +102,7 @@ def build_session(root, args, runner=None):
         try:
             if args[:1] == ['bundle']:
                 destination=root/'src-tauri/resources/provider'
-                prepare(source_root(root),destination)
+                prepare_for_host(source_root(root),destination)
                 receipt.write_text(json.dumps({'token':token,'generation':validate(destination)['generation']}),encoding='utf-8')
             # owned_dev accepts Node/npm arguments; invoke native CLI directly to avoid wrapper recursion.
             node=shutil.which('node.exe') or shutil.which('node')
@@ -179,6 +179,23 @@ def validate(directory):
     except (KeyError, TypeError, OSError, json.JSONDecodeError) as error:
         raise ValueError('Invalid Provider asset manifest') from error
 
+def prepare_for_host(source, destination):
+    mode = os.environ.get("UIPILOT_SCREENSHOT_COMPONENT_MODE", "rebuild")
+    if mode == "rebuild":
+        return prepare(source, destination)
+    if mode != "reuse":
+        raise ValueError("Unknown screenshot component mode")
+    if not (destination / MANIFEST).is_file():
+        raise ValueError("没有可复用的 rust_uia 组件，请选择从本机源码重新编译")
+    with locked(destination.parent / ".provider-stage.lock"):
+        current = validate(destination)
+        capabilities = ping(destination / EXE)
+        if capabilities != current["capabilities"]:
+            raise ValueError("Cached rust_uia capabilities differ from the manifest")
+    print("复用已校验的 rust_uia：" + current["artifact"]["sha256"], flush=True)
+    return destination / EXE
+
+
 def prepare(source, destination):
     source, destination=Path(source).resolve(),Path(destination).resolve()
     if not (source/'Cargo.toml').is_file(): raise ValueError(f'Provider source missing: {source}')
@@ -217,7 +234,7 @@ def main():
     destination=ROOT/'src-tauri/resources/provider'
     if args.action=='prepare':
         receipt,session=session_receipt()
-        prepare(args.rust_uia or source_root(),destination)
+        prepare_for_host(args.rust_uia or source_root(),destination)
         session['generation']=validate(destination)['generation']
         receipt.write_text(json.dumps(session),encoding='utf-8')
     elif args.action=='validate-dev':

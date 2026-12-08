@@ -58,7 +58,7 @@ function onKey(_, key) {
 
 screen.write(multiple
   ? '选择插件（↑↓ 移动，回车勾选或取消，最后一项开始打包，Esc 退出）\n'
-  : (mode === 'edition' ? '选择构建版本' : '选择构建目标') + '（↑↓ 移动，回车确认，Esc 退出）\n');
+  : (mode === 'edition' ? '选择构建版本' : mode === 'components' ? '选择截图组件' : '选择构建目标') + '（↑↓ 移动，回车确认，Esc 退出）\n');
 emitKeypressEvents(input);
 input.setRawMode(true);
 input.on('keypress', onKey);

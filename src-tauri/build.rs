@@ -302,6 +302,24 @@ fn g0_contracts() {
     println!("cargo:rustc-check-cfg=cfg(uipilot_g0_offline_fixture)");
     println!("cargo:rerun-if-env-changed=UIPILOT_G0_CANDIDATE2_DIR");
     println!("cargo:rerun-if-env-changed=UIPILOT_G0_PROVIDER_PACKAGE");
+    println!("cargo:rerun-if-env-changed=UIPILOT_LOCAL_SCREENSHOT_PINS");
+    let pins = env::var("UIPILOT_LOCAL_SCREENSHOT_PINS").ok();
+    let defaults = ["67cacf01ae14bd2efbdfc6d36c117c1f9b5fa6edf0e3399999843c6374ef07b2",
+                    "83c9e8c44ed4550bfe292724a81e28973f894df9abcca738a4dc044dd00e982c",
+                    "9affc745bbc769a15a7c304e80f6dc02a772088a5a849186d8cc9e6306ead416"];
+    let [manifest_pin, provider_pin, finder_pin] = match pins.as_deref() {
+        None => defaults,
+        Some(value) => {
+            assert!(env::var_os("CARGO_FEATURE_MACOS_SCREENSHOT_ELEMENTS").is_some()
+                && env::var_os("CARGO_FEATURE_MACOS_G0_VALIDATOR").is_none()
+                && env::var_os("UIPILOT_G0_PROVIDER_PACKAGE").is_some(), "local pins require an internal screenshot host");
+            let pins: [&str; 3] = value.split(',').collect::<Vec<_>>().try_into().expect("three screenshot pins");
+            assert!(pins.iter().all(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())));
+            pins
+        }
+    };
+    println!("cargo:rustc-env=UIPILOT_EMBEDDED_PROVIDER_SHA={provider_pin}");
+    println!("cargo:rustc-env=UIPILOT_EMBEDDED_FINDER_SHA={finder_pin}");
     if let Some(dir) = env::var_os("UIPILOT_G0_CANDIDATE2_DIR") {
         assert!(env::var_os("UIPILOT_G0_PROVIDER_PACKAGE").is_none(), "fixture and Provider package cannot be combined");
         assert_ne!(env::var("PROFILE").as_deref(), Ok("release"), "candidate-2 fixture is forbidden in release builds");
@@ -328,7 +346,7 @@ fn g0_contracts() {
     let manifest_path = root.join("manifest.json");
     assert!(!fs::symlink_metadata(&manifest_path).unwrap().file_type().is_symlink(), "manifest symlink forbidden");
     let bytes = fs::read(&manifest_path).expect("Provider manifest missing");
-    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), "67cacf01ae14bd2efbdfc6d36c117c1f9b5fa6edf0e3399999843c6374ef07b2", "unreviewed Provider manifest");
+    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), manifest_pin, "unexpected Provider manifest");
     println!("cargo:rerun-if-changed={}", manifest_path.display());
     let manifest: serde_json::Value = serde_json::from_slice(&bytes).expect("invalid manifest");
     assert_eq!(manifest["package_version"], "0.1.0-g0.4.0-internal.1");
@@ -337,7 +355,7 @@ fn g0_contracts() {
     assert_eq!(manifest["features"]["screenshot_probe_v1"]["domain_id"], "axwindow_rooted_v1");
     assert_eq!(manifest["features"]["screenshot_probe_v1"]["association_policy"], "reject_if_exclusions_v1");
     assert_eq!(manifest["features"]["screenshot_probe_v1"]["validation_stage"], "g0_pending");
-    assert_eq!(manifest["binary"]["sha256"], "83c9e8c44ed4550bfe292724a81e28973f894df9abcca738a4dc044dd00e982c");
+    assert_eq!(manifest["binary"]["sha256"], provider_pin);
     let files = manifest["files"].as_object().expect("manifest files missing");
     let sizes = manifest["file_sizes"].as_object().expect("manifest sizes missing");
     assert_eq!(files.len(), sizes.len());
