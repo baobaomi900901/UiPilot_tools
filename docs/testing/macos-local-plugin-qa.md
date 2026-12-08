@@ -72,7 +72,9 @@ python3 scripts/stage-macos-plugin-local-qa.py "$SOURCE_APP" "$LOCAL_APP"
 "$LOCAL_APP/Contents/MacOS/UiPilot_tools" --plugin-runtime-local-qa-smoke
 ```
 
-目标路径必须尚不存在。组包完成后运行签名身份检查。Smoke 使用临时插件库存、受控文件和本地监听端口，验证真实 XPC 往返及系统拒绝。正常启动器通过身份检查后使用同一 XPC 传输。
+目标路径必须尚不存在。组包完成后运行签名身份检查。实际运行插件时，请先将 App 安装到「应用程序」。直接在 Documents 下运行时，沙箱可能在 installReadiness 阶段拒绝服务，即使只读包校验已通过。
+
+运行 `python3 scripts/test-macos-relocated-plugin-app.py "$LOCAL_APP" [兼容插件包 ...]` 可验收移动后的交付物。脚本在 /Applications 的临时子目录放置同一签名的副本，检查插件包、真实 XPC 命令及 Panel/Window，结束后清理副本。Smoke 使用临时插件库存、受控文件和本地监听端口，验证真实 XPC 往返及系统拒绝。正常启动器通过身份检查后使用同一 XPC 传输。
 
 包含 CEF 组件时，组包增加 `--cef-archive <固定版本官方归档> --cmake <cmake 可执行文件>`。同包呈现器检查使用以下命令，依次验证真实 Panel 与 Window 子进程的身份、媒体隔离、空白页握手和回收，不执行插件命令。
 
