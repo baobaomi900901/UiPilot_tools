@@ -568,7 +568,7 @@ export interface LauncherClient {
   setHotkeyRecording(input: { recording: boolean; invocationId?: string }): Promise<void>
   setThemePreference(input: { preference: { theme: ThemePreference } }): Promise<void>
   setWebSearchEngine(input: { preference: { engine: WebSearchEngine } }): Promise<void>
-  hideLauncher(invocationId?: string): Promise<void>
+  hideLauncher(invocationId?: string, returnFocus?: boolean): Promise<void>
 }
 
 export interface PluginWindowClient {

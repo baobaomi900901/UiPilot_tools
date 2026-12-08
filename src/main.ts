@@ -263,7 +263,7 @@ export const client: LauncherClient = {
       'set_web_search_engine',
       Object.freeze({ preference: Object.freeze({ engine: input.preference.engine }) }),
     ),
-  hideLauncher: (invocationId) => invoke<void>('hide_launcher', ...(invocationId === undefined ? [] : [{ invocationId }])),
+  hideLauncher: (invocationId, returnFocus) => invoke<void>('hide_launcher', ...(invocationId === undefined ? [] : [{ invocationId, returnFocus }])),
   validateYoudaoTranslation: (input) => invoke('validate_youdao_translation', { input }),
   credentials: createCredentialClient(invoke),
 }

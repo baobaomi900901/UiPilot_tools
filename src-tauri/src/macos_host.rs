@@ -14,6 +14,8 @@ pub(crate) mod selection_hotkey;
 #[path = "macos_window_spaces.rs"]
 mod window_spaces;
 
+use objc2::{rc::Retained, MainThreadMarker};
+use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use std::{sync::Mutex, time::Duration};
 use tauri_plugin_global_shortcut::Builder as ShortcutBuilder;
 use tauri::{
@@ -38,6 +40,7 @@ struct Presentation {
     recording: Option<u64>,
     recording_epoch: u64,
     settings_pin: Option<u64>,
+    return_application: Option<Retained<NSRunningApplication>>,
 }
 
 impl Presentation {
@@ -96,8 +99,13 @@ impl Presentation {
         }
     }
 
+    fn just_dismissed(&self, id: u64) -> bool {
+        !self.quitting && self.invocation == id && self.visible.is_none()
+    }
+
     fn retire(&mut self, id: u64) {
         if self.visible == Some(id) {
+            self.return_application = None;
             self.settings_pin = None;
             self.visible = None;
             self.focused = None;
@@ -299,7 +307,16 @@ fn configure_launcher_spaces(window: &WebviewWindow) -> tauri::Result<()> {
 fn present(app: &AppHandle, id: u64) {
     let Some(window) = app.get_webview_window("main") else { return; };
     let state = app.state::<Mutex<Presentation>>();
-    if !state.lock().expect("presentation state").begin_present(id) { return; }
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication();
+    let host = NSRunningApplication::currentApplication();
+    {
+        let mut presentation = state.lock().expect("presentation state");
+        if !presentation.begin_present(id) { return; }
+        // A repeated invocation while we own focus keeps the external app from the first show.
+        if front.as_deref() != Some(&*host) {
+            presentation.return_application = front;
+        }
+    }
     crate::macos_apps::prepare_paste_target(app, id);
     if let Err(error) = position_on_active_display(&window) {
         eprintln!("UiPilot: could not position launcher: {error}");
@@ -446,15 +463,47 @@ async fn set_settings_pinned(window: WebviewWindow, active: bool, pinned: bool, 
 }
 
 #[tauri::command]
-async fn hide_launcher(window: WebviewWindow, invocation_id: String) -> Result<(), &'static str> {
+async fn hide_launcher(window: WebviewWindow, invocation_id: String, return_focus: Option<bool>) -> Result<(), &'static str> {
     require_main(&window)?;
     let id = invocation_id.parse::<u64>().map_err(|_| "windowFailed")?;
     let app = window.app_handle().clone();
     let (send, receive) = tokio::sync::oneshot::channel();
     window.run_on_main_thread(move || {
-        let _ = send.send(hide_if_current(&app, id));
+        let result = if return_focus == Some(true) {
+            dismiss_launcher(&app, id)
+        } else {
+            hide_if_current(&app, id)
+        };
+        let _ = send.send(result);
     }).map_err(|_| "windowFailed")?;
     receive.await.map_err(|_| "windowFailed")?.map_err(|_| "windowFailed")
+}
+
+// Only an explicit dismissal may return focus. Blur, screenshot and paste have their own owners.
+fn dismiss_launcher(app: &AppHandle, id: u64) -> Result<(), ()> {
+    let main_thread = MainThreadMarker::new().ok_or(())?;
+    let state = app.state::<Mutex<Presentation>>();
+    let original = {
+        let presentation = state.lock().expect("presentation state");
+        if !presentation.owns(id) { return Ok(()); }
+        presentation.return_application.clone()
+    };
+    let host = NSRunningApplication::currentApplication();
+    let workspace = NSWorkspace::sharedWorkspace();
+    let should_return = workspace.frontmostApplication().as_deref() == Some(&*host)
+        && app.get_webview_window("main").is_some_and(|window| window.is_focused().unwrap_or(false));
+    hide_if_current(app, id)?;
+    if let Some(original) = original {
+        if should_return && state.lock().expect("presentation state").just_dismissed(id)
+            && !original.isTerminated() && workspace.frontmostApplication().as_deref() == Some(&*host)
+        {
+            NSApplication::sharedApplication(main_thread).yieldActivationToApplication(&original);
+            if !original.activateFromApplication_options(&host, NSApplicationActivationOptions::empty()) {
+                eprintln!("UiPilot: macOS declined launcher focus return");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -934,6 +983,23 @@ mod lifecycle_tests {
         state.quitting = true;
         assert!(!state.owns(retry));
         assert_eq!(state.request_show(), None);
+    }
+    #[test]
+    fn focus_return_is_limited_to_the_invocation_that_just_closed() {
+        let mut state = Presentation { ready: true, ..Presentation::default() };
+        let first = state.request_show().unwrap();
+        assert!(state.begin_present(first));
+        assert!(!state.just_dismissed(first));
+        state.retire(first);
+        assert!(state.just_dismissed(first));
+        let second = state.request_show().unwrap();
+        assert!(!state.just_dismissed(first));
+        assert!(state.begin_present(second));
+        state.retire(first);
+        assert!(!state.just_dismissed(second));
+        state.retire(second);
+        state.quitting = true;
+        assert!(!state.just_dismissed(second));
     }
     #[test]
     fn old_recording_arm_and_release_cannot_modify_a_later_session() {

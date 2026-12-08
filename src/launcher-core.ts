@@ -1793,7 +1793,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     if (model.querySequence === maximumQuerySequence) {
       searchToken = ++token
       model.searchPending = false
-      void requestHide()
+      void requestHide(false)
       return false
     }
     model.querySequence += 1
@@ -4464,7 +4464,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     applyEdit(owner.value)
   }
 
-  async function requestHide(): Promise<void> {
+  async function requestHide(returnFocus = true): Promise<void> {
     if (capabilities.plugins) void client.cancelTranslationSelection?.().catch(() => {})
     commandEntryToken++
     stableCommandTarget = undefined
@@ -4484,7 +4484,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     hideToken = captured.token
     publish(true)
     try {
-      if (capabilities.platform === 'macos') await client.hideLauncher(captured.invocationId)
+      if (capabilities.platform === 'macos') await client.hideLauncher(captured.invocationId, returnFocus)
       else await client.hideLauncher()
       if (destroyed || captured.token !== hideToken || captured.epoch !== model.viewEpoch) return
       model.hidePending = false
@@ -4539,7 +4539,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
 
     const maxU64 = (1n << 64n) - 1n
     if (nextPanelHostKeyClientSequence > maxU64) {
-      void requestHide()
+      void requestHide(false)
       return true
     }
     const owner = {
@@ -4557,9 +4557,9 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       if (destroyed || shareLocked() || model.panel?.sessionEpoch !== owner.sessionEpoch || panelHostKeyEpoch !== owner.sessionEpoch) return
       try {
         const result = await client.enqueuePluginPanelHostKey(owner)
-        if (result.outcome === 'protocolViolation') await requestHide()
+        if (result.outcome === 'protocolViolation') await requestHide(false)
       } catch {
-        await requestHide()
+        await requestHide(false)
       }
     })
     return true
