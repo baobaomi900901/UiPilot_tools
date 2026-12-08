@@ -5,6 +5,10 @@
 static AXError mockTimeout(AXUIElementRef element,float timeout) { return kAXErrorSuccess; }
 static AXError mockAttribute(AXUIElementRef element,CFStringRef key,CFTypeRef *out);
 static AXError mockPid(AXUIElementRef element,pid_t *pid);
+static id systemRoot;
+static unsigned systemReads;
+static AXUIElementRef mockSystem(void) { systemReads++; return (AXUIElementRef)CFBridgingRetain(systemRoot); }
+#define AXUIElementCreateSystemWide mockSystem
 #define AXUIElementCopyAttributeValue mockAttribute
 #define AXUIElementSetMessagingTimeout mockTimeout
 #define AXUIElementGetPid mockPid
@@ -38,6 +42,7 @@ static id identity(pid_t pid) { return CFBridgingRelease(AXUIElementCreateApplic
 int main(void) {
     @autoreleasepool {
         app=identity(501); input=identity(502); group=identity(503); win=identity(504); other=identity(505);
+        systemRoot=identity(506);
         attributes=[NSMutableDictionary dictionary];
         attributes[keyFor(app)]=[@{@"AXFocusedUIElement":input,@"AXFocusedWindow":win,@"AXWindows":@[win]} mutableCopy];
         attributes[keyFor(input)]=[@{@"AXParent":group,@"AXRole":@"AXTextArea"} mutableCopy];
@@ -82,6 +87,26 @@ int main(void) {
         NSCAssert(matchesTarget(target,now()+1),@"window supplies the focused field");
         attributes[keyFor(win)][@"AXFocusedUIElement"]=other;
         NSCAssert(!matchesTarget(target,now()+1),@"window cannot substitute a different field");
+        // The app exposes its window, the window does not implement AXFocusedUIElement.
+        attributes[keyFor(app)][@"AXFocusedUIElement"]=win;
+        [attributes[keyFor(win)] removeObjectForKey:@"AXFocusedUIElement"];
+        attributes[keyFor(systemRoot)]=[@{@"AXFocusedUIElement":input} mutableCopy];
+        NSCAssert(readPasteFocus(target,now()+1,YES,NULL) && [target.focusedElement isEqual:input],@"bind system keyboard focus");
+        unsigned reads=systemReads;
+        NSCAssert(pasteTargetWhileInactive(target,now()+1) && systemReads==reads,@"background check must not query launcher focus");
+        NSCAssert(matchesTarget(target,now()+1),@"restored system field matches");
+        attributes[keyFor(systemRoot)][@"AXFocusedUIElement"]=group;
+        NSCAssert(!matchesTarget(target,now()+1),@"different field in same window");
+        attributes[keyFor(systemRoot)][@"AXFocusedUIElement"]=input;
+        foreign=input;
+        NSCAssert(!readPasteFocus(target,now()+1,YES,NULL),@"another owner's field");
+        foreign=nil;
+        attributes[keyFor(input)][@"AXWindow"]=other;
+        NSCAssert(!readPasteFocus(target,now()+1,YES,NULL),@"another window of the same app");
+        [attributes[keyFor(input)] removeObjectForKey:@"AXWindow"];
+        attributes[keyFor(win)][@"AXFocusedUIElement"]=@(kAXErrorCannotComplete);
+        reads=systemReads;
+        NSCAssert(!readPasteFocus(target,now()+1,YES,NULL) && systemReads==reads,@"transport failure is not a missing attribute");
         attributes[keyFor(app)][@"AXFocusedUIElement"]=input;
         attributes[keyFor(app)][@"AXFocusedWindow"]=@(kAXErrorAttributeUnsupported);
         NSCAssert(matchesTarget(target,now()+1),@"verified focused field and catalog supply its window");

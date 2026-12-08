@@ -84,15 +84,28 @@ static id pasteOwnerWindow(id focus,pid_t pid,double deadline,NSString *__strong
 
 // Resolve the live focus and its owning window together, both before the launcher
 // opens and again before sending. An app's main window alone does not identify a field.
+static BOOL missingField(id focus,AXError status,id app,id window) {
+    return missing(status) || (status==kAXErrorSuccess && ([focus isEqual:app] || [focus isEqual:window]));
+}
 static BOOL readPasteFocus(UiSelectionTarget *target,double deadline,BOOL bind,NSString *__strong *reason) {
     AXError ws,fs;
     id win=checkedAttribute(target.axApplication,kAXFocusedWindowAttribute,deadline,&ws);
     if (!isElement(win) && !missing(ws)) { failure(reason,@"app_focused_window",ws); return NO; }
     id focus=checkedAttribute(target.axApplication,kAXFocusedUIElementAttribute,deadline,&fs);
-    if (win && (missing(fs) || [focus isEqual:win] || [focus isEqual:target.axApplication])) {
+    if (win && missingField(focus,fs,target.axApplication,win)) {
         if (!ownedElement(win,target.application.processIdentifier)) { failure(reason,@"window_owner",ws); return NO; }
         focus=checkedAttribute(win,kAXFocusedUIElementAttribute,deadline,&fs);
-        if (!isElement(focus)) { failure(reason,@"window_focused_element",fs); return NO; }
+        if (!isElement(focus) && !missing(fs)) { failure(reason,@"window_focused_element",fs); return NO; }
+    }
+    if (missingField(focus,fs,target.axApplication,win)) {
+        // Use the system keyboard focus only during foreground capture or revalidation.
+        // The caller checks the frontmost app; the candidate must also prove PID and window below.
+        id system=CFBridgingRelease(AXUIElementCreateSystemWide());
+        if (!system) { failure(reason,@"system_focus_root",kAXErrorCannotComplete); return NO; }
+        focus=checkedAttribute(system,kAXFocusedUIElementAttribute,deadline,&fs);
+        if (!ownedElement(focus,target.application.processIdentifier) || missingField(focus,fs,target.axApplication,win)) {
+            failure(reason,@"system_focused_element",fs); return NO;
+        }
     }
     if (!isElement(focus)) { failure(reason,@"app_focused_element",fs); return NO; }
     id owner=pasteOwnerWindow(focus,target.application.processIdentifier,deadline,reason);
@@ -136,7 +149,8 @@ static BOOL pasteTargetWhileInactive(UiSelectionTarget *target,double deadline) 
     if ([focus isEqual:window] || [focus isEqual:target.axApplication]) {
         focus=checkedAttribute(target.windowElement,kAXFocusedUIElementAttribute,deadline,&focusStatus);
     }
-    if (!missing(focusStatus) && (focusStatus!=kAXErrorSuccess || ![focus isEqual:target.focusedElement])) return NO;
+    if (!missingField(focus,focusStatus,target.axApplication,target.windowElement)
+        && (focusStatus!=kAXErrorSuccess || ![focus isEqual:target.focusedElement])) return NO;
     return [pasteOwnerWindow(target.focusedElement,target.application.processIdentifier,deadline,NULL) isEqual:target.windowElement];
 }
 bool uipilot_paste_target_current(void *opaque,bool foreground) {
