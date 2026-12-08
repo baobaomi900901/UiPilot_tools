@@ -2,9 +2,10 @@ import { Button, Modal } from 'antd'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { PluginIcon } from './plugin-icon'
 
-export type InstallOperation = 'install' | 'replace' | 'developmentRefresh'
+export type InstallOperation = 'install' | 'replace' | 'developmentRefresh' | 'batch'
 
 const operations = {
+  batch: { title: '批量安装插件', confirm: '确认批量安装' },
   install: { title: '安装插件', confirm: '确认安装' },
   replace: { title: '替换已安装插件', confirm: '确认替换' },
   developmentRefresh: { title: '重新载入开发目录', confirm: '确认重新载入' },
@@ -20,6 +21,7 @@ export interface InstallPackageInfo {
 export interface InstallOutcome {
   title: string
   message: string
+  details?: string[]
   tone: 'success' | 'error'
 }
 
@@ -56,12 +58,12 @@ export function PluginInstallDialog({ operation = 'install', plugin, outcome, bu
         <Button autoInsertSpace={false} ref={firstAction} aria-label="取消安装" disabled={busy} onClick={onCancel}>取消</Button>
         <Button type="primary" loading={busy} disabled={busy || !canConfirm} onClick={onCommit}>{operations[operation].confirm}</Button>
       </>}>
-      {outcome ? <p className={`plugin-install-${outcome.tone}`} role={outcome.tone === 'error' ? 'alert' : 'status'}>{outcome.message}</p> : plugin && <div aria-busy={busy}>
+      {outcome ? <><p className={`plugin-install-${outcome.tone}`} role={outcome.tone === 'error' ? 'alert' : 'status'}>{outcome.message}</p>{outcome.details && <ul>{outcome.details.map((detail, i) => <li key={i}>{detail}</li>)}</ul>}</> : plugin ? <div aria-busy={busy}>
         <p className="plugin-install-name"><PluginIcon iconUrl={plugin.iconUrl} size={32} />{plugin.name}</p>
         {plugin.previousVersion && <p>当前版本：{plugin.previousVersion}</p>}
         <p>目标版本：{plugin.version}</p>
         {children}
-      </div>}
+      </div> : children}
     </Modal>
   </div>
 }

@@ -3017,3 +3017,44 @@ fn signed_mac_upgrades_published_desktop_candidates_preserving_preferences_and_g
         );
     }
 }
+
+#[test]
+fn archive_batch_binds_reviewed_bytes_and_revisions_across_individual_commits() {
+    use std::io::Write;
+    let temp = Temp::new();
+    let state = ManagementState::default();
+    let epoch = state.epoch().unwrap();
+    let dir = temp.0.join("package");
+    let mut paths = Vec::new();
+    for name in ["first", "second", "win"] {
+        let path = temp.0.join(format!("{name}.uipilot-plugin"));
+        let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let mut manifest: Value = serde_json::from_slice(&fs::read(dir.join("plugin.json")).unwrap()).unwrap();
+        manifest["pluginId"] = json!(format!("com.example.{name}"));
+        manifest["command"]["defaultName"] = json!(name);
+        if name == "win" { manifest["supportedPlatforms"] = json!(["windows"]); }
+        for (file, bytes) in [("plugin.json", serde_json::to_vec(&manifest).unwrap()), ("runtime.js", fs::read(dir.join("runtime.js")).unwrap())] {
+            writer.start_file(file, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        paths.push(path);
+    }
+    paths.push(paths[0].clone());
+    let batch = state.with_epoch(&temp.0, epoch.clone(), |m| {
+        let ticket = m.reserve(SourceKind::Archive, "0")?;
+        m.selected_archives(ticket, &paths)
+    }).unwrap();
+    assert_eq!(batch.rejected.iter().map(|r| r.reason).collect::<Vec<_>>(), ["incompatiblePlatform", "duplicatePluginId"]);
+    assert_eq!(batch.previews.len(), 2);
+    fs::remove_file(&paths[1]).unwrap();
+    let commit = |index: usize, revision: &str| {
+        let p = &batch.previews[index];
+        state.commit_install(&temp.0, epoch.clone(), &p.token, revision, p.required_permissions.clone())
+    };
+    let first = commit(0, "0").unwrap();
+    assert!(matches!(commit(1, "0"), Err(Error::Stale)));
+    let second = commit(1, &first.revision).unwrap();
+    assert_eq!(second.plugins.len(), 2);
+    assert!(matches!(commit(0, &second.revision), Err(Error::Stale)));
+}

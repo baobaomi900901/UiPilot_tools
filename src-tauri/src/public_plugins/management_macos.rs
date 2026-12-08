@@ -292,6 +292,20 @@ struct Pending {
     expires: Instant,
     prepared: PreparedInstall,
 }
+pub(crate) const MAX_ARCHIVE_SELECTION: usize = 32;
+#[derive(Serialize)]
+pub(crate) struct RejectedArchive { file: String, reason: &'static str }
+#[derive(Serialize)]
+pub(crate) struct ArchiveBatch {
+    pub(crate) previews: Vec<Preview>,
+    rejected: Vec<RejectedArchive>,
+}
+#[derive(Default)]
+struct BatchConsent {
+    revision: String,
+    items: BTreeMap<String, Pending>,
+}
+
 struct SelectionOwner {
     active: AtomicBool,
 }
@@ -384,6 +398,7 @@ pub(crate) struct Management {
     shortcut_catalog: Vec<RuntimeCommand>,
     runtime_owner: Option<Arc<()>>,
     pending: Option<Pending>,
+    batch: BatchConsent,
     selection: Option<Selection>,
 }
 fn record_persistence(mut attempt: Option<super::diagnostics::Attempt<'_>>, result: &std::result::Result<bool, LifecycleError>) {
@@ -434,6 +449,7 @@ impl Management {
             shortcut_catalog: Vec::new(),
             runtime_owner: None,
             pending: None,
+            batch: BatchConsent::default(),
             selection: None,
         })
     }
@@ -474,6 +490,7 @@ impl Management {
         {
             self.pending = None;
         }
+        self.batch.items.retain(|_, item| Instant::now() < item.expires);
         let (revision, rows) = self.host.management_snapshot()?;
         let authority_revision = self.host.authority_revision().to_string();
         self.shortcut_catalog = rows
@@ -577,6 +594,7 @@ impl Management {
             return Err(Error::Busy);
         }
         self.pending = None;
+        self.batch = BatchConsent::default();
         let selection = Selection {
             refresh_target,
             owner: Arc::new(SelectionOwner {
@@ -693,7 +711,52 @@ impl Management {
         });
         Ok(Some(preview))
     }
+    pub(crate) fn selected_archives(&mut self, selection: Selection, paths: &[PathBuf]) -> Result<ArchiveBatch> {
+        let revision = selection.revision.to_string();
+        self.selected(selection, None)?;
+        if !(2..=MAX_ARCHIVE_SELECTION).contains(&paths.len()) { return Err(Error::Capacity); }
+        let mut result = ArchiveBatch { previews: Vec::new(), rejected: Vec::new() };
+        let mut batch = BatchConsent { revision: revision.clone(), items: BTreeMap::new() };
+        let mut ids = BTreeSet::new();
+        for path in paths {
+            let ticket = self.reserve(SourceKind::Archive, &revision)?;
+            let reason = match self.selected(ticket, Some(path)) {
+                Ok(Some(preview)) => {
+                    let pending = self.pending.take().ok_or(Error::Stale)?;
+                    if ids.insert(preview.plugin.plugin_id.clone()) {
+                        batch.items.insert(preview.token.clone(), pending);
+                        result.previews.push(preview);
+                        continue;
+                    }
+                    "duplicatePluginId"
+                }
+                Ok(None) => return Err(Error::Stale),
+                Err(e @ (Error::InvalidPackage | Error::IncompatiblePlatform | Error::IncompatibleApi |
+                    Error::UnsupportedPermission | Error::Conflict | Error::CleanupPending | Error::Unsupported)) => e.code(),
+                Err(e) => return Err(e),
+            };
+            let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            result.rejected.push(RejectedArchive { file, reason });
+        }
+        self.batch = batch;
+        Ok(result)
+    }
+    // Only our own successful commit advances this batch's revision. Re-stage from
+    // the reviewed bytes so a changed file on disk cannot alter the consent.
+    fn activate_batch_item(&mut self, token: &str, revision: &str) -> Result<()> {
+        if !self.batch.items.contains_key(token) { return Ok(()); }
+        if self.pending.is_some() { return Err(Error::Busy); }
+        if self.batch.revision != revision { return Err(Error::Stale); }
+        let mut item = self.batch.items.remove(token).ok_or(Error::Stale)?;
+        if Instant::now() >= item.expires { return Err(Error::Stale); }
+        let fresh = self.host.prepare_install(item.prepared.package().clone())?;
+        if fresh.required_permissions() != item.prepared.required_permissions() { return Err(Error::Stale); }
+        item.prepared = fresh;
+        self.pending = Some(item);
+        Ok(())
+    }
     pub(crate) fn cancel(&mut self, token: &str) -> Result<()> {
+        if self.batch.items.remove(token).is_some() { return Ok(()); }
         if !self.pending.as_ref().is_some_and(|p| p.token == token) {
             return Err(Error::Stale);
         }
@@ -754,7 +817,9 @@ impl Management {
         let result = self.host.commit_prepared(pending.prepared, &unique, pending.refresh);
         record_persistence(attempt.take(), &result);
         result?;
-        self.list()
+        let snapshot = self.list()?;
+        self.batch.revision = snapshot.revision.clone();
+        Ok(snapshot)
     }
     pub(crate) fn enabled(&mut self, id: &str, enabled: bool, expected: &str) -> Result<Snapshot> {
         let observations = self.observations.clone();
@@ -924,6 +989,7 @@ impl Management {
             selection.owner.active.store(false, Ordering::Release);
         }
         self.pending = None;
+        self.batch = BatchConsent::default();
     }
 }
 /// Default has no paths, files or startup side effects. Load failure is local to
@@ -1170,6 +1236,7 @@ impl ManagementState {
         }
         let admission = self.with_epoch(root, epoch.clone(), |m| {
             m.expected(revision)?;
+            m.activate_batch_item(token, revision)?;
             let pending = m.pending.as_mut().filter(|p| p.token == token && Instant::now() < p.expires).ok_or(Error::Stale)?;
             let runtime = self.panel_runtime.get().and_then(Weak::upgrade).filter(|r| r.available());
             let manifest = pending.prepared.package().manifest();
@@ -1239,8 +1306,8 @@ impl ManagementState {
                 Ok(manager.host.installed_icon(&plugin_id, generation)?),
             super::icon::IconRequest::Prepared { token } => {
                 manager.list()?;
-                Ok(manager.pending.as_ref()
-                    .filter(|pending| Instant::now() < pending.expires && preview_icon_token(&pending.token) == token)
+                Ok(manager.pending.iter().chain(manager.batch.items.values())
+                    .find(|pending| Instant::now() < pending.expires && preview_icon_token(&pending.token) == token)
                     .and_then(|pending| pending.prepared.package().resource(super::icon::ICON_PATH))
                     .map(<[u8]>::to_vec))
             }

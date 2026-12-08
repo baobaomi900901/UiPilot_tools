@@ -27,6 +27,7 @@ export interface MacPluginRow {
 }
 export interface MacPluginSnapshot { revision: string; plugins: readonly MacPluginRow[] }
 export interface MacPluginPreview { token: string; expectedRevision: string; plugin: MacPluginRow; requiredPermissions: readonly MacPluginPermission[] }
+export interface MacPluginBatch { previews: MacPluginPreview[]; rejected: { file: string; reason: string }[] }
 export type MacBuiltinFeature = 'webSearch' | 'quicklinks' | 'screenshot'
 export interface MacBuiltinRow { feature: MacBuiltinFeature; name: string; command: string; enabled: boolean }
 export type FolderEffect = {action:'status'|'choose'|'revoke'} | {action:'confirm'|'discard';receipt:string}
@@ -41,7 +42,7 @@ export interface MacPluginManagementClient {
   changeSecret?(input: { pluginId: string; key: string; expectedRevision: string; change: { operation: 'set'; value: string } | { operation: 'clear' } }): Promise<MacPluginSnapshot>
   secretStatus?(input: { pluginId: string; key: string; expectedRevision: string }): Promise<boolean>
   list(): Promise<MacPluginSnapshot>
-  prepare(input: { kind: 'archive' | 'directory'; expectedRevision: string; refreshTarget?: string }): Promise<MacPluginPreview | null>
+  prepare(input: { kind: 'archive' | 'directory'; expectedRevision: string; refreshTarget?: string }): Promise<MacPluginPreview | MacPluginBatch | null>
   commit(input: { token: string; expectedRevision: string; approvedPermissions: readonly MacPluginPermission[] }): Promise<MacPluginSnapshot>
   cancel(input: { token: string }): Promise<void>
   enabled(input: { pluginId: string; enabled: boolean; expectedRevision: string }): Promise<MacPluginSnapshot>
@@ -138,6 +139,22 @@ export function parseMacPluginPreview(v: unknown): MacPluginPreview | null {
   if (!plugin || v.requiredPermissions.some(p => !plugin.permissions.some(allowed => allowed.permission === p))) return null
   return { token: v.token, expectedRevision: v.expectedRevision as string, plugin, requiredPermissions: v.requiredPermissions as MacPluginPermission[] }
 }
+function parseInstallSelection(value: unknown): MacPluginPreview | MacPluginBatch | null {
+  if (value === null) return null
+  if (record(value) && exact(value, ['previews', 'rejected']) && Array.isArray(value.previews) && Array.isArray(value.rejected)) {
+    const count = value.previews.length + value.rejected.length
+    const previews = value.previews.map(parseMacPluginPreview)
+    if (count >= 2 && count <= 32 && previews.every(p => p !== null) &&
+        new Set(previews.map(p => p.plugin.pluginId)).size === previews.length &&
+        new Set(previews.map(p => p.token)).size === previews.length &&
+        value.rejected.every(r => record(r) && exact(r, ['file', 'reason']) && text(r.file) && text(r.reason))) {
+      return { previews, rejected: value.rejected }
+    }
+  }
+  const single = parseMacPluginPreview(value)
+  if (single) return single
+  throw 'pluginManagementUnavailable'
+}
 export function parseMacBuiltinRows(value: unknown): readonly MacBuiltinRow[] | null {
   if (!Array.isArray(value) || (value.length !== 2 && value.length !== 3)) return null
   const names = {
@@ -191,7 +208,7 @@ export function createMacPluginManagementClient(invoke: (command: string, args?:
       return value
     }),
     list: () => call('list_macos_plugins', undefined, snapshot),
-    prepare: input => call('prepare_macos_plugin_install', input, v => { if (v === null) return null; const parsed = parseMacPluginPreview(v); if (!parsed) throw 'pluginManagementUnavailable'; return parsed }),
+    prepare: input => call('prepare_macos_plugin_install', input, parseInstallSelection),
     commit: input => call('commit_macos_plugin_install', input, snapshot),
     cancel: input => call('cancel_macos_plugin_install', input, () => undefined),
     enabled: input => call('set_macos_plugin_enabled', input, snapshot),

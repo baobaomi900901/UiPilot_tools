@@ -975,3 +975,46 @@ it('shows translation selection, approved hosts and credential bindings in insta
   expect(getTranslationSelectionSettings).toHaveBeenCalledOnce()
   expect(host.querySelector('.public-recovery-actions')).not.toBeNull()
 })
+
+it('reviews the whole selection once and commits valid packages using successive inventory revisions', async () => {
+  const client = fixture()
+  const first = { token: 'first', expectedRevision: '12', plugin: row, requiredPermissions: ['clipboard.write' as const] }
+  const second = { ...first, token: 'second', plugin: { ...row, name: '新插件', pluginId: 'com.test.new' }, requiredPermissions: [] }
+  const prepare: MacPluginManagementClient['prepare'] = async ({ expectedRevision }) => ({
+    previews: [first, second].map(p => ({ ...p, expectedRevision })), rejected: [{ file: 'windows.uipilot-plugin', reason: 'incompatiblePlatform' }],
+  })
+  await act(async () => root.render(<MacPluginManagement client={{ ...client, prepare }} />))
+  await click('选择插件包')
+  const dialog = () => document.querySelector('[role=dialog]')!
+  expect(dialog().textContent).toContain('替换 1.0.0')
+  expect(dialog().textContent).toContain('新插件')
+  expect(dialog().textContent).toContain('未声明支持 macOS')
+  expect(client.commit).not.toHaveBeenCalled()
+  await click('确认批量安装')
+  expect(client.commit.mock.calls).toEqual([
+    [{ token: 'first', expectedRevision: '12', approvedPermissions: ['clipboard.write'] }],
+    [{ token: 'second', expectedRevision: '13', approvedPermissions: [] }],
+  ])
+  expect(dialog().textContent).toContain('已安装 2 个，共选择 3 个')
+  await click('完成')
+  await click('选择插件包')
+  await click('取消安装')
+  expect(client.cancel.mock.calls).toEqual([[{ token: 'first' }], [{ token: 'second' }]])
+})
+
+it.each([
+  ['runtimeNotReady', 2, '已安装 1 个'],
+  ['pluginManagementCommitUncertain', 1, '未执行'],
+])('handles batch commit failure %s without retrying the failed item', async (failure, calls, result) => {
+  const client = fixture()
+  const previews = ['first', 'second'].map(token => ({
+    token, expectedRevision: '12', requiredPermissions: [],
+    plugin: { ...row, pluginId: 'com.test.' + token, name: token },
+  }))
+  client.commit.mockRejectedValueOnce(failure)
+  await act(async () => root.render(<MacPluginManagement client={{ ...client, prepare: async () => ({ previews, rejected: [] }) }} />))
+  await click('选择插件包')
+  await click('确认批量安装')
+  expect(client.commit).toHaveBeenCalledTimes(calls as number)
+  expect(document.querySelector('[role=dialog]')?.textContent).toContain(result)
+})

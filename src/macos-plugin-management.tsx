@@ -9,7 +9,7 @@ import type { HotkeyRecordingPhase } from './launcher-core'
 import { Button, Checkbox, Input, Modal, Select, Switch, type SwitchProps } from 'antd'
 import { ArrowLeft, FolderOpen, Globe, Link, RefreshCw, Star, Upload } from 'lucide-react'
 import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react'
-import type { MacBuiltinFeature, MacBuiltinRow, MacPluginPermission, MacPluginManagementClient, MacPluginPreview, MacPluginRow, MacPluginSnapshot, OrdinarySetting, SettingValues } from './macos-plugin-management-client'
+import type { MacBuiltinFeature, MacBuiltinRow, MacPluginPermission, MacPluginManagementClient, MacPluginBatch, MacPluginPreview, MacPluginRow, MacPluginSnapshot, OrdinarySetting, SettingValues } from './macos-plugin-management-client'
 import { formatPublicPluginDiagnostics, type LauncherClient, type PublicPluginDiagnosticReport } from './protocol'
 import './macos-plugin-management.css'
 
@@ -17,6 +17,8 @@ export interface MacPluginManagementStatus { message: string; tone: 'default' | 
 export interface MacPluginCommandTarget { pluginId: string; commandId: string }
 export interface MacPluginManagementHandle { requestLeave: (action: () => void) => void; back: () => boolean; focusFilter: () => void }
 const errors: Record<string, string> = {
+  duplicatePluginId: '已选择相同插件 ID 的其他包。',
+  tooManyPluginArchives: '每次最多选择 32 个插件包。',
   refreshTargetMismatch: '请选择当前已安装插件的开发目录。',
   refreshVersionMismatch: '重新载入要求所选目录与已安装版本相同。升级请使用“从开发目录更新”。',
   runtimeNotReady: '当前宿主无法确认此开发目录的 Runtime 已就绪，已保留原安装和配置。',
@@ -169,6 +171,8 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
   const [needsReview, setNeedsReview] = useState(false)
   const [refreshPreview, setRefreshPreview] = useState(false)
   const [prepared, setPrepared] = useState<MacPluginPreview | null>(null)
+  const [batch, setBatch] = useState<MacPluginBatch | null>(null)
+  const batchRef = useRef<MacPluginBatch | null>(null)
   const preparedRef = useRef<MacPluginPreview | null>(null)
   const [installOutcome, setInstallOutcome] = useState<InstallOutcome | null>(null)
   const installOrigin = useRef<HTMLElement | null>(null)
@@ -253,8 +257,13 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
     finally { finish(epoch) }
   }
   useEffect(() => {
-    generation.current++; live.current = true; pending.current = false; setBuiltins([]); setSnapshot(null); setSelected(null); clearDrafts(); setPrepared(null); setInstallOutcome(null); setLeave(null); setRemoveOpen(null); setSecretEdit(null); setNeedsReview(false); void reload(false)
-    return () => { generation.current++; live.current = false; const p = preparedRef.current; preparedRef.current = null; if (p) void client?.cancel({ token: p.token }).catch(() => {}) }
+    generation.current++; live.current = true; pending.current = false; setBuiltins([]); setSnapshot(null); setSelected(null); clearDrafts(); setPrepared(null); setBatch(null); setInstallOutcome(null); setLeave(null); setRemoveOpen(null); setSecretEdit(null); setNeedsReview(false); void reload(false)
+    return () => {
+      generation.current++; live.current = false
+      const previews = batchRef.current?.previews ?? (preparedRef.current ? [preparedRef.current] : [])
+      preparedRef.current = null; batchRef.current = null
+      for (const item of previews) void client?.cancel({ token: item.token }).catch(() => {})
+    }
     // The client is a stable host-owned instance with a cross-mount operation queue.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client])
@@ -342,13 +351,21 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
     }
     const epoch = generation.current
     try {
-      const p = await client.prepare({ kind, expectedRevision: snapshot.revision, ...(refresh ? { refreshTarget: expectedPluginId } : {}) })
-      if (!owns(epoch)) { if (p) await client.cancel({ token: p.token }); return }
-      if (p && p.expectedRevision !== snapshot.revision) {
-        await client.cancel({ token: p.token })
+      const selection = await client.prepare({ kind, expectedRevision: snapshot.revision, ...(refresh ? { refreshTarget: expectedPluginId } : {}) })
+      const group = selection && 'previews' in selection ? selection : null
+      const p = selection && 'plugin' in selection ? selection : group?.previews[0] ?? null
+      const previews = group?.previews ?? (p ? [p] : [])
+      if (!owns(epoch) || previews.some(item => item.expectedRevision !== snapshot.revision)) {
+        for (const item of previews) await client.cancel({ token: item.token })
         if (owns(epoch)) { setNeedsReview(true); reportFailure('插件清单已变化，请刷新后重试。') }
         return
       }
+      if (group && !p) {
+        setInstallOutcome({ title: '无法导入插件', message: '所选文件中没有可安装的插件包。', tone: 'error',
+          details: group.rejected.map(r => r.file + '：' + message(r.reason)) })
+        return
+      }
+      batchRef.current = group; setBatch(group)
       if (p && expectedPluginId && p.plugin.pluginId !== expectedPluginId) {
         await client.cancel({ token: p.token })
         if (owns(epoch)) reportFailure('所选目录的插件 ID 与当前插件不一致，请重新选择开发目录。')
@@ -358,7 +375,7 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
     } catch (e) {
       if (owns(epoch)) {
         reportFailure(message(e))
-        if (!['refreshTargetMismatch','refreshVersionMismatch','incompatiblePlatform','incompatibleApi','unsupportedPermission','pluginManagementInvalidPackage'].includes(errorCode(e))) setNeedsReview(true)
+        if (!['refreshTargetMismatch','refreshVersionMismatch','incompatiblePlatform','incompatibleApi','unsupportedPermission','pluginManagementInvalidPackage','tooManyPluginArchives'].includes(errorCode(e))) setNeedsReview(true)
       }
     }
     finally { finish(epoch) }
@@ -377,7 +394,9 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
     if (!prepared || !client || !begin()) return
     const epoch = generation.current
     const p = prepared; preparedRef.current = null
-    try { await client.cancel({ token: p.token }) }
+    const items = batchRef.current?.previews ?? [p]
+    batchRef.current = null; setBatch(null)
+    try { await Promise.all(items.map(item => client.cancel({ token: item.token }))) }
     catch (e) { if (owns(epoch)) setInstallOutcome({ title: '无法取消确认', message: message(e), tone: 'error' }) }
     finally { if (owns(epoch)) setPrepared(null); finish(epoch) }
   }
@@ -386,6 +405,38 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
     const epoch = generation.current
     const p = prepared; preparedRef.current = null
     try {
+      if (batch) {
+        const details = batch.rejected.map(r => r.file + '：' + message(r.reason))
+        let revision = p.expectedRevision
+        let completed = 0
+        let stop = false
+        for (const item of batch.previews) {
+          if (!owns(epoch)) return
+          if (stop) {
+            details.push(item.plugin.name + '：未执行')
+            await client.cancel({ token: item.token }).catch(() => {})
+            continue
+          }
+          try {
+            const value = await client.commit({ token: item.token, expectedRevision: revision, approvedPermissions: item.requiredPermissions })
+            if (!owns(epoch)) return
+            revision = value.revision; publish(value); completed++
+            details.push(item.plugin.name + '：已安装 ' + item.plugin.version)
+          } catch (e) {
+            if (!owns(epoch)) return
+            const reason = errorCode(e) === 'runtimeNotReady' ? '插件 Runtime 未就绪，安装未完成。' : message(e)
+            details.push(item.plugin.name + '：' + reason)
+            await client.cancel({ token: item.token }).catch(() => {})
+            stop = !['runtimeNotReady', 'pluginManagementConflict', 'pluginCleanupPending'].includes(errorCode(e))
+          }
+        }
+        if (owns(epoch)) {
+          setNeedsReview(stop)
+          setInstallOutcome({ title: '批量安装结果', message: `已安装 ${completed} 个，共选择 ${details.length} 个。`,
+            details, tone: completed === details.length ? 'success' : 'error' })
+        }
+        return
+      }
       const value = await client.commit({ token: p.token, expectedRevision: p.expectedRevision, approvedPermissions: p.requiredPermissions })
       if (owns(epoch)) {
         publish(value)
@@ -410,7 +461,10 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
         setNeedsReview(!readinessFailed)
       }
     }
-    finally { if (owns(epoch)) setPrepared(null); finish(epoch) }
+    finally {
+      if (owns(epoch)) { setPrepared(null); setBatch(null); batchRef.current = null }
+      finish(epoch)
+    }
   }
   const commandName = (commandDraft ?? command?.name ?? '').trim().replace(/^\//, '')
   const invalidCommand = !/^[a-z][a-z0-9-]{0,31}$/.test(commandName)
@@ -658,10 +712,17 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
       </section>}</div>
     </section> : <p>插件已不在当前安装清单中，请返回列表。</p>}
     <Modal title="放弃未保存修改？" open={!!leave} onCancel={() => setLeave(null)} footer={<><Button onClick={() => setLeave(null)}>取消</Button><Button danger onClick={() => { const action = leave; setLeave(null); clearDrafts(); action?.() }}>放弃修改</Button></>}><p>尚未保存的修改将被放弃。</p></Modal>
-    {(prepared || installOutcome) && <PluginInstallDialog outcome={installOutcome} operation={refreshPreview ? 'developmentRefresh' : installed ? 'replace' : 'install'}
-      plugin={prepared ? { ...prepared.plugin, previousVersion: installed?.version } : undefined} busy={busy} canConfirm={previewCurrent}
+    {(prepared || installOutcome) && <PluginInstallDialog outcome={installOutcome} operation={batch ? 'batch' : refreshPreview ? 'developmentRefresh' : installed ? 'replace' : 'install'}
+      plugin={prepared && !batch ? { ...prepared.plugin, previousVersion: installed?.version } : undefined} busy={busy} canConfirm={previewCurrent}
       onCommit={() => void commit()} onCancel={installOutcome ? dismissInstallOutcome : () => void cancel()}>
-      {!prepared ? null : !previewCurrent ? <p>插件清单已变化，请取消并重新选择。</p> : <>
+      {!prepared ? null : !previewCurrent ? <p>插件清单已变化，请取消并重新选择。</p> : batch ? <>
+        {batch.previews.map(item => {
+          const previous = snapshot?.plugins.find(p => p.pluginId === item.plugin.pluginId)
+          return <section key={item.token}><h4>{item.plugin.name} · {previous ? `替换 ${previous.version} → ` : '安装 '}{item.plugin.version}</h4>
+            <InstallPermissions prepared={item} installed={previous} /></section>
+        })}
+        {batch.rejected.length > 0 && <><h4>将跳过</h4><ul>{batch.rejected.map((r, i) => <li key={i}>{r.file}：{message(r.reason)}</li>)}</ul></>}
+      </> : <>
         {refreshPreview && <p>已核对插件标识和版本。提交前需要确认此目录的 Runtime 就绪。</p>}
         {fileWindow(prepared.plugin) && !canRun(prepared.plugin) ? <p>{windowAvailability}</p> : !canRun(prepared.plugin) && <p>当前 Mac 暂不能运行此插件。</p>}
         <InstallPermissions prepared={prepared} installed={installed} />

@@ -6,7 +6,7 @@ pub(crate) use crate::public_plugins::management_macos::ManagementState;
 use crate::{
     host_capabilities::require_main,
     public_plugins::management_macos::{
-        Error, Management, ManagementEpoch, Preview, Selection, Snapshot, SourceKind,
+        ArchiveBatch, Error, Management, ManagementEpoch, Preview, Selection, Snapshot, SourceKind, MAX_ARCHIVE_SELECTION,
     },
 };
 use block2::RcBlock;
@@ -235,11 +235,14 @@ pub(crate) async fn list_macos_plugins(window: WebviewWindow) -> Result<Snapshot
     require_main(&window)?;
     work(&window, |m| m.list()).await
 }
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum InstallSelection { Single(Preview), Batch(ArchiveBatch) }
 #[tauri::command]
 pub(crate) async fn prepare_macos_plugin_install(
     window: WebviewWindow,
     input: PrepareInput,
-) -> Result<Option<Preview>, &'static str> {
+) -> Result<Option<InstallSelection>, &'static str> {
     require_main(&window)?;
     let selection = work(&window, move |m| {
         m.reserve_target(input.kind, &input.expected_revision, input.refresh_target)
@@ -247,19 +250,20 @@ pub(crate) async fn prepare_macos_plugin_install(
     .await?;
     let picked = choose(&window, input.kind, selection.clone()).await;
     match picked {
-        Ok(source) => {
+        Ok(sources) => {
             work(&window, move |m| {
-                let path = source
-                    .as_ref()
-                    .map(|s| s.url.to_file_path().ok_or(Error::InvalidPackage))
-                    .transpose()?;
-                // source retains the URL and any successful sandbox extension until
-                // the complete bounded snapshot is captured (including error paths).
-                let result = m.selected(selection, path.as_deref());
-                drop(source);
+                let paths = sources.iter().map(|s| s.path().map_err(|_| Error::InvalidPackage))
+                    .collect::<Result<Vec<_>, _>>();
+                let result = match paths {
+                    Ok(paths) if paths.len() > 1 => m.selected_archives(selection, &paths)
+                        .map(|batch| Some(InstallSelection::Batch(batch))),
+                    Ok(paths) => m.selected(selection, paths.first().map(|p| p.as_path()))
+                        .map(|preview| preview.map(InstallSelection::Single)),
+                    Err(error) => { m.selected(selection, None)?; Err(error) }
+                };
+                drop(sources);
                 result
-            })
-            .await
+            }).await
         }
         Err(error) => {
             let _ = work(&window, move |m| m.selected(selection, None)).await;
@@ -363,10 +367,10 @@ async fn choose(
     window: &WebviewWindow,
     kind: SourceKind,
     selection: Selection,
-) -> Result<Option<PickedSource>, &'static str> {
+) -> Result<Vec<PickedSource>, &'static str> {
     require_main(window)?;
     let state = window.app_handle().state::<Arc<ManagementState>>().inner().clone();
-    choose_panel(window, Picker::Plugin(kind), move || state.selection_current(&selection)).await
+    choose_sources(window, Picker::Plugin(kind), move || state.selection_current(&selection)).await
 }
 pub(crate) async fn choose_quicklink_icon_file(window: &WebviewWindow, epoch: crate::public_plugins::management_macos::ManagementEpoch) -> Result<Option<PickedSource>, &'static str> {
     require_main(window)?;
@@ -384,7 +388,7 @@ impl Picker {
     fn config(self) -> (bool, &'static str, &'static str, &'static str) {
         match self {
             Self::Plugin(SourceKind::Directory) => (true,"选择开发目录","检查插件","请选择包含 plugin.json 的目录。"),
-            Self::Plugin(SourceKind::Archive) => (false,"选择插件包","检查插件","请选择 .uipilot-plugin 文件。"),
+            Self::Plugin(SourceKind::Archive) => (false,"选择插件包","检查插件","可多选 .uipilot-plugin 文件。"),
             Self::Icon => (false,"选择 128×128 PNG 图标","选择图标","选择 128×128 PNG 图片，最大 256 KiB。"),
             #[cfg(feature="macos-plugin-runtime-acceptance")]
             Self::HistoryFolder => (true,"选择文件历史目录","授权此目录","仅在本次 UiPilot 会话中，允许当前插件收集和复制所选目录内的文件引用。复制仍需单独授权。"),
@@ -392,6 +396,10 @@ impl Picker {
     }
 }
 async fn choose_panel(window: &WebviewWindow, picker: Picker, current: impl Fn() -> bool + Send + 'static) -> Result<Option<PickedSource>, &'static str> {
+    choose_sources(window, picker, current).await.map(|mut sources| sources.pop())
+}
+
+async fn choose_sources(window: &WebviewWindow, picker: Picker, current: impl Fn() -> bool + Send + 'static) -> Result<Vec<PickedSource>, &'static str> {
     require_main(window)?;
     let (send, receive) = oneshot::channel();
     let window_copy = window.clone();
@@ -427,7 +435,7 @@ async fn choose_panel(window: &WebviewWindow, picker: Picker, current: impl Fn()
             let (directories,title,prompt,message) = picker.config();
             panel.setCanChooseDirectories(directories);
             panel.setCanChooseFiles(!directories);
-            panel.setAllowsMultipleSelection(false);
+            panel.setAllowsMultipleSelection(matches!(picker, Picker::Plugin(SourceKind::Archive)));
             panel.setCanCreateDirectories(false);
             panel.setResolvesAliases(false);
             panel.setTitle(Some(&NSString::from_str(title)));
@@ -443,7 +451,11 @@ async fn choose_panel(window: &WebviewWindow, picker: Picker, current: impl Fn()
                     DIALOG_ACTIVE.store(false, Ordering::Release);
                     crate::macos_host::after_management_dialog(&completion_app);
                     if response == NSModalResponseCancel {
-                        Ok(None)
+                        Ok(Vec::new())
+                    } else if response == NSModalResponseOK && matches!(picker, Picker::Plugin(SourceKind::Archive)) {
+                        let urls = panel.URLs();
+                        if urls.count() > MAX_ARCHIVE_SELECTION { Err("tooManyPluginArchives") }
+                        else { Ok(urls.iter().map(PickedSource::new).collect()) }
                     } else if response == NSModalResponseOK {
                         panel.URL().map(|url| match picker {
                             // AppKit has already started access for a user-selected directory.
@@ -458,7 +470,7 @@ async fn choose_panel(window: &WebviewWindow, picker: Picker, current: impl Fn()
                                 PickedSource {url,accessed:true,picker_identity}
                             },
                             _ => PickedSource::new(url),
-                        }).map(Some).ok_or(FAILED)
+                        }).map(|source| vec![source]).ok_or(FAILED)
                     } else {
                         Err(FAILED)
                     }
