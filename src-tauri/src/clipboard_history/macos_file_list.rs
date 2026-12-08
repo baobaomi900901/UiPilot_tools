@@ -392,11 +392,10 @@ pub(super) fn read_offer(
         return Err(StoreError::InvalidInput);
     }
     let kind = NSString::from_str("public.file-url");
-    let marker = NSString::from_str("com.uipilot.history-copy");
     for item in items.iter() {
-        let types = item.types();
-        if types.len() > 32 || !types.iter().any(|t| t == kind) || types.iter().any(|t| t == marker)
-        {
+        let types = super::macos_observer::offer_types(&item).map_err(|_| StoreError::InvalidInput)?;
+        if !types.iter().any(|t| t == "public.file-url")
+            || types.iter().any(|t| super::macos_observer::suppress_history(t)) {
             return Err(StoreError::InvalidInput);
         }
     }
