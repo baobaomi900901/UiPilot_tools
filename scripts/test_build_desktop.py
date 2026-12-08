@@ -63,6 +63,13 @@ class DesktopBuildTests(unittest.TestCase):
                 self.assertEqual(command[command.index("--cmake") + 1], root / "cmake")
                 self.assertEqual(app.parent, command[command.index("--output") + 1])
 
+                with patch("package.read_json", return_value={"macos_screenshot_packages": "inputs",
+                          "macos_cef_archive": "cef.tar.bz2", "macos_cmake": "cmake"}):
+                    build_mac(None, "0.22.1-dev")
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index("--provider") + 1], root / "inputs/provider")
+                self.assertEqual(command[command.index("--hover-preview") + 1], root / "inputs/hover-preview")
+
     @unittest.skipIf(os.name == "nt", "uses POSIX executable fixtures for the Mac build")
     def test_cached_arm_compiler_after_incompatible_path_compiler(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -52,16 +52,22 @@ def mac_build_environment():
 
 def build_mac(reviewed_app, version):
     local_runtime = []
+    inputs = ["--reviewed-g0-app", reviewed_app] if reviewed_app else []
     if version.endswith("-dev"):
         config = ROOT / ".uipilot-local.json"
         saved = package.read_json(config) if config.is_file() else {}
         if reviewed_app is None:
-            source = os.environ.get("UIPILOT_REVIEWED_G0_APP") or saved.get("macos_reviewed_g0_app")
-            if not isinstance(source, str) or not source.strip():
-                raise ValueError("Mac 测试版需要已审核的元素探测组件。请将含两个 helper 的 App 路径"
-                                 "写入 .uipilot-local.json 的 macos_reviewed_g0_app，"
-                                 "或通过 --reviewed-g0-app 指定。")
-            reviewed_app = (ROOT / Path(source).expanduser()).resolve(strict=True)
+            explicit = os.environ.get("UIPILOT_REVIEWED_G0_APP")
+            packages = saved.get("macos_screenshot_packages")
+            if packages and not explicit:
+                base = (ROOT / Path(packages).expanduser()).resolve()
+                inputs = ["--provider", base / "provider", "--hover-preview", base / "hover-preview"]
+            else:
+                source = explicit or saved.get("macos_reviewed_g0_app")
+                if not source or not (ROOT / Path(source).expanduser()).is_dir():
+                    raise ValueError(f"找不到已审核的截图组件来源（{source or '未配置'}）。"
+                                     "请检查 .uipilot-local.json 的 macos_screenshot_packages 或 macos_reviewed_g0_app。")
+                inputs = ["--reviewed-g0-app", (ROOT / Path(source).expanduser()).resolve(strict=True)]
         archive = os.getenv("UIPILOT_CEF_ARCHIVE") or saved.get("macos_cef_archive")
         cmake = os.getenv("UIPILOT_CMAKE") or saved.get("macos_cmake") or shutil.which("cmake")
         if not archive or not cmake:
@@ -72,12 +78,12 @@ def build_mac(reviewed_app, version):
     env = mac_build_environment()
     parent = OUTPUT / "macos"
     parent.mkdir(parents=True, exist_ok=True)
-    if reviewed_app:
+    if inputs:
         # The existing builder verifies the upstream manifest, embedded helpers and signature.
         print("嵌入并校验 Mac ACC 元素探测组件（仅供内部使用）", flush=True)
         destination = parent / (f"elements-{version}-" + uuid4().hex[:12])
         run(sys.executable, "scripts/build-macos-screenshot-elements.py",
-            "--reviewed-g0-app", reviewed_app, "--output", destination, "--app-version", version, *local_runtime, env=env)
+            *inputs, "--output", destination, "--app-version", version, *local_runtime, env=env)
         if local_runtime:
             print("可将此 App 拖入「应用程序」后使用。")
         return destination / "UiPilot_tools.app"
