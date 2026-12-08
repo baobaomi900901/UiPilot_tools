@@ -47,7 +47,7 @@ npm run tauri -- build # 原生应用构建
 
 在仓库根目录使用 Python 3.10+、Node.js 22+，首次构建或更新依赖锁文件后先运行 `npm ci --include=dev`。以下命令在 macOS 用 `python3`，Windows 用 `python`。
 
-在终端运行 `uv run scripts/build-desktop.py` 进入菜单。用 ↑ / ↓ 切换目标，回车确认。选择「打包插件」后，回车勾选或取消一个插件，可连续选择多个；最后移到「打包所选插件」并回车。列表标出每个插件支持的平台，脚本按声明校验同一份归档。Esc 退出菜单。以下显式命令可用于自动化。
+在终端运行 `uv run scripts/build-desktop.py` 进入菜单。Mac 上显示 Mac 主程序和插件，Windows 上显示 Windows 主程序和插件。用 ↑ / ↓ 切换目标，回车确认。选择「打包插件」后，回车勾选或取消一个插件，可连续选择多个；最后移到「打包所选插件」并回车。列表标出每个插件支持的平台，脚本按声明校验同一份归档。Esc 退出菜单。以下显式命令可用于自动化。
 
 | 目标 | 命令 | 产物 |
 | --- | --- | --- |
@@ -56,7 +56,7 @@ npm run tauri -- build # 原生应用构建
 | 两端共用的五个业务插件 | `python3 scripts/build-desktop.py plugins` | `artifacts/packages/desktop-plugins/` 下本次构建目录，包含五个插件包及 SHA256SUMS |
 | 单个双端插件 | `python3 scripts/build-desktop.py plugins --source examples/public-plugins/com.uipilot.notes/package` | 同一归档依次通过 Windows 与 macOS 签名宿主配置的静态校验 |
 
-Windows 构建需要 x64 MSVC Rust 工具链、C++ 构建工具和兼容的独立 rust_uia 源码（可用 `UIPILOT_RUST_UIA_ROOT` 指定）。Mac 构建需要 Apple Silicon 原生 Node、仓库指定的 Rust 和 macOS SDK。需要截图控件吸附时，用 Python 3.11+ 在干净的提交上运行 `python3 scripts/build-desktop.py macos --reviewed-g0-app "/绝对路径/UiPilot_tools.app"`，传入包含两个已审核 helper 的旧组合包。脚本会校验组件并给出新 App 的独立位置；该组合包仅供内部使用。
+Windows 构建需要 x64 MSVC Rust 工具链、C++ 构建工具和兼容的独立 rust_uia 源码（可用 `UIPILOT_RUST_UIA_ROOT` 指定）。Mac 构建需要 Apple Silicon 原生 Node、仓库指定的 Rust 和 macOS SDK。脚本优先使用当前终端的原生 Rust，其次检查 Cargo 的 bin 目录和已有的 `~/Library/Caches/UiPilotBuild/toolchain/bin`。需要截图控件吸附时，用 Python 3.11+ 在干净的提交上运行 `python3 scripts/build-desktop.py macos --reviewed-g0-app "/绝对路径/UiPilot_tools.app"`，传入包含两个已审核 helper 的旧组合包。脚本会校验组件并给出新 App 的独立位置；该组合包仅供内部使用。
 
 双端插件使用共同的 SDK 能力，在 `plugin.json` 中声明支持 Windows 和 macOS。每个插件生成一份归档，两端使用相同的 SHA-256。Mac 普通主程序支持插件管理；实际运行 Return、Panel 和 Window 的专用宿主按[本机插件验收说明](docs/testing/macos-local-plugin-qa.md)组装。
 

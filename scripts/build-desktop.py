@@ -2,6 +2,7 @@
 """Build UiPilot desktop hosts or shared Windows/macOS plugin archives."""
 import argparse
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -17,27 +18,55 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "artifacts/packages"
 
 
-def run(*args):
-    subprocess.run(args, cwd=ROOT, check=True)
+def run(*args, env=None):
+    subprocess.run(args, cwd=ROOT, env=env, check=True)
+
+
+def mac_build_environment():
+    env = os.environ.copy()
+    cache = Path.home() / "Library/Caches/UiPilotBuild"
+    original_path = env.setdefault("PATH", os.defpath)
+    cargo_home = Path(env.get("CARGO_HOME") or Path.home() / ".cargo")
+    for directory in (None, cargo_home / "bin", cache / "toolchain/bin"):
+        if directory is not None:
+            if not all(os.access(directory / tool, os.X_OK) for tool in ("rustc", "cargo")):
+                continue
+            env["PATH"] = str(directory) + os.pathsep + original_path
+        if not all(shutil.which(tool, path=env["PATH"]) for tool in ("rustc", "cargo")):
+            continue
+        compiler = subprocess.run(["rustc", "-vV"], cwd=ROOT, env=env, text=True, capture_output=True)
+        if compiler.returncode or "host: aarch64-apple-darwin" not in compiler.stdout.splitlines():
+            continue
+        if subprocess.run(["cargo", "-V"], cwd=ROOT, env=env, capture_output=True).returncode:
+            continue
+        if directory == cache / "toolchain/bin":
+            if (cache / "cargo").is_dir():
+                env.setdefault("CARGO_HOME", str(cache / "cargo"))
+            env.setdefault("CARGO_TARGET_DIR", str(cache / "target"))
+        print(f"使用 Mac 原生 Rust：{shutil.which('rustc', path=env['PATH'])}", flush=True)
+        return env
+    raise ValueError("找不到可运行的 aarch64-apple-darwin rustc 和 cargo。"
+                     "请启用 rust-toolchain.toml 指定的原生 Rust 工具链后重试。")
 
 
 def build_mac(reviewed_app):
+    env = mac_build_environment()
     parent = OUTPUT / "macos"
     parent.mkdir(parents=True, exist_ok=True)
     if reviewed_app:
         # The existing builder verifies the upstream manifest, embedded helpers and signature.
         destination = parent / ("elements-" + uuid4().hex)
         run(sys.executable, "scripts/build-macos-screenshot-elements.py",
-            "--reviewed-g0-app", reviewed_app, "--output", destination)
+            "--reviewed-g0-app", reviewed_app, "--output", destination, env=env)
         return destination / "UiPilot_tools.app"
 
     run("node", "scripts/platform-launcher.mjs", "tauri", "build", "--bundles", "app",
         "--features", "macos-screenshot-preview,macos-find-preview",
         "--config", "src-tauri/tauri.macos-screenshot.conf.json",
-        "--config", "src-tauri/tauri.macos-find-documents.conf.json", "--", "--locked")
+        "--config", "src-tauri/tauri.macos-find-documents.conf.json", "--", "--locked", env=env)
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--no-deps", "--format-version", "1",
-         "--manifest-path", "src-tauri/Cargo.toml"], cwd=ROOT)
+         "--manifest-path", "src-tauri/Cargo.toml"], cwd=ROOT, env=env)
     bundle = Path(json.loads(metadata)["target_directory"]) / "aarch64-apple-darwin/release/bundle/macos"
     app = bundle / "UiPilot_tools.app"
     with tempfile.TemporaryDirectory(dir=parent) as staging:
@@ -47,6 +76,15 @@ def build_mac(reviewed_app):
         destination = parent / ("UiPilot-" + uuid4().hex[:12] + ".app")
         candidate.rename(destination)
     return destination
+
+
+def menu_targets(host):
+    targets = []
+    if host == "win32":
+        targets.append(("windows", "打包 Windows 程序主体"))
+    elif host == "darwin":
+        targets.append(("macos", "打包 Mac 程序主体"))
+    return targets + [("plugins", "打包插件")]
 
 
 def menu(mode, labels):
@@ -102,10 +140,11 @@ def main():
             parser.error("非交互环境请指定 windows、macos 或 plugins")
         if not shutil.which("node"):
             parser.error("请先安装 Node.js 22 或更新版本")
-        choice = menu("target", ["打包 Windows 程序主体", "打包 Mac 程序主体", "打包插件"])
+        targets = menu_targets(sys.platform)
+        choice = menu("target", [label for _, label in targets])
         if choice is None:
             return 0
-        args.target = ("windows", "macos", "plugins")[choice[0]]
+        args.target = targets[choice[0]][0]
     if args.source and args.target != "plugins":
         parser.error("--source 仅用于 plugins")
     if args.reviewed_g0_app and args.target != "macos":
