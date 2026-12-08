@@ -1,7 +1,8 @@
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <ApplicationServices/ApplicationServices.h>
 
-// A target retains the precise application instance, focused window and element.
+// A target retains the original app instance and window, plus the focused element when exposed.
 // AXIsProcessTrusted never prompts. No synthetic copy or pasteboard read occurs.
 @interface UiSelectionTarget : NSObject
 @property(strong) NSRunningApplication *application;
@@ -9,6 +10,7 @@
 @property(strong) id windowElement;
 @property(strong) id focusedElement;
 @property BOOL paste;
+@property BOOL historyWindowOnly;
 @end
 @implementation UiSelectionTarget
 @end
@@ -87,6 +89,13 @@ static id pasteOwnerWindow(id focus,pid_t pid,double deadline,NSString *__strong
 static BOOL missingField(id focus,AXError status,id app,id window) {
     return missing(status) || (status==kAXErrorSuccess && ([focus isEqual:app] || [focus isEqual:window]));
 }
+// A window-only binding can be consumed solely by an explicit history paste.
+static BOOL historyWindowAvailable(UiSelectionTarget *target,id window,double deadline) {
+    if (IsSecureEventInputEnabled() || !ownedElement(window,target.application.processIdentifier)) return NO;
+    if (![attribute(window,kAXRoleAttribute,deadline) isEqual:(__bridge NSString *)kAXWindowRole]) return NO;
+    id windows=attribute(target.axApplication,kAXWindowsAttribute,deadline);
+    return [windows isKindOfClass:NSArray.class] && [windows containsObject:window] && now()<=deadline;
+}
 static BOOL readPasteFocus(UiSelectionTarget *target,double deadline,BOOL bind,NSString *__strong *reason) {
     AXError ws,fs;
     id win=checkedAttribute(target.axApplication,kAXFocusedWindowAttribute,deadline,&ws);
@@ -103,6 +112,13 @@ static BOOL readPasteFocus(UiSelectionTarget *target,double deadline,BOOL bind,N
         id system=CFBridgingRelease(AXUIElementCreateSystemWide());
         if (!system) { failure(reason,@"system_focus_root",kAXErrorCannotComplete); return NO; }
         focus=checkedAttribute(system,kAXFocusedUIElementAttribute,deadline,&fs);
+        if (missingField(focus,fs,target.axApplication,win) && (bind || target.historyWindowOnly)) {
+            if (!historyWindowAvailable(target,win,deadline) || (!bind && ![win isEqual:target.windowElement])) {
+                failure(reason,@"history_window_unavailable",fs); return NO;
+            }
+            if (bind) { target.windowElement=win; target.focusedElement=nil; target.historyWindowOnly=YES; }
+            return YES;
+        }
         if (!ownedElement(focus,target.application.processIdentifier) || missingField(focus,fs,target.axApplication,win)) {
             failure(reason,@"system_focused_element",fs); return NO;
         }
@@ -120,7 +136,10 @@ static BOOL readPasteFocus(UiSelectionTarget *target,double deadline,BOOL bind,N
         }
     }
     if (now()>deadline) { failure(reason,@"focus_deadline",kAXErrorCannotComplete); return NO; }
-    if (bind) { target.windowElement=owner; target.focusedElement=focus; return YES; }
+    if (bind) { target.windowElement=owner; target.focusedElement=focus; target.historyWindowOnly=NO; return YES; }
+    // A subsequently exposed field must belong to that same window and be safe.
+    if (target.historyWindowOnly) return [owner isEqual:target.windowElement] && historyWindowAvailable(target,owner,deadline)
+        && permitsText(focus,deadline);
     return [focus isEqual:target.focusedElement] && [owner isEqual:target.windowElement];
 }
 static BOOL matchesTarget(UiSelectionTarget *target,double deadline) {
@@ -149,6 +168,12 @@ static BOOL pasteTargetWhileInactive(UiSelectionTarget *target,double deadline) 
     if ([focus isEqual:window] || [focus isEqual:target.axApplication]) {
         focus=checkedAttribute(target.windowElement,kAXFocusedUIElementAttribute,deadline,&focusStatus);
     }
+    if (target.historyWindowOnly) {
+        if (!historyWindowAvailable(target,target.windowElement,deadline)) return NO;
+        if (missingField(focus,focusStatus,target.axApplication,target.windowElement)) return YES;
+        return focusStatus==kAXErrorSuccess && [pasteOwnerWindow(focus,target.application.processIdentifier,deadline,NULL) isEqual:target.windowElement]
+            && permitsText(focus,deadline);
+    }
     if (!missingField(focus,focusStatus,target.axApplication,target.windowElement)
         && (focusStatus!=kAXErrorSuccess || ![focus isEqual:target.focusedElement])) return NO;
     return [pasteOwnerWindow(target.focusedElement,target.application.processIdentifier,deadline,NULL) isEqual:target.windowElement];
@@ -157,8 +182,13 @@ bool uipilot_paste_target_current(void *opaque,bool foreground) {
     UiSelectionTarget *target=(__bridge UiSelectionTarget *)opaque;
     const double deadline=now()+0.15;
     BOOL requireFocus=foreground || target.application.active;
-    return AXIsProcessTrusted() && target && (requireFocus ? current(target,deadline) : pasteTargetWhileInactive(target,deadline))
-        && permitsText(target.focusedElement,deadline);
+    return AXIsProcessTrusted() && target && !IsSecureEventInputEnabled()
+        && (requireFocus ? current(target,deadline) : pasteTargetWhileInactive(target,deadline))
+        && (target.historyWindowOnly || permitsText(target.focusedElement,deadline))
+        && !IsSecureEventInputEnabled();
+}
+bool uipilot_paste_requires_history(void *opaque) {
+    return ((__bridge UiSelectionTarget *)opaque).historyWindowOnly;
 }
 NSRunningApplication *uipilot_paste_application(void *opaque) {
     return ((__bridge UiSelectionTarget *)opaque).application;

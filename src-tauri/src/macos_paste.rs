@@ -9,6 +9,7 @@ extern "C" {
     fn uipilot_paste_begin(show:u64,eligible:bool);
     fn uipilot_paste_end();
     fn uipilot_paste_keys_released()->bool;
+    fn uipilot_history_paste_ready(show:u64,main:*mut c_void)->bool;
     fn uipilot_paste_ready(show:u64,main:*mut c_void)->bool;
     #[cfg(feature="macos-plugin-runtime-acceptance")]
     fn uipilot_history_adopt_paste(show:u64,main:*mut c_void,sequence:isize)->*mut c_void;
@@ -97,7 +98,7 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
             let current = crate::macos_host::visible_invocation(&app).filter(|show| {
                 if !app.state::<Arc<crate::public_plugins::management_macos::ManagementState>>().history_paste_role_available() { return false; }
                 app.get_webview_window("main").and_then(|window|window.ns_window().ok())
-                    .is_some_and(|window| unsafe { uipilot_paste_ready(*show,window) })
+                    .is_some_and(|window| unsafe { uipilot_history_paste_ready(*show,window) })
             });
             let _ = send.send(current);
         }).ok()?;
@@ -132,7 +133,7 @@ impl crate::public_plugins::panel_document_macos::HistoryPastePort for PanelPast
                     PastePayload::Mixed(prepared) => {
                         let management = app.state::<Arc<crate::public_plugins::management_macos::ManagementState>>().inner().clone();
                         let ready = || management.history_paste_role_available() && unsafe {
-                            uipilot_paste_ready(paste.show, window) && uipilot_paste_keys_released()
+                            uipilot_history_paste_ready(paste.show, window) && uipilot_paste_keys_released()
                         };
                         let published = match prepared.publish(&paste.lease, ready) {
                             Ok(receipt) => receipt,

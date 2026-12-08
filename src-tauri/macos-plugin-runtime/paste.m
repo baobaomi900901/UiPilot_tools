@@ -3,6 +3,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 
 extern void *uipilot_paste_bind(NSString *__strong *reason);
+extern bool uipilot_paste_requires_history(void *);
 extern bool uipilot_paste_target_current(void *,bool);
 extern NSRunningApplication *uipilot_paste_application(void *);
 
@@ -60,12 +61,13 @@ bool uipilot_paste_keys_released(void) {
     }
     return true;
 }
-bool uipilot_paste_ready(uint64_t show,void *mainWindow) {
+static bool pasteReady(uint64_t show,void *mainWindow,bool history) {
     if (!NSThread.isMainThread) return false;
     NSWindow *window=(__bridge NSWindow *)mainWindow;
     NSString *failure=nil;
     if (!target && captureFailure) failure=captureFailure;
     else if (!show || show!=targetShow || !target) failure=@"expired_target";
+    else if (!history && uipilot_paste_requires_history((__bridge void *)target)) failure=@"missing_focused_field";
     else if (!CGPreflightPostEventAccess()) failure=@"event_post_permission";
     else if (!window.isKeyWindow || !window.isVisible || window.attachedSheet || !NSRunningApplication.currentApplication.active)
         failure=@"launcher_focus";
@@ -73,6 +75,8 @@ bool uipilot_paste_ready(uint64_t show,void *mainWindow) {
     if (failure) NSLog(@"UiPilot paste target unavailable: %@",failure);
     return failure==nil;
 }
+bool uipilot_paste_ready(uint64_t show,void *mainWindow) { return pasteReady(show,mainWindow,false); }
+bool uipilot_history_paste_ready(uint64_t show,void *mainWindow) { return pasteReady(show,mainWindow,true); }
 static NSInteger writeVerifiedNonce(NSPasteboard *board, NSString *text, NSString *nonce) {
     NSPasteboardItem *item=[NSPasteboardItem new];
     if (![item setString:nonce forType:receiptType] || ![item setString:text forType:NSPasteboardTypeString]) return -1;
@@ -88,8 +92,8 @@ static NSInteger writeVerifiedNonce(NSPasteboard *board, NSString *text, NSStrin
         board.changeCount!=sequence) return -1;
     return sequence;
 }
-static void *writeReceipt(uint64_t show,void *mainWindow,const uint8_t *bytes,size_t len,size_t limit) {
-    if (!uipilot_paste_ready(show,mainWindow) || !uipilot_paste_keys_released() || !bytes || !len || len>limit || memchr(bytes,0,len)) return NULL;
+static void *writeReceipt(uint64_t show,void *mainWindow,const uint8_t *bytes,size_t len,size_t limit,bool history) {
+    if (!pasteReady(show,mainWindow,history) || !uipilot_paste_keys_released() || !bytes || !len || len>limit || memchr(bytes,0,len)) return NULL;
     NSString *text=[[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
     if (!text) return NULL;
     NSString *nonce=NSUUID.UUID.UUIDString;
@@ -100,16 +104,16 @@ static void *writeReceipt(uint64_t show,void *mainWindow,const uint8_t *bytes,si
     return (__bridge_retained void *)receipt;
 }
 void *uipilot_paste_write(uint64_t show,void *mainWindow,const uint8_t *bytes,size_t len) {
-    void *opaque=writeReceipt(show,mainWindow,bytes,len,8192);
+    void *opaque=writeReceipt(show,mainWindow,bytes,len,8192,false);
     if (opaque) ((__bridge UiPasteReceipt *)opaque).requiresAuthority=YES;
     return opaque;
 }
 void *uipilot_history_paste_write(uint64_t show,void *mainWindow,const uint8_t *bytes,size_t len) {
-    return writeReceipt(show,mainWindow,bytes,len,1024*1024);
+    return writeReceipt(show,mainWindow,bytes,len,1024*1024,true);
 }
 // The typed writer has already proved every item carries its private per-write nonce.
 void *uipilot_history_adopt_paste(uint64_t show,void *mainWindow,NSInteger sequence) {
-    if (sequence<=0 || !uipilot_paste_ready(show,mainWindow) || !uipilot_paste_keys_released() ||
+    if (sequence<=0 || !uipilot_history_paste_ready(show,mainWindow) || !uipilot_paste_keys_released() ||
         NSPasteboard.generalPasteboard.changeCount!=sequence) return NULL;
     UiPasteReceipt *receipt=[UiPasteReceipt new];
     receipt.target=target;receipt.change=sequence;receipt.show=show;receipt.requiresAuthority=YES;
@@ -157,7 +161,8 @@ static bool submitReceipt(void *opaque) {
     if (!pasteKey(&key) || !CGPreflightPostEventAccess()) return false;
     CGEventRef down=CGEventCreateKeyboardEvent(NULL,key,true), up=CGEventCreateKeyboardEvent(NULL,key,false);
     bool submit=down && up && uipilot_paste_target_current(owner,true) && uipilot_paste_keys_released()
-        && boardMatches(receipt,NSPasteboard.generalPasteboard);
+        && boardMatches(receipt,NSPasteboard.generalPasteboard)
+        && [NSWorkspace.sharedWorkspace.frontmostApplication isEqual:app] && !IsSecureEventInputEnabled();
     if (submit) {
         CGEventSetFlags(down,kCGEventFlagMaskCommand); CGEventSetFlags(up,kCGEventFlagMaskCommand);
         CGEventPostToPid(app.processIdentifier,down); CGEventPostToPid(app.processIdentifier,up);

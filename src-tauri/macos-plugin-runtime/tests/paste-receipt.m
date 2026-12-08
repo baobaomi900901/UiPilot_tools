@@ -2,6 +2,7 @@
 // clipboard, Accessibility target or synthetic input is used.
 #import "../paste.m"
 void *uipilot_paste_bind(NSString *__strong *reason) { return NULL; }
+bool uipilot_paste_requires_history(void *item) { return false; }
 bool uipilot_paste_target_current(void *item,bool active) { return false; }
 NSRunningApplication *uipilot_paste_application(void *item) { return nil; }
 

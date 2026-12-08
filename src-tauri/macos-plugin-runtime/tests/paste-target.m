@@ -1,10 +1,14 @@
 // Compile with clang -fobjc-arc -framework AppKit -framework ApplicationServices.
 // Synthetic AX objects are identities only. Every AX attribute and PID read is stubbed.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <ApplicationServices/ApplicationServices.h>
 static AXError mockTimeout(AXUIElementRef element,float timeout) { return kAXErrorSuccess; }
 static AXError mockAttribute(AXUIElementRef element,CFStringRef key,CFTypeRef *out);
 static AXError mockPid(AXUIElementRef element,pid_t *pid);
+static Boolean secureInput;
+static Boolean mockSecure(void) { return secureInput; }
+#define IsSecureEventInputEnabled mockSecure
 static id systemRoot;
 static unsigned systemReads;
 static AXUIElementRef mockSystem(void) { systemReads++; return (AXUIElementRef)CFBridgingRetain(systemRoot); }
@@ -113,6 +117,33 @@ int main(void) {
         attributes[keyFor(app)][@"AXWindows"]=@[other];
         NSString *reason=nil;
         NSCAssert(!readPasteFocus(target,now()+1,YES,&reason) && [reason hasPrefix:@"focused_owner_catalog"],@"owner must be listed");
+        // Reproduce the field-less path while keeping separate window and field bindings.
+        attributes[keyFor(app)][@"AXFocusedWindow"]=win;
+        attributes[keyFor(app)][@"AXFocusedUIElement"]=@(kAXErrorNoValue);
+        [attributes[keyFor(win)] removeObjectForKey:@"AXFocusedUIElement"];
+        attributes[keyFor(systemRoot)][@"AXFocusedUIElement"]=@(kAXErrorNoValue);
+        attributes[keyFor(app)][@"AXWindows"]=@[win,other];
+        NSCAssert(!matchesTarget(target,now()+1),@"an existing field binding cannot degrade to a window");
+        UiSelectionTarget *windowOnly=[UiSelectionTarget new];
+        windowOnly.paste=YES; windowOnly.application=target.application; windowOnly.axApplication=app;
+        NSCAssert(readPasteFocus(windowOnly,now()+1,YES,NULL) && uipilot_paste_requires_history((__bridge void *)windowOnly),@"capture original window for history");
+        NSCAssert(pasteTargetWhileInactive(windowOnly,now()+1) && matchesTarget(windowOnly,now()+1),@"same restored window, no exposed field");
+        attributes[keyFor(app)][@"AXFocusedWindow"]=other;
+        NSCAssert(!matchesTarget(windowOnly,now()+1) && !pasteTargetWhileInactive(windowOnly,now()+1),@"different focused window");
+        attributes[keyFor(app)][@"AXFocusedWindow"]=win;
+        attributes[keyFor(app)][@"AXWindows"]=@[other];
+        NSCAssert(!matchesTarget(windowOnly,now()+1),@"closed window");
+        attributes[keyFor(app)][@"AXWindows"]=@[win,other];
+        secureInput=true;
+        NSCAssert(!matchesTarget(windowOnly,now()+1) && !pasteTargetWhileInactive(windowOnly,now()+1),@"secure keyboard input");
+        secureInput=false;
+        attributes[keyFor(systemRoot)][@"AXFocusedUIElement"]=@(kAXErrorCannotComplete);
+        NSCAssert(!matchesTarget(windowOnly,now()+1),@"transport error prohibits window fallback");
+        attributes[keyFor(systemRoot)][@"AXFocusedUIElement"]=input;
+        attributes[keyFor(input)][@"AXSubrole"]=@"AXSecureTextField";
+        NSCAssert(!matchesTarget(windowOnly,now()+1),@"newly exposed secure field");
+        [attributes[keyFor(input)] removeObjectForKey:@"AXSubrole"];
+        NSCAssert(matchesTarget(windowOnly,now()+1),@"newly exposed ordinary field in the same window");
         NSCAssert(!pasteOwnerWindow(input,100,now()-1,NULL),@"deadline");
     }
     return 0;
