@@ -47,6 +47,8 @@ npm run tauri -- build # 原生应用构建
 
 在仓库根目录使用 Python 3.10+、Node.js 22+，首次构建或更新依赖锁文件后先运行 `npm ci --include=dev`。以下命令在 macOS 用 `python3`，Windows 用 `python`。
 
+在终端运行 `uv run scripts/build-desktop.py` 进入菜单。用 ↑ / ↓ 切换目标，回车确认。选择「打包插件」后，回车勾选或取消一个插件，可连续选择多个；最后移到「打包所选插件」并回车。列表标出每个插件支持的平台，脚本按声明校验同一份归档。Esc 退出菜单。以下显式命令可用于自动化。
+
 | 目标 | 命令 | 产物 |
 | --- | --- | --- |
 | Windows x64 主程序 | `python scripts/build-desktop.py windows` | `artifacts/packages/setup/` 下的 NSIS Setup，沿用现有 rust_uia 与 Everything 构建校验 |
