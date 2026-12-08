@@ -2,13 +2,14 @@
 #import <Carbon/Carbon.h>
 #import <ApplicationServices/ApplicationServices.h>
 
-extern void *uipilot_selection_bind(void);
+extern void *uipilot_paste_bind(void);
 extern bool uipilot_paste_target_current(void *,bool);
 extern NSRunningApplication *uipilot_paste_application(void *);
 
 static NSString *const receiptType=@"org.uipilot.explicit-paste-receipt";
 static id target;
 static uint64_t targetShow,lastShow;
+static NSString *captureFailure;
 
 typedef bool (*UiPasteUse)(void *);
 typedef bool (*UiHistoryAuthorize)(void *, UiPasteUse, void *);
@@ -31,18 +32,24 @@ typedef bool (*UiHistoryAuthorize)(void *, UiPasteUse, void *);
 void uipilot_paste_begin(uint64_t show,bool eligible) {
     if (!NSThread.isMainThread) return;
     lastShow=show;
-    if (!eligible) { target=nil; targetShow=0; return; }
+    if (!eligible) { target=nil; targetShow=0; captureFailure=@"capture_ineligible"; return; }
     if (!targetShow || !NSRunningApplication.currentApplication.active) {
         target=nil;
-        if (AXIsProcessTrusted() && CGPreflightPostEventAccess()) {
-            target=CFBridgingRelease(uipilot_selection_bind());
-            if (!uipilot_paste_target_current((__bridge void *)target,true)) target=nil;
+        captureFailure=nil;
+        if (!AXIsProcessTrusted()) captureFailure=@"accessibility_permission";
+        else if (!CGPreflightPostEventAccess()) captureFailure=@"event_post_permission";
+        else {
+            target=CFBridgingRelease(uipilot_paste_bind());
+            if (!target) captureFailure=@"capture_focus_or_window";
+            else if (!uipilot_paste_target_current((__bridge void *)target,true)) {
+                target=nil; captureFailure=@"capture_recheck";
+            }
         }
     }
     targetShow=show;
 }
 void uipilot_paste_end(void) {
-    if (NSThread.isMainThread) { target=nil; targetShow=0; }
+    if (NSThread.isMainThread) { target=nil; targetShow=0; captureFailure=nil; }
 }
 bool uipilot_paste_keys_released(void) {
     CGEventFlags modifiers=kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
@@ -53,10 +60,17 @@ bool uipilot_paste_keys_released(void) {
     return true;
 }
 bool uipilot_paste_ready(uint64_t show,void *mainWindow) {
-    if (!NSThread.isMainThread || !show || show!=targetShow || !target || !mainWindow || !CGPreflightPostEventAccess()) return false;
+    if (!NSThread.isMainThread) return false;
     NSWindow *window=(__bridge NSWindow *)mainWindow;
-    return window.isKeyWindow && window.isVisible && !window.attachedSheet && NSRunningApplication.currentApplication.active
-        && uipilot_paste_target_current((__bridge void *)target,false);
+    NSString *failure=nil;
+    if (!target && captureFailure) failure=captureFailure;
+    else if (!show || show!=targetShow || !target) failure=@"expired_target";
+    else if (!CGPreflightPostEventAccess()) failure=@"event_post_permission";
+    else if (!window.isKeyWindow || !window.isVisible || window.attachedSheet || !NSRunningApplication.currentApplication.active)
+        failure=@"launcher_focus";
+    else if (!uipilot_paste_target_current((__bridge void *)target,false)) failure=@"original_focus_recheck";
+    if (failure) NSLog(@"UiPilot paste target unavailable: %@",failure);
+    return failure==nil;
 }
 static NSInteger writeVerifiedNonce(NSPasteboard *board, NSString *text, NSString *nonce) {
     NSPasteboardItem *item=[NSPasteboardItem new];

@@ -1,7 +1,7 @@
 // A pasteboard double exercises the real native receipt verifier. No system
 // clipboard, Accessibility target or synthetic input is used.
 #import "../paste.m"
-void *uipilot_selection_bind(void) { return NULL; }
+void *uipilot_paste_bind(void) { return NULL; }
 bool uipilot_paste_target_current(void *item,bool active) { return false; }
 NSRunningApplication *uipilot_paste_application(void *item) { return nil; }
 

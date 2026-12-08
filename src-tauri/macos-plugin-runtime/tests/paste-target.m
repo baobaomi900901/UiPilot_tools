@@ -1,0 +1,83 @@
+// Compile with clang -fobjc-arc -framework AppKit -framework ApplicationServices.
+// Synthetic AX objects are identities only. Every AX attribute and PID read is stubbed.
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+static AXError mockTimeout(AXUIElementRef element,float timeout) { return kAXErrorSuccess; }
+static AXError mockAttribute(AXUIElementRef element,CFStringRef key,CFTypeRef *out);
+static AXError mockPid(AXUIElementRef element,pid_t *pid);
+#define AXUIElementCopyAttributeValue mockAttribute
+#define AXUIElementSetMessagingTimeout mockTimeout
+#define AXUIElementGetPid mockPid
+#import "../selection.m"
+
+@interface PasteTestApp : NSObject
+@end
+@implementation PasteTestApp
+- (pid_t)processIdentifier { return 100; }
+- (BOOL)isTerminated { return NO; }
+@end
+
+static id app, input, group, win, other;
+static NSMutableDictionary *attributes;
+static id foreign;
+static NSValue *keyFor(id node) { return [NSValue valueWithNonretainedObject:node]; }
+static AXError mockPid(AXUIElementRef element,pid_t *pid) {
+    *pid=[(__bridge id)element isEqual:foreign] ? 200 : 100;
+    return kAXErrorSuccess;
+}
+static AXError mockAttribute(AXUIElementRef element,CFStringRef key,CFTypeRef *out) {
+    id value=attributes[keyFor((__bridge id)element)][(__bridge NSString *)key];
+    *out=NULL;
+    if (!value) return kAXErrorAttributeUnsupported;
+    if ([value isKindOfClass:NSNumber.class]) return (AXError)[value intValue];
+    *out=CFBridgingRetain(value);
+    return kAXErrorSuccess;
+}
+static id identity(pid_t pid) { return CFBridgingRelease(AXUIElementCreateApplication(pid)); }
+
+int main(void) {
+    @autoreleasepool {
+        app=identity(501); input=identity(502); group=identity(503); win=identity(504); other=identity(505);
+        attributes=[NSMutableDictionary dictionary];
+        attributes[keyFor(app)]=[@{@"AXFocusedUIElement":input,@"AXFocusedWindow":win,@"AXWindows":@[win]} mutableCopy];
+        attributes[keyFor(input)]=[@{@"AXParent":group,@"AXRole":@"AXTextArea"} mutableCopy];
+        attributes[keyFor(group)]=[@{@"AXParent":win,@"AXRole":@"AXGroup"} mutableCopy];
+        attributes[keyFor(win)]=[@{@"AXRole":@"AXWindow"} mutableCopy];
+        attributes[keyFor(other)]=[@{@"AXRole":@"AXWindow"} mutableCopy];
+        UiSelectionTarget *target=[UiSelectionTarget new];
+        target.application=(NSRunningApplication *)[PasteTestApp new];
+        target.axApplication=app; target.focusedElement=input; target.windowElement=win;
+        NSCAssert(!matchesTarget(target,now()+1),@"selection contract unchanged");
+        target.paste=YES;
+        NSCAssert(matchesTarget(target,now()+1),@"missing shortcut, real parent window");
+        attributes[keyFor(input)][@"AXWindow"]=other;
+        NSCAssert(!matchesTarget(target,now()+1),@"a conflicting shortcut blocks paste");
+        attributes[keyFor(input)][@"AXWindow"]=@(kAXErrorCannotComplete);
+        NSCAssert(!matchesTarget(target,now()+1),@"a failed read cannot prove membership");
+        [attributes[keyFor(input)] removeObjectForKey:@"AXWindow"];
+        foreign=group;
+        NSCAssert(!matchesTarget(target,now()+1),@"foreign parent");
+        foreign=nil;
+        attributes[keyFor(group)][@"AXParent"]=input;
+        NSCAssert(!matchesTarget(target,now()+1),@"parent cycle");
+        attributes[keyFor(group)][@"AXParent"]=other;
+        NSCAssert(!matchesTarget(target,now()+1),@"wrong window");
+        attributes[keyFor(group)][@"AXParent"]=win;
+        attributes[keyFor(app)][@"AXFocusedUIElement"]=@(kAXErrorNoValue);
+        attributes[keyFor(app)][@"AXFocusedWindow"]=@(kAXErrorNoValue);
+        NSCAssert(pasteTargetWhileInactive(target,now()+1),@"retained inactive target");
+        NSCAssert(!matchesTarget(target,now()+1),@"cannot send until original focus returns");
+        attributes[keyFor(app)][@"AXWindows"]=@[other];
+        NSCAssert(!pasteTargetWhileInactive(target,now()+1),@"closed window");
+        attributes[keyFor(app)][@"AXWindows"]=@[win];
+        attributes[keyFor(app)][@"AXFocusedUIElement"]=group;
+        NSCAssert(!pasteTargetWhileInactive(target,now()+1),@"changed focus");
+        attributes[keyFor(app)][@"AXFocusedUIElement"]=input;
+        attributes[keyFor(app)][@"AXFocusedWindow"]=win;
+        attributes[keyFor(input)][@"AXSubrole"]=@"AXSecureTextField";
+        NSCAssert(!permitsText(input,now()+1),@"secure field");
+        NSCAssert(matchesTarget(target,now()+1),@"restored original focus");
+        NSCAssert(!pasteWindowMatches(target,now()-1),@"deadline");
+    }
+    return 0;
+}

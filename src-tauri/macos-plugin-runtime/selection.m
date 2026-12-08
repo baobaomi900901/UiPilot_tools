@@ -8,6 +8,7 @@
 @property(strong) id axApplication;
 @property(strong) id windowElement;
 @property(strong) id focusedElement;
+@property BOOL paste;
 @end
 @implementation UiSelectionTarget
 @end
@@ -40,26 +41,69 @@ static BOOL permitsText(id focus,double deadline) {
 static BOOL isElement(id value) {
     return value && CFGetTypeID((__bridge CFTypeRef)value)==AXUIElementGetTypeID();
 }
+// Some accessibility clients expose the owning window only through AXParent.
+// Stop at the first window boundary and retain the original time budget.
+static BOOL pasteWindowMatches(UiSelectionTarget *target,double deadline) {
+    AXError status;
+    id focus=target.focusedElement;
+    id window=checkedAttribute(focus,kAXWindowAttribute,deadline,&status);
+    if (status==kAXErrorSuccess) return [window isEqual:target.windowElement];
+    if (status!=kAXErrorAttributeUnsupported && status!=kAXErrorNoValue) return NO;
+
+    NSMutableSet *seen=[NSMutableSet set];
+    id node=focus;
+    for (NSUInteger depth=0;depth<32 && now()<deadline && isElement(node);depth++) {
+        pid_t pid=0;
+        if (AXUIElementGetPid((__bridge AXUIElementRef)node,&pid)!=kAXErrorSuccess ||
+            pid!=target.application.processIdentifier || [seen containsObject:node]) return NO;
+        [seen addObject:node];
+        id role=attribute(node,kAXRoleAttribute,deadline);
+        if (![role isKindOfClass:NSString.class]) return NO;
+        if ([role isEqual:(__bridge NSString *)kAXWindowRole])
+            return depth>0 && [node isEqual:target.windowElement];
+        if ([role isEqual:(__bridge NSString *)kAXSheetRole] ||
+            [role isEqual:(__bridge NSString *)kAXApplicationRole]) return NO;
+        node=attribute(node,kAXParentAttribute,deadline);
+    }
+    return NO;
+}
+
 static BOOL matchesTarget(UiSelectionTarget *target,double deadline) {
     if (now()>deadline || !target || target.application.terminated) return NO;
     id window=attribute(target.axApplication,kAXFocusedWindowAttribute,deadline);
     id focus=attribute(target.axApplication,kAXFocusedUIElementAttribute,deadline);
     if (!isElement(window)||!isElement(focus)||![window isEqual:target.windowElement]||![focus isEqual:target.focusedElement]) return NO;
-    return [attribute(focus,kAXWindowAttribute,deadline) isEqual:window];
+    return target.paste ? pasteWindowMatches(target,deadline) : [attribute(focus,kAXWindowAttribute,deadline) isEqual:window];
 }
 static BOOL current(UiSelectionTarget *target,double deadline) {
     return [NSWorkspace.sharedWorkspace.frontmostApplication isEqual:target.application] && matchesTarget(target,deadline);
 }
+// The launcher owns keyboard focus during selection. An inactive app can report
+// no focused element. Only accept an absent focus before reactivation, while the
+// captured window is still live and the captured element still belongs to it.
+static BOOL pasteTargetWhileInactive(UiSelectionTarget *target,double deadline) {
+    if (!target || target.application.terminated) return NO;
+    AXError windowStatus, focusStatus;
+    id window=checkedAttribute(target.axApplication,kAXFocusedWindowAttribute,deadline,&windowStatus);
+    id focus=checkedAttribute(target.axApplication,kAXFocusedUIElementAttribute,deadline,&focusStatus);
+    if (windowStatus==kAXErrorNoValue) {
+        id windows=attribute(target.axApplication,kAXWindowsAttribute,deadline);
+        if (![windows isKindOfClass:NSArray.class] || ![windows containsObject:target.windowElement]) return NO;
+    } else if (windowStatus!=kAXErrorSuccess || ![window isEqual:target.windowElement]) return NO;
+    if (focusStatus!=kAXErrorNoValue && (focusStatus!=kAXErrorSuccess || ![focus isEqual:target.focusedElement])) return NO;
+    return pasteWindowMatches(target,deadline);
+}
 bool uipilot_paste_target_current(void *opaque,bool foreground) {
     UiSelectionTarget *target=(__bridge UiSelectionTarget *)opaque;
     const double deadline=now()+0.15;
-    return AXIsProcessTrusted() && target && (foreground ? current(target,deadline) : matchesTarget(target,deadline))
+    BOOL requireFocus=foreground || target.application.active;
+    return AXIsProcessTrusted() && target && (requireFocus ? current(target,deadline) : pasteTargetWhileInactive(target,deadline))
         && permitsText(target.focusedElement,deadline);
 }
 NSRunningApplication *uipilot_paste_application(void *opaque) {
     return ((__bridge UiSelectionTarget *)opaque).application;
 }
-void *uipilot_selection_bind(void) {
+static void *bindTarget(BOOL paste) {
     @autoreleasepool {
         const double deadline=now()+0.15;
         if (!AXIsProcessTrusted()) return NULL;
@@ -68,13 +112,15 @@ void *uipilot_selection_bind(void) {
         id ax=CFBridgingRelease(AXUIElementCreateApplication(app.processIdentifier));
         if (!ax) return NULL;
         UiSelectionTarget *target=[UiSelectionTarget new];
-        target.application=app;target.axApplication=ax;
+        target.paste=paste;target.application=app;target.axApplication=ax;
         target.windowElement=attribute(ax,kAXFocusedWindowAttribute,deadline);
         target.focusedElement=attribute(ax,kAXFocusedUIElementAttribute,deadline);
         if (!isElement(target.windowElement)||!isElement(target.focusedElement)||!current(target,deadline)) return NULL;
         return (__bridge_retained void *)target;
     }
 }
+void *uipilot_selection_bind(void) { return bindTarget(NO); }
+void *uipilot_paste_bind(void) { return bindTarget(YES); }
 void uipilot_selection_release(void *target) { if (target) CFRelease(target); }
 bool uipilot_selection_current(void *target) {
     @autoreleasepool { return target && current((__bridge UiSelectionTarget *)target,now()+0.15); }
