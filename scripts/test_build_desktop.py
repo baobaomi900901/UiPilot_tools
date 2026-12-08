@@ -37,7 +37,7 @@ class DesktopBuildTests(unittest.TestCase):
     def test_dev_build_requires_reviewed_helpers_and_uses_elements_builder(self):
         build_mac = build["build_mac"]
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {}, clear=True):
-            root = Path(temp)
+            root = Path(temp).resolve()
             with patch.dict(build_mac.__globals__, ROOT=root, OUTPUT=root / "out"), \
                  patch.dict(build_mac.__globals__, mac_build_environment=lambda: {}), \
                  patch("subprocess.run") as run:
@@ -47,11 +47,20 @@ class DesktopBuildTests(unittest.TestCase):
                 reviewed = root / "Reviewed.app"
                 reviewed.mkdir()
                 (root / ".uipilot-local.json").write_text('{"macos_reviewed_g0_app":"Reviewed.app"}')
+                with patch("shutil.which", return_value=None), self.assertRaisesRegex(ValueError, "CEF"):
+                    build_mac(None, "0.22.1-dev")
+                run.assert_not_called()
+                (root / "cef.tar.bz2").touch()
+                (root / "cmake").touch()
+                (root / ".uipilot-local.json").write_text(
+                    '{"macos_reviewed_g0_app":"Reviewed.app","macos_cef_archive":"cef.tar.bz2","macos_cmake":"cmake"}')
                 app = build_mac(None, "0.22.1-dev")
                 command = run.call_args.args[0]
                 self.assertIn("scripts/build-macos-screenshot-elements.py", command)
                 self.assertEqual(command[command.index("--reviewed-g0-app") + 1], reviewed.resolve())
                 self.assertEqual(command[command.index("--app-version") + 1], "0.22.1-dev")
+                self.assertEqual(command[command.index("--cef-archive") + 1], root / "cef.tar.bz2")
+                self.assertEqual(command[command.index("--cmake") + 1], root / "cmake")
                 self.assertEqual(app.parent, command[command.index("--output") + 1])
 
     @unittest.skipIf(os.name == "nt", "uses POSIX executable fixtures for the Mac build")

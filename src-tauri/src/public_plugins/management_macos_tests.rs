@@ -3058,3 +3058,43 @@ fn archive_batch_binds_reviewed_bytes_and_revisions_across_individual_commits() 
     assert_eq!(second.plugins.len(), 2);
     assert!(matches!(commit(0, &second.revision), Err(Error::Stale)));
 }
+
+#[cfg(feature = "macos-plugin-local-qa")]
+#[test]
+#[ignore = "requires the five locally packaged desktop archives in UIPILOT_QA_BATCH_DIR"]
+fn mac_dev_mixed_business_archive_batch_installs_four_plugins() {
+    let directory = PathBuf::from(std::env::var_os("UIPILOT_QA_BATCH_DIR").unwrap()).canonicalize().unwrap();
+    let expected = ["clipboard-history", "notes", "pomodoro", "translate"];
+    let mut paths = Vec::new();
+    for slug in expected.into_iter().chain(["text-snippet"]) {
+        let id = format!("com.uipilot.{slug}");
+        let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/public-plugins").join(&id).join("package/plugin.json");
+        let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+        let version = manifest["version"].as_str().unwrap();
+        paths.push(directory.join(format!("{id}-{version}.uipilot-plugin")));
+    }
+
+    let temp = Temp::new();
+    let state = Arc::new(ManagementState::default());
+    state.enable_signed_network_candidate();
+    let _runtime = super::super::launcher_runtime_macos::LauncherRuntime::local_service(state.clone());
+    let epoch = state.epoch().unwrap();
+    let batch = state.with_epoch(&temp.0, epoch.clone(), |m| {
+        let selection = m.reserve(SourceKind::Archive, "0")?;
+        m.selected_archives(selection, &paths)
+    }).unwrap();
+    assert_eq!(batch.rejected.len(), 1);
+    assert_eq!(batch.rejected[0].reason, "incompatiblePlatform");
+    assert_eq!(batch.rejected[0].file, paths.last().unwrap().file_name().unwrap().to_str().unwrap());
+    assert_eq!(batch.previews.len(), expected.len());
+    let mut revision = String::from("0");
+    for preview in batch.previews {
+        let snapshot = state.commit_install(&temp.0, epoch.clone(), &preview.token,
+                                            &revision, preview.required_permissions).unwrap();
+        revision = snapshot.revision;
+    }
+    let snapshot = state.with(&temp.0, |m| m.list()).unwrap();
+    let ids: BTreeSet<_> = snapshot.plugins.into_iter().map(|row| row.plugin_id).collect();
+    assert_eq!(ids, expected.map(|slug| format!("com.uipilot.{slug}")).into_iter().collect());
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build the internal normal-launcher macOS screenshot candidate."""
+from contextlib import ExitStack
 import argparse
 import json
 import os
@@ -8,6 +9,7 @@ import platform
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,9 +73,11 @@ def embed(app, package, basename, resource, manifest, env):
     return {"upstream_sha256": upstream_sha, "embedded_sha256": digest, "signing": attrs}
 
 
-def build(source, from_app, preview_source, output, app_version=None):
+def build(source, from_app, preview_source, output, app_version=None, cef_archive=None, cmake=None):
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("Build on an Apple Silicon Mac")
+    if bool(cef_archive) != bool(cmake) or (cef_archive and not (app_version or "").endswith("-dev")):
+        raise ValueError("The local plugin runtime requires a dev version, pinned CEF archive and CMake")
     if output.exists() or output.is_symlink():
         raise ValueError("Use a new delivery path")
     initial_status = run(["git", "status", "--porcelain"])
@@ -89,7 +93,7 @@ def build(source, from_app, preview_source, output, app_version=None):
     app_name = "UiPilot_tools.app"
     built_app = Path(cargo["target_directory"]) / "aarch64-apple-darwin/release/bundle/macos" / app_name
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="uipilot-screenshot-", dir=output.parent) as directory:
+    with tempfile.TemporaryDirectory(prefix="uipilot-screenshot-", dir=output.parent) as directory, ExitStack() as cleanup:
         temp = Path(directory)
         provider = temp / "provider"
         preview = temp / "hover-preview"
@@ -99,9 +103,10 @@ def build(source, from_app, preview_source, output, app_version=None):
         run(["codesign", "--verify", "--strict", provider / "bin/mac-acc-provider"], env=env)
         run(["codesign", "--verify", "--strict", preview / "bin/mac-acc-hover-preview"], env=env)
         env["UIPILOT_G0_PROVIDER_PACKAGE"] = str(provider)
+        plugin_feature = "macos-plugin-local-qa" if cef_archive else "macos-plugin-runtime-acceptance"
         command = [
             "npm", "run", "tauri", "--", "build", "--target", "aarch64-apple-darwin",
-            "--features", "macos-screenshot-elements,macos-find-preview,macos-login-item-preview,macos-plugin-runtime-acceptance",
+            "--features", f"macos-screenshot-elements,macos-find-preview,macos-login-item-preview,{plugin_feature}",
             "--bundles", "app", "--config", "src-tauri/tauri.macos-screenshot.conf.json",
             "--config", "src-tauri/tauri.macos-find-documents.conf.json",
         ]
@@ -121,6 +126,19 @@ def build(source, from_app, preview_source, output, app_version=None):
         run(["codesign", "--verify", "--deep", "--strict", app], env=env)
         print(run(["node", "scripts/verify-macos-bundle.mjs", "--documents",
                    *(["--app-version", app_version] if app_version else []), app], env=env))
+        if cef_archive:
+            # The XPC sandbox entitlement must name the final App, even during preflight.
+            output.mkdir()
+            cleanup.callback(shutil.rmtree, output)
+            print("正在构建插件 XPC 服务、执行引擎和面板呈现器", flush=True)
+            subprocess.run([sys.executable, ROOT / "scripts/stage-macos-plugin-local-qa.py",
+                            app, output / app_name, "--cef-archive", cef_archive, "--cmake", cmake],
+                           cwd=ROOT, env=env, check=True)
+            app = output / app_name
+            if (sha(app / "Contents/Helpers/mac-acc-provider") != helper["embedded_sha256"]
+                or sha(app / "Contents/Helpers/mac-acc-hover-preview") != preview_helper["embedded_sha256"]):
+                raise ValueError("Screenshot helper changed during plugin runtime assembly")
+            stage = output
         if run(["git", "rev-parse", "HEAD"]) != commit or run(["git", "status", "--porcelain"]) != initial_status:
             raise ValueError("Source changed during the build")
 
@@ -139,7 +157,10 @@ def build(source, from_app, preview_source, output, app_version=None):
         record = stage / "delivery.json"
         record.write_text(json.dumps(delivery, ensure_ascii=False, indent=2) + "\n")
         (stage / "delivery.sha256").write_text(f"{sha(record)}  delivery.json\n")
-        stage.rename(output)
+        if cef_archive:
+            cleanup.pop_all()
+        else:
+            stage.rename(output)
     print(f"Built and verified {output / app_name}")
 
 
@@ -151,12 +172,14 @@ if __name__ == "__main__":
     parser.add_argument("--hover-preview", type=Path, help="reviewed Finder preview package when building from Provider directories")
     parser.add_argument("--output", type=Path, required=True, help="new delivery directory")
     parser.add_argument("--app-version", help="version for this application bundle")
+    parser.add_argument("--cef-archive", type=Path)
+    parser.add_argument("--cmake", type=Path)
     args = parser.parse_args()
     if args.provider and not args.hover_preview:
         parser.error("--provider requires --hover-preview")
     try:
         source = (args.provider or args.reviewed_g0_app).resolve(strict=True)
         preview = args.hover_preview.resolve(strict=True) if args.hover_preview else source
-        build(source, args.reviewed_g0_app is not None, preview, args.output.expanduser().absolute(), args.app_version)
+        build(source, args.reviewed_g0_app is not None, preview, args.output.expanduser().absolute(), args.app_version, args.cef_archive, args.cmake)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n{getattr(error, 'output', '') or ''}")

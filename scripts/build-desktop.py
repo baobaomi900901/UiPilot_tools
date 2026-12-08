@@ -51,15 +51,24 @@ def mac_build_environment():
 
 
 def build_mac(reviewed_app, version):
-    if reviewed_app is None and version.endswith("-dev"):
+    local_runtime = []
+    if version.endswith("-dev"):
         config = ROOT / ".uipilot-local.json"
         saved = package.read_json(config) if config.is_file() else {}
-        source = os.environ.get("UIPILOT_REVIEWED_G0_APP") or saved.get("macos_reviewed_g0_app")
-        if not isinstance(source, str) or not source.strip():
-            raise ValueError("Mac 测试版需要已审核的元素探测组件。请将含两个 helper 的 App 路径"
-                             "写入 .uipilot-local.json 的 macos_reviewed_g0_app，"
-                             "或通过 --reviewed-g0-app 指定。")
-        reviewed_app = (ROOT / Path(source).expanduser()).resolve(strict=True)
+        if reviewed_app is None:
+            source = os.environ.get("UIPILOT_REVIEWED_G0_APP") or saved.get("macos_reviewed_g0_app")
+            if not isinstance(source, str) or not source.strip():
+                raise ValueError("Mac 测试版需要已审核的元素探测组件。请将含两个 helper 的 App 路径"
+                                 "写入 .uipilot-local.json 的 macos_reviewed_g0_app，"
+                                 "或通过 --reviewed-g0-app 指定。")
+            reviewed_app = (ROOT / Path(source).expanduser()).resolve(strict=True)
+        archive = os.getenv("UIPILOT_CEF_ARCHIVE") or saved.get("macos_cef_archive")
+        cmake = os.getenv("UIPILOT_CMAKE") or saved.get("macos_cmake") or shutil.which("cmake")
+        if not archive or not cmake:
+            raise ValueError("Mac 插件开发版需要固定版本的 CEF 归档及 CMake。"
+                             "请在 .uipilot-local.json 设置 macos_cef_archive 和 macos_cmake。")
+        local_runtime = ["--cef-archive", (ROOT / Path(archive).expanduser()).resolve(strict=True),
+                         "--cmake", (ROOT / Path(cmake).expanduser()).resolve(strict=True)]
     env = mac_build_environment()
     parent = OUTPUT / "macos"
     parent.mkdir(parents=True, exist_ok=True)
@@ -68,7 +77,9 @@ def build_mac(reviewed_app, version):
         print("嵌入并校验 Mac ACC 元素探测组件（仅供内部使用）", flush=True)
         destination = parent / (f"elements-{version}-" + uuid4().hex[:12])
         run(sys.executable, "scripts/build-macos-screenshot-elements.py",
-            "--reviewed-g0-app", reviewed_app, "--output", destination, "--app-version", version, env=env)
+            "--reviewed-g0-app", reviewed_app, "--output", destination, "--app-version", version, *local_runtime, env=env)
+        if local_runtime:
+            print("本机开发版的插件服务绑定产物路径，请直接从该位置启动。")
         return destination / "UiPilot_tools.app"
 
     run("node", "scripts/platform-launcher.mjs", "tauri", "build", "--bundles", "app",
