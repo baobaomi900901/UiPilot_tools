@@ -459,7 +459,12 @@ pub(super) fn classify_offer(
     if types.len() > MAX_TYPES || types.iter().any(|kind| kind.len() > MAX_TYPE_BYTES) {
         return Err(Content::TooLarge);
     }
-    if types.is_empty() || types.iter().any(|kind| kind != TEXT_TYPE) {
+    // AppKit rich text views advertise several representations of the same selection.
+    // Read only the explicit UTF-8 bytes. Unknown and privacy-marker types still veto capture.
+    if !types.iter().any(|kind| kind == TEXT_TYPE) || !types.iter().all(|kind| matches!(
+        kind.as_str(), TEXT_TYPE | "public.rtf" | "public.html" | "public.utf16-external-plain-text"
+            | "public.utf16-plain-text" | "NeXT smart paste pasteboard type"
+    )) {
         return Err(Content::Unsupported);
     }
     Ok(())

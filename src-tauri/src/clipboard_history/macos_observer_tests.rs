@@ -243,7 +243,13 @@ fn native_unique_board_text_and_mixed_format_classification() {
             let count = source.change_count().unwrap();
             assert!(matches!(sample(&mut source, count), ReadOutcome::Text { text: captured, .. } if captured == text));
         }
+        owner.0.clearContents();
+        owner.0.setData_forType(Some(&NSData::with_bytes("文本🙂".as_bytes())), &text_type);
+        owner.0.setData_forType(Some(&NSData::with_bytes(b"alternate")), &NSString::from_str("public.utf16-external-plain-text"));
         owner.0.setData_forType(Some(&NSData::with_bytes(b"{rtf}")), &NSString::from_str("public.rtf"));
+        let count = source.change_count().unwrap();
+        assert!(matches!(sample(&mut source, count), ReadOutcome::Text { text, .. } if text == "文本🙂"));
+        owner.0.setData_forType(Some(&NSData::with_bytes(b"1")), &NSString::from_str("org.nspasteboard.ConcealedType"));
         let count = source.change_count().unwrap();
         assert!(matches!(sample(&mut source, count), ReadOutcome::Unsupported));
 
@@ -269,7 +275,12 @@ fn conservative_format_policy_rejects_multi_item_mixed_unknown_and_unbounded_typ
         assert!(matches!(classify_offer(count, || panic!("must not read types for multiple items")), Err(Content::Unsupported)));
     }
     assert!(classify_offer(1, || Ok(vec![TEXT_TYPE.into()])).is_ok());
-    for other in ["public.rtf", "public.html", "public.png", "public.file-url", "private.unknown"] {
+    for text_alt in ["public.rtf", "public.html", "public.utf16-external-plain-text"] {
+        assert!(classify_offer(1, || Ok(vec![text_alt.into(), TEXT_TYPE.into()])).is_ok());
+        assert!(matches!(classify_offer(1, || Ok(vec![text_alt.into()])), Err(Content::Unsupported)));
+    }
+    for other in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
+        "org.uipilot.explicit-paste-receipt", "com.uipilot.history-copy", "public.png", "public.file-url", "private.unknown"] {
         assert!(matches!(classify_offer(1, || Ok(vec![TEXT_TYPE.into(), other.into()])), Err(Content::Unsupported)));
     }
     assert!(matches!(classify_offer(1, || Ok(vec![])), Err(Content::Unsupported)));

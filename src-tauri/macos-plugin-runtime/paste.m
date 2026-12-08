@@ -2,7 +2,7 @@
 #import <Carbon/Carbon.h>
 #import <ApplicationServices/ApplicationServices.h>
 
-extern void *uipilot_paste_bind(void);
+extern void *uipilot_paste_bind(NSString *__strong *reason);
 extern bool uipilot_paste_target_current(void *,bool);
 extern NSRunningApplication *uipilot_paste_application(void *);
 
@@ -39,8 +39,9 @@ void uipilot_paste_begin(uint64_t show,bool eligible) {
         if (!AXIsProcessTrusted()) captureFailure=@"accessibility_permission";
         else if (!CGPreflightPostEventAccess()) captureFailure=@"event_post_permission";
         else {
-            target=CFBridgingRelease(uipilot_paste_bind());
-            if (!target) captureFailure=@"capture_focus_or_window";
+            NSString *reason=nil;
+            target=CFBridgingRelease(uipilot_paste_bind(&reason));
+            if (!target) captureFailure=reason ?: @"capture_focus_or_window";
             else if (!uipilot_paste_target_current((__bridge void *)target,true)) {
                 target=nil; captureFailure=@"capture_recheck";
             }

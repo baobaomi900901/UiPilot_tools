@@ -77,7 +77,18 @@ int main(void) {
         attributes[keyFor(input)][@"AXSubrole"]=@"AXSecureTextField";
         NSCAssert(!permitsText(input,now()+1),@"secure field");
         NSCAssert(matchesTarget(target,now()+1),@"restored original focus");
-        NSCAssert(!pasteWindowMatches(target,now()-1),@"deadline");
+        attributes[keyFor(app)][@"AXFocusedUIElement"]=@(kAXErrorNoValue);
+        attributes[keyFor(win)][@"AXFocusedUIElement"]=input;
+        NSCAssert(matchesTarget(target,now()+1),@"window supplies the focused field");
+        attributes[keyFor(win)][@"AXFocusedUIElement"]=other;
+        NSCAssert(!matchesTarget(target,now()+1),@"window cannot substitute a different field");
+        attributes[keyFor(app)][@"AXFocusedUIElement"]=input;
+        attributes[keyFor(app)][@"AXFocusedWindow"]=@(kAXErrorAttributeUnsupported);
+        NSCAssert(matchesTarget(target,now()+1),@"verified focused field and catalog supply its window");
+        attributes[keyFor(app)][@"AXWindows"]=@[other];
+        NSString *reason=nil;
+        NSCAssert(!readPasteFocus(target,now()+1,YES,&reason) && [reason hasPrefix:@"focused_owner_catalog"],@"owner must be listed");
+        NSCAssert(!pasteOwnerWindow(input,100,now()-1,NULL),@"deadline");
     }
     return 0;
 }
