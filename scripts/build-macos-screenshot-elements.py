@@ -76,7 +76,8 @@ def build(source, from_app, preview_source, output, app_version=None):
         raise ValueError("Build on an Apple Silicon Mac")
     if output.exists() or output.is_symlink():
         raise ValueError("Use a new delivery path")
-    if run(["git", "status", "--porcelain"]):
+    initial_status = run(["git", "status", "--porcelain"])
+    if initial_status and not (app_version or "").endswith("-dev"):
         raise ValueError("Commit the candidate source before building a delivery")
     commit = run(["git", "rev-parse", "HEAD"])
     env = os.environ.copy()
@@ -120,7 +121,7 @@ def build(source, from_app, preview_source, output, app_version=None):
         run(["codesign", "--verify", "--deep", "--strict", app], env=env)
         print(run(["node", "scripts/verify-macos-bundle.mjs", "--documents",
                    *(["--app-version", app_version] if app_version else []), app], env=env))
-        if run(["git", "rev-parse", "HEAD"]) != commit or run(["git", "status", "--porcelain"]):
+        if run(["git", "rev-parse", "HEAD"]) != commit or run(["git", "status", "--porcelain"]) != initial_status:
             raise ValueError("Source changed during the build")
 
         inventory = {str(path.relative_to(app)): sha(path) for path in sorted(app.rglob("*")) if path.is_file()}
@@ -128,7 +129,7 @@ def build(source, from_app, preview_source, output, app_version=None):
         shutil.copy2(ROOT / "docs/testing/fixtures" / fixture.name, fixture)
         delivery = {
             "offline_browser_fixture": {"path": fixture.name, "sha256": sha(fixture)},
-            "app": str(output / app_name), "source_commit": commit, "source_dirty": False,
+            "app": str(output / app_name), "source_commit": commit, "source_dirty": bool(initial_status),
             "provider_manifest_sha256": PIN, "upstream_helper_sha256": helper["upstream_sha256"],
             "embedded_helper_sha256": helper["embedded_sha256"], "helper_signing": helper["signing"],
             "finder_preview_manifest_sha256": FINDER_PIN, "finder_preview_helper": preview_helper,

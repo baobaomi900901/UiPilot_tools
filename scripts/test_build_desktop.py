@@ -34,6 +34,26 @@ class DesktopBuildTests(unittest.TestCase):
                      patch("builtins.input", side_effect=responses), patch("builtins.print"):
                     self.assertEqual(choose("0.22.1"), version)
 
+    def test_dev_build_requires_reviewed_helpers_and_uses_elements_builder(self):
+        build_mac = build["build_mac"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {}, clear=True):
+            root = Path(temp)
+            with patch.dict(build_mac.__globals__, ROOT=root, OUTPUT=root / "out"), \
+                 patch.dict(build_mac.__globals__, mac_build_environment=lambda: {}), \
+                 patch("subprocess.run") as run:
+                with self.assertRaisesRegex(ValueError, "macos_reviewed_g0_app"):
+                    build_mac(None, "0.22.1-dev")
+                run.assert_not_called()
+                reviewed = root / "Reviewed.app"
+                reviewed.mkdir()
+                (root / ".uipilot-local.json").write_text('{"macos_reviewed_g0_app":"Reviewed.app"}')
+                app = build_mac(None, "0.22.1-dev")
+                command = run.call_args.args[0]
+                self.assertIn("scripts/build-macos-screenshot-elements.py", command)
+                self.assertEqual(command[command.index("--reviewed-g0-app") + 1], reviewed.resolve())
+                self.assertEqual(command[command.index("--app-version") + 1], "0.22.1-dev")
+                self.assertEqual(app.parent, command[command.index("--output") + 1])
+
     @unittest.skipIf(os.name == "nt", "uses POSIX executable fixtures for the Mac build")
     def test_cached_arm_compiler_after_incompatible_path_compiler(self):
         with tempfile.TemporaryDirectory() as temp:

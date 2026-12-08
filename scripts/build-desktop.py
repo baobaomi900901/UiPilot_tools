@@ -51,11 +51,21 @@ def mac_build_environment():
 
 
 def build_mac(reviewed_app, version):
+    if reviewed_app is None and version.endswith("-dev"):
+        config = ROOT / ".uipilot-local.json"
+        saved = package.read_json(config) if config.is_file() else {}
+        source = os.environ.get("UIPILOT_REVIEWED_G0_APP") or saved.get("macos_reviewed_g0_app")
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("Mac 测试版需要已审核的元素探测组件。请将含两个 helper 的 App 路径"
+                             "写入 .uipilot-local.json 的 macos_reviewed_g0_app，"
+                             "或通过 --reviewed-g0-app 指定。")
+        reviewed_app = (ROOT / Path(source).expanduser()).resolve(strict=True)
     env = mac_build_environment()
     parent = OUTPUT / "macos"
     parent.mkdir(parents=True, exist_ok=True)
     if reviewed_app:
         # The existing builder verifies the upstream manifest, embedded helpers and signature.
+        print("嵌入并校验 Mac ACC 元素探测组件（仅供内部使用）", flush=True)
         destination = parent / (f"elements-{version}-" + uuid4().hex[:12])
         run(sys.executable, "scripts/build-macos-screenshot-elements.py",
             "--reviewed-g0-app", reviewed_app, "--output", destination, "--app-version", version, env=env)
