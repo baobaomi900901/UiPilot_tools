@@ -43,6 +43,21 @@ npm run tauri -- build # 原生应用构建
 
 完整开发入口需要已准备的 Everything.exe 及可用服务；请参阅 `scripts/dev-with-everything.ps1`。验证不安装或修改服务。安装器构建入口为 `npm run build:managed-everything`，其系统与 VM 验收独立进行。
 
+## 从 main 构建桌面主程序与插件
+
+在仓库根目录使用 Python 3.10+、Node.js 22+，首次构建或更新依赖锁文件后先运行 `npm ci --include=dev`。以下命令在 macOS 用 `python3`，Windows 用 `python`。
+
+| 目标 | 命令 | 产物 |
+| --- | --- | --- |
+| Windows x64 主程序 | `python scripts/build-desktop.py windows` | `artifacts/packages/setup/` 下的 NSIS Setup，沿用现有 rust_uia 与 Everything 构建校验 |
+| Apple Silicon Mac 主程序 | `python3 scripts/build-desktop.py macos` | 本机签名的 `UiPilot_tools.app`，含自由框选截图和 Find。构建结束会显示实际路径 |
+| 两端共用的五个业务插件 | `python3 scripts/build-desktop.py plugins` | `artifacts/packages/desktop-plugins/` 下本次构建目录，包含五个插件包及 SHA256SUMS |
+| 单个双端插件 | `python3 scripts/build-desktop.py plugins --source examples/public-plugins/com.uipilot.notes/package` | 同一归档依次通过 Windows 与 macOS 签名宿主配置的静态校验 |
+
+Windows 构建需要 x64 MSVC Rust 工具链、C++ 构建工具和兼容的独立 rust_uia 源码（可用 `UIPILOT_RUST_UIA_ROOT` 指定）。Mac 构建需要 Apple Silicon 原生 Node、仓库指定的 Rust 和 macOS SDK。需要截图控件吸附时，用 Python 3.11+ 在干净的提交上运行 `python3 scripts/build-desktop.py macos --reviewed-g0-app "/绝对路径/UiPilot_tools.app"`，传入包含两个已审核 helper 的旧组合包。脚本会校验组件并给出新 App 的独立位置；该组合包仅供内部使用。
+
+双端插件使用共同的 SDK 能力，在 `plugin.json` 中声明支持 Windows 和 macOS。每个插件生成一份归档，两端使用相同的 SHA-256。Mac 普通主程序支持插件管理；实际运行 Return、Panel 和 Window 的专用宿主按[本机插件验收说明](docs/testing/macos-local-plugin-qa.md)组装。
+
 ## 终端交互打包
 
 Windows 下安装 Python 3.10+ 后，在终端运行 **.\Pack.cmd**（也可双击），或直接执行 `python -X utf8 scripts/package.py`：输入 `1` 打包主程序 Setup，输入 `2` 后从列表选择一个插件打包。打包器仅使用 Python 标准库。产物固定在 `artifacts/packages/setup` 和 `artifacts/packages/plugins`，同名文件在新包成功后自动覆盖。准备条件和使用方法见[打包工具说明](docs/packaging-tool.md)。
