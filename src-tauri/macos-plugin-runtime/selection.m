@@ -9,6 +9,7 @@
 @property(strong) id axApplication;
 @property(strong) id windowElement;
 @property(strong) id focusedElement;
+@property(strong) id focusedSheet;
 @property BOOL paste;
 @property BOOL historyWindowOnly;
 @end
@@ -96,6 +97,17 @@ static BOOL historyWindowAvailable(UiSelectionTarget *target,id window,double de
     id windows=attribute(target.axApplication,kAXWindowsAttribute,deadline);
     return [windows isKindOfClass:NSArray.class] && [windows containsObject:window] && now()<=deadline;
 }
+// AXFocusedWindow can name the sheet while the field's AXWindow names its host.
+static BOOL fieldInFocusedSheet(UiSelectionTarget *target,id field,id sheet,id owner,double deadline) {
+    pid_t pid=target.application.processIdentifier;
+    if (!ownedElement(sheet,pid) || !ownedElement(owner,pid)
+        || ![attribute(sheet,kAXRoleAttribute,deadline) isEqual:(__bridge NSString *)kAXSheetRole]
+        || ![attribute(owner,kAXRoleAttribute,deadline) isEqual:(__bridge NSString *)kAXWindowRole]
+        || ![attribute(field,kAXTopLevelUIElementAttribute,deadline) isEqual:sheet]
+        || ![attribute(sheet,kAXParentAttribute,deadline) isEqual:owner]) return NO;
+    id windows=attribute(target.axApplication,kAXWindowsAttribute,deadline);
+    return [windows isKindOfClass:NSArray.class] && [windows containsObject:owner];
+}
 static BOOL readPasteFocus(UiSelectionTarget *target,double deadline,BOOL bind,NSString *__strong *reason) {
     AXError ws,fs;
     id win=checkedAttribute(target.axApplication,kAXFocusedWindowAttribute,deadline,&ws);
@@ -116,7 +128,7 @@ static BOOL readPasteFocus(UiSelectionTarget *target,double deadline,BOOL bind,N
             if (!historyWindowAvailable(target,win,deadline) || (!bind && ![win isEqual:target.windowElement])) {
                 failure(reason,@"history_window_unavailable",fs); return NO;
             }
-            if (bind) { target.windowElement=win; target.focusedElement=nil; target.historyWindowOnly=YES; }
+            if (bind) { target.windowElement=win; target.focusedElement=nil; target.focusedSheet=nil; target.historyWindowOnly=YES; }
             return YES;
         }
         if (!ownedElement(focus,target.application.processIdentifier) || missingField(focus,fs,target.axApplication,win)) {
@@ -126,7 +138,13 @@ static BOOL readPasteFocus(UiSelectionTarget *target,double deadline,BOOL bind,N
     if (!isElement(focus)) { failure(reason,@"app_focused_element",fs); return NO; }
     id owner=pasteOwnerWindow(focus,target.application.processIdentifier,deadline,reason);
     if (!owner) return NO;
-    if (win && ![win isEqual:owner]) { failure(reason,@"focus_window_conflict",ws); return NO; }
+    id sheet=nil;
+    if (win && ![win isEqual:owner]) {
+        if (!fieldInFocusedSheet(target,focus,win,owner,deadline)) {
+            failure(reason,@"focus_window_conflict",ws); return NO;
+        }
+        sheet=win;
+    }
     if (!win) {
         // A focused element from the foreground application also identifies its window
         // when AXFocusedWindow is absent. Require that exact window in the live catalog.
@@ -136,7 +154,11 @@ static BOOL readPasteFocus(UiSelectionTarget *target,double deadline,BOOL bind,N
         }
     }
     if (now()>deadline) { failure(reason,@"focus_deadline",kAXErrorCannotComplete); return NO; }
-    if (bind) { target.windowElement=owner; target.focusedElement=focus; target.historyWindowOnly=NO; return YES; }
+    if (bind) {
+        target.windowElement=owner; target.focusedElement=focus; target.focusedSheet=sheet;
+        target.historyWindowOnly=NO; return YES;
+    }
+    if (sheet!=target.focusedSheet && ![sheet isEqual:target.focusedSheet]) return NO;
     // A subsequently exposed field must belong to that same window and be safe.
     if (target.historyWindowOnly) return [owner isEqual:target.windowElement] && historyWindowAvailable(target,owner,deadline)
         && permitsText(focus,deadline);
@@ -161,13 +183,15 @@ static BOOL pasteTargetWhileInactive(UiSelectionTarget *target,double deadline) 
     AXError windowStatus, focusStatus;
     id window=checkedAttribute(target.axApplication,kAXFocusedWindowAttribute,deadline,&windowStatus);
     id focus=checkedAttribute(target.axApplication,kAXFocusedUIElementAttribute,deadline,&focusStatus);
+    id originalSurface=target.focusedSheet ?: target.windowElement;
     if (missing(windowStatus)) {
         id windows=attribute(target.axApplication,kAXWindowsAttribute,deadline);
         if (![windows isKindOfClass:NSArray.class] || ![windows containsObject:target.windowElement]) return NO;
-    } else if (windowStatus!=kAXErrorSuccess || ![window isEqual:target.windowElement]) return NO;
+    } else if (windowStatus!=kAXErrorSuccess || ![window isEqual:originalSurface]) return NO;
     if ([focus isEqual:window] || [focus isEqual:target.axApplication]) {
-        focus=checkedAttribute(target.windowElement,kAXFocusedUIElementAttribute,deadline,&focusStatus);
+        focus=checkedAttribute(originalSurface,kAXFocusedUIElementAttribute,deadline,&focusStatus);
     }
+    if (target.focusedSheet && !fieldInFocusedSheet(target,target.focusedElement,target.focusedSheet,target.windowElement,deadline)) return NO;
     if (target.historyWindowOnly) {
         if (!historyWindowAvailable(target,target.windowElement,deadline)) return NO;
         if (missingField(focus,focusStatus,target.axApplication,target.windowElement)) return YES;

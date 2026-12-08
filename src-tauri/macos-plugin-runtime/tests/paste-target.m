@@ -144,6 +144,37 @@ int main(void) {
         NSCAssert(!matchesTarget(windowOnly,now()+1),@"newly exposed secure field");
         [attributes[keyFor(input)] removeObjectForKey:@"AXSubrole"];
         NSCAssert(matchesTarget(windowOnly,now()+1),@"newly exposed ordinary field in the same window");
+        // Finder Go to Folder: the field's AXWindow is the catalog window;
+        // its AXTopLevelUIElement and the application's AXFocusedWindow are the sheet.
+        id sheet=identity(508), replacement=identity(509);
+        attributes[keyFor(sheet)]=[@{@"AXRole":@"AXSheet",@"AXParent":win} mutableCopy];
+        attributes[keyFor(replacement)]=[@{@"AXRole":@"AXSheet",@"AXParent":win} mutableCopy];
+        attributes[keyFor(input)][@"AXWindow"]=win;
+        attributes[keyFor(input)][@"AXTopLevelUIElement"]=sheet;
+        attributes[keyFor(app)][@"AXFocusedUIElement"]=input;
+        attributes[keyFor(app)][@"AXFocusedWindow"]=sheet;
+        NSCAssert(readPasteFocus(target,now()+1,YES,NULL) && [target.focusedSheet isEqual:sheet] &&
+            [target.focusedElement isEqual:input] && !target.historyWindowOnly,@"bind the exact sheet field");
+        NSCAssert(matchesTarget(target,now()+1) && pasteTargetWhileInactive(target,now()+1),@"the sheet remains live");
+        NSCAssert(!matchesTarget(windowOnly,now()+1),@"an earlier window-only paste cannot enter a new sheet");
+        attributes[keyFor(app)][@"AXFocusedUIElement"]=@(kAXErrorNoValue);
+        NSCAssert(pasteTargetWhileInactive(target,now()+1),@"sheet still owns the retained inactive field");
+        attributes[keyFor(app)][@"AXFocusedUIElement"]=input;
+        attributes[keyFor(app)][@"AXFocusedWindow"]=win;
+        NSCAssert(!matchesTarget(target,now()+1) && !pasteTargetWhileInactive(target,now()+1),@"sheet dismissed");
+        attributes[keyFor(app)][@"AXFocusedWindow"]=replacement;
+        attributes[keyFor(input)][@"AXTopLevelUIElement"]=replacement;
+        NSCAssert(!matchesTarget(target,now()+1),@"a replacement sheet in the same window");
+        attributes[keyFor(app)][@"AXFocusedWindow"]=sheet;
+        attributes[keyFor(input)][@"AXTopLevelUIElement"]=sheet;
+        attributes[keyFor(sheet)][@"AXParent"]=other;
+        NSCAssert(!matchesTarget(target,now()+1) && !pasteTargetWhileInactive(target,now()+1),@"sheet reparented");
+        attributes[keyFor(sheet)][@"AXParent"]=win;
+        foreign=sheet;
+        NSCAssert(!matchesTarget(target,now()+1),@"foreign sheet");
+        foreign=nil;
+        attributes[keyFor(app)][@"AXWindows"]=@[other];
+        NSCAssert(!matchesTarget(target,now()+1),@"unlisted host window");
         NSCAssert(!pasteOwnerWindow(input,100,now()-1,NULL),@"deadline");
     }
     return 0;
