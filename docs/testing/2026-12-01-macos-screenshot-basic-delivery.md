@@ -171,6 +171,8 @@ Esc 经 AppKit 本地事件处理。它只接收当前会话的可见遮罩事�
 
 Windows 实机待验。先从托盘退出当前 UiPilot 并打开该目录下的主程序，下一项验证普通选区展开文字设置前后，`px` 尺寸标签始终在选区外侧且坐标不变。
 
+2026-12-08 用户实机确认：Windows 普通 `/screenshot` 展开「文字」设置前后，`px` 尺寸标签始终位于选区外侧，位置不变。此项实机通过。
+
 ### 2026-12-07 Windows 元素虚线和贴图右键菜单
 
 用户使用 Windows 便携版报告探测到的元素仍画白色实线，右键贴图没有反应。新版绘制绿色虚线控件和已选区域，整窗悬停和窗口回退维持主题实线。原生绘制回归覆盖同矩形从控件样式切换为窗口样式时的像素与缓存失效。贴图的非客户区右键释放和键盘菜单事件共用原生菜单，当前菜单含「关闭贴图」。菜单循环中也处理宿主关闭信号。[Win32 非客户区右键消息](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-ncrbuttonup) · [Win32 菜单消息](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-contextmenu)
