@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Build UiPilot desktop hosts or shared Windows/macOS plugin archives."""
 import argparse
+from contextvars import ContextVar
+from datetime import date
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,15 +17,24 @@ from uuid import uuid4
 
 import package
 import provider_build
+from desktop_build_output import BuildOutput
+from desktop_editions import EDITIONS, is_development_version, resolve_versions, validate_official_version
 from screenshot_artifacts import unpack_component
 
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "artifacts/packages"
+BUILD_OUTPUT = ContextVar("build_output", default=None)
 
 
-def run(*args, env=None):
-    subprocess.run(args, cwd=ROOT, env=env, check=True)
+def run(*args, env=None, cwd=None, stage):
+    cwd = ROOT if cwd is None else cwd
+    output = BUILD_OUTPUT.get()
+    if output is None:
+        subprocess.run(args, cwd=cwd, env=env, check=True)
+    else:
+        output.run(args, cwd=cwd, stage=stage, env=env)
+
 
 
 def mac_build_environment():
@@ -52,21 +64,22 @@ def mac_build_environment():
                      "请启用 rust-toolchain.toml 指定的原生 Rust 工具链后重试。")
 
 
-def build_mac(reviewed_app, version, component_mode=None):
+def build_mac(reviewed_app, version, component_mode=None, *, display_version=None):
+    display_version = display_version or version
     if component_mode == "reuse" and reviewed_app is None:
         with unpack_component(ROOT, "mac_acc") as (directory, spec):
             return build_mac_host(reviewed_app, version, component_mode,
-                                  (directory, spec["files"]["manifest.json"]))
-    return build_mac_host(reviewed_app, version, component_mode)
+                                  (directory, spec["files"]["manifest.json"]), display_version=display_version)
+    return build_mac_host(reviewed_app, version, component_mode, display_version=display_version)
 
 
-def build_mac_host(reviewed_app, version, component_mode, bundled_package=None):
+def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, *, display_version):
     cache = ROOT / "artifacts/provider-build/mac-acc"
     current = cache / "current.json"
     source_build = None
     local_runtime = []
     inputs = ["--reviewed-g0-app", reviewed_app] if reviewed_app else []
-    if version.endswith("-dev") or component_mode in ("reuse", "rebuild"):
+    if is_development_version(version) or component_mode in ("reuse", "rebuild"):
         config = ROOT / ".uipilot-local.json"
         saved = package.read_json(config) if config.is_file() else {}
         if component_mode == "rebuild":
@@ -107,7 +120,7 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None):
                     raise ValueError(f"找不到已审核的截图组件来源（{source or '未配置'}）。"
                                      "请检查 .uipilot-local.json 的 macos_screenshot_packages 或 macos_reviewed_g0_app。")
                 inputs = ["--reviewed-g0-app", (ROOT / Path(source).expanduser()).resolve(strict=True)]
-        if version.endswith("-dev"):
+        if is_development_version(version):
             archive = os.getenv("UIPILOT_CEF_ARCHIVE") or saved.get("macos_cef_archive")
             cmake = os.getenv("UIPILOT_CMAKE") or saved.get("macos_cmake") or shutil.which("cmake")
             if not archive or not cmake:
@@ -121,11 +134,12 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None):
     if inputs:
         # The existing builder verifies the upstream manifest, embedded helpers and signature.
         print("嵌入并校验 Mac ACC 元素探测组件（仅供内部使用）", flush=True)
-        destination = parent / (f"elements-{version}-" + uuid4().hex[:12])
+        destination = parent / (f"elements-{display_version}-" + uuid4().hex[:12])
         run(sys.executable, "scripts/build-macos-screenshot-elements.py",
-            *inputs, "--output", destination, "--app-version", version, *local_runtime, env=env)
+            *inputs, "--output", destination, "--app-version", version, *local_runtime, env=env,
+            stage="构建并签名 Mac App 与截图组件")
         if component_mode == "rebuild":
-            pending = cache / (directory + ".json")
+            pending = cache / (source_build["directory"] + ".json")
             package.write_json(pending, source_build)
             pending.replace(current)
         if local_runtime:
@@ -136,7 +150,7 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None):
         "--features", "macos-screenshot-preview,macos-find-preview",
         "--config", "src-tauri/tauri.macos-screenshot.conf.json",
         "--config", "src-tauri/tauri.macos-find-documents.conf.json",
-        "--config", json.dumps({"version": version}), "--", "--locked", env=env)
+        "--config", json.dumps({"version": version}), "--", "--locked", env=env, stage="构建并签名 Mac App")
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--no-deps", "--format-version", "1",
          "--manifest-path", "src-tauri/Cargo.toml"], cwd=ROOT, env=env)
@@ -144,11 +158,28 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None):
     app = bundle / "UiPilot_tools.app"
     with tempfile.TemporaryDirectory(dir=parent) as staging:
         candidate = Path(staging) / app.name
-        run("ditto", app, candidate)
-        run("node", "scripts/verify-macos-bundle.mjs", "--documents", "--app-version", version, candidate)
-        destination = parent / (f"UiPilot-{version}-" + uuid4().hex[:12] + ".app")
+        run("ditto", app, candidate, stage="暂存 Mac App")
+        run("node", "scripts/verify-macos-bundle.mjs", "--documents", "--app-version", version, candidate, stage="校验 Mac App")
+        destination = parent / (f"UiPilot-{display_version}-" + uuid4().hex[:12] + ".app")
         candidate.rename(destination)
     return destination
+
+
+def mac_app_summary(app):
+    digest = hashlib.sha256()
+    size = 0
+    for path in sorted(app.rglob("*")):
+        relative = path.relative_to(app).as_posix()
+        if path.is_symlink():
+            record = (relative, "link", os.readlink(path))
+        elif path.is_file():
+            length = path.stat().st_size
+            size += length
+            record = (relative, "file", length, package.hash_file(path))
+        else:
+            continue
+        digest.update((json.dumps(record) + "\n").encode("utf-8"))
+    return f"App 文件共 {size:,} 字节 · 文件清单 SHA256 {digest.hexdigest()}"
 
 
 def menu_targets(host):
@@ -179,8 +210,8 @@ def screenshot_choices(root, target, version):
     choices = [("reuse", f"复用仓库内的 {component} 截图组件")]
     if can_rebuild:
         choices.append(("rebuild", f"从本机源码重新编译并嵌入 {component}"))
-    if target == "macos" and not version.endswith("-dev"):
-        choices.insert(0, (None, "普通正式版（仅自由框选）"))
+    if target == "macos" and not is_development_version(version):
+        choices.append((None, "普通正式版（仅自由框选）"))
     return choices
 
 
@@ -190,12 +221,17 @@ def menu(mode, labels):
     return json.loads(result)
 
 
-def select_host_version(current):
-    choice = menu("edition", [f"测试版（{current}-dev）", "正式版"])
-    if choice is None:
-        return None
-    if choice == [0]:
-        return current + "-dev"
+def select_host_version(current, target, edition=None, override=None):
+    if edition is None:
+        labels = ["测试版", "正式版"]
+        if target == "windows":
+            labels.append("正式版 Setup 包")
+        choice = menu("edition", labels)
+        if choice is None:
+            return None
+        edition = EDITIONS[choice[0]]
+    if edition == "test" or override is not None:
+        return edition, override
     print(f"当前主程序版本：{current}")
     while True:
         try:
@@ -206,14 +242,31 @@ def select_host_version(current):
         if value.lower() == "q":
             return None
         value = value or current
-        if (re.fullmatch(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}", value)
-                and all(int(part) <= 65535 for part in value.split("."))):
-            return value
-        print("请输入三段数字，如 0.22.2，每段为 0–65535 且无多余的前导零。")
+        try:
+            return edition, validate_official_version(value)
+        except ValueError as error:
+            print(error)
 
 
-def build_plugins(sources, *, declared_platforms=False):
-    subprocess.run(["node", "scripts/build.mjs"], cwd=ROOT / "packages/plugin-cli", check=True)
+def declared_platforms(manifest):
+    platforms = manifest.get("supportedPlatforms")
+    if (not isinstance(platforms, list) or not platforms
+            or any(platform not in ("windows", "macos") for platform in platforms)
+            or len(set(platforms)) != len(platforms)):
+        raise ValueError(f"{manifest['pluginId']} 的 supportedPlatforms 无效")
+    return platforms
+
+
+def build_plugins(sources):
+    archives = {}
+    for source in sources:
+        manifest = package.manifest(source)
+        name = f"{manifest['pluginId']}-{manifest['version']}.uipilot-plugin"
+        key = name.casefold()
+        if key in archives:
+            raise ValueError(f"重复的插件产物名称：{name}")
+        archives[key] = (source, name, declared_platforms(manifest))
+    run("node", "scripts/build.mjs", cwd=ROOT / "packages/plugin-cli", stage="构建插件 CLI")
     parent = OUTPUT / "desktop-plugins"
     parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=parent) as staging:
@@ -222,28 +275,35 @@ def build_plugins(sources, *, declared_platforms=False):
         if sources:
             ready.mkdir()
             checksums = []
-            for source in sources:
-                manifest = package.manifest(source)
-                name = f"{manifest['pluginId']}-{manifest['version']}.uipilot-plugin"
+            for source, name, platforms in archives.values():
                 archive = ready / name
-                platforms = manifest["supportedPlatforms"] if declared_platforms else ["windows", "macos"]
                 cli = "packages/plugin-cli/dist/cli.mjs"
                 run("node", cli, "pack", source, "--platform", platforms[0], "--output", archive,
-                    *(["--profile", "macos-signed"] if platforms[0] == "macos" else []))
+                    *(["--profile", "macos-signed"] if platforms[0] == "macos" else []), stage=f"生成插件包 {name}")
                 for target in platforms:
                     profile = ["--profile", "macos-signed"] if target == "macos" else []
-                    run("node", cli, "validate", archive, "--platform", target, *profile)
+                    run("node", cli, "validate", archive, "--platform", target, *profile, stage=f"校验插件归档 {name}（{target}）")
                 checksums.append(f"{package.hash_file(archive)}  {name}\n")
             (ready / "SHA256SUMS").write_bytes("".join(checksums).encode())
         else:
-            run("node", "scripts/desktop-business-archives.mjs", "pack", stage / "shared")
-            run(sys.executable, "scripts/package-macos-business-qa.py", stage / "shared", ready)
+            run("node", "scripts/desktop-business-archives.mjs", "pack", stage / "shared", stage="生成业务插件归档")
+            run(sys.executable, "scripts/package-macos-business-qa.py", stage / "shared", ready, stage="校验业务插件归档")
+        summaries = []
+        for receipt in (ready / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+            digest, name = receipt.split(maxsplit=1)
+            size = (ready / name).stat().st_size
+            summaries.append(f"{name} · {size:,} 字节 · SHA256 {digest}")
         destination = parent / ("build-" + stage.name)
         ready.rename(destination)
+    output = BUILD_OUTPUT.get()
+    for summary in summaries:
+        print(summary, flush=True)
+        if output is not None:
+            print(summary, file=output.log)
     return destination
 
 
-def main():
+def main(argv=None):
     if sys.platform == "win32":
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
@@ -253,23 +313,36 @@ def main():
     parser.add_argument("--reviewed-g0-app", type=Path, help="从已审核的 Mac App 嵌入截图元素探测组件")
     parser.add_argument("--screenshot-components", choices=("reuse", "rebuild"),
                         help="复用现有截图组件，或从当前平台的本地源码重新编译")
-    args = parser.parse_args()
+    parser.add_argument("--edition", choices=EDITIONS, help="主程序构建类型")
+    parser.add_argument("--version", help="正式版或 Setup 使用的三段数字版本")
+    parser.add_argument("--verbose", action="store_true", help="显示完整构建日志")
+    args = parser.parse_args(argv)
+    if args.edition == "test" and args.version is not None:
+        parser.error("--version 仅用于 release 或 setup")
+    if args.screenshot_components == "rebuild" and args.reviewed_g0_app:
+        parser.error("不能同时指定新编译组件和旧 App")
+
+    def check_node():
+        node = shutil.which("node")
+        if not node or int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"])) < 22:
+            parser.error("请先启用 Node.js 22 或更新版本")
+
     interactive = args.target is None
     sources = [args.source.resolve()] if args.source else []
     if interactive:
         if not sys.stdin.isatty() or not sys.stderr.isatty():
             parser.error("非交互环境请指定 windows、macos 或 plugins")
-        if not shutil.which("node"):
-            parser.error("请先安装 Node.js 22 或更新版本")
+        check_node()
         targets = menu_targets(sys.platform)
         choice = menu("target", [label for _, label in targets])
         if choice is None:
             return 0
         args.target = targets[choice[0]][0]
-    if args.screenshot_components and args.target == "plugins":
-        parser.error("--screenshot-components 仅用于主程序")
-    if args.screenshot_components == "rebuild" and args.reviewed_g0_app:
-        parser.error("不能同时指定新编译组件和旧 App")
+    if args.target == "plugins" and any(value is not None for value in
+                                         (args.edition, args.version, args.screenshot_components)):
+        parser.error("--edition、--version 和 --screenshot-components 仅用于主程序")
+    if args.target == "macos" and args.edition == "setup":
+        parser.error("--edition setup 仅用于 windows")
     if args.source and args.target != "plugins":
         parser.error("--source 仅用于 plugins")
     if args.reviewed_g0_app and args.target != "macos":
@@ -283,37 +356,83 @@ def main():
         if not entries:
             parser.error("没有找到可打包的插件")
         labels = [f"{item.get('name', item['pluginId'])}  {item['version']}  "
-                  f"[{' / '.join(item['supportedPlatforms'])}]" for _, item in entries]
+                  f"[{' / '.join(declared_platforms(item))}]" for _, item in entries]
         choices = menu("plugins", labels)
         if choices is None:
             return 0
         sources = [entries[index][0] for index in choices]
     if args.target in ("windows", "macos"):
-        version = package.read_json(ROOT / "src-tauri/tauri.conf.json")["version"]
+        current = package.read_json(ROOT / "src-tauri/tauri.conf.json")["version"]
+        edition = args.edition
+        override = args.version
         if interactive:
-            version = select_host_version(version)
-            if version is None:
+            selection = select_host_version(current, args.target, edition, override)
+            if selection is None:
                 return 0
-            if not args.screenshot_components and not args.reviewed_g0_app:
-                options = screenshot_choices(ROOT, args.target, version)
-                choice = menu("components", [label for _, label in options])
-                if choice is None:
-                    return 0
-                args.screenshot_components = options[choice[0]][0]
-        print(f"开始打包主程序 {version}", flush=True)
-    node = shutil.which("node")
-    if not node or int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"])) < 22:
-        parser.error("请先启用 Node.js 22 或更新版本")
+            edition, override = selection
+        else:
+            edition = edition or ("setup" if args.target == "windows" else "release")
+        try:
+            version, display_version = resolve_versions(
+                edition, current, override, day=date.today() if edition == "test" else None)
+        except ValueError as error:
+            parser.error(str(error))
+        if interactive and not args.screenshot_components and not args.reviewed_g0_app:
+            options = screenshot_choices(ROOT, args.target, version)
+            choice = menu("components", [label for _, label in options])
+            if choice is None:
+                return 0
+            args.screenshot_components = options[choice[0]][0]
+        if args.target == "macos" and edition == "test" and not args.reviewed_g0_app:
+            args.screenshot_components = args.screenshot_components or "reuse"
+    if not interactive:
+        check_node()
     if not (ROOT / "node_modules/@tauri-apps/cli/package.json").is_file():
         parser.error("请先在仓库根目录运行 npm ci --include=dev")
     if args.target == "windows":
+        mode = "setup" if edition == "setup" else "portable"
+        component_key = "UIPILOT_SCREENSHOT_COMPONENT_MODE"
+        previous = os.environ.get(component_key)
         if args.screenshot_components:
-            os.environ["UIPILOT_SCREENSHOT_COMPONENT_MODE"] = args.screenshot_components
-        return package.execute(package.new_run(ROOT, "setup", app_version=version), verbose=True)
-    if args.target == "macos":
-        result = build_mac(args.reviewed_g0_app.resolve(strict=True) if args.reviewed_g0_app else None, version, args.screenshot_components)
-    else:
-        result = build_plugins(sources, declared_platforms=interactive and not args.source)
+            os.environ[component_key] = args.screenshot_components
+        try:
+            return package.execute(package.new_run(
+                ROOT, mode=mode, app_version=version, edition=edition, display_version=display_version),
+                verbose=args.verbose)
+        finally:
+            if args.screenshot_components:
+                if previous is None:
+                    os.environ.pop(component_key, None)
+                else:
+                    os.environ[component_key] = previous
+    log_path = OUTPUT / ".runs" / f"{args.target}-{uuid4().hex}" / "run.log"
+    log_path.parent.mkdir(parents=True)
+    print(f"构建日志：{log_path}", flush=True)
+    with log_path.open("w", encoding="utf-8") as log:
+        output = BuildOutput(log, args.verbose)
+        token = BUILD_OUTPUT.set(output)
+        try:
+            if args.target == "macos":
+                reviewed_app = args.reviewed_g0_app.resolve(strict=True) if args.reviewed_g0_app else None
+                summary = f"打包主程序 {edition} {display_version}（{version}）"
+                print(summary, flush=True)
+                print(summary, file=log, flush=True)
+                result = build_mac(reviewed_app, version, args.screenshot_components,
+                                   display_version=display_version)
+                receipt = mac_app_summary(result)
+                print(receipt, flush=True)
+                print(receipt, file=log)
+            else:
+                result = build_plugins(sources)
+            print(f"产物位置：{result}", file=log, flush=True)
+        except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
+            print(f"构建失败：{error}", file=log)
+            output.progress.finish(False)
+            raise
+        else:
+            output.progress.finish(True)
+        finally:
+            BUILD_OUTPUT.reset(token)
     print(f"构建与校验成功。产物位置：{result}")
     return 0
 
@@ -323,3 +442,5 @@ if __name__ == "__main__":
         sys.exit(main())
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"构建失败：{error}")
+    except KeyboardInterrupt:
+        sys.exit(130)

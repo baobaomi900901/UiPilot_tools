@@ -1,11 +1,12 @@
 from contextlib import nullcontext
+from datetime import date
 import os
 from pathlib import Path
 import runpy
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -44,22 +45,199 @@ class DesktopBuildTests(unittest.TestCase):
                 (mac / "scripts/build-package.py").unlink()
                 self.assertEqual(modes("macos"), ["reuse"])
                 self.assertEqual([mode for mode, _ in choices(root, "macos", "0.22.1")],
-                                 [None, "reuse"])
+                                 ["reuse", None])
 
     def test_interactive_host_versions(self):
         choose = build["select_host_version"]
         cases = [
-            ([0], [], "0.22.1-dev"),
+            ([0], [], ("test", None)),
             (None, [], None),
-            ([1], [""], "0.22.1"),
-            ([1], ["0.22.x", "0.22.2-dev", "65536.0.0", "00.22.2", "0.22.2"], "0.22.2"),
+            ([1], [""], ("release", "0.22.1")),
+            ([1], ["0.22.x", "0.22.2-dev", "65536.0.0", "00.22.2", "0.22.2"], ("release", "0.22.2")),
+            ([2], ["0.22.2"], ("setup", "0.22.2")),
             ([1], ["q"], None),
         ]
         for selection, responses, version in cases:
             with self.subTest(selection=selection, responses=responses):
                 with patch.dict(choose.__globals__, {"menu": lambda *_: selection}), \
                      patch("builtins.input", side_effect=responses), patch("builtins.print"):
-                    self.assertEqual(choose("0.22.1"), version)
+                    self.assertEqual(choose("0.22.1", "windows"), version)
+
+    def test_windows_cli_dispatch_and_scoped_environment(self):
+        main = build["main"]
+        new_run = Mock(return_value=object())
+        execute = Mock(return_value=7)
+        for flags, edition, mode in (
+            ([], "setup", "setup"),
+            (["--edition", "test"], "test", "portable"),
+            (["--edition", "release"], "release", "portable"),
+            (["--edition", "setup"], "setup", "setup"),
+        ):
+            with self.subTest(flags=flags), patch("sys.platform", "win32"), \
+                 patch("shutil.which", return_value="node"), patch("subprocess.check_output", return_value=b"22"), \
+                 patch("pathlib.Path.is_file", return_value=True), \
+                 patch("package.read_json", return_value={"version": "0.22.1"}), \
+                 patch("package.new_run", new_run), patch("package.execute", execute), \
+                 patch.dict(os.environ, {"UIPILOT_SCREENSHOT_COMPONENT_MODE": "reuse"}), \
+                 patch("sys.stdout", Mock()), patch("sys.stderr", Mock()):
+                self.assertEqual(main(["windows", "--verbose", "--screenshot-components", "rebuild", *flags]), 7)
+                self.assertEqual(os.environ["UIPILOT_SCREENSHOT_COMPONENT_MODE"], "reuse")
+                self.assertEqual(new_run.call_args.kwargs["edition"], edition)
+                self.assertEqual(new_run.call_args.kwargs["mode"], mode)
+                execute.assert_called_with(new_run.return_value, verbose=True)
+
+    def test_invalid_combinations_fail_before_preflight_or_build(self):
+        for argv in (
+            ["windows", "--edition", "test", "--version", "1.2.3"],
+            ["macos", "--edition", "setup"],
+            ["plugins", "--edition", "test"],
+            ["plugins", "--version", "1.2.3"],
+            ["plugins", "--screenshot-components", "reuse"],
+            ["windows", "--source", "plugin"],
+            ["windows", "--reviewed-g0-app", "reviewed"],
+            ["macos", "--reviewed-g0-app", "reviewed", "--screenshot-components", "rebuild"],
+        ):
+            with self.subTest(argv=argv), patch("package.new_run") as task, \
+                 patch("subprocess.check_output") as preflight, patch("sys.stderr", Mock()), \
+                 self.assertRaises(SystemExit) as raised:
+                build["main"](argv)
+            self.assertEqual(raised.exception.code, 2)
+            task.assert_not_called()
+            preflight.assert_not_called()
+
+    def test_interactive_tests_capture_date_once_and_can_cancel_before_task(self):
+        main = build["main"]
+        for component_choice, canceled in ((None, True), ([0], False)):
+            selected = Mock(side_effect=[[0], [0], component_choice])
+            clock = Mock()
+            clock.today.side_effect = [date(2026, 1, 2), date(2026, 1, 3)]
+            terminal = Mock()
+            terminal.isatty.return_value = True
+            with self.subTest(canceled=canceled), patch("sys.platform", "win32"), \
+                 patch("sys.stdin", terminal), patch("sys.stderr", terminal), patch("sys.stdout", Mock()), \
+                 patch.dict(main.__globals__, menu=selected, date=clock), \
+                 patch("provider_build.source_root", return_value=Path("provider")), \
+                 patch("shutil.which", return_value="node"), patch("subprocess.check_output", return_value=b"22"), \
+                 patch("pathlib.Path.is_file", return_value=True), patch("builtins.input") as version_prompt, \
+                 patch("package.read_json", return_value={"version": "0.22.1"}), \
+                 patch("package.new_run") as task, patch("package.execute", return_value=0):
+                self.assertEqual(main([]), 0)
+            version_prompt.assert_not_called()
+            clock.today.assert_called_once()
+            self.assertEqual(selected.call_args_list[1].args[1], ["测试版", "正式版", "正式版 Setup 包"])
+            if canceled:
+                task.assert_not_called()
+            else:
+                self.assertEqual(task.call_args.kwargs["app_version"], "0.22.1-test.26.1.2")
+                self.assertEqual(task.call_args.kwargs["display_version"], "0.22.1_test_26.01.02")
+
+    def test_mac_edition_menu_excludes_setup(self):
+        choose = build["select_host_version"]
+        menu = Mock(return_value=[0])
+        with patch.dict(choose.__globals__, menu=menu):
+            self.assertEqual(choose("0.22.1", "macos"), ("test", None))
+        menu.assert_called_once_with("edition", ["测试版", "正式版"])
+
+    def test_explicit_mac_test_defaults_to_locked_components(self):
+        main = build["main"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            app = root / "UiPilot_tools.app"
+            app.mkdir()
+            mac_build = Mock(return_value=app)
+            clock = Mock()
+            clock.today.return_value = date(2026, 1, 2)
+            with patch.dict(main.__globals__, build_mac=mac_build, date=clock, OUTPUT=root), \
+                 patch("sys.platform", "darwin"), patch("platform.machine", return_value="arm64"), \
+                 patch("shutil.which", return_value="node"), patch("subprocess.check_output", return_value=b"22"), \
+                 patch("pathlib.Path.is_file", return_value=True), \
+                 patch("package.read_json", return_value={"version": "0.22.1"}), patch("builtins.print"):
+                self.assertEqual(main(["macos", "--edition", "test"]), 0)
+            mac_build.assert_called_once_with(None, "0.22.1-test.26.1.2", "reuse",
+                                              display_version="0.22.1_test_26.01.02")
+
+    def test_mac_bundle_summary_hashes_paths_and_contents(self):
+        summarize = build["mac_app_summary"]
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp) / "Example.app"
+            app.mkdir()
+            item = app / "binary"
+            item.write_bytes(b"app bytes")
+            summary = summarize(app)
+            self.assertIn("9 字节", summary)
+            self.assertIn("SHA256", summary)
+            item.rename(app / "renamed")
+            self.assertNotEqual(summarize(app), summary)
+
+    def test_mac_elements_builder_accepts_test_and_legacy_dev_versions(self):
+        elements = runpy.run_path(str(SCRIPTS / "build-macos-screenshot-elements.py"))["build"]
+        reached_build = RuntimeError("native build would run next")
+        with tempfile.TemporaryDirectory() as temp, \
+             patch("platform.system", return_value="Darwin"), patch("platform.machine", return_value="arm64"), \
+             patch.dict(elements.__globals__, run=Mock(side_effect=["dirty worktree", reached_build] * 2)):
+            output = Path(temp) / "app"
+            for version in ("0.22.1-test.26.1.2", "0.22.1-dev"):
+                with self.subTest(version=version), self.assertRaisesRegex(RuntimeError, "native build"):
+                    elements(None, False, None, output, version, "cef", "cmake")
+            with self.assertRaisesRegex(ValueError, "local plugin runtime"):
+                elements(None, False, None, output, "0.22.1", "cef", "cmake")
+
+    def test_explicit_plugin_source_uses_only_declared_platforms(self):
+        main = build["main"]
+        package_plugin = Mock(return_value=Path("done"))
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(main.__globals__, build_plugins=package_plugin, OUTPUT=Path(temp)), \
+             patch("shutil.which", return_value="node"), patch("subprocess.check_output", return_value=b"22"), \
+             patch("pathlib.Path.is_file", return_value=True):
+            self.assertEqual(main(["plugins", "--source", "notes"]), 0)
+        package_plugin.assert_called_once_with([Path("notes").resolve()])
+
+    def test_plugin_build_rejects_invalid_platforms_and_collisions_before_packing(self):
+        build_plugins = build["build_plugins"]
+        for platforms, message in ((None, "supportedPlatforms"), ([], "supportedPlatforms"),
+                                   (["linux"], "supportedPlatforms"), (["windows"], "重复")):
+            with self.subTest(platforms=platforms), \
+                 patch.dict(build_plugins.__globals__, run=Mock()) as context, \
+                 patch("package.manifest", return_value=dict(
+                     pluginId="example", version="1.0.0", supportedPlatforms=platforms)):
+                with self.assertRaisesRegex(ValueError, message):
+                    build_plugins([Path("one"), Path("two")])
+                context["run"].assert_not_called()
+
+    def test_plugin_build_validates_declared_platforms_in_order_and_publishes_after_all_pass(self):
+        build_plugins = build["build_plugins"]
+        first, second = Path("first"), Path("second")
+        manifests = {
+            first: dict(pluginId="one", version="1.0.0", supportedPlatforms=["windows"]),
+            second: dict(pluginId="two", version="1.0.0", supportedPlatforms=["macos", "windows"]),
+        }
+
+        def run_plugin(*args, **kwargs):
+            if len(args) > 2 and args[2] == "pack":
+                Path(args[7]).write_bytes(b"archive")
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(build_plugins.__globals__, OUTPUT=Path(temp), run=Mock(side_effect=run_plugin)), \
+             patch("package.manifest", side_effect=manifests.__getitem__):
+            run = build_plugins.__globals__["run"]
+            result = build_plugins([first, second])
+            self.assertEqual([call.args[2] for call in run.call_args_list[1:]],
+                             ["pack", "validate", "pack", "validate", "validate"])
+            self.assertEqual([call.args[5] for call in run.call_args_list[1:]],
+                             ["windows", "windows", "macos", "macos", "windows"])
+            self.assertEqual(run.call_args_list[4].args[-2:], ("--profile", "macos-signed"))
+            self.assertEqual(run.call_args_list[0].args, ("node", "scripts/build.mjs"))
+            self.assertEqual(len((result / "SHA256SUMS").read_text().splitlines()), 2)
+
+            def fail_last_validation(*args, **kwargs):
+                run_plugin(*args, **kwargs)
+                if len(args) > 2 and args[2] == "validate" and args[3].name.startswith("two-") and args[5] == "windows":
+                    raise ValueError("validation failed")
+
+            run.side_effect = fail_last_validation
+            with self.assertRaisesRegex(ValueError, "validation failed"):
+                build_plugins([first, second])
+            self.assertEqual(list(result.parent.iterdir()), [result])
 
     def test_dev_build_requires_reviewed_helpers_and_uses_elements_builder(self):
         build_mac = build["build_mac"]
@@ -89,6 +267,11 @@ class DesktopBuildTests(unittest.TestCase):
                 self.assertEqual(command[command.index("--cef-archive") + 1], root / "cef.tar.bz2")
                 self.assertEqual(command[command.index("--cmake") + 1], root / "cmake")
                 self.assertEqual(app.parent, command[command.index("--output") + 1])
+                app = build_mac(None, "0.22.1-test.26.1.2", display_version="0.22.1_test_26.01.02")
+                command = run.call_args.args[0]
+                self.assertIn("0.22.1_test_26.01.02", app.parent.name)
+                self.assertEqual(command[command.index("--app-version") + 1], "0.22.1-test.26.1.2")
+                self.assertIn("--cef-archive", command)
 
                 with patch("package.read_json", return_value={"macos_screenshot_packages": "inputs",
                           "macos_cef_archive": "cef.tar.bz2", "macos_cmake": "cmake"}):

@@ -67,7 +67,7 @@ def checked(value):
 
 
 class OwnedWorker:
-    def __init__(self, args: list[str], cwd, *, inherit_stdio=False):
+    def __init__(self, args: list[str], cwd, *, inherit_stdio=False, output=None):
         self.api = kernel_api()
         self.job = self.process = None
         info = ProcessInfo()
@@ -80,21 +80,29 @@ class OwnedWorker:
             startup = StartupInfo()
             startup.cb = c.sizeof(startup)
             startup.flags = 1  # STARTF_USESHOWWINDOW, SW_HIDE
-            if inherit_stdio:
+            redirect_stdio = inherit_stdio or output is not None
+            if redirect_stdio:
                 import msvcrt
                 startup.flags |= 0x100  # STARTF_USESTDHANDLES
-                for name, stream in [('stdin',sys.stdin),('stdout',sys.stdout),('stderr',sys.stderr)]:
+                if output is not None:
+                    input_fd = os.open(os.devnull, os.O_RDONLY)
+                    stdio.append(input_fd)
+                    descriptors = [input_fd, output.fileno(), output.fileno()]
+                else:
+                    descriptors = [stream.fileno() for stream in (sys.stdin, sys.stdout, sys.stderr)]
+                for name, descriptor in zip(("stdin", "stdout", "stderr"), descriptors):
                     # Duplicate descriptors so callers retain their original inheritance flags.
-                    fd=os.dup(stream.fileno())
+                    fd = os.dup(descriptor)
                     stdio.append(fd)
-                    os.set_handle_inheritable(msvcrt.get_osfhandle(fd),True)
-                    setattr(startup,name,msvcrt.get_osfhandle(fd))
+                    handle = msvcrt.get_osfhandle(fd)
+                    os.set_handle_inheritable(handle, True)
+                    setattr(startup, name, handle)
             command = c.create_unicode_buffer(subprocess.list2cmdline(args))
             # Node/libuv needs the parent's console attachment, not only valid
             # duplicated console handles. CREATE_NO_WINDOW silently loses its
             # console output even though redirected pipe output still works.
             flags = 0x4 if inherit_stdio else 0x08000004  # CREATE_SUSPENDED
-            checked(self.api.CreateProcessW(args[0], command, None, None, inherit_stdio,
+            checked(self.api.CreateProcessW(args[0], command, None, None, redirect_stdio,
                                             flags, None, str(cwd),
                                             c.byref(startup), c.byref(info)))
             self.process = info.process

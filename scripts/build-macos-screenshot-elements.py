@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 
+from desktop_editions import is_development_version
+
 ROOT = Path(__file__).resolve().parent.parent
 G0 = runpy.run_path(str(ROOT / "scripts/build-macos-g0-validator.py"))
 sha = G0["sha"]
@@ -85,12 +87,12 @@ def embed(app, package, basename, resource, manifest, env):
 def build(source, from_app, preview_source, output, app_version=None, cef_archive=None, cmake=None, source_receipt=None):
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("Build on an Apple Silicon Mac")
-    if bool(cef_archive) != bool(cmake) or (cef_archive and not (app_version or "").endswith("-dev")):
+    if bool(cef_archive) != bool(cmake) or (cef_archive and not is_development_version(app_version)):
         raise ValueError("The local plugin runtime requires a dev version, pinned CEF archive and CMake")
     if output.exists() or output.is_symlink():
         raise ValueError("Use a new delivery path")
     initial_status = run(["git", "status", "--porcelain"])
-    if initial_status and not (app_version or "").endswith("-dev"):
+    if initial_status and not is_development_version(app_version):
         raise ValueError("Commit the candidate source before building a delivery")
     commit = run(["git", "rev-parse", "HEAD"])
     env = os.environ.copy()
