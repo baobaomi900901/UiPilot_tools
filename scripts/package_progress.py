@@ -3,6 +3,8 @@ from collections import deque
 import re
 import time
 
+from mac_app_receipt import APP_SUMMARY_PREFIX
+
 
 class Progress:
     def __init__(self, mode, verbose=False, emit=print, clock=time.monotonic):
@@ -44,7 +46,9 @@ class Progress:
             self.activity = line[:200]
             if not self.verbose:
                 self.emit('  等待 Cargo 构建目录锁：其他构建任务仍占用此目录。')
-        if self.verbose:
+        if line.startswith(APP_SUMMARY_PREFIX):
+            self.emit(line.removeprefix(APP_SUMMARY_PREFIX))
+        elif self.verbose:
             self.emit(raw)
         if line.startswith('UIPILOT_PROVIDER_BUILD'):
             self.set_stage('构建截图 Provider')

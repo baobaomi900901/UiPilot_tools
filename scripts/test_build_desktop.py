@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 from datetime import date
+import json
 import os
 from pathlib import Path
 import runpy
@@ -108,9 +109,16 @@ class DesktopBuildTests(unittest.TestCase):
     def test_interactive_tests_capture_date_once_and_can_cancel_before_task(self):
         main = build["main"]
         for component_choice, canceled in ((None, True), ([0], False)):
-            selected = Mock(side_effect=[[0], [0], component_choice])
             clock = Mock()
-            clock.today.side_effect = [date(2026, 1, 2), date(2026, 1, 3)]
+            clock.today.return_value = date(2026, 1, 2)
+
+            def select(mode, labels):
+                if mode == "components":
+                    clock.today.return_value = date(2026, 1, 3)
+                    return component_choice
+                return [0]
+
+            selected = Mock(side_effect=select)
             terminal = Mock()
             terminal.isatty.return_value = True
             with self.subTest(canceled=canceled), patch("sys.platform", "win32"), \
@@ -123,13 +131,14 @@ class DesktopBuildTests(unittest.TestCase):
                  patch("package.new_run") as task, patch("package.execute", return_value=0):
                 self.assertEqual(main([]), 0)
             version_prompt.assert_not_called()
-            clock.today.assert_called_once()
             self.assertEqual(selected.call_args_list[1].args[1], ["测试版", "正式版", "正式版 Setup 包"])
             if canceled:
+                clock.today.assert_not_called()
                 task.assert_not_called()
             else:
-                self.assertEqual(task.call_args.kwargs["app_version"], "0.22.1-test.26.1.2")
-                self.assertEqual(task.call_args.kwargs["display_version"], "0.22.1_test_26.01.02")
+                clock.today.assert_called_once()
+                self.assertEqual(task.call_args.kwargs["app_version"], "0.22.1-test.26.1.3")
+                self.assertEqual(task.call_args.kwargs["display_version"], "0.22.1_test_26.01.03")
 
     def test_mac_edition_menu_excludes_setup(self):
         choose = build["select_host_version"]
@@ -168,6 +177,95 @@ class DesktopBuildTests(unittest.TestCase):
             self.assertIn("SHA256", summary)
             item.rename(app / "renamed")
             self.assertNotEqual(summarize(app), summary)
+
+    def test_mac_app_receipt_failure_does_not_publish(self):
+        build_mac = build["build_mac"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / "packages"
+            def build_step(*args, **kwargs):
+                if args[0] == "ditto":
+                    args[2].mkdir()
+                    (args[2] / "binary").write_bytes(b"App bytes")
+
+            with patch.dict(build_mac.__globals__, OUTPUT=output, mac_build_environment=lambda: {},
+                            run=build_step), \
+                 patch("subprocess.check_output", return_value='{"target_directory": "target"}'), \
+                 patch("package.hash_file", side_effect=OSError("receipt failed")), \
+                 self.assertRaisesRegex(OSError, "receipt failed"):
+                build_mac(None, "0.22.1")
+            self.assertEqual(list((output / "macos").iterdir()), [])
+
+    def test_mac_acc_rebuild_uses_captured_report_and_checks_receipt(self):
+        build_mac = build["build_mac"]
+        for valid in (True, False):
+            with self.subTest(valid=valid), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                source = root / "mac_acc"
+                script = source / "scripts/build-package.py"
+                script.parent.mkdir(parents=True)
+                script.touch()
+                logger = Mock()
+
+                def source_build(args, **kwargs):
+                    target = Path(args[-1])
+                    target.mkdir(parents=True)
+                    manifest = target / "manifest.json"
+                    manifest.write_bytes(b"MAC ACC")
+                    digest = build_mac.__globals__["package"].hash_file(manifest) if valid else "0" * 64
+                    return json.dumps({"output": str(target), "manifest_sha256": digest})
+
+                logger.capture.side_effect = source_build
+                token = build_mac.__globals__["BUILD_OUTPUT"].set(logger)
+                try:
+                    with patch.dict(build_mac.__globals__, ROOT=root, OUTPUT=root / "packages",
+                                    mac_build_environment=lambda: {}), \
+                         patch("subprocess.check_output") as bare_capture, \
+                         patch.dict(os.environ, {"UIPILOT_MAC_ACC_ROOT": str(source)}):
+                        if valid:
+                            build_mac(None, "0.22.1", "rebuild")
+                            logger.run.assert_called_once()
+                            self.assertTrue((root / "artifacts/provider-build/mac-acc/current.json").is_file())
+                        else:
+                            with self.assertRaisesRegex(ValueError, "清单不匹配"):
+                                build_mac(None, "0.22.1", "rebuild")
+                            logger.run.assert_not_called()
+                        bare_capture.assert_not_called()
+                        logger.capture.assert_called_once()
+                finally:
+                    build_mac.__globals__["BUILD_OUTPUT"].reset(token)
+
+    def test_mac_elements_runtime_receipt_failure_uses_staged_app(self):
+        elements = runpy.run_path(str(SCRIPTS / "build-macos-screenshot-elements.py"))["build"]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "final"
+
+            def helper(args, **kwargs):
+                if args[0] == "cargo":
+                    return '{"target_directory": "target"}'
+                if args[0] == "ditto":
+                    args[-1].mkdir()
+                return ""
+
+            def native(args, **kwargs):
+                if args[0] == sys.executable:
+                    args[3].mkdir()
+
+            def receipt(app, hash_file):
+                self.assertEqual(app.name, "UiPilot_tools.app")
+                self.assertNotEqual(app.parent, output)
+                self.assertFalse(output.exists())
+                raise OSError("receipt failed")
+
+            with patch("platform.system", return_value="Darwin"), patch("platform.machine", return_value="arm64"), \
+                 patch.dict(os.environ, {}, clear=True), \
+                 patch("subprocess.run", side_effect=native), \
+                 patch.dict(elements.__globals__, run=helper, app_receipt=receipt,
+                            stage_package=Mock(), embed=Mock(return_value={"embedded_sha256": "digest"}),
+                            sha=Mock(return_value="digest")), \
+                 self.assertRaisesRegex(OSError, "receipt failed"):
+                elements(None, False, None, output, "0.22.1-dev", "cef", "cmake")
+            self.assertEqual(list(output.parent.iterdir()), [])
 
     def test_mac_elements_builder_accepts_test_and_legacy_dev_versions(self):
         elements = runpy.run_path(str(SCRIPTS / "build-macos-screenshot-elements.py"))["build"]

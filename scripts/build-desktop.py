@@ -3,7 +3,6 @@
 import argparse
 from contextvars import ContextVar
 from datetime import date
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +18,7 @@ import package
 import provider_build
 from desktop_build_output import BuildOutput
 from desktop_editions import EDITIONS, is_development_version, resolve_versions, validate_official_version
+from mac_app_receipt import app_receipt, format_app_receipt
 from screenshot_artifacts import unpack_component
 
 
@@ -27,9 +27,13 @@ OUTPUT = ROOT / "artifacts/packages"
 BUILD_OUTPUT = ContextVar("build_output", default=None)
 
 
-def run(*args, env=None, cwd=None, stage):
+def run(*args, env=None, cwd=None, stage, capture=False):
     cwd = ROOT if cwd is None else cwd
     output = BUILD_OUTPUT.get()
+    if capture:
+        if output is None:
+            return subprocess.check_output(args, cwd=cwd, env=env, text=True)
+        return output.capture(args, cwd=cwd, stage=stage, env=env)
     if output is None:
         subprocess.run(args, cwd=cwd, env=env, check=True)
     else:
@@ -89,8 +93,8 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, 
                 raise ValueError(f"找不到 mac_acc 构建脚本：{script}；请设置 UIPILOT_MAC_ACC_ROOT")
             target = cache / uuid4().hex
             print(f"从本机源码编译 mac_acc：{checkout}", flush=True)
-            report = json.loads(subprocess.check_output(
-                ["uv", "run", str(script), "screenshot", "--output", str(target)], cwd=checkout, text=True))
+            report = json.loads(run("uv", "run", str(script), "screenshot", "--output", str(target),
+                                    cwd=checkout, stage="从本机源码编译 Mac ACC", capture=True))
             if Path(report["output"]).resolve() != target or package.hash_file(target / "manifest.json") != report["manifest_sha256"]:
                 raise ValueError("mac_acc 本次构建清单不匹配")
             source_build = {"directory": target.name, "sha256": report["manifest_sha256"]}
@@ -161,25 +165,18 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, 
         run("ditto", app, candidate, stage="暂存 Mac App")
         run("node", "scripts/verify-macos-bundle.mjs", "--documents", "--app-version", version, candidate, stage="校验 Mac App")
         destination = parent / (f"UiPilot-{display_version}-" + uuid4().hex[:12] + ".app")
+        receipt = mac_app_summary(candidate)
         candidate.rename(destination)
+    print(receipt, flush=True)
+    build_output = BUILD_OUTPUT.get()
+    if build_output is not None:
+        print(receipt, file=build_output.log, flush=True)
     return destination
 
 
 def mac_app_summary(app):
-    digest = hashlib.sha256()
-    size = 0
-    for path in sorted(app.rglob("*")):
-        relative = path.relative_to(app).as_posix()
-        if path.is_symlink():
-            record = (relative, "link", os.readlink(path))
-        elif path.is_file():
-            length = path.stat().st_size
-            size += length
-            record = (relative, "file", length, package.hash_file(path))
-        else:
-            continue
-        digest.update((json.dumps(record) + "\n").encode("utf-8"))
-    return f"App 文件共 {size:,} 字节 · 文件清单 SHA256 {digest.hexdigest()}"
+    _, size, digest = app_receipt(app, package.hash_file)
+    return format_app_receipt(size, digest)
 
 
 def menu_targets(host):
@@ -196,7 +193,7 @@ def mac_acc_source(root, saved):
     return (root / Path(configured).expanduser()).resolve() if configured else root.parent / "mac_acc"
 
 
-def screenshot_choices(root, target, version):
+def screenshot_choices(root, target, version, *, edition=None):
     if target == "macos":
         config = root / ".uipilot-local.json"
         saved = package.read_json(config) if config.is_file() else {}
@@ -210,7 +207,7 @@ def screenshot_choices(root, target, version):
     choices = [("reuse", f"复用仓库内的 {component} 截图组件")]
     if can_rebuild:
         choices.append(("rebuild", f"从本机源码重新编译并嵌入 {component}"))
-    if target == "macos" and not is_development_version(version):
+    if target == "macos" and edition != "test" and not is_development_version(version):
         choices.append((None, "普通正式版（仅自由框选）"))
     return choices
 
@@ -372,19 +369,19 @@ def main(argv=None):
             edition, override = selection
         else:
             edition = edition or ("setup" if args.target == "windows" else "release")
-        try:
-            version, display_version = resolve_versions(
-                edition, current, override, day=date.today() if edition == "test" else None)
-        except ValueError as error:
-            parser.error(str(error))
         if interactive and not args.screenshot_components and not args.reviewed_g0_app:
-            options = screenshot_choices(ROOT, args.target, version)
+            options = screenshot_choices(ROOT, args.target, current, edition=edition)
             choice = menu("components", [label for _, label in options])
             if choice is None:
                 return 0
             args.screenshot_components = options[choice[0]][0]
         if args.target == "macos" and edition == "test" and not args.reviewed_g0_app:
             args.screenshot_components = args.screenshot_components or "reuse"
+        try:
+            version, display_version = resolve_versions(
+                edition, current, override, day=date.today() if edition == "test" else None)
+        except ValueError as error:
+            parser.error(str(error))
     if not interactive:
         check_node()
     if not (ROOT / "node_modules/@tauri-apps/cli/package.json").is_file():
@@ -419,9 +416,6 @@ def main(argv=None):
                 print(summary, file=log, flush=True)
                 result = build_mac(reviewed_app, version, args.screenshot_components,
                                    display_version=display_version)
-                receipt = mac_app_summary(result)
-                print(receipt, flush=True)
-                print(receipt, file=log)
             else:
                 result = build_plugins(sources)
             print(f"产物位置：{result}", file=log, flush=True)

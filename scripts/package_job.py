@@ -67,7 +67,7 @@ def checked(value):
 
 
 class OwnedWorker:
-    def __init__(self, args: list[str], cwd, *, inherit_stdio=False, output=None):
+    def __init__(self, args: list[str], cwd, *, inherit_stdio=False, output=None, error_output=None):
         self.api = kernel_api()
         self.job = self.process = None
         info = ProcessInfo()
@@ -87,7 +87,8 @@ class OwnedWorker:
                 if output is not None:
                     input_fd = os.open(os.devnull, os.O_RDONLY)
                     stdio.append(input_fd)
-                    descriptors = [input_fd, output.fileno(), output.fileno()]
+                    error_stream = output if error_output is None else error_output
+                    descriptors = [input_fd, output.fileno(), error_stream.fileno()]
                 else:
                     descriptors = [stream.fileno() for stream in (sys.stdin, sys.stdout, sys.stderr)]
                 for name, descriptor in zip(("stdin", "stdout", "stderr"), descriptors):

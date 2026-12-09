@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Build the internal normal-launcher macOS screenshot candidate."""
-from contextlib import ExitStack
 import argparse
 import json
 import os
@@ -13,6 +12,7 @@ import sys
 import tempfile
 
 from desktop_editions import is_development_version
+from mac_app_receipt import APP_SUMMARY_PREFIX, app_receipt, format_app_receipt
 
 ROOT = Path(__file__).resolve().parent.parent
 G0 = runpy.run_path(str(ROOT / "scripts/build-macos-g0-validator.py"))
@@ -117,7 +117,7 @@ def build(source, from_app, preview_source, output, app_version=None, cef_archiv
         finder_pin, finder_binary = preview["manifest_sha256"], preview["binary_sha256"]
         env["UIPILOT_LOCAL_SCREENSHOT_PINS"] = ",".join([provider_pin, provider_binary, finder_binary])
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="uipilot-screenshot-", dir=output.parent) as directory, ExitStack() as cleanup:
+    with tempfile.TemporaryDirectory(prefix="uipilot-screenshot-", dir=output.parent) as directory:
         temp = Path(directory)
         provider = temp / "provider"
         preview = temp / "hover-preview"
@@ -151,21 +151,21 @@ def build(source, from_app, preview_source, output, app_version=None, cef_archiv
         print(run(["node", "scripts/verify-macos-bundle.mjs", "--documents",
                    *(["--app-version", app_version] if app_version else []), app], env=env))
         if cef_archive:
-            output.mkdir()
-            cleanup.callback(shutil.rmtree, output)
+            runtime_stage = temp / "runtime"
+            runtime_stage.mkdir()
             print("正在构建插件 XPC 服务、执行引擎和面板呈现器", flush=True)
             subprocess.run([sys.executable, ROOT / "scripts/stage-macos-plugin-local-qa.py",
-                            app, output / app_name, "--cef-archive", cef_archive, "--cmake", cmake],
+                            app, runtime_stage / app_name, "--cef-archive", cef_archive, "--cmake", cmake],
                            cwd=ROOT, env=env, check=True)
-            app = output / app_name
+            app = runtime_stage / app_name
             if (sha(app / "Contents/Helpers/mac-acc-provider") != helper["embedded_sha256"]
                 or sha(app / "Contents/Helpers/mac-acc-hover-preview") != preview_helper["embedded_sha256"]):
                 raise ValueError("Screenshot helper changed during plugin runtime assembly")
-            stage = output
+            stage = runtime_stage
         if run(["git", "rev-parse", "HEAD"]) != commit or run(["git", "status", "--porcelain"]) != initial_status:
             raise ValueError("Source changed during the build")
 
-        inventory = {str(path.relative_to(app)): sha(path) for path in sorted(app.rglob("*")) if path.is_file()}
+        inventory, app_bytes, app_digest = app_receipt(app, sha)
         fixture = stage / "macos-screenshot-browser-button.html"
         shutil.copy2(ROOT / "docs/testing/fixtures" / fixture.name, fixture)
         delivery = {
@@ -176,14 +176,13 @@ def build(source, from_app, preview_source, output, app_version=None, cef_archiv
             "finder_preview_manifest_sha256": finder_pin, "finder_preview_helper": preview_helper,
             "host_signing": G0["signing"](app, env), "validation_stage": "g0_pending",
             "redistribution": "uipilot_internal_only", "files": inventory,
+            "app_size_bytes": app_bytes, "app_inventory_sha256": app_digest,
         }
         record = stage / "delivery.json"
         record.write_text(json.dumps(delivery, ensure_ascii=False, indent=2) + "\n")
         (stage / "delivery.sha256").write_text(f"{sha(record)}  delivery.json\n")
-        if cef_archive:
-            cleanup.pop_all()
-        else:
-            stage.rename(output)
+        stage.rename(output)
+    print(APP_SUMMARY_PREFIX + format_app_receipt(app_bytes, app_digest))
     print(f"Built and verified {output / app_name}")
 
 

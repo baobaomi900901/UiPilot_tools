@@ -32,13 +32,20 @@ class DesktopBuildOutputTests(unittest.TestCase):
                 runner = BuildOutput(stream, False)
                 launch = MagicMock()
                 launch.return_value.__enter__.return_value.poll.return_value = None
-                with patch("desktop_build_output.owned_command", launch), \
+
+                def start(args, cwd, env, log, stdout):
+                    stdout.write(b"partial report\n")
+                    stdout.flush()
+                    return launch.return_value
+
+                with patch("desktop_build_output.owned_command", side_effect=start), \
                      patch.object(runner.progress, "tick") as tick, \
                      patch("desktop_build_output.sleep", side_effect=[None, KeyboardInterrupt]), \
                      self.assertRaises(KeyboardInterrupt):
-                    runner.run((sys.executable, "-c", "pass"), cwd=directory, stage="Build")
+                    runner.capture((sys.executable, "-c", "pass"), cwd=directory, stage="Build")
                 self.assertEqual(tick.call_count, 2)
                 self.assertIs(launch.return_value.__exit__.call_args.args[0], KeyboardInterrupt)
+                self.assertIn("partial report", doc.read_text(encoding="utf-8"))
 
     @unittest.skipUnless(os.name == "nt", "Windows Job Object behavior")
     def test_windows_runner_rejects_custom_environment(self):
@@ -58,3 +65,16 @@ class DesktopBuildOutputTests(unittest.TestCase):
                 runner = BuildOutput(stream, False)
                 runner.run((sys.executable, "-c", "pass"), cwd=directory, stage="Build")
                 self.assertEqual(os.get_handle_inheritable(handle), was_inheritable)
+
+    def test_capture_returns_only_stdout_and_logs_both_streams(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.log"
+            with path.open("w", encoding="utf-8") as stream, redirect_stdout(io.StringIO()):
+                runner = BuildOutput(stream, False)
+                result = runner.capture((sys.executable, "-c",
+                                         "import sys; print('json report'); print('build trace', file=sys.stderr)"),
+                                        cwd=directory, stage="Capture")
+            self.assertEqual(result.strip(), "json report")
+            log = path.read_text(encoding="utf-8").splitlines()
+            self.assertIn("build trace", log)
+            self.assertIn("json report", log)
