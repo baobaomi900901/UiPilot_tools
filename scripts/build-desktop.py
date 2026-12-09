@@ -144,8 +144,15 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, 
             stage="构建并签名 Mac App 与截图组件")
         if component_mode == "rebuild":
             pending = cache / (source_build["directory"] + ".json")
-            package.write_json(pending, source_build)
-            pending.replace(current)
+            try:
+                package.write_json(pending, source_build)
+                pending.replace(current)
+            except OSError as error:
+                warning = f"警告：Mac ACC 缓存记录未更新（{error}）。App 已发布：{destination / 'UiPilot_tools.app'}"
+                print(warning, file=sys.stderr, flush=True)
+                output = BUILD_OUTPUT.get()
+                if output is not None:
+                    print(warning, file=output.log, flush=True)
         if local_runtime:
             print("可将此 App 拖入「应用程序」后使用。")
         return destination / "UiPilot_tools.app"

@@ -198,8 +198,8 @@ class DesktopBuildTests(unittest.TestCase):
 
     def test_mac_acc_rebuild_uses_captured_report_and_checks_receipt(self):
         build_mac = build["build_mac"]
-        for valid in (True, False):
-            with self.subTest(valid=valid), tempfile.TemporaryDirectory() as temp:
+        for valid, cache_error in ((True, False), (False, False), (True, True)):
+            with self.subTest(valid=valid, cache_error=cache_error), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 source = root / "mac_acc"
                 script = source / "scripts/build-package.py"
@@ -222,7 +222,24 @@ class DesktopBuildTests(unittest.TestCase):
                                     mac_build_environment=lambda: {}), \
                          patch("subprocess.check_output") as bare_capture, \
                          patch.dict(os.environ, {"UIPILOT_MAC_ACC_ROOT": str(source)}):
-                        if valid:
+                        if cache_error:
+                            current = root / "artifacts/provider-build/mac-acc/current.json"
+                            current.parent.mkdir(parents=True)
+                            current.write_text("old pointer")
+
+                            def publish(args, **kwargs):
+                                output = args[args.index("--output") + 1]
+                                (output / "UiPilot_tools.app").mkdir(parents=True)
+
+                            logger.run.side_effect = publish
+                            with patch("package.write_json", side_effect=OSError("cache denied")), \
+                                 patch("builtins.print") as emit:
+                                result = build_mac(None, "0.22.1", "rebuild")
+                            self.assertTrue(result.is_dir())
+                            self.assertEqual(current.read_text(), "old pointer")
+                            self.assertTrue(any("cache denied" in str(call.args[0]) and str(result) in str(call.args[0])
+                                                for call in emit.call_args_list))
+                        elif valid:
                             build_mac(None, "0.22.1", "rebuild")
                             logger.run.assert_called_once()
                             self.assertTrue((root / "artifacts/provider-build/mac-acc/current.json").is_file())
