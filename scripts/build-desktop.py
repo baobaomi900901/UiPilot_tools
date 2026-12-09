@@ -13,6 +13,7 @@ import tempfile
 from uuid import uuid4
 
 import package
+from screenshot_artifacts import unpack_component
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +52,14 @@ def mac_build_environment():
 
 
 def build_mac(reviewed_app, version, component_mode=None):
+    if component_mode == "reuse" and reviewed_app is None:
+        with unpack_component(ROOT, "mac_acc") as (directory, spec):
+            return build_mac_host(reviewed_app, version, component_mode,
+                                  (directory, spec["files"]["manifest.json"]))
+    return build_mac_host(reviewed_app, version, component_mode)
+
+
+def build_mac_host(reviewed_app, version, component_mode, private_package=None):
     cache = ROOT / "artifacts/provider-build/mac-acc"
     current = cache / "current.json"
     source_build = None
@@ -71,9 +80,14 @@ def build_mac(reviewed_app, version, component_mode=None):
             if Path(report["output"]).resolve() != target or package.hash_file(target / "manifest.json") != report["manifest_sha256"]:
                 raise ValueError("mac_acc 本次构建清单不匹配")
             source_build = {"directory": target.name, "sha256": report["manifest_sha256"]}
-        elif reviewed_app is None and not os.getenv("UIPILOT_REVIEWED_G0_APP") and current.is_file():
+        elif not private_package and reviewed_app is None and not os.getenv("UIPILOT_REVIEWED_G0_APP") and current.is_file():
             source_build = package.read_json(current)
-        if source_build:
+        if private_package:
+            directory, receipt = private_package
+            base = directory / "screenshot"
+            inputs = ["--provider", base / "provider", "--hover-preview", base / "hover-preview",
+                      "--source-receipt", receipt]
+        elif source_build:
             directory = source_build["directory"]
             if not re.fullmatch(r"[0-9a-f]{32}", directory):
                 raise ValueError("mac_acc 构建记录无效")
@@ -259,9 +273,6 @@ def main():
                 component = "rust_uia" if args.target == "windows" else "mac_acc"
                 modes = ["reuse", "rebuild"]
                 labels = [f"复用现有 {component} 截图组件", f"从本机源码重新编译并嵌入 {component}"]
-                if args.target == "windows" and not (ROOT / "src-tauri/resources/provider/asset-manifest.json").is_file():
-                    modes.reverse()
-                    labels.reverse()
                 if args.target == "macos" and not version.endswith("-dev"):
                     labels.insert(0, "普通正式版（仅自由框选）")
                     modes.insert(0, None)

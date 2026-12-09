@@ -51,14 +51,21 @@ npm run tauri -- build # 原生应用构建
 
 | 目标 | 命令 | 产物 |
 | --- | --- | --- |
-| Windows x64 主程序 | `python scripts/build-desktop.py windows` | `artifacts/packages/setup/` 下的 NSIS Setup，沿用现有 rust_uia 与 Everything 构建校验 |
+| Windows x64 主程序 | `python scripts/build-desktop.py windows --screenshot-components reuse` | `artifacts/packages/setup/` 下的 NSIS Setup，沿用现有 rust_uia 与 Everything 构建校验 |
 | Apple Silicon Mac 主程序 | `python3 scripts/build-desktop.py macos` | 本机签名的 `UiPilot_tools.app`，含自由框选截图和 Find。构建结束会显示实际路径 |
 | 两端共用的五个业务插件 | `python3 scripts/build-desktop.py plugins` | `artifacts/packages/desktop-plugins/` 下本次构建目录，包含五个插件包及 SHA256SUMS |
 | 单个双端插件 | `python3 scripts/build-desktop.py plugins --source examples/public-plugins/com.uipilot.notes/package` | 同一归档依次通过 Windows 与 macOS 签名宿主配置的静态校验 |
 
-Windows 构建需要 x64 MSVC Rust 工具链、C++ 构建工具和兼容的独立 rust_uia 源码（可用 `UIPILOT_RUST_UIA_ROOT` 指定）。Mac 构建需要 Apple Silicon 原生 Node、仓库指定的 Rust 和 macOS SDK。脚本优先使用当前终端的原生 Rust，其次检查 Cargo 的 bin 目录和已有的 `~/Library/Caches/UiPilotBuild/toolchain/bin`。Mac 测试版默认包含元素探测，需要 Python 3.11+。可在本机的 `.uipilot-local.json` 中设置 `macos_screenshot_packages`，指向包含已审核 `provider/` 和 `hover-preview/` 的持久目录；每次打包都会校验清单和二进制哈希。也可以将已审核组合包的 App 路径保存在本机的 `.uipilot-local.json`（字段 `macos_reviewed_g0_app`），或设置环境变量 `UIPILOT_REVIEWED_G0_APP`。本机测试版同时组装插件 XPC 服务、执行引擎和 CEF 呈现器。将固定版本 CEF arm64 minimal 归档路径写入同一配置的 `macos_cef_archive`，并将 CMake 可执行文件路径写入 `macos_cmake`（已在 PATH 上时可省略）。也可分别使用 `UIPILOT_CEF_ARCHIVE`、`UIPILOT_CMAKE`。归档校验值见 [CEF 组件清单](src-tauri/macos-plugin-renderer/layout.json)。可将 App 拖入「应用程序」后启动。插件服务从当前 App 校验宿主及嵌套组件；开发版使用独立的插件库存和设置。普通正式版默认支持自由框选。需要构建带控件吸附的内部正式版时，用 Python 3.11+ 在干净的提交上运行 `python3 scripts/build-desktop.py macos --reviewed-g0-app "/绝对路径/UiPilot_tools.app"`，传入包含两个已审核 helper 的旧组合包。脚本会校验组件并给出新 App 的独立位置；该组合包仅供内部使用。
+Windows 构建需要 x64 MSVC Rust 工具链和 C++ 构建工具。Mac 构建需要 Apple Silicon 原生 Node、仓库指定的 Rust 和 macOS SDK。脚本优先使用当前终端的原生 Rust，其次检查 Cargo 的 bin 目录和已有的 `~/Library/Caches/UiPilotBuild/toolchain/bin`。Mac 测试版默认包含元素探测，需要 Python 3.11+。可在本机的 `.uipilot-local.json` 中设置 `macos_screenshot_packages`，指向包含已审核 `provider/` 和 `hover-preview/` 的持久目录；每次打包都会校验清单和二进制哈希。也可以将已审核组合包的 App 路径保存在本机的 `.uipilot-local.json`（字段 `macos_reviewed_g0_app`），或设置环境变量 `UIPILOT_REVIEWED_G0_APP`。本机测试版同时组装插件 XPC 服务、执行引擎和 CEF 呈现器。将固定版本 CEF arm64 minimal 归档路径写入同一配置的 `macos_cef_archive`，并将 CMake 可执行文件路径写入 `macos_cmake`（已在 PATH 上时可省略）。也可分别使用 `UIPILOT_CEF_ARCHIVE`、`UIPILOT_CMAKE`。归档校验值见 [CEF 组件清单](src-tauri/macos-plugin-renderer/layout.json)。可将 App 拖入「应用程序」后启动。插件服务从当前 App 校验宿主及嵌套组件；开发版使用独立的插件库存和设置。普通正式版默认支持自由框选。需要构建带控件吸附的内部正式版时，用 Python 3.11+ 在干净的提交上运行 `python3 scripts/build-desktop.py macos --reviewed-g0-app "/绝对路径/UiPilot_tools.app"`，传入包含两个已审核 helper 的旧组合包。脚本会校验组件并给出新 App 的独立位置；该组合包仅供内部使用。
 
-交互式打包主程序时，选择版本后可选择复用现有截图组件或从本机源码重新编译。Mac 默认使用同级 `mac_acc` 仓库，也可设置 `UIPILOT_MAC_ACC_ROOT`；Windows 沿用 `UIPILOT_RUST_UIA_ROOT` 或本机配置的 `rust_uia` 路径。使用当前检出源码，不自动拉取远端。非交互示例：`uv run scripts/build-desktop.py macos --screenshot-components rebuild`（当前正式版本号，含截图组件的 Mac 包仅供内部使用）。Windows 首次打包需先编译组件。
+**复用截图组件。** 在主程序菜单选择「复用现有截图组件」。首次下载需要 GitHub CLI（`gh`）以及私有制品仓库的读取权限，可用 `gh auth login` 登录，或在 CI 配置仅对此仓库有 Contents 读取权限的 `GH_TOKEN`。成员只需取得制品仓库权限。脚本按锁定版本下载当前平台的 ZIP，校验整个包、清单与二进制的 SHA-256，再嵌入主程序。随后可离线复用已校验的组件缓存 `artifacts/provider-build/downloads/`。自动化构建可使用以下命令。[组件版本和校验值](third-party/screenshot-components.lock.json) · [私有制品仓库](https://github.com/baobaomi900901/UiPilot-screenshot-artifacts)
+
+```sh
+uv run scripts/build-desktop.py macos --screenshot-components reuse
+uv run scripts/build-desktop.py windows --screenshot-components reuse
+```
+
+**更新组件。** 有源码权限的维护者可选择「从本机源码重新编译并嵌入」，或传入 `--screenshot-components rebuild`。Mac 使用同级 `mac_acc` 仓库或 `UIPILOT_MAC_ACC_ROOT`，Windows 使用 `UIPILOT_RUST_UIA_ROOT` 或本机配置的 `rust_uia`。要让团队复用新版本，在私有仓库创建新 Release，上传与当前锁文件相同目录结构的组件 ZIP（含上游清单及许可），更新锁文件的 Release 标签、版本、文件名及 SHA-256。带 mac_acc 的 Mac 包仅供内部使用。
 
 双端插件使用共同的 SDK 能力，在 `plugin.json` 中声明支持 Windows 和 macOS。每个插件生成一份归档，两端使用相同的 SHA-256。Mac 普通主程序支持插件管理；实际运行 Return、Panel 和 Window 的专用宿主按[本机插件验收说明](docs/testing/macos-local-plugin-qa.md)组装。
 

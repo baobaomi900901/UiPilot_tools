@@ -185,14 +185,22 @@ def prepare_for_host(source, destination):
         return prepare(source, destination)
     if mode != "reuse":
         raise ValueError("Unknown screenshot component mode")
-    if not (destination / MANIFEST).is_file():
-        raise ValueError("没有可复用的 rust_uia 组件，请选择从本机源码重新编译")
-    with locked(destination.parent / ".provider-stage.lock"):
-        current = validate(destination)
-        capabilities = ping(destination / EXE)
-        if capabilities != current["capabilities"]:
-            raise ValueError("Cached rust_uia capabilities differ from the manifest")
-    print("复用已校验的 rust_uia：" + current["artifact"]["sha256"], flush=True)
+    from screenshot_artifacts import unpack_component
+    with unpack_component(ROOT, "rust_uia") as (package, _spec):
+        current = validate(package)
+        if ping(package / EXE) != current["capabilities"]:
+            raise ValueError("Downloaded rust_uia capabilities differ from the manifest")
+        destination.mkdir(parents=True, exist_ok=True)
+        with locked(destination.parent / ".provider-stage.lock"):
+            with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+                stage = Path(temporary)
+                for name in (EXE, MANIFEST):
+                    shutil.copyfile(package / name, stage / name)
+                validate(stage)
+                os.replace(stage / EXE, destination / EXE)
+                os.replace(stage / MANIFEST, destination / MANIFEST)
+            validate(destination)
+    print("已嵌入锁定的 rust_uia：" + current["artifact"]["sha256"], flush=True)
     return destination / EXE
 
 

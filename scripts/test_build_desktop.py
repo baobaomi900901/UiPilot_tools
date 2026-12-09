@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import runpy
@@ -69,6 +70,22 @@ class DesktopBuildTests(unittest.TestCase):
                 command = run.call_args.args[0]
                 self.assertEqual(command[command.index("--provider") + 1], root / "inputs/provider")
                 self.assertEqual(command[command.index("--hover-preview") + 1], root / "inputs/hover-preview")
+
+    def test_reuse_build_passes_locked_components_without_local_sources(self):
+        build_mac = build["build_mac"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory = root / "downloaded"
+            spec = {"files": {"manifest.json": "1" * 64}}
+            with patch.dict(build_mac.__globals__, ROOT=root, OUTPUT=root / "out",
+                            mac_build_environment=lambda: {},
+                            unpack_component=lambda *_: nullcontext((directory, spec))), \
+                 patch("subprocess.run") as run:
+                build_mac(None, "0.22.1", "reuse")
+            args = run.call_args.args[0]
+            self.assertEqual(args[args.index("--provider") + 1], directory / "screenshot/provider")
+            self.assertEqual(args[args.index("--hover-preview") + 1], directory / "screenshot/hover-preview")
+            self.assertEqual(args[args.index("--source-receipt") + 1], spec["files"]["manifest.json"])
 
     @unittest.skipIf(os.name == "nt", "uses POSIX executable fixtures for the Mac build")
     def test_cached_arm_compiler_after_incompatible_path_compiler(self):

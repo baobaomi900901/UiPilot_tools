@@ -1,0 +1,23 @@
+{
+  "repository": "baobaomi900901/UiPilot-screenshot-artifacts",
+  "release": "screenshot-components-20261209.1",
+  "mac_acc": {
+    "version": "0.1.0+20261208.094824.528505",
+    "asset": "mac-acc-arm64.zip",
+    "sha256": "a33c6ccec628f564d76042da8856d19aa9e16e53980d4506ada9ca0412d0a56d",
+    "files": {
+      "manifest.json": "012c27e2bc0a0289033c714a1000d190826abef008ff45c454d349cfbccc0624",
+      "screenshot/provider/bin/mac-acc-provider": "d2322326b993e9ec6046f958f0d1b1a39a1cb2ac6ff059382bfad3924ac9d5fe",
+      "screenshot/hover-preview/bin/mac-acc-hover-preview": "f447dbfbfef96582117a93730e0406561df25108f79a76df5c154df8659349ca"
+    }
+  },
+  "rust_uia": {
+    "version": "0.1.1+0bb397e0",
+    "asset": "rust-uia-windows-x64.zip",
+    "sha256": "85e46d54aa887f3c85eeaa74ae75ceae4de8f98b4a65266df0d65f6c9750eb41",
+    "files": {
+      "asset-manifest.json": "30280d22a135d07ae3e9a8f99888edf6f9b578ba87667c9eab1fce3b5da56782",
+      "UIAutoma.UIAutomation.Provider.exe": "aecbeebf67793a9b7f0212c1887c5a20b69dddf9d92399447a48aaa54ccaefbd"
+    }
+  }
+}
