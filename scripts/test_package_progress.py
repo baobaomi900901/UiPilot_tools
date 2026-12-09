@@ -69,6 +69,16 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(progress.stage, '构建插件 CLI')
         self.assertNotIn('构建前端', '\n'.join(messages))
 
+    def test_portable_steps_do_not_report_nsis(self):
+        messages = []
+        progress = Progress('portable', emit=messages.append)
+        for stage in ('编译免安装主程序', '校验免安装包生产资源',
+                      '校验 Everything 生产安装助手', '组装并校验免安装 ZIP'):
+            progress.feed(f'[12:34:56] {stage}\n')
+            self.assertEqual(progress.stage, stage)
+        progress.feed('Built application at: path\n')
+        self.assertNotIn('NSIS', '\n'.join(messages))
+
     def test_cargo_lock_wait_is_visible_without_verbose_output(self):
         messages = []
         progress = Progress('setup', emit=messages.append)
