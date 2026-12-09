@@ -13,6 +13,8 @@ from package_progress import Progress
 @contextmanager
 def owned_command(args, cwd, env, log):
     if os.name == "nt":
+        if env is not None:
+            raise ValueError("Windows build commands inherit the caller environment")
         from package_job import OwnedWorker
         executable = shutil.which(args[0])
         if not executable:

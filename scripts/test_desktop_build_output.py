@@ -1,4 +1,5 @@
 import io
+import os
 from unittest.mock import MagicMock, patch
 from pathlib import Path
 import sys
@@ -6,7 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 
-from desktop_build_output import BuildOutput
+from desktop_build_output import BuildOutput, owned_command
 
 
 class DesktopBuildOutputTests(unittest.TestCase):
@@ -38,3 +39,22 @@ class DesktopBuildOutputTests(unittest.TestCase):
                     runner.run((sys.executable, "-c", "pass"), cwd=directory, stage="Build")
                 self.assertEqual(tick.call_count, 2)
                 self.assertIs(launch.return_value.__exit__.call_args.args[0], KeyboardInterrupt)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object behavior")
+    def test_windows_runner_rejects_custom_environment(self):
+        with self.assertRaisesRegex(ValueError, "environment"), \
+             owned_command((sys.executable, "-c", "pass"), Path.cwd(), {}, None):
+            self.fail("must reject custom environment before launching a command")
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object behavior")
+    def test_windows_runner_preserves_caller_handle_inheritance(self):
+        import msvcrt
+
+        with tempfile.TemporaryDirectory() as directory:
+            doc = Path(directory) / "run.log"
+            with doc.open("w", encoding="utf-8") as stream, redirect_stdout(io.StringIO()):
+                handle = msvcrt.get_osfhandle(stream.fileno())
+                was_inheritable = os.get_handle_inheritable(handle)
+                runner = BuildOutput(stream, False)
+                runner.run((sys.executable, "-c", "pass"), cwd=directory, stage="Build")
+                self.assertEqual(os.get_handle_inheritable(handle), was_inheritable)
