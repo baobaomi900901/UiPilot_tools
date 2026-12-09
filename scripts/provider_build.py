@@ -28,7 +28,11 @@ REQUIRED_CAPABILITIES = (
 def source_root(root=ROOT):
     config = Path(root) / '.uipilot-local.json'
     saved = json.loads(config.read_text(encoding='utf-8')) if config.is_file() else {}
-    return Path(os.environ.get('UIPILOT_RUST_UIA_ROOT', saved.get('rust_uia', 'D:/code/rust_uia'))).resolve()
+    configured = os.getenv("UIPILOT_RUST_UIA_ROOT") or saved.get("rust_uia")
+    if configured:
+        return (Path(root) / Path(configured).expanduser()).resolve()
+    sibling = Path(root).parent / "rust_uia"
+    return sibling if (sibling / "Cargo.toml").is_file() else Path("D:/code/rust_uia").resolve()
 
 def run(args, *, cwd, capture=False):
     env = os.environ.copy()
@@ -189,7 +193,7 @@ def prepare_for_host(source, destination):
     with unpack_component(ROOT, "rust_uia") as (package, _spec):
         current = validate(package)
         if ping(package / EXE) != current["capabilities"]:
-            raise ValueError("Downloaded rust_uia capabilities differ from the manifest")
+            raise ValueError("Bundled rust_uia capabilities differ from the manifest")
         destination.mkdir(parents=True, exist_ok=True)
         with locked(destination.parent / ".provider-stage.lock"):
             with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:

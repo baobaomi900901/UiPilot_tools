@@ -1,6 +1,4 @@
 {
-  "repository": "baobaomi900901/UiPilot-screenshot-artifacts",
-  "release": "screenshot-components-20261209.1",
   "mac_acc": {
     "version": "0.1.0+20261208.094824.528505",
     "asset": "mac-acc-arm64.zip",

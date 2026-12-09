@@ -13,6 +13,7 @@ import tempfile
 from uuid import uuid4
 
 import package
+import provider_build
 from screenshot_artifacts import unpack_component
 
 
@@ -59,7 +60,7 @@ def build_mac(reviewed_app, version, component_mode=None):
     return build_mac_host(reviewed_app, version, component_mode)
 
 
-def build_mac_host(reviewed_app, version, component_mode, private_package=None):
+def build_mac_host(reviewed_app, version, component_mode, bundled_package=None):
     cache = ROOT / "artifacts/provider-build/mac-acc"
     current = cache / "current.json"
     source_build = None
@@ -69,7 +70,7 @@ def build_mac_host(reviewed_app, version, component_mode, private_package=None):
         config = ROOT / ".uipilot-local.json"
         saved = package.read_json(config) if config.is_file() else {}
         if component_mode == "rebuild":
-            checkout = Path(os.getenv("UIPILOT_MAC_ACC_ROOT") or saved.get("mac_acc") or ROOT.parent / "mac_acc").expanduser().resolve()
+            checkout = mac_acc_source(ROOT, saved)
             script = checkout / "scripts/build-package.py"
             if not script.is_file():
                 raise ValueError(f"找不到 mac_acc 构建脚本：{script}；请设置 UIPILOT_MAC_ACC_ROOT")
@@ -80,10 +81,10 @@ def build_mac_host(reviewed_app, version, component_mode, private_package=None):
             if Path(report["output"]).resolve() != target or package.hash_file(target / "manifest.json") != report["manifest_sha256"]:
                 raise ValueError("mac_acc 本次构建清单不匹配")
             source_build = {"directory": target.name, "sha256": report["manifest_sha256"]}
-        elif not private_package and reviewed_app is None and not os.getenv("UIPILOT_REVIEWED_G0_APP") and current.is_file():
+        elif not bundled_package and reviewed_app is None and not os.getenv("UIPILOT_REVIEWED_G0_APP") and current.is_file():
             source_build = package.read_json(current)
-        if private_package:
-            directory, receipt = private_package
+        if bundled_package:
+            directory, receipt = bundled_package
             base = directory / "screenshot"
             inputs = ["--provider", base / "provider", "--hover-preview", base / "hover-preview",
                       "--source-receipt", receipt]
@@ -157,6 +158,30 @@ def menu_targets(host):
     elif host == "darwin":
         targets.append(("macos", "打包 Mac 程序主体"))
     return targets + [("plugins", "打包插件")]
+
+
+def mac_acc_source(root, saved):
+    configured = os.getenv("UIPILOT_MAC_ACC_ROOT") or saved.get("mac_acc")
+    return (root / Path(configured).expanduser()).resolve() if configured else root.parent / "mac_acc"
+
+
+def screenshot_choices(root, target, version):
+    if target == "macos":
+        config = root / ".uipilot-local.json"
+        saved = package.read_json(config) if config.is_file() else {}
+        component = "mac_acc"
+        can_rebuild = (mac_acc_source(root, saved) / "scripts/build-package.py").is_file()
+    else:
+        component = "rust_uia"
+        source = provider_build.source_root(root)
+        can_rebuild = (source / "Cargo.toml").is_file() and (source / "src/main.rs").is_file()
+
+    choices = [("reuse", f"复用仓库内的 {component} 截图组件")]
+    if can_rebuild:
+        choices.append(("rebuild", f"从本机源码重新编译并嵌入 {component}"))
+    if target == "macos" and not version.endswith("-dev"):
+        choices.insert(0, (None, "普通正式版（仅自由框选）"))
+    return choices
 
 
 def menu(mode, labels):
@@ -270,16 +295,11 @@ def main():
             if version is None:
                 return 0
             if not args.screenshot_components and not args.reviewed_g0_app:
-                component = "rust_uia" if args.target == "windows" else "mac_acc"
-                modes = ["reuse", "rebuild"]
-                labels = [f"复用现有 {component} 截图组件", f"从本机源码重新编译并嵌入 {component}"]
-                if args.target == "macos" and not version.endswith("-dev"):
-                    labels.insert(0, "普通正式版（仅自由框选）")
-                    modes.insert(0, None)
-                choice = menu("components", labels)
+                options = screenshot_choices(ROOT, args.target, version)
+                choice = menu("components", [label for _, label in options])
                 if choice is None:
                     return 0
-                args.screenshot_components = modes[choice[0]]
+                args.screenshot_components = options[choice[0]][0]
         print(f"开始打包主程序 {version}", flush=True)
     node = shutil.which("node")
     if not node or int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"])) < 22:

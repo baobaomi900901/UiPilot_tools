@@ -99,6 +99,7 @@ def log(req, text):
 
 def build_environment():
     env = {key: value for key, value in os.environ.items() if key.upper() not in OVERRIDES}
+    env.setdefault("UIPILOT_SCREENSHOT_COMPONENT_MODE", "reuse")
     env["PYTHONIOENCODING"] = "utf-8"
     return env
 
@@ -149,7 +150,7 @@ def build(req, tools, command=run_command):
     root, directory = Path(req["root"]), Path(req["runDirectory"])
     started = time.time()
     if req["mode"] == "setup":
-        if os.environ.get("UIPILOT_SCREENSHOT_COMPONENT_MODE") == "reuse":
+        if os.environ.get("UIPILOT_SCREENSHOT_COMPONENT_MODE", "reuse") == "reuse":
             log(req, "截图 Provider：复用现有资源并校验哈希和能力")
         else:
             log(req, "截图 Provider：Tauri 构建钩子将从独立源码构建，打包钩子核验同一资源清单")

@@ -20,6 +20,32 @@ class DesktopBuildTests(unittest.TestCase):
             with self.subTest(host=host):
                 self.assertEqual([key for key, _ in build["menu_targets"](host)], expected)
 
+    def test_rebuild_choice_requires_the_current_platform_source(self):
+        choices = build["screenshot_choices"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "tools"
+            root.mkdir()
+            mac = root.parent / "mac_acc"
+            win = root.parent / "rust_uia"
+            with patch.dict(os.environ, {"UIPILOT_MAC_ACC_ROOT": str(mac),
+                                         "UIPILOT_RUST_UIA_ROOT": str(win)}):
+                def modes(platform):
+                    return [mode for mode, _ in choices(root, platform, "0.22.1-dev")]
+                self.assertEqual(modes("windows"), ["reuse"])
+                self.assertEqual(modes("macos"), ["reuse"])
+                (mac / "scripts").mkdir(parents=True)
+                (mac / "scripts/build-package.py").touch()
+                self.assertEqual(modes("macos"), ["reuse", "rebuild"])
+                self.assertEqual(modes("windows"), ["reuse"])
+                (win / "src").mkdir(parents=True)
+                (win / "Cargo.toml").touch()
+                (win / "src/main.rs").touch()
+                self.assertEqual(modes("windows"), ["reuse", "rebuild"])
+                (mac / "scripts/build-package.py").unlink()
+                self.assertEqual(modes("macos"), ["reuse"])
+                self.assertEqual([mode for mode, _ in choices(root, "macos", "0.22.1")],
+                                 [None, "reuse"])
+
     def test_interactive_host_versions(self):
         choose = build["select_host_version"]
         cases = [
