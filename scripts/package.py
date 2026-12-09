@@ -235,7 +235,7 @@ def verify_result(req, result):
     return artifact
 
 
-def publish(req, result):
+def publish(req, result, *, publication=None):
     source = verify_result(req, result)
     folder = {"setup": "setup", "portable": "windows", "plugin": "plugins"}[req["mode"]]
     output = ordinary_directory(Path(req["root"]) / "artifacts/packages" / folder)
@@ -251,10 +251,17 @@ def publish(req, result):
         if hash_file(temporary) != result["sha256"]:
             raise ValueError("Published artifact hash mismatch")
         cancelled(req)
+        if publication is not None:
+            publication["destination"] = destination
         os.replace(temporary, destination)
         return destination
     finally:
-        temporary.unlink(missing_ok=True)
+        # A successful rename consumes this run's unique temporary file.
+        # Keep the destination recorded even if Ctrl+C interrupts the return.
+        if temporary.exists():
+            if publication is not None:
+                publication.pop("destination", None)
+            temporary.unlink(missing_ok=True)
 
 
 def plugins(root):
@@ -321,6 +328,7 @@ def execute(req, verbose=False):
     logfile.touch()
     print(f"\n开始打包（Ctrl+C 可取消）。同名产物成功后自动覆盖。\n日志：{logfile}")
     progress = Progress(req['mode'], verbose=verbose)
+    publication = {}
     try:
         with OwnedWorker([sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(request_path)], req["root"]) as job:
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -335,13 +343,16 @@ def execute(req, verbose=False):
         result = read_json(directory / "result.json")
         if code:
             raise RuntimeError(result.get("message", f"Worker failed (exit {code})"))
-        artifact = publish(req, result)
+        artifact = publish(req, result, publication=publication)
         progress.finish(True)
         if req["mode"] in ("setup", "portable"):
             print(edition_summary(req))
         print(f"\n打包成功：{artifact}\n大小：{artifact.stat().st_size / 1024 / 1024:.2f} MiB\nSHA256：{result['sha256']}")
         return 0
     except KeyboardInterrupt:
+        if "destination" in publication:
+            print(f"\n产物已发布：{publication['destination']}\nSHA256：{result['sha256']}")
+            return 0
         (directory / "cancel.flag").touch()
         write_json(directory / "result.json", {"runId": req["runId"], "state": "Cancelled"})
         print("\n已取消，原有产物保留。")
