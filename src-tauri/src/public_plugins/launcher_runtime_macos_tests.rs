@@ -1972,3 +1972,79 @@ fn submit_main_result_notification_is_request_bound_and_revocation_cancels_delay
     assert_eq!(events.lock().unwrap().as_slice(), ["instant","scheduled"]);
     drain(&runtime,&host);
 }
+
+#[cfg(feature = "macos-plugin-runtime-acceptance")]
+#[test]
+fn installed_process_actions_list_revoke_regrant_stop_and_reject_replay() {
+    use super::super::manifest::PublicPermission::{ProcessList, ProcessTerminate};
+    use super::super::result_action::{ExecuteResultActionRequest, ResultActionOutcome};
+    let temp = Temp::new();
+    temp.edit(|m| {
+        m["minimumHostVersion"] = json!("0.22.1");
+        m["permissions"] = json!(["process.list", "process.terminate"]);
+        m["runtime"]["resultActions"] = json!(true);
+    });
+    fs::write(temp.0.join("package/runtime.js"), r#"
+        export async function onCommand(i, api) {
+            let processes;
+            try { processes = await api.processes.list(); }
+            catch (e) { return {requestId:i.requestId, results:[{id:'status', title:e.code}]}; }
+            const target = processes.find(p => String(p.pid) === i.input);
+            return {requestId:i.requestId, results:target ? [{id:'child', title:target.name,
+                actions:[{type:'terminateProcess', id:'stop', title:'Stop', target, force:false}]}] : []};
+        }
+        export async function onAction(i) { return {requestId:i.requestId, results:[]}; }
+    "#).unwrap();
+    let host = Arc::new(ManagementState::default());
+    host.enable_signed_network_candidate();
+    let registry = registry();
+    let runtime = LauncherRuntime::local_service_with_roles(host.clone(), registry.clone(),
+        Duration::from_secs(10), Some(Arc::new(std::sync::atomic::AtomicU8::new(0))));
+    let preview = host.with(&temp.0, |m| {
+        let rev = m.list()?.revision;
+        let choice = m.reserve(SourceKind::Directory, &rev)?;
+        Ok(m.selected(choice, Some(&temp.0.join("package")))?.unwrap())
+    }).unwrap();
+    assert_eq!(preview.required_permissions, [ProcessList, ProcessTerminate]);
+    host.commit_install(&temp.0, host.epoch().unwrap(), &preview.token,
+        &preview.expected_revision, preview.required_permissions).unwrap();
+    start(&runtime, &registry);
+    let mut child = std::process::Command::new("/bin/sleep").arg("15").spawn().unwrap();
+    let query = format!("/settings-demo {}", child.id());
+    let submit = |seq| {
+        let Route::Published(response) = launch(&runtime,&temp.0,seq,&query,true).unwrap() else { panic!("missing results") };
+        response
+    };
+    let select = |response: &SearchResponse| {
+        let row = &response.items[0];
+        let action = &row.result_actions.as_ref().unwrap().actions[0];
+        let process = action.process.as_ref().unwrap();
+        assert_eq!(process.pid, child.id());
+        assert_eq!(process.name, "sleep");
+        assert!(!process.force);
+        assert!(!serde_json::to_string(row).unwrap().contains("token"));
+        ExecuteResultActionRequest { request_id: response.request_id.clone(), result_id: row.result_id.clone(),
+            action_id: action.action_id.clone() }
+    };
+    let execute = |request| runtime.execute_action(&temp.0, request, |_,_| panic!(), |_,_| panic!());
+    let grant = |right, value| host.with(&temp.0, |m| {
+        let revision = m.list()?.revision;
+        m.permission(ID, right, value, &revision)?;
+        Ok(())
+    }).unwrap();
+    let first = select(&submit(1));
+    grant(ProcessTerminate, false);
+    assert!(matches!(execute(&first), ResultActionOutcome::Failed {..}));
+    grant(ProcessList, false);
+    assert_eq!(submit(2).items[0].title, "permissionDenied");
+    grant(ProcessList, true);
+    grant(ProcessTerminate, true);
+    assert!(matches!(execute(&first), ResultActionOutcome::Failed {..}));
+    let current = select(&submit(3));
+    assert!(child.try_wait().unwrap().is_none());
+    assert!(matches!(execute(&current), ResultActionOutcome::ProcessTerminated));
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+    assert!(matches!(execute(&current), ResultActionOutcome::Failed {..}));
+    drain(&runtime, &host);
+}

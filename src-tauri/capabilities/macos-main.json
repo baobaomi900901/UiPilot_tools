@@ -70,6 +70,9 @@
     "allow-remove-macos-plugin",
     "allow-set-builtin-feature-favorite",
     "allow-list-quicklinks",
+    "allow-list-launcher-processes",
+    "allow-list-launcher-process-icons",
+    "allow-stop-launcher-process",
     "allow-save-quicklink",
     "allow-delete-quicklink",
     "allow-choose-quicklink-icon"

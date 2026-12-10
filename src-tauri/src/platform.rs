@@ -61,6 +61,8 @@ mod result_registry;
 #[cfg(target_os = "macos")]
 mod model;
 #[cfg(target_os = "macos")]
+mod process_launcher;
+#[cfg(target_os = "macos")]
 mod macos_apps;
 #[cfg(all(target_os = "macos", any(feature = "macos-plugin-local-qa", feature = "macos-plugin-signed-presentation")))]
 mod macos_panel_sharing;

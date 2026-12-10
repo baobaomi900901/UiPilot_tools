@@ -233,6 +233,7 @@ pub(crate) const PUBLIC_RUNTIME_BOOTSTRAP_TEMPLATE: &str = r#"
         request: { context: context(), operation, key, value, notification },
       });
       const apiShape = nullRecord({
+        processes: nullRecord({ list: () => operation('processList') }),
         storage: nullRecord({
           get: (key) => operation('storageGet', key),
           set: (key, value) => operation('storageSet', key, value),
@@ -488,6 +489,7 @@ pub(crate) struct PluginApiRequest {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum PluginApiOperation {
+    ProcessList,
     StorageGet,
     StorageSet,
     StorageRemove,
@@ -646,6 +648,17 @@ impl PluginRuntimeApi {
     ) -> Result<Value, PluginRuntimeError> {
         let plugin_id = &request.context.plugin_id;
         match request.operation {
+            PluginApiOperation::ProcessList => {
+                if request.key.is_some() || request.value.is_some() { return Err(PluginRuntimeError::InvalidOperation); }
+                if !manifest.permissions.contains(&PublicPermission::ProcessList)
+                    || !self.state.config(plugin_id).ok().flatten().is_some_and(|config|
+                        config.installed && config.enabled && config.fault.is_none()
+                        && config.active_generation == request.context.plugin_generation
+                        && config.permission_grants.contains(&PublicPermission::ProcessList)) {
+                    return Err(PluginRuntimeError::PermissionDenied);
+                }
+                crate::process_launcher::plugin::list(&request.context).map_err(|_| PluginRuntimeError::Unavailable)
+            }
             PluginApiOperation::StorageGet if request.value.is_none() => self
                 .storage
                 .get(

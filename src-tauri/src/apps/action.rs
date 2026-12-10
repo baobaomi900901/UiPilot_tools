@@ -60,7 +60,8 @@ where
         ResultAction::OpenFile(_) => {
             return Err(ApplicationActionError::ApplicationEntryUnavailable)
         }
-        ResultAction::CopyBuiltInText { .. }
+        ResultAction::OpenProcessControl
+        | ResultAction::CopyBuiltInText { .. }
         | ResultAction::OpenWebSearch { .. }
         | ResultAction::OpenQuicklink { .. }
         | ResultAction::CopyText { .. } => {

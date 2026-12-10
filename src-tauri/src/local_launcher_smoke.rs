@@ -165,6 +165,245 @@ fn enter(main:&WebviewWindow,prefix:&str)->bool {
     evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true,cancelable:true}}));return true"))
 }
 fn stage(name:&str) {println!("{{\"launcherSmokeStage\":\"{name}\"}}");}
+fn builtin_inventory_drive(main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
+    use crate::settings::{BuiltinFeature, SettingsStore};
+    let features = [
+        (BuiltinFeature::WebSearch, "webSearch", "/web-search", "网页搜索"),
+        (BuiltinFeature::Quicklinks, "quicklinks", "/quicklinks", "快速链接"),
+        (BuiltinFeature::Screenshot, "screenshot", "/screenshot", "区域截图"),
+        (BuiltinFeature::Kill, "kill", "/kill", "终止进程"),
+    ];
+    let launcher_shows = |kind: &str, visible: bool| evaluate(main, &format!(r"
+        return Boolean(document.querySelector('#launcher-results [data-result-icon-kind={kind}]'))==={visible};
+    "));
+    let ready = || evaluate(main, r"
+        return Boolean(document.querySelector('#launcher-results [data-result-icon-kind=find]')) &&
+            !document.querySelector('.launcher-view .ant-spin-spinning');
+    ");
+    let click = |selector: &str| evaluate(main, &format!(r"
+        const button=document.querySelector('{selector}');
+        if(!button || button.disabled || button.getAttribute('aria-disabled')==='true')return false;
+        button.click();return true;
+    "));
+    let open_inventory = || {
+        click("button[aria-label=\"打开设置\"]") && wait(|| evaluate(main, r"
+            const tab=[...document.querySelectorAll('[role=tab]')].find(el=>el.textContent.trim()==='插件');
+            if(!tab)return false;
+            tab.click();return true;
+        "))
+    };
+    if !show() || !wait(|| ready() && features.iter().all(|(_, kind, _, _)| launcher_shows(kind, true))) {
+        return Err("builtinInventoryInitialLauncher");
+    }
+    if !open_inventory() {
+        return Err("builtinInventorySettings");
+    }
+    for (_, kind, command, name) in features {
+        if !wait(|| evaluate(main, &format!(r"
+            const row=document.querySelector('[data-builtin-feature={kind}]');
+            return row?.querySelector('h3')?.textContent==='{command}' &&
+                row.querySelector('.public-plugin-builtin-description')?.textContent==='{name}' &&
+                Boolean(row.querySelector('[data-result-icon-kind={kind}] svg'));
+        "))) {
+            return Err("builtinInventoryRow");
+        }
+    }
+    stage("builtinInventoryFourRows");
+    let change_switches = |enabled| {
+        features.iter().all(|(_, kind, _, _)| {
+            let selector = format!("[data-builtin-feature={kind}] [role=\"switch\"]");
+            wait(|| click(&selector)) && wait(|| evaluate(main, &format!(r"
+                const toggle=document.querySelector('{selector}');
+                return toggle?.getAttribute('aria-checked')==='{enabled}' && toggle.getAttribute('aria-disabled')!=='true';
+            ")))
+        })
+    };
+    if !change_switches(false) {
+        return Err("builtinInventoryDisable");
+    }
+    let saved = SettingsStore::load(ROOT.get().ok_or("builtinInventorySettingsRoot")?)
+        .map_err(|_| "builtinInventorySettingsReload")?.snapshot();
+    if features.iter().any(|(feature, _, _, _)| saved.builtin_feature_enabled(*feature)) {
+        return Err("builtinInventoryPersistence");
+    }
+    stage("builtinInventoryDisabledStateReloaded");
+    if !click("button[aria-label=\"返回主界面\"]") ||
+        !wait(|| ready() && features.iter().all(|(_, kind, _, _)| launcher_shows(kind, false))) {
+        return Err("builtinInventoryHiddenFromLauncher");
+    }
+    stage("builtinInventoryHiddenFromLauncher");
+    if !open_inventory() || !change_switches(true) ||
+        !click("button[aria-label=\"返回主界面\"]") ||
+        !wait(|| ready() && features.iter().all(|(_, kind, _, _)| launcher_shows(kind, true))) {
+        return Err("builtinInventoryRestoredLauncher");
+    }
+    stage("builtinInventoryRestoredLauncher");
+    Ok(())
+}
+
+fn process_control_drive(main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
+    use std::os::unix::process::ExitStatusExt;
+    struct Fixture(std::process::Child);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            if self.0.try_wait().ok().flatten().is_none() {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+    let make_fixture = || -> Option<PathBuf> {
+        let owner = ROOT.get()?.join("ProcessOwner.app/Contents");
+        let contents = owner.join("Helpers/ProcessFixture.app/Contents");
+        let executable = contents.join("MacOS/fixture-sleep");
+        let resources = contents.join("Resources/English.lproj");
+        fs::create_dir_all(executable.parent()?).ok()?;
+        fs::create_dir_all(&resources).ok()?;
+        fs::copy("/bin/sleep", &executable).ok()?;
+        let info = [
+            ("CFBundleIdentifier", "com.uipilot.smoke.process-fixture"),
+            ("CFBundleExecutable", "fixture-sleep"),
+            ("CFBundlePackageType", "APPL"),
+            ("CFBundleDisplayName", "Process Fixture"),
+        ].into_iter().map(|(key, value)| (key.to_owned(), plist::Value::from(value))).collect();
+        plist::Value::Dictionary(info).to_file_xml(contents.join("Info.plist")).ok()?;
+        fs::create_dir_all(owner.join("MacOS")).ok()?;
+        fs::create_dir_all(owner.join("Resources")).ok()?;
+        fs::copy("/bin/sleep", owner.join("MacOS/fixture-owner")).ok()?;
+        fs::write(owner.join("Resources/fixture.png"), include_bytes!("../icons/32x32.png")).ok()?;
+        let owner_info = [
+            ("CFBundleIdentifier", "com.uipilot.smoke.process-owner"),
+            ("CFBundleExecutable", "fixture-owner"),
+            ("CFBundlePackageType", "APPL"),
+            ("CFBundleIconFile", "fixture.png"),
+        ].into_iter().map(|(key, value)| (key.to_owned(), plist::Value::from(value))).collect();
+        plist::Value::Dictionary(owner_info).to_file_xml(owner.join("Info.plist")).ok()?;
+        let localized: Vec<u8> = std::iter::once(0xfeffu16)
+            .chain(r#""CFBundleDisplayName" = "测试进程";"#.encode_utf16())
+            .flat_map(u16::to_le_bytes).collect();
+        fs::write(resources.join("InfoPlist.strings"), localized).ok()?;
+        executable.canonicalize().ok()
+    };
+    let executable = make_fixture().ok_or("processControlFixture")?;
+    let mut child = Fixture(std::process::Command::new(executable).arg("60")
+        .spawn().map_err(|_| "processControlFixture")?);
+    let pid = child.0.id();
+    if !show() || !wait(|| evaluate(main, r"
+        const query=document.querySelector('input[id^=launcher-query-]');
+        const catalog=document.getElementById('launcher-all-title')?.parentElement;
+        return query?.value==='' && Boolean(catalog?.querySelector('[data-result-icon-kind=kill]'));
+    ")) {
+        return Err("processControlEmptyCatalog");
+    }
+    stage("processControlInEmptyCatalog");
+    if !input(main, "launcher-query-", &format!("/kill {pid}"))
+        || !wait(|| evaluate(main, "return document.querySelector('[role=option][aria-selected=true]')?.textContent.includes('/kill')===true"))
+        || !enter(main, "launcher-query-") {
+        return Err("processControlEntry");
+    }
+    if !wait(|| evaluate(main, &format!(r"
+        const page=document.querySelector('.process-control-page');
+        const row=page?.querySelector('[role=option][aria-selected=true]');
+        return !document.querySelector('.launcher-view') && row?.children[1]?.textContent==='{pid}' &&
+            row.children[0].textContent==='测试进程' && row.children[2].textContent.endsWith('/ProcessFixture.app/Contents/MacOS/fixture-sleep');" ))) {
+        return Err("processControlSnapshot");
+    }
+    if !wait(|| evaluate(main, r"
+        const image=document.querySelector('.process-control-list [aria-selected=true] .process-control-icon img');
+        return Boolean(image?.complete && image.naturalWidth>0 && !image.hidden);
+    ")) {
+        return Err("processControlOwnerIcon");
+    }
+    stage("processControlOwnerIcon");
+    if !evaluate(main, r"
+        const input=document.getElementById('kill-filter');
+        if (!input) return false;
+        input.focus();
+        input.select();
+        return document.execCommand('delete');
+    ") || !wait(|| evaluate(main, r"
+        const scroll=document.querySelector('.process-control-scroll');
+        const viewport=scroll?.querySelector('[data-overlayscrollbars-viewport]');
+        return Boolean(scroll?.querySelector('.os-scrollbar-vertical.os-scrollbar-visible.os-theme-uipilot')) &&
+            viewport.scrollHeight > viewport.clientHeight;
+    ")) {
+        return Err("processControlScrollbar");
+    }
+    stage("processControlScrollbarVisible");
+    let click = |text| evaluate(main, &format!(
+        r"const b=[...document.querySelectorAll('.process-control-dialog button')].find(e=>e.textContent.replace(/\s/g,'')==='{text}');if(!b||b.disabled)return false;b.click();return true"
+    ));
+    if !input(main, "kill-filter", "测试进程") || !wait(|| evaluate(main, &format!(
+        "return document.querySelector('.process-control-page [aria-selected=true]')?.children[1]?.textContent==='{pid}'"
+    ))) || !enter(main, "kill-filter") || !wait(|| evaluate(main, &format!(r"
+        return document.activeElement?.id==='kill-filter' && !document.querySelector('.process-control-dialog[open]') &&
+            document.querySelector('.process-control-page [aria-selected=true]')?.children[1]?.textContent==='{pid}' &&
+            document.querySelector('.process-control-list')?.getAttribute('aria-busy')==='false';
+    "))) {
+        return Err("processControlSearchEnter");
+    }
+    stage("processControlSearchEnteredWithoutConfirmation");
+    if !evaluate(main, r"
+        const field=document.getElementById('kill-filter');
+        const value=field.value;
+        field.setSelectionRange(value.length,value.length);
+        const arrow=(key,code)=>!field.dispatchEvent(new KeyboardEvent('keydown',{key,code,bubbles:true,cancelable:true}));
+        const fallback=(data)=>!field.dispatchEvent(new InputEvent('beforeinput',{data,inputType:'insertText',bubbles:true,cancelable:true}));
+        return arrow('\uf702','ArrowLeft') && field.selectionStart===value.length-1 && fallback('\uf702') &&
+            arrow('\uf703','ArrowRight') && field.selectionStart===value.length && fallback('\uf703') &&
+            field.value===value;
+    ") {
+        return Err("processControlSearchNavigation");
+    }
+    stage("processControlSearchNavigationKeptText");
+    let operations = || evaluate(main, r"
+        return !document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'k',code:'KeyK',metaKey:true,bubbles:true,cancelable:true}));
+    ");
+    let menu_has = |title: &str, absent: &str| evaluate(main, &format!(r"
+        const actions=[...document.querySelectorAll('.uipilot-context-action-label')].map(el=>el.textContent);
+        return actions.includes('{title}') && !actions.includes('{absent}');
+    "));
+    if !operations() || !wait(|| menu_has("搜索进程", "终止进程")) || !operations() || !evaluate(main, &format!(r"
+        const field=document.getElementById('kill-filter');
+        if(document.activeElement!==field) return false;
+        const down=new KeyboardEvent('keydown',{{key:'\uf701',code:'ArrowDown',bubbles:true,cancelable:true}});
+        const fallback=new InputEvent('beforeinput',{{data:'\uf701',inputType:'insertText',bubbles:true,cancelable:true}});
+        return !field.dispatchEvent(down) && !field.dispatchEvent(fallback) && field.value==='测试进程' &&
+            document.activeElement?.matches('.process-control-list [role=option]') &&
+            document.activeElement.children[1].textContent==='{pid}';
+    ")) || !operations() || !wait(|| menu_has("终止进程", "搜索进程")) || !operations() {
+        return Err("processControlFocusedActions");
+    }
+    stage("processControlFocusedActions");
+    if !evaluate(main, r"
+        const row=document.activeElement;
+        if(!row?.matches('.process-control-list [role=option]'))return false;
+        return !row.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
+    ") || !wait(|| evaluate(main, &format!(
+        "return document.querySelector('.process-control-dialog')?.textContent.includes('测试进程（PID {pid}）')===true"
+    ))) || child.0.try_wait().ok().flatten().is_some() || !click("确认终止") {
+        return Err("processControlConfirmation");
+    }
+    if !wait(|| child.0.try_wait().ok().flatten().is_some_and(|status| status.signal() == Some(libc::SIGTERM))) {
+        return Err("processControlExit");
+    }
+    stage("processControlStoppedOwnFixture");
+    if !wait(|| evaluate(main, r"
+        const input=document.activeElement;
+        return input?.id==='kill-filter' && !document.querySelector('.process-control-dialog[open]');
+    ")) || !evaluate(main, r"
+        const input=document.activeElement;
+        input.setSelectionRange(0,0);
+        return !input.dispatchEvent(new KeyboardEvent('keydown',{key:'Backspace',code:'Backspace',bubbles:true,cancelable:true}));
+    ") || !wait(|| evaluate(main, r"
+        return document.activeElement?.matches('input[id^=launcher-query-]') && !document.querySelector('.process-control-page');
+    ")) {
+        return Err("processControlBackspace");
+    }
+    stage("processControlBackspaceReturnedToLauncher");
+    Ok(())
+}
+
 #[cfg(feature = "macos-screenshot-elements")]
 fn screenshot_selected() -> bool {
     std::env::var("UIPILOT_SCREENSHOT_SMOKE").as_deref() == Ok("1")
@@ -267,6 +506,12 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
     };
     #[cfg(feature = "macos-screenshot-elements")]
     if screenshot_selected() { return screenshot_drive(app, &main, show); }
+    if std::env::var("UIPILOT_BUILTIN_INVENTORY_SMOKE").as_deref() == Ok("1") {
+        return builtin_inventory_drive(&main, show);
+    }
+    if std::env::var("UIPILOT_PROCESS_CONTROL_SMOKE").as_deref() == Ok("1") {
+        return process_control_drive(&main, show);
+    }
     if providers::selected() { return providers::drive(app,&main,show); }
     if workbench::selected() { return workbench::drive(app, &main, show); }
     if storage::selected() { return storage::drive(app, &main, show); }

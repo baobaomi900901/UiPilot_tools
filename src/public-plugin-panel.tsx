@@ -13,7 +13,7 @@ import { PluginInstallDialog, type InstallOutcome } from './plugin-install-dialo
 import { PublicPluginSettings } from './public-plugin-settings'
 import type {
   LauncherClient,
-  BuiltinFeatureView,
+  ManagedBuiltinFeatureView,
   PublicPermission,
   PublicPluginInventory,
   PluginNetworkCredential,
@@ -36,7 +36,7 @@ function removalMessage(outcome: PublicPluginRemovalOutcome): string {
 interface PublicPluginPanelProps {
   client: LauncherClient
   removalOutcome?: PublicPluginRemovalOutcome | null
-  onOpenBuiltinDetails?: (feature: BuiltinFeatureView) => void
+  onOpenBuiltinDetails?: (feature: ManagedBuiltinFeatureView) => void
   onOpenDetails?: (plugin: PublicPluginInventoryItem, revision: string, hotkeyRevision: string) => void
 }
 
@@ -51,6 +51,8 @@ function permissionLabel(permission: PublicPermission): string {
       return '本地朗读（默认关闭，安装后在权限页单独开启）'
     case 'selection.read':
       return '读取选中文字（仅在主动触发划词翻译时）'
+    case 'process.list': return '读取运行中进程的名称和 PID'
+    case 'process.terminate': return '确认后终止选定进程'
     case 'files.openText':
       return '选择并读取本地 UTF-8 文本文件（最多 8 KiB）'
     case 'url.open':
@@ -784,6 +786,7 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
     : inventory?.items ?? []
 
   const filteredBuiltins = builtins.items.filter((item) => !pluginFilter || [item.name, item.command].join(' ').toLocaleLowerCase().includes(pluginFilter))
+  const hasMatches = filteredBuiltins.length > 0 || filteredPlugins.length > 0
 
   return (
     <section className="public-plugin-inventory" aria-labelledby="public-plugin-title">
@@ -808,11 +811,13 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
       {removalOutcome ? <div className="plugin-list-state" role="status">{removalMessage(removalOutcome)}</div> : null}
       {loading && !inventory ? <div className="plugin-list-state"><Spin size="small" /></div> : null}
       {inventory?.items.length === 0 ? <div className="plugin-list-state">未安装公开插件</div> : null}
-      {inventory && (inventory.items.length > 0 || builtins.items.length > 0) && filteredBuiltins.length === 0 && filteredPlugins.length === 0 ? <div className="plugin-list-state">未找到匹配插件</div> : null}
+      {inventory && !hasMatches && <div className="plugin-list-state">未找到匹配插件</div>}
       {builtins.error ? <div className="plugin-list-state plugin-list-error" role="alert">{builtins.error}</div> : null}
-      {filteredBuiltins.length > 0 || filteredPlugins.length > 0 ? (
+      {hasMatches ? (
         <div className="public-plugin-list">
-          {filteredBuiltins.map((item) => <BuiltinFeatureRow key={item.feature} item={item} busy={builtins.busy} onToggle={(enabled) => void builtins.toggle(item.feature, enabled)} onDetails={() => onOpenBuiltinDetails?.(item)} />)}
+          {filteredBuiltins.map((item) => <BuiltinFeatureRow key={item.feature} item={item} busy={builtins.busy}
+            onToggle={enabled => void builtins.toggle(item.feature, enabled)}
+            onDetails={item.feature !== 'kill' && onOpenBuiltinDetails ? () => onOpenBuiltinDetails(item) : undefined} />)}
           {filteredPlugins.map((plugin) => (
             <PublicPluginRow
               key={`${plugin.pluginId}:${plugin.generation}`}

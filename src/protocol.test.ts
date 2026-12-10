@@ -289,22 +289,29 @@ describe('command hotkey protocol', () => {
 })
 
 describe('managed builtins protocol', () => {
-  const items = ['screenshot', 'quicklinks', 'webSearch'].map((feature) => ({ feature, name: feature, command: '/test', defaultCommand: '/test', favorite: false, hotkey: null, hotkeyStatus: 'unset', directory: 'C:/UiPilot', description: 'Description', examples: ['/test'], version: '1.0.0', enabled: true }))
+  const items = ['screenshot', 'quicklinks', 'webSearch', 'kill'].map((feature) => ({
+    feature, name: feature, command: feature === 'kill' ? '/kill' : '/test', defaultCommand: feature === 'kill' ? '/kill' : '/test',
+    favorite: false, hotkey: null, hotkeyStatus: 'unset', directory: 'C:/UiPilot', description: 'Description', examples: ['/test'], version: '1.0.0', enabled: true,
+  }))
   it('accepts the complete fixed ordered host metadata', () => {
     expect(parseBuiltinFeatures(items)).toEqual(items)
   })
   it('rejects unmanaged identities, duplicates, wrong fields and malformed metadata', () => {
-    for (const value of [[], items.slice(1), [...items].reverse(), [items[0], items[0], items[2]], items.map((item, i) => i ? item : { ...item, feature: 'find' }), items.map((item, i) => i ? item : { ...item, pluginId: 'fake' }), items.map((item, i) => i ? item : { ...item, enabled: 1 }), items.map((item, i) => i ? item : { ...item, examples: [1] })]) expect(parseBuiltinFeatures(value)).toBeNull()
+    for (const value of [[], items.slice(1), [...items].reverse(), [items[0], items[0], ...items.slice(2)], items.map((item, i) => i ? item : { ...item, feature: 'find' }), items.map((item, i) => i ? item : { ...item, pluginId: 'fake' }), items.map((item, i) => i ? item : { ...item, enabled: 1 }), items.map((item, i) => i ? item : { ...item, examples: [1] })]) expect(parseBuiltinFeatures(value)).toBeNull()
+    expect(parseBuiltinFeatures([...items.slice(0, -1), { ...items[3], command: '/renamed' }])).toBeNull()
   })
 })
 
 
 describe('plugin detail configuration protocol', () => {
-  const builtins = ['screenshot', 'quicklinks', 'webSearch'].map((feature) => ({
+  const managed = ['screenshot', 'quicklinks', 'webSearch'].map((feature) => ({
     feature, name: feature, command: '/shared', defaultCommand: '/default', favorite: true,
     hotkey: 'Ctrl+Alt+P', hotkeyStatus: 'active', directory: 'C:/UiPilot',
     description: 'Description', examples: ['/shared'], version: '1.0.0', enabled: true,
   }))
+  const builtins = [...managed, {
+    ...managed[0], feature: 'kill', command: '/kill', defaultCommand: '/kill', hotkey: null, hotkeyStatus: 'unset',
+  }]
   it('accepts duplicate builtin labels while keeping distinct identities and shortcut state', () => {
     expect(parseBuiltinFeatures(builtins)).toEqual(builtins)
   })

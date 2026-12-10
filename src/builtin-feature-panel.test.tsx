@@ -6,13 +6,14 @@ import { PublicPluginPanel } from './public-plugin-panel'
 import { BuiltinFeatureDetail } from './builtin-feature-panel'
 import type { BuiltinFeatureView, LauncherClient } from './protocol'
 
-const features: readonly BuiltinFeatureView[] = [
+const features = [
   { feature: 'screenshot', name: '截图', command: '/screenshot', defaultCommand: '/screenshot', description: '区域和窗口捕获', examples: ['/screenshot'], version: '0.14.0', enabled: true, favorite: false, hotkey: null, hotkeyStatus: 'unset', directory: null },
   { feature: 'quicklinks', name: '快捷链接', command: '/quicklinks', defaultCommand: '/quicklinks', description: '打开保存的链接', examples: ['/quicklinks'], version: '0.14.0', enabled: true, favorite: false, hotkey: null, hotkeyStatus: 'unset', directory: null },
   { feature: 'webSearch', name: '网页搜索', command: '/web-search', defaultCommand: '/web-search', description: '搜索互联网', examples: ['/web-search cats'], version: '0.14.0', enabled: true, favorite: false, hotkey: null, hotkeyStatus: 'unset', directory: null },
-]
+  { feature: 'kill', name: '终止进程', command: '/kill', defaultCommand: '/kill', description: '查找并终止进程', examples: ['/kill'], version: '0.14.0', enabled: true, favorite: false, hotkey: null, hotkeyStatus: 'unset', directory: null },
+] as const satisfies readonly BuiltinFeatureView[]
 function fixture() {
-  let current = features.map((item) => ({ ...item }))
+  let current: BuiltinFeatureView[] = features.map((item) => ({ ...item }))
   const listeners = new Set<() => void>()
   return {
     setBuiltinFeatureName: vi.fn(async ({ feature, nameOverride }: Parameters<LauncherClient['setBuiltinFeatureName']>[0]) => { current = current.map((item) => item.feature === feature ? { ...item, command: nameOverride ? `/${nameOverride}` : item.defaultCommand } : item) }),
@@ -43,8 +44,19 @@ describe('managed builtin settings', () => {
   it('shows compact builtin rows and filters by name and command without list metadata or uninstall', async () => {
     const api = fixture(); const details = vi.fn()
     const container = await render(<PublicPluginPanel client={api as unknown as LauncherClient} onOpenBuiltinDetails={details} />)
-    await vi.waitFor(() => expect(container.querySelectorAll('[data-builtin-feature]')).toHaveLength(3))
-    expect([...container.querySelectorAll('[data-builtin-feature]')].map((row) => row.getAttribute('data-builtin-feature'))).toEqual(['screenshot', 'quicklinks', 'webSearch'])
+    await vi.waitFor(() => expect(container.querySelectorAll('[data-builtin-feature]')).toHaveLength(4))
+    expect([...container.querySelectorAll('[data-builtin-feature]')].map((row) => row.getAttribute('data-builtin-feature'))).toEqual(['screenshot', 'quicklinks', 'webSearch', 'kill'])
+    for (const item of features) {
+      const entry = container.querySelector(`[data-builtin-feature="${item.feature}"]`)!
+      expect(entry.querySelector('h3')?.textContent).toBe(item.command)
+      expect(entry.querySelector('.public-plugin-builtin-description')?.textContent).toBe(item.name)
+      expect(entry.querySelector(`[data-result-icon-kind="${item.feature}"]`)).not.toBeNull()
+      expect(entry.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true')
+    }
+    const killSwitch = container.querySelector('[data-builtin-feature="kill"] [role="switch"]')
+    click(killSwitch)
+    await vi.waitFor(() => expect(killSwitch?.getAttribute('aria-checked')).toBe('false'))
+    expect(api.setBuiltinFeatureEnabled).toHaveBeenCalledWith({ feature: 'kill', enabled: false })
     const row = container.querySelector('[data-builtin-feature="quicklinks"]')!
     expect(row.textContent).not.toMatch(/内置|0\.14\.0|打开保存的链接|删除|卸载|重新加载/)
     click(row.querySelector('[aria-label="查看 快捷链接 详情"]'))
@@ -88,7 +100,7 @@ describe('managed builtin settings', () => {
     expect(api.setBuiltinFeatureHotkey).not.toHaveBeenCalled()
   })
 
-  it.each(features)('clears only the $feature hotkey and cancels recording through the host phase callback', async (feature) => {
+  it.each(features.filter((feature) => feature.feature !== 'kill'))('clears only the $feature hotkey and cancels recording through the host phase callback', async (feature) => {
     const api = fixture(), phase = vi.fn(async () => {})
     api.setCurrent(features.map(item => item.feature === feature.feature ? { ...item, hotkey: 'Ctrl+Alt+P', hotkeyStatus: 'active' } : item))
     const container = await render(<BuiltinFeatureDetail client={api as unknown as LauncherClient} feature={feature} onRecordingPhase={phase} />)

@@ -392,7 +392,7 @@ impl MacPluginLifecycle {
         if self.authority_revision().to_string()!=route.revision || row.generation!=route.generation || !row.enabled || row.cleanup_pending
             || !manifest.runtime.result_actions || manifest.command_by_id(&route.command_id).is_none_or(|c|c.output_mode!=super::manifest::PublicOutputMode::MainResult){return Err(LifecycleError::Stale);}
         let granted=|p|row.grants.contains(&p)&&manifest.permissions.contains(&p);
-        if (rights.copy && !granted(PublicPermission::ClipboardWrite)) || (rights.url && !granted(PublicPermission::UrlOpen)) ||
+        if (rights.terminate && !(granted(PublicPermission::ProcessList) && granted(PublicPermission::ProcessTerminate))) || (rights.copy && !granted(PublicPermission::ClipboardWrite)) || (rights.url && !granted(PublicPermission::UrlOpen)) ||
             (rights.paste && !granted(PublicPermission::ClipboardPaste)){return Err(LifecycleError::ConsentRequired);}
         Ok(())
     }
@@ -914,6 +914,7 @@ impl MacPluginLifecycle {
                     None => NetworkAccess::Undeclared,
                 },
                 super::runtime_data_macos::ServiceAccess {
+                    process_list: grants.contains(&PublicPermission::ProcessList) && package.manifest().permissions.contains(&PublicPermission::ProcessList),
                     notification_name,
                     baidu_granted: grants.contains(&PublicPermission::CredentialsBaiduOcr) && package.manifest().permissions.contains(&PublicPermission::CredentialsBaiduOcr),
                     ocr_command: package.manifest().command_by_id(command_id).is_some_and(|c| c.input_capabilities.contains(&super::manifest::PublicInputCapability::ImageOcr)),
@@ -1024,6 +1025,7 @@ fn management_permission(package: &VerifiedPackage, permission: PublicPermission
         return package.manifest().permissions.contains(&permission);
     }
     match permission {
+        PublicPermission::ProcessList | PublicPermission::ProcessTerminate => super::manifest::process_main_result(package.manifest()),
         PublicPermission::NotificationsPublish => super::manifest::is_notification_main_result(package.manifest()),
         PublicPermission::CredentialsBaiduOcr => super::manifest::is_desktop_image_main_result(package.manifest()),
         PublicPermission::UiWindow | PublicPermission::FilesOpenText => {

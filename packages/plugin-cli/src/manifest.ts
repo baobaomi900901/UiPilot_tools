@@ -15,6 +15,8 @@ export type PublicPermission =
   | 'credentials.baiduOcr'
   | 'credentials.deepseek'
   | 'url.open'
+  | 'process.list'
+  | 'process.terminate'
   | 'files.openText'
   | 'clipboard.read'
   | 'clipboard.history.read'
@@ -477,6 +479,7 @@ function schemaIssue(error: StandaloneValidationError, identities: readonly (str
 
 function permissionAvailable(permission: PublicPermission, platform: PluginPlatform): boolean {
   return (
+    ((permission === 'process.list' || permission === 'process.terminate') && platform === 'windows') ||
     permission === 'ui.window' ||
     permission === 'ui.panel' ||
     permission === 'clipboard.write' ||
@@ -486,12 +489,22 @@ function permissionAvailable(permission: PublicPermission, platform: PluginPlatf
   )
 }
 
+function processMainResult(m: PublicManifestV1): boolean {
+  return m.permissions.includes('process.list') &&
+    m.permissions.every(p => p === 'process.list' || p === 'process.terminate' || p === 'clipboard.write') &&
+    (!m.permissions.includes('process.terminate') || m.runtime.resultActions === true) &&
+    !m.network && !m.share && !m.panel && !m.window &&
+    normalizedCommands(m).every(({command}) => command.activationMode === 'submit' &&
+      command.outputMode === 'mainResult' && !command.inputCapabilities?.length)
+}
+
 // Match the capability shapes shared by Windows and the signed Mac launcher.
 // API/minimum-host checks and resource validation still run for both platforms.
 function sharedDesktopSurface(m: PublicManifestV1, signedMac: boolean): 'panel' | 'timer' | 'history' | 'provider' | 'actions' | 'https' | 'youdao' | 'image-result' | 'window-actions' | 'file-window' | 'window' | 'return' | undefined {
   const dual = m.supportedPlatforms.length === 2 && m.supportedPlatforms.includes('windows') && m.supportedPlatforms.includes('macos')
   const macOnly = signedMac && m.supportedPlatforms.length === 1 && m.supportedPlatforms[0] === 'macos'
   if (!dual && !macOnly) return
+  if (processMainResult(m)) return m.runtime.resultActions ? 'actions' : 'return'
   const c = m.command
   const commands = normalizedCommands(m)
   if (!m.panel && !m.window && !m.share && !m.runtime.resultActions &&
@@ -634,6 +647,8 @@ function validateParsedManifest(
     (manifest.share !== undefined && (versionGreater(SHARE_MIN_HOST, minimumHost) || !panelPlatform || manifest.commands !== undefined || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.panel == null || !manifest.permissions.includes('ui.panel'))) ||
     (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length) && (versionGreater([0, 20, 0], minimumHost) || (!providerPlatform && shared !== 'image-result'))) ||
     (normalizedCommands(manifest).some(({ command }) => !!command.inputCapabilities?.length && command.outputMode === 'panel') && (versionGreater([0, 21, 0], minimumHost) || manifest.commands !== undefined || manifest.panel?.runtimeActions !== true || !manifest.permissions.includes('ui.panel'))) ||
+    (manifest.permissions.some(p => p === 'process.list' || p === 'process.terminate') &&
+      (versionGreater([0, 22, 1], minimumHost) || !processMainResult(manifest))) ||
     (manifest.permissions.includes('files.openText') && (versionGreater([0, 13, 0], minimumHost) || (!windowsOnly && shared !== 'file-window') || !manifest.permissions.includes('ui.window') || !manifest.window || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'window' || manifest.commands !== undefined)) ||
     (manifest.permissions.includes('speech.speak') && (versionGreater([0, 18, 0], minimumHost) || !panelPlatform || !manifest.permissions.includes('ui.panel') || !manifest.panel || manifest.command?.activationMode !== 'submit' || manifest.command?.outputMode !== 'panel' || manifest.commands !== undefined)) ||
     (platform === 'windows' && !windowsOnly && manifest.permissions.includes('clipboard.history.paste') && !historyPlatform) ||

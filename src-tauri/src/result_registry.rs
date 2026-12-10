@@ -12,6 +12,7 @@ use crate::{
 };
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ResultAction {
+    OpenProcessControl,
     LaunchApplication {
         app_id: String,
         target: ApplicationLaunchTarget,
@@ -1119,7 +1120,14 @@ impl ResultRegistry {
                 if row.default_action_id.as_deref() == Some(action.id()) {
                     default_action_id = Some(action_id.clone());
                 }
+                let process = match &action {
+                    PublicResultAction::TerminateProcess { target, force, .. } => Some(crate::model::ProcessConfirmation {
+                        pid: target.pid, name: target.name.clone(), force: *force,
+                    }),
+                    _ => None,
+                };
                 actions.push(ResultActionDisplay {
+                    process,
                     action_id: action_id.clone(),
                     title: action.title().into(),
                 });

@@ -53,7 +53,7 @@ impl Port {
         let (request_limit, reply_limit) = match &call.request {
             DataOperation::BaiduOcr { .. } | DataOperation::NetworkRequest { .. } | DataOperation::YoudaoTranslate { .. } => (NETWORK_REQUEST_FRAME, NETWORK_REPLY_FRAME),
             DataOperation::StorageSet { .. } => (VALUE_FRAME, CONTROL_FRAME),
-            DataOperation::StorageGet { .. } | DataOperation::SettingGet { .. } => {
+            DataOperation::ProcessList {} | DataOperation::StorageGet { .. } | DataOperation::SettingGet { .. } => {
                 (CONTROL_FRAME, VALUE_FRAME)
             }
             _ => (CONTROL_FRAME, CONTROL_FRAME),

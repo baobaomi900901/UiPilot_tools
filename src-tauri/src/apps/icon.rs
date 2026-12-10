@@ -21,13 +21,15 @@ use windows::{
             STREAM_SEEK_CUR,
         },
         UI::Shell::{
-            IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+            ExtractIconExW, IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
             SIIGBF_THUMBNAILONLY,
         },
+        UI::WindowsAndMessaging::HICON,
     },
 };
 
 const ICON_EDGE: i32 = 32;
+const PROCESS_ICON_EDGE: i32 = 64;
 const DATA_URL_PREFIX: &str = "data:image/png;base64,";
 const MAX_DATA_URL_BYTES: usize = 65_536;
 const MAX_PNG_BYTES: usize = 49_134;
@@ -72,6 +74,24 @@ pub(super) fn from_shell_item(item: &IShellItem) -> Option<String> {
     }
     .ok()?;
     with_owned_bitmap(bitmap, bitmap_png_data_url)
+}
+
+pub(crate) fn process_icon(path: &Path) -> Option<String> {
+    let _apartment = ComApartment::initialize()?;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut icon = HICON::default();
+    let count = unsafe { ExtractIconExW(PCWSTR(path.as_ptr()), 0, Some(&mut icon), None, 1) };
+    if icon.is_invalid() {
+        return None;
+    }
+    let icon = unsafe { Owned::new(icon) };
+    if count != 1 {
+        return None;
+    }
+    let factory: IWICImagingFactory =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let source = unsafe { factory.CreateBitmapFromHICON(*icon) }.ok()?;
+    encode_png(&factory, &source, PROCESS_ICON_EDGE, MAX_PNG_BYTES, MAX_DATA_URL_BYTES, false)
 }
 
 pub(crate) fn thumbnail_from_path(path: &Path) -> Option<String> {
@@ -136,6 +156,17 @@ fn bitmap_png_data_url_with_limits(
     let source =
         unsafe { factory.CreateBitmapFromHBITMAP(bitmap, HPALETTE::default(), WICBitmapUseAlpha) }
             .ok()?;
+    encode_png(&factory, &source, edge, max_png_bytes, max_data_url_bytes, trim_transparency)
+}
+
+fn encode_png(
+    factory: &IWICImagingFactory,
+    source: &IWICBitmap,
+    edge: i32,
+    max_png_bytes: usize,
+    max_data_url_bytes: usize,
+    trim_transparency: bool,
+) -> Option<String> {
     let mut width = 0_u32;
     let mut height = 0_u32;
     unsafe { source.GetSize(&mut width, &mut height) }.ok()?;
@@ -143,7 +174,7 @@ fn bitmap_png_data_url_with_limits(
         return None;
     }
     let crop = trim_transparency
-        .then(|| alpha_crop_rect(&source, width, height))
+        .then(|| alpha_crop_rect(source, width, height))
         .flatten();
     let (output_width, output_height) = crop.as_ref().map_or((width, height), |rect| {
         (rect.Width as u32, rect.Height as u32)
@@ -177,7 +208,7 @@ fn bitmap_png_data_url_with_limits(
             return None;
         }
         let crop = crop.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-        unsafe { frame.WriteSource(&source, crop) }.ok()?;
+        unsafe { frame.WriteSource(source, crop) }.ok()?;
         unsafe { frame.Commit() }.ok()?;
         unsafe { encoder.Commit() }.ok()?;
         let mut written = 0_u64;

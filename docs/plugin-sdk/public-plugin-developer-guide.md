@@ -1358,3 +1358,39 @@ const offReceive = panel.share?.onReceive(event => {
 异步处理自行检查当前插件会话/草稿是否仍有效并捕获业务错误；接收 handler 不能等待 Runtime request。翻译在接收后立即处理一次，草稿插件可以只接纳到内存。来源取当前编辑文字快照；Ctrl+K → 分享后由宿主筛选接收者，不能在插件内自动选择或串联。超限显示不可选择原因，不截断；空白/非法 Unicode/NUL 被拒绝，文字不进入主查询或历史。
 
 选择前取消保留来源；选择后普通打开目标，主输入为空。目标加载、初始化或接收错误留在目标标签下；已接纳后的翻译错误由翻译面板保留原文并提供显式重试。不会返回 OCR、自动重发或恢复来源 DOM。主题更新不重做模型初始化/接收；隐藏、导航、退出、撤权使旧工作失效。测试用假服务覆盖重复接收、异步 handler 拒绝、目标失败、旧会话及“独立草稿零业务调用”，再用生产 CLI 校验、打包、归档校验与源文件字节对照。真实 WebView、焦点、供应商及系统复制仍需手动验收。
+
+## 用主结果插件查看和终止进程
+
+在支持进程扩展的 Windows 或 macOS 宿主中，使用 `submit + mainResult`、`minimumHostVersion: "0.22.1"`、`permissions: ["process.list", "process.terminate"]` 和 `runtime: {"entry":"runtime.js","resultActions":true}`。下面的 Runtime 支持按名称或 PID 筛选。终止操作会在用户选择并确认后执行。
+
+```js
+export async function onCommand(invocation, api) {
+  const { requestId, input } = invocation
+  let processes
+  try {
+    processes = await api.processes.list()
+  } catch (error) {
+    const title = error?.code === 'permissionDenied' ? '请在设置中授权读取进程列表' : '无法读取进程列表'
+    return { requestId, results: [{ id: 'status', title }] }
+  }
+  const query = input.trim().toLowerCase()
+  const results = processes
+    .filter(p => p.name.toLowerCase().includes(query) || String(p.pid).includes(query))
+    .slice(0, 20)
+    .map(target => ({
+      id: String(target.pid), title: target.name, subtitle: `PID ${target.pid}`,
+      actions: [
+        { id: 'stop', title: '正常退出', type: 'terminateProcess', target, force: false },
+        { id: 'force', title: '强制终止', type: 'terminateProcess', target, force: true },
+      ],
+    }))
+  return { requestId, results }
+}
+
+// 开启 resultActions 的 Runtime 需要导出此函数。上述两个动作由宿主直接处理。
+export async function onAction({ requestId }) {
+  return { requestId, results: [] }
+}
+```
+
+只展示进程的插件申报 `process.list` 即可，可省略 `resultActions` 和 `onAction`。完整行为见[公共 API 合同](public-plugin-v1.md#windows-与-macos-进程列表和终止动作)。

@@ -5,6 +5,10 @@ const arrows: Record<string, string> = {
   '\uf700': 'ArrowUp', '\uf701': 'ArrowDown', '\uf702': 'ArrowLeft', '\uf703': 'ArrowRight',
 }
 
+export function macTextNavigationKey(key: string): string {
+  return arrows[key] ?? key
+}
+
 // Mac single-line fields own navigation without writing
 // the value: WK/AppKit must not reinterpret a navigation key as printable text.
 export function bindMacTextNavigation(input: HTMLInputElement, route?: (key: string, event: KeyboardEvent) => boolean): () => void {
@@ -15,14 +19,15 @@ export function bindMacTextNavigation(input: HTMLInputElement, route?: (key: str
   const clear = () => { navigating = false }
   const keydown = (event: KeyboardEvent) => {
     navigating = false
-    const key = arrows[event.key] ?? event.key
+    const key = macTextNavigationKey(event.key)
     if (event.defaultPrevented || isCompositionKey(event) || event.ctrlKey ||
         !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key) ||
         input.disabled || input.selectionStart === null || input.selectionEnd === null) return
     event.preventDefault()
     event.stopPropagation()
+    const routed = route?.(key, event)
     navigating = true
-    if (route?.(key, event)) return
+    if (routed) return
     const value = input.value
     const start = input.selectionStart, end = input.selectionEnd
     const backward = input.selectionDirection === 'backward'

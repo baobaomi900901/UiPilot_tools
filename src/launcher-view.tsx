@@ -1,3 +1,6 @@
+import { BuiltInResultIcon } from './builtin-result-icon'
+import { PluginProcessConfirmation } from './process-control-dialog'
+import { ProcessControlPage, type ProcessControlPageHandle, type ProcessStatus } from './process-control-page'
 import { ShareSurface } from './plugin-share'
 import { TranslationSelectionHotkey } from './translation-selection-hotkey'
 import { canRunImageCommand, useMacLauncherImage } from './macos-launcher-image'
@@ -27,7 +30,7 @@ import {
   type InputProps,
   type InputRef,
 } from 'antd'
-import { ArrowLeft, ArrowRightLeft, Calculator, Calendar, Clock, FolderSearch, ImageIcon, Link2, PanelsTopLeft, Pin, PinOff, Plus, Ruler, Save, ScanLine, Search, Settings, Star, Trash2, X } from 'lucide-react'
+import { ArrowLeft, ImageIcon, Link2, Pin, PinOff, Plus, Save, ScanLine, Search, Settings, SquareActivity, Star, Trash2, X } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -37,12 +40,14 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type RefObject,
 } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { AppVersion } from './app-version'
 import { createContextActionsMenu, type ContextActionsMenu, type ContextAction } from './context-actions-ui.js'
 import { OverlayScrollbarsComponent } from 'overlayscrollbars-react'
+import { launcherScrollbarOptions } from './launcher-scrollbar'
 
 import { launcherResultGroup, sameFavoriteTarget, type HotkeyRecordingPhase, type LauncherCore } from './launcher-core'
 import { CredentialSettings, type CredentialSettingsHandle, type CredentialSettingsStatus } from './credential-settings'
@@ -57,10 +62,9 @@ import type {
   FileResultKind,
   PluginPanelBounds,
   PublicPluginInventoryItem,
-  BuiltinFeatureView,
+  ManagedBuiltinFeatureView,
   QuicklinksSnapshot,
   ResultFavoriteTarget,
-  ResultIconKind,
   SettingsTabKey,
   ThemePreference,
   WebSearchEngine,
@@ -194,6 +198,8 @@ function BoundInput({ core, control, imagePaste = false, consumeText, macResultN
 
 function CommandTag({
   commandLabel,
+  glyph,
+  tabIndex = -1,
   className = '',
   disabled = false,
   exitLabel,
@@ -201,6 +207,8 @@ function CommandTag({
   onClose,
 }: {
   commandLabel: string
+  glyph?: ReactNode
+  tabIndex?: number
   className?: string
   disabled?: boolean
   exitLabel: string
@@ -213,13 +221,13 @@ function CommandTag({
       role="group"
       aria-label={`command ${commandLabel}`}
     >
-      <span>/{commandLabel}</span>
+      <span>{glyph}/{commandLabel}</span>
       <Tooltip title={exitTitle}>
         <Button
           aria-label={exitLabel}
           disabled={disabled}
           icon={<X aria-hidden size={14} strokeWidth={2} />}
-          tabIndex={-1}
+          tabIndex={tabIndex}
           onMouseDown={(event) => event.preventDefault()}
           onClick={onClose}
           size="small"
@@ -243,62 +251,6 @@ function preventBrowserFind(event: ReactKeyboardEvent<HTMLElement>): void {
   ) event.preventDefault()
 }
 
-function BuiltInResultIcon({ kind }: { kind: ResultIconKind }) {
-  if (kind === 'calculator') {
-    return (
-      <span className="built-in-result-icon built-in-result-icon-calculator" data-result-icon-kind={kind}>
-        <Calculator aria-hidden size={27} strokeWidth={1.8} />
-      </span>
-    )
-  }
-  if (kind === 'currency') {
-    return (
-      <span className="built-in-result-icon built-in-result-icon-currency" data-result-icon-kind={kind}>
-        <ArrowRightLeft aria-hidden size={26} strokeWidth={1.8} />
-      </span>
-    )
-  }
-  if (kind === 'date') {
-    return (
-      <span className="built-in-result-icon built-in-result-icon-date" data-result-icon-kind={kind}>
-        <Calendar aria-hidden size={26} strokeWidth={1.8} />
-      </span>
-    )
-  }
-  if (kind === 'timeZone') {
-    return (
-      <span className="built-in-result-icon built-in-result-icon-time-zone" data-result-icon-kind={kind}>
-        <Clock aria-hidden size={26} strokeWidth={1.8} />
-      </span>
-    )
-  }
-  if (kind === 'unit') {
-    return (
-      <span className="built-in-result-icon built-in-result-icon-unit" data-result-icon-kind={kind}>
-        <Ruler aria-hidden size={26} strokeWidth={1.8} />
-      </span>
-    )
-  }
-  if (kind === 'find' || kind === 'quicklinks' || kind === 'screenshot') {
-    const Icon = kind === 'screenshot' ? ScanLine : kind === 'find' ? FolderSearch : Link2
-    return (
-      <span className={`built-in-result-icon built-in-result-icon-${kind === 'screenshot' ? 'find' : kind}`} data-result-icon-kind={kind}>
-        <Icon aria-hidden size={26} strokeWidth={1.8} />
-      </span>
-    )
-  }
-  return (
-    <span
-      className="built-in-result-icon built-in-result-icon-web-search"
-      data-result-icon-kind={kind}
-    >
-      <PanelsTopLeft aria-hidden size={25} strokeWidth={1.8} />
-      <Search aria-hidden className="built-in-result-icon-badge" size={12} strokeWidth={2} />
-    </span>
-  )
-}
-
-
 const pluginMarkdownElements = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol', 'li', 'em', 'strong', 'code', 'pre']
 
 const themeOptions = [
@@ -312,11 +264,6 @@ const webSearchEngineOptions = [
   { value: 'baidu', label: '百度' },
   { value: 'google', label: 'Google' },
 ] satisfies { value: WebSearchEngine; label: string }[]
-
-const settingsScrollbarOptions = {
-  overflow: { x: 'hidden', y: 'scroll' },
-  scrollbars: { theme: 'os-theme-uipilot', visibility: 'auto', autoHide: 'never' },
-} as const
 
 const fileCategoryOptions = [
   { value: 'all', label: '全部' },
@@ -382,7 +329,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const [systemDark, setSystemDark] = useState(scheme.matches)
   const [publicPluginRemovalOutcome, setPublicPluginRemovalOutcome] = useState<PublicPluginRemovalOutcome | null>(null)
   const [detailHeaderActions, setDetailHeaderActions] = useState<HTMLDivElement | null>(null)
-  const [builtinFeatureDetail, setBuiltinFeatureDetail] = useState<BuiltinFeatureView | null>(null)
+  const [builtinFeatureDetail, setBuiltinFeatureDetail] = useState<ManagedBuiltinFeatureView | null>(null)
   const [publicPluginDetail, setPublicPluginDetail] = useState<{ plugin: PublicPluginInventoryItem; revision: string; hotkeyRevision: string; session: number; commandId?: string } | null>(null)
   const detailSession = useRef(0)
   const detailLookup = useRef(0)
@@ -615,7 +562,10 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const panel = snapshot.panel
   const quicklinks = snapshot.quicklinks
   const quicklinksCreateOpen = quicklinks?.createDraft !== undefined
-  const panelActive = Boolean(panel || quicklinks)
+  const processControl = snapshot.view === 'launcher' ? snapshot.processControl : undefined
+  const processPage = useRef<ProcessControlPageHandle>(null)
+  const [processStatus, setProcessStatus] = useState<ProcessStatus>()
+  const panelActive = Boolean(panel || quicklinks || processControl)
   const clearQuicklinksStatus = useCallback(() => {
     if (quicklinksStatusTimer.current !== undefined) {
       window.clearTimeout(quicklinksStatusTimer.current)
@@ -1024,6 +974,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     ? quicklinks.error ? { message: quicklinks.error, tone: 'error' } : quicklinksStatus : undefined
   const status =
     operationsError ||
+    (processControl && processStatus?.message) ||
     macPluginFeedback?.message ||
     macQuicklinksFeedback?.message ||
     (snapshot.view === 'settings' && activeSettingsTab === 'credentials'
@@ -1083,6 +1034,17 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       else if (statusResult.hasDefaultAction !== false) context.push({ id: 'result-default', title: resultOperation || '执行', shortcut: 'Enter', icon: snapshot.mainResultCommand || snapshot.image?.phase === 'result' ? 'copy' : 'arrow', run: owned(() => core.activateResult(snapshot.selectedIndex)) })
       if (snapshot.resultActionRerun) context.push({ id: 'rerun', title: '重新运行', icon: 'arrow', run: owned(core.rerunResultCommand) })
     }
+    if (processControl && processPage.current) {
+      const actions = processPage.current.actions()
+      const page = processPage.current
+      const fromPage = (action: ContextAction): ContextAction => ({
+        ...action, run: () => {
+          if (core.getSnapshot().processControl === processControl && processPage.current === page) return action.run()
+        },
+      })
+      context.push(...actions.context.map(fromPage))
+      global.push(...actions.global.map(fromPage))
+    }
     if (quicklinks) {
       global.push({ id: 'new-link', title: '新建快捷链接', shortcut: primaryShortcutLabel(core.capabilities.platform, 'N'), icon: 'plus', run: core.newQuicklink })
       if (quicklinksDraftActive) context.push({ id: 'save-link', title: '保存快捷链接', icon: 'save', run: () => core.saveQuicklink() })
@@ -1092,7 +1054,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     if (launcherResultsActive && statusResult && canOpenPluginDetails(statusResult)) {
       global.push({ id: 'plugin-settings', title: '查看所选插件详情', icon: 'eye', run: owned(() => openPluginDetails(statusResult)) })
     }
-    global.push({ id: 'hide', title: '隐藏窗口', shortcut: 'Esc', icon: 'close', run: () => { if (snapshot.view === 'settings' && activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(core.requestHide); else core.requestHide() } })
+    global.push({ id: 'hide', title: '隐藏窗口', shortcut: processControl ? undefined : 'Esc', icon: 'close', run: () => { if (snapshot.view === 'settings' && activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(core.requestHide); else core.requestHide() } })
     setOperationsOpen(true)
     menu.open({ context, global }, { primaryModifier: core.capabilities.platform === 'macos' ? 'meta' : 'control', bottom: 44, onClose: () => setOperationsOpen(false) })
   }
@@ -1187,6 +1149,12 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         if (panel && event.target === panelInputRef.current) panelActionSource.current = 'hostInput'
         openOperations()
       }
+      return
+    }
+    if (processControl && event.key === 'Escape' && !composing(event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      processPage.current?.back()
       return
     }
     if (!launcherResultsActive) return
@@ -2037,7 +2005,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               />
             </div>
             <Spin spinning={quicklinks.status === 'loading'} size="small">
-              <OverlayScrollbarsComponent className="quicklinks-list-scroll" options={settingsScrollbarOptions}>
+              <OverlayScrollbarsComponent className="quicklinks-list-scroll" options={launcherScrollbarOptions}>
                 <div className="quicklinks-list" role="list">
                   {quicklinks.items.length ? quicklinks.items.map((item) => (
                     <button
@@ -2100,7 +2068,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                     </span>
                   ) : null}
                 </header>
-                <OverlayScrollbarsComponent className="quicklinks-editor-scroll" options={settingsScrollbarOptions}>
+                <OverlayScrollbarsComponent className="quicklinks-editor-scroll" options={launcherScrollbarOptions}>
                   <section ref={quicklinksEditorRef} className="quicklinks-editor">
                 <Form component="div" layout="vertical" className="quicklinks-form">
                   <Form.Item label="目录名称" className="quicklinks-form-row">
@@ -2299,7 +2267,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const screenshotDirectoryAvailable = core.capabilities.screenshot
   const screenshotDirectoryPath = screenshotDirectoryAvailable ? settings?.screenshotSaveDirectoryPath : '~/Desktop'
   const generalSettingsPanel = (
-    <OverlayScrollbarsComponent className="settings-tab-panel settings-general-panel" options={settingsScrollbarOptions}>
+    <OverlayScrollbarsComponent className="settings-tab-panel settings-general-panel" options={launcherScrollbarOptions}>
       <div className="settings-scroll-content">
         {!settings ? (
           <div className="settings-loading">
@@ -2448,7 +2416,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     setBuiltinFeatureDetail(null)
   }
   const pluginSettingsPanel = (
-    <OverlayScrollbarsComponent className="settings-tab-panel settings-plugin-panel" options={settingsScrollbarOptions}>
+    <OverlayScrollbarsComponent className="settings-tab-panel settings-plugin-panel" options={launcherScrollbarOptions}>
       <div className="settings-scroll-content">
         {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement onDetailChange={setMacPluginDetailName} headerActions={macDetailActions} selectionClient={core.capabilities.macSelectionShortcutSettings ? core.client : undefined} commandShortcuts={core.capabilities.macPluginCommandShortcutSettings} onRecordingPhase={handleHotkeyRecordingPhase} mainResults={core.capabilities.macPluginMainResults} panels={core.capabilities.macPluginPanels} windows={core.capabilities.macPluginWindows} ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setMacPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={showPublicPluginDetails} />}
         {showLegacyPluginInventory ? (
@@ -2608,7 +2576,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
           <div className="public-detail-header-actions" ref={setDetailHeaderActions} />
         </header>
       </div>
-      <OverlayScrollbarsComponent className="settings-detail-panel" options={settingsScrollbarOptions}>
+      <OverlayScrollbarsComponent className="settings-detail-panel" options={launcherScrollbarOptions}>
         <div className="settings-scroll-content">
           {builtinFeatureDetail ? <BuiltinFeatureDetail key={builtinFeatureDetail.feature} client={core.client} feature={builtinFeatureDetail} headerActionsTarget={detailHeaderActions} onRecordingPhase={handleHotkeyRecordingPhase} /> : selectedPublicPlugin ? <PublicPluginDetail
             client={core.client}
@@ -2728,7 +2696,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
             { key: 'plugins', label: '插件', children: pluginSettingsPanel },
             {
               key: 'permissions', label: '权限', children: (
-                <OverlayScrollbarsComponent className="settings-tab-panel" options={settingsScrollbarOptions}>
+                <OverlayScrollbarsComponent className="settings-tab-panel" options={launcherScrollbarOptions}>
                   <div className="settings-scroll-content">
                     <PluginPermissionsPanel mac={core.capabilities.platform === 'macos'} macWindowsAvailable={core.capabilities.macPluginWindows} client={core.client} active={snapshot.view === 'settings' && activeSettingsTab === 'permissions' && !publicPluginDetail && !builtinFeatureDetail} />
                   </div>
@@ -2739,7 +2707,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               key: 'credentials',
               label: '密钥配置',
               children: (
-                <OverlayScrollbarsComponent className="settings-tab-panel" options={settingsScrollbarOptions}>
+                <OverlayScrollbarsComponent className="settings-tab-panel" options={launcherScrollbarOptions}>
                   <div className="settings-scroll-content">
                     <CredentialSettings ref={credentialSettingsRef} mac={core.capabilities.platform === 'macos'} client={core.client.credentials} onStatusChange={setCredentialStatus} />
                   </div>
@@ -2763,14 +2731,26 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         <main
           className={panelActive ? 'launcher-surface is-panel-active' : 'launcher-surface'}
           data-color-scheme={colorScheme}
-          onKeyDownCapture={(event) => { preventBrowserFind(event); if (!shareLocked) launcherTabKeyDown(event) }}
+          onKeyDownCapture={(event) => { preventBrowserFind(event); if (!shareLocked && !snapshot.processConfirmation) launcherTabKeyDown(event) }}
         >
           {core.capabilities.platform === 'macos' && snapshot.view === 'launcher' && <div className="launcher-drag-region" data-tauri-drag-region title="拖动窗口" />}
+          {snapshot.processConfirmation && <PluginProcessConfirmation target={snapshot.processConfirmation}
+            pluginId={snapshot.mainResultCommand?.pluginId} decide={core.confirmProcessAction} />}
           <div className="launcher-region launcher-section-region">
-            {snapshot.view === 'launcher' ? (quicklinksPanel ?? panelLauncher ?? filePanel ?? launcher) : (publicPluginDetailView ?? settingsView)}
+            {processControl ? <ProcessControlPage
+              key={`${processControl.requestId}:${processControl.resultId}`}
+              client={core.client} source={processControl} platform={core.capabilities.platform}
+              ref={processPage} close={core.closeProcessControl} onStatus={setProcessStatus}
+              commandTag={<CommandTag commandLabel="kill" className="process-command-tag"
+                glyph={<SquareActivity aria-hidden size={16} />} tabIndex={0}
+                exitLabel="退出 /kill" exitTitle="返回启动器" onClose={() => processPage.current?.back()} />} />
+              : snapshot.view === 'launcher' ? (quicklinksPanel ?? panelLauncher ?? filePanel ?? launcher)
+              : (publicPluginDetailView ?? settingsView)}
           </div>
             <div className={`launcher-region launcher-status-region${snapshot.view === 'settings' ? ' settings-status-region' : ''}`}>
-              <div className={`status-region${macPluginFeedback?.message && !operationsError
+              <div className={`status-region${processControl && processStatus?.tone && !operationsError
+                ? processStatus.tone === 'error' ? ' is-action-error' : ' is-action-success'
+                : macPluginFeedback?.message && !operationsError
                 ? macPluginFeedback.tone === 'error' ? ' is-action-error' : macPluginFeedback.tone === 'success' ? ' is-action-success' : ''
                 : macQuicklinksFeedback?.message && !operationsError
                 ? macQuicklinksFeedback.tone === 'error' ? ' is-action-error' : ' is-action-success'
@@ -2779,7 +2759,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 : snapshot.view === 'launcher' && !snapshot.shownNotice && !snapshot.status && panel?.feedback?.status.message
                 ? panel.feedback.status.tone === 'error' ? ' is-action-error' : panel.feedback.status.tone === 'success' ? ' is-action-success' : ''
                 : launcherResultsActive && snapshot.resultActionRerun
-                ? snapshot.status === '已复制' ? ' is-action-success' : ' is-action-error'
+                ? snapshot.status === '已复制' || snapshot.status === '进程已终止' ? ' is-action-success' : ' is-action-error'
                 : launcherResultsActive && snapshot.executePending && statusResult?.actions ? ' is-action-pending' : ''}`}
                 id="launcher-status-message" data-tauri-drag-region={core.capabilities.platform === 'macos' ? true : undefined} role="status" aria-live="polite" aria-atomic="true" title={status || undefined}>
                 {status}

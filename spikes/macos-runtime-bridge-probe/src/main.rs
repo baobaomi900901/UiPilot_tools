@@ -72,7 +72,7 @@ fn launcher_data_call(
     operation: DataOperation,
 ) -> Result<Value, EngineError> {
     let request = match operation {
-        DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_) | DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => return Err(EngineError::Unavailable),
+        DataOperation::ProcessList | DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_) | DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => return Err(EngineError::Unavailable),
         DataOperation::SecretConfigured(key) => json!({"operation": "secretConfigured", "key": key}),
         DataOperation::SettingGet(key) => json!({"operation": "settingGet", "key": key}),
         DataOperation::StorageGet(key) => json!({"operation": "storageGet", "key": key}),

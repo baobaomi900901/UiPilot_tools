@@ -1,11 +1,11 @@
 import { Button, Switch } from 'antd'
 import { StartupCommandEditor } from './plugin-startup-editor'
 import type { HotkeyRecordingPhase } from './launcher-core'
-import { Camera, Globe, Link } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { BuiltinFeatureView, LauncherClient, ManagedBuiltinFeature } from './protocol'
+import type { BuiltinFeatureView, LauncherClient, ManagedBuiltinFeatureView, SwitchableBuiltinFeature } from './protocol'
+import { BuiltinInventoryRow } from './plugin-inventory-view'
 
-const order: readonly ManagedBuiltinFeature[] = ['screenshot', 'quicklinks', 'webSearch']
+const order: readonly SwitchableBuiltinFeature[] = ['screenshot', 'quicklinks', 'webSearch', 'kill']
 export function useBuiltinFeatures(client: LauncherClient) {
   const [items, setItems] = useState<readonly BuiltinFeatureView[]>([])
   const [busy, setBusy] = useState(false)
@@ -62,7 +62,7 @@ export function useBuiltinFeatures(client: LauncherClient) {
     })()
     return () => { active = false; epoch.current++; activeRead.current?.resolve(undefined); activeRead.current = null; unlisten?.() }
   }, [client, reload])
-  const toggle = async (feature: ManagedBuiltinFeature, enabled: boolean) => {
+  const toggle = async (feature: SwitchableBuiltinFeature, enabled: boolean) => {
     if (pending.current) return
     pending.current = true
     activeRead.current?.resolve(undefined); activeRead.current = null
@@ -87,23 +87,18 @@ export function useBuiltinFeatures(client: LauncherClient) {
   return { items, busy, error, reload, toggle }
 }
 export function BuiltinFeatureRow({ item, busy, onToggle, onDetails }: {
-  item: BuiltinFeatureView; busy: boolean; onToggle: (enabled: boolean) => void; onDetails: () => void
+  item: BuiltinFeatureView; busy: boolean; onToggle: (enabled: boolean) => void; onDetails?: () => void
 }) {
-  const Icon = item.feature === 'screenshot' ? Camera : item.feature === 'quicklinks' ? Link : Globe
-  return <article className="plugin-item public-plugin-item" data-builtin-feature={item.feature}>
-    <div className="public-plugin-icon-cell builtin-feature-icon"><Icon aria-hidden size={20} strokeWidth={1.8} /></div>
-    <div className="plugin-title-line public-plugin-name"><h3 title={item.name}>{item.name}</h3></div>
-    <div className="public-plugin-command" title={item.command}><code>{item.command}</code></div>
-    <div className="plugin-actions public-plugin-actions"><Switch size="small" aria-label={`启用 ${item.name}`} checked={item.enabled} disabled={busy} onChange={onToggle} /></div>
-    <Button className="public-plugin-detail-link" type="link" size="small" disabled={busy} aria-label={`查看 ${item.name} 详情`} onClick={onDetails}>详情</Button>
-  </article>
+  return <BuiltinInventoryRow item={item}
+    toggle={<Switch size="small" aria-label={`启用 ${item.name}`} checked={item.enabled} disabled={busy} onChange={onToggle} />}
+    details={onDetails && <Button className="public-plugin-detail-link" type="link" size="small" disabled={busy} aria-label={`查看 ${item.name} 详情`} onClick={onDetails}>详情</Button>} />
 }
 export function BuiltinFeatureDetail({ client, feature, headerActionsTarget, onRecordingPhase }: {
-  client: LauncherClient; feature: BuiltinFeatureView; headerActionsTarget?: HTMLElement | null
+  client: LauncherClient; feature: ManagedBuiltinFeatureView; headerActionsTarget?: HTMLElement | null
   onRecordingPhase?: (phase: HotkeyRecordingPhase) => void | Promise<void>
 }) {
   const state = useBuiltinFeatures(client)
-  const current = state.items.find((item) => item.feature === feature.feature) ?? feature
+  const current = state.items.find((item): item is ManagedBuiltinFeatureView => item.feature !== 'kill' && item.feature === feature.feature) ?? feature
   const [commandBlocked, setCommandBlocked] = useState(false)
   const command = {
     commandId: current.feature, effectiveName: current.command.replace(/^\//, ''), defaultName: current.defaultCommand.replace(/^\//, ''),

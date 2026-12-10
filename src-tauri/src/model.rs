@@ -15,14 +15,24 @@ pub(crate) struct ResultActionMetadata {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ResultActionDisplay {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) process: Option<ProcessConfirmation>,
     pub(crate) action_id: String,
     pub(crate) title: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct ProcessConfirmation {
+    pub(crate) pid: u32,
+    pub(crate) name: String,
+    pub(crate) force: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ResultIconKind {
     Find,
+    Kill,
     Quicklinks,
     Screenshot,
     Calculator,
@@ -121,6 +131,7 @@ pub(crate) enum LauncherResultActivation {
         #[serde(rename = "initialArgument")]
         initial_argument: String,
     },
+    OpenProcessControl { query: String },
     OpenQuicklinks,
     OpenScreenshot,
     OpenFind {

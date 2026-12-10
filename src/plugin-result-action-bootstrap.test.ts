@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 const json = readFileSync('src-tauri/src/public_plugins/panel_action_json.js', 'utf8')
 const template = readFileSync('src-tauri/src/public_plugins/runtime.rs', 'utf8').match(/PUBLIC_RUNTIME_BOOTSTRAP_TEMPLATE: &str = r#"([\s\S]*?)"#;/u)![1]!
 async function runtime(module: any, enabled = true) {
-  const invoke = vi.fn(async (_command: string, _args?: any): Promise<void> => undefined)
+  const invoke = vi.fn(async (_command: string, _args?: any): Promise<unknown> => undefined)
   const window: any = { testModule: module, __TAURI_INTERNALS__: { invoke } }
   const document = { title: '', documentElement: { dataset: { runtimeEntry: '/runtime.js' } } }
   const source = template.replace('__RESULT_ACTIONS__', String(enabled)).replace('__WINDOW_ACTIONS__', 'false').replace('__PANEL_ACTIONS__', 'false').replace('__NETWORK_HTTPS__', 'false').replace('__PANEL_JSON__', json).replace('const module = entry ? await import(entry) : null;', 'const module = window.testModule;')
@@ -15,6 +15,28 @@ async function runtime(module: any, enabled = true) {
 const context = { pluginId: 'com.example.test', pluginGeneration: 1, requestId: 'public-request-0000000000000001' }
 const invocation = { apiVersion: 1, requestId: context.requestId, commandId: 'constructor', resultId: 'constructor', actionId: 'save', payload: { value: 1 }, input: 'saved input', context: { platform: 'windows', theme: 'dark', invokedAt: '2026-10-25T00:00:00Z' } }
 describe('result action executable Runtime bootstrap', () => {
+  it('returns a selected Windows process as a host action and expires the list call after completion', async () => {
+    const process = {pid: 1234, name: 'editor.exe', token: 'opaque-host-proof'}
+    let list: (() => Promise<unknown>) | undefined
+    const bridge = await runtime({
+      async onCommand(input: {requestId: string}, api: {processes: {list(): Promise<unknown[]>}}) {
+        list = api.processes.list
+        const [target] = await list() as unknown[]
+        return {requestId: input.requestId, results: [{id: 'editor', title: 'Editor', actions: [
+          {id: 'stop', title: 'Stop', type: 'terminateProcess', target, force: false},
+        ]}]}
+      },
+      async onAction() {},
+    })
+    bridge.invoke.mockImplementation(async command => command === 'plugin_api_call' ? [process] : undefined)
+    await bridge.callback({payload: {context, invocation}})
+    expect(bridge.invoke).toHaveBeenCalledWith('plugin_api_call', {request: {context, operation: 'processList'}})
+    expect(bridge.invoke.mock.calls.find(([cmd]) => cmd === 'complete_plugin_command')?.[1]).toMatchObject({
+      completion: {response: {results: [{actions: [{type: 'terminateProcess', target: process, force: false}]}]}},
+    })
+    expect(() => list!()).toThrow('ExpiredRequestError')
+  })
+
   it('requires onAction only for declared capability', async () => {
     expect((await runtime({ onCommand() {} })).document.title).toBe('uipilot-public-plugin-failed')
     expect((await runtime({ onCommand() {} }, false)).document.title).toBe('uipilot-public-plugin-ready')

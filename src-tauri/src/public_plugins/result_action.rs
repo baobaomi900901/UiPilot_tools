@@ -44,6 +44,12 @@ pub(crate) enum PublicResultAction {
         title: String,
         text: String,
     },
+    TerminateProcess {
+        id: String,
+        title: String,
+        target: crate::process_launcher::plugin::Descriptor,
+        force: bool,
+    },
     OpenUrl {
         id: String,
         title: String,
@@ -60,6 +66,7 @@ impl PublicResultAction {
         match self {
             Self::CopyText { id, .. }
             | Self::PasteText { id, .. }
+            | Self::TerminateProcess { id, .. }
             | Self::OpenUrl { id, .. }
             | Self::Runtime { id, .. } => id,
         }
@@ -68,6 +75,7 @@ impl PublicResultAction {
         match self {
             Self::CopyText { title, .. }
             | Self::PasteText { title, .. }
+            | Self::TerminateProcess { title, .. }
             | Self::OpenUrl { title, .. }
             | Self::Runtime { title, .. } => title,
         }
@@ -79,6 +87,7 @@ impl PublicResultAction {
 /// Complete capability requirements of one immutable source snapshot.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ResultActionRequirements {
+    pub(crate) terminate: bool,
     pub(crate) copy: bool,
     pub(crate) url: bool,
     pub(crate) paste: bool,
@@ -90,6 +99,7 @@ impl From<bool> for ResultActionRequirements {
             copy,
             url: false,
             paste: false,
+            terminate: false,
         }
     }
 }
@@ -100,6 +110,7 @@ impl ResultActionRequirements {
             requirements.copy |=
                 action.is_copy() || matches!(action, PublicResultAction::PasteText { .. });
             requirements.paste |= matches!(action, PublicResultAction::PasteText { .. });
+            requirements.terminate |= matches!(action, PublicResultAction::TerminateProcess { .. });
             requirements.url |= matches!(action, PublicResultAction::OpenUrl { .. });
         }
         requirements
@@ -205,6 +216,10 @@ pub(crate) enum ResultActionErrorCode {
     PluginPermissionDenied,
     ClipboardWriteFailed,
     UrlOpenFailed,
+    ProcessExited,
+    ProcessDenied,
+    ProcessPending,
+    GracefulUnavailable,
     PasteTargetUnavailable,
     PasteInputBusy,
     PasteFailed,
@@ -214,6 +229,7 @@ pub(crate) enum ResultActionErrorCode {
 pub(crate) enum ResultActionOutcome {
     Copied,
     UrlOpened,
+    ProcessTerminated,
     PasteSent,
     ResultsUpdated {
         response: crate::model::SearchResponse,
@@ -335,6 +351,7 @@ pub(crate) fn parse(
                 let required = match obj.get("type").and_then(Value::as_str) {
                     Some("copyText" | "pasteText") => &["id", "title", "type", "text"][..],
                     Some("runtime") => &["id", "title", "type", "payload"][..],
+                    Some("terminateProcess") => &["id", "title", "type", "target", "force"][..],
                     Some("openUrl") => &["id", "title", "type", "url"][..],
                     _ => return Err(invalid()),
                 };
@@ -369,6 +386,9 @@ pub(crate) fn parse(
                 }
                 if let PublicResultAction::OpenUrl { url, .. } = &mut action {
                     *url = validate_open_url(url).map_err(|_| invalid())?.to_string();
+                }
+                if let PublicResultAction::TerminateProcess { target, .. } = &action {
+                    if !target.verified(context) { return Err(invalid()); }
                 }
                 actions.push(action);
             }

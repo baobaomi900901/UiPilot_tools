@@ -43,6 +43,12 @@ commit commands inside every task. Approved design specifications remain the
 source of truth for technical contracts, event ordering, security boundaries,
 and failure behavior.
 
+## UiPilot 面板滚动与搜索
+
+带可滚动内容的内置页面和第三方插件面板默认使用符合 `docs/ui-guidelines.md`
+的虚拟滚动条。宿主页面沿用 OverlayScrollbars 和宿主主题，第三方插件在自己的
+包内实现。验收时检查长列表滚动，以及搜索框和结果区各自的 Enter 行为。
+
 ## UiPilot Host Built-in Launcher Features
 
 Before creating or changing a UiPilot host-owned built-in feature, read

@@ -27,7 +27,8 @@ fn prepared(
                 .permissions
                 .contains(&permission)
     };
-    if required.copy && !granted(PublicPermission::ClipboardWrite)
+    if required.terminate && !(granted(PublicPermission::ProcessList) && granted(PublicPermission::ProcessTerminate))
+        || required.copy && !granted(PublicPermission::ClipboardWrite)
         || required.url && !granted(PublicPermission::UrlOpen)
         || required.paste && !granted(PublicPermission::ClipboardPaste)
     {
@@ -162,6 +163,13 @@ impl LauncherRuntime {
             matches!(admitted, Some(Ok(())))
         };
         let (success, ok, error) = match &origin.action {
+            PublicResultAction::TerminateProcess { target, force, .. } => {
+                let result = crate::process_launcher::plugin::stop(target, *force, &mut admit);
+                return match admitted {
+                    Some(Err(code)) => Outcome::failed(code, source_claimed),
+                    _ => crate::process_launcher::plugin::outcome(result, source_claimed),
+                };
+            }
             PublicResultAction::CopyText { text, .. } => (
                 copy(text, &mut admit),
                 Outcome::Copied,

@@ -62,12 +62,15 @@ it('rejects mismatched command names and untyped favorites, and sends stable ID 
 const builtins = [
   { feature: 'webSearch', name: '网页搜索', command: '/web-search', enabled: true },
   { feature: 'quicklinks', name: '快速链接', command: '/quicklinks', enabled: false },
+  { feature: 'kill', name: '终止进程', command: '/kill', enabled: true },
 ]
-it('validates only the two supported builtin management rows', () => {
+it('requires the three fixed Mac builtin rows and accepts screenshot where supported', () => {
   expect(parseMacBuiltinRows(builtins)).toEqual(builtins)
-  for (const invalid of [[], [builtins[0], builtins[0]], [...builtins, builtins[0]],
-    [{ ...builtins[0], enabled: 'yes' }, builtins[1]], [{ ...builtins[0], feature: 'screenshot' }, builtins[1]],
-    [{ ...builtins[0], command: '/injected' }, builtins[1]], [{ ...builtins[0], path: '/tmp' }, builtins[1]],
+  const withScreenshot = [...builtins, { feature: 'screenshot', name: '区域截图', command: '/screenshot', enabled: true }]
+  expect(parseMacBuiltinRows(withScreenshot)).toEqual(withScreenshot)
+  for (const invalid of [[], builtins.slice(0, 2), [builtins[0], builtins[0], builtins[2]], [...builtins, builtins[0]],
+    [{ ...builtins[0], enabled: 'yes' }, ...builtins.slice(1)], [{ ...builtins[0], feature: 'screenshot' }, ...builtins.slice(1)],
+    [{ ...builtins[0], command: '/injected' }, ...builtins.slice(1)], [{ ...builtins[0], path: '/tmp' }, ...builtins.slice(1)],
   ]) expect(parseMacBuiltinRows(invalid)).toBeNull()
 })
 it('queues builtin reads behind in-flight writes across page lifetimes', async () => {

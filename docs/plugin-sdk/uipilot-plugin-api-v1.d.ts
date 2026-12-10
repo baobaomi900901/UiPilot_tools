@@ -241,7 +241,15 @@ export type PluginServiceErrorName = PluginNetworkErrorName
  | 'CredentialNotConfiguredError' | 'CredentialDisabledError'
  | 'ProviderAuthenticationError' | 'ProviderQuotaError' | 'ProviderFailureError' | 'ProviderLanguageUnsupportedError'
 
+export interface PluginProcess {
+  readonly pid: number
+  readonly name: string
+  /** Opaque, valid only in the response to the invocation that listed this process. */
+  readonly token: string
+}
+
 export interface UiPilotPluginApiV1 {
+  readonly processes?: { list(): Promise<readonly PluginProcess[]> }
  /** Windows Host 0.15.0+, request-bound and deeply frozen.
   * Presence follows the Runtime network capability; it proves neither service
   * authorization nor compatibility with the package command/output shape.
@@ -635,6 +643,7 @@ declare global {
 
 /** Windows Host 0.10.0+, runtime.resultActions: true. IDs are business strings, not Host handles. */
 export type PluginResultAction =
+  | { id: string; title: string; type: 'terminateProcess'; target: PluginProcess; force: boolean }
   | { id: string; title: string; type: 'copyText'; text: string }
   /** Windows Host 0.14.0+, clipboard.paste + clipboard.write. 1..8192 UTF-8 bytes, no NUL. */
   | { id: string; title: string; type: 'pasteText'; text: string }

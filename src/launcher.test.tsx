@@ -551,9 +551,9 @@ describe('main result actions', () => {
       ...(defaultAction ? { defaultActionId: `action-${requestId}-${index}` } : {}),
     })) }
   }
-  async function setup(defaultAction = true, host = previewCapabilities) {
+  async function setup(defaultAction = true, host = previewCapabilities, getResponse: (id: string, hasDefault: boolean) => SearchResponse = response) {
     const fake = fakeClient()
-    vi.mocked(fake.client.searchApps).mockImplementation(async (input) => input.submit ? response('req-actions', defaultAction) : null)
+    vi.mocked(fake.client.searchApps).mockImplementation(async (input) => input.submit ? getResponse('req-actions', defaultAction) : null)
     const core = createLauncherCore(fake.client,undefined,host)
     await core.start()
     fake.emit(shown('action-owner'))
@@ -642,6 +642,35 @@ describe('main result actions', () => {
       expect(footer.querySelector('[aria-label="操作 Ctrl+K"]')).not.toBeNull()
       expect(footer.textContent).not.toContain('Enter')
     } finally { await mounted.unmount(); core.destroy() }
+  })
+
+  it('requires confirmation for a process action and retires a pending confirmation on hide', async () => {
+    const process = {pid: 431, name: 'Test Editor', force: false}
+    const getResponse = (id: string, hasDefault: boolean) => {
+      const source = response(id, hasDefault)
+      return {...source, items: source.items.map(item => ({...item,
+        actions: item.actions!.map(action => ({...action, process})),
+      }))}
+    }
+    const {core, client, emitHidden} = await setup(true, previewCapabilities, getResponse)
+    const select = () => core.executeResultAction(0, 'action-req-actions-0')
+    select()
+    expect(core.getSnapshot().processConfirmation).toEqual(process)
+    core.confirmProcessAction(false)
+    expect(client.executeResultAction).not.toHaveBeenCalled()
+    select()
+    vi.mocked(client.executeResultAction).mockResolvedValue({kind: 'processTerminated'})
+    core.confirmProcessAction(true)
+    core.confirmProcessAction(true)
+    await vi.waitFor(() => expect(core.getSnapshot().status).toBe('进程已终止'))
+    expect(client.executeResultAction).toHaveBeenCalledOnce()
+    core.rerunResultCommand()
+    await vi.waitFor(() => expect(core.getSnapshot().resultActionsDisabled).toBe(false))
+    select()
+    emitHidden()
+    core.confirmProcessAction(true)
+    expect(client.executeResultAction).toHaveBeenCalledOnce()
+    core.destroy()
   })
 
   it('opens the menu for a no-default row and executes only the explicitly chosen action once', async () => {
@@ -7104,7 +7133,7 @@ describe('React view and accessibility', () => {
     core.destroy()
   })
 
-  it.each(['quicklinks', 'screenshot'] as const)('renders and owns the %s builtin favorite context menu', async (feature) => {
+  it.each(['quicklinks', 'screenshot', 'kill'] as const)('renders and owns the %s builtin favorite context menu', async (feature) => {
     installMatchMedia(false)
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
     const fake = fakeClient()
@@ -7114,9 +7143,8 @@ describe('React view and accessibility', () => {
       requestId: 'quicklinks-favorite-menu',
       items: [{
         resultId: 'quicklinks',
-        title: '/quicklinks',
-        subtitle: '管理快速链接',
-        activation: { kind: feature === 'screenshot' ? 'openScreenshot' : 'openQuicklinks' },
+        title: `/${feature}`,
+        activation: feature === 'kill' ? { kind: 'openProcessControl', query: '' } : { kind: feature === 'screenshot' ? 'openScreenshot' : 'openQuicklinks' },
         iconKind: feature,
         favorite: {
           target: { kind: 'builtin', feature },
@@ -7133,7 +7161,7 @@ describe('React view and accessibility', () => {
       await act(async () => fake.emit(shown('quicklinks-favorite-menu')))
       await act(async () => core.text({
         kind: 'ordinaryInput', control: core.getSnapshot().queryControl,
-        value: '/quicklinks', inputType: 'insertText',
+        value: `/${feature}`, inputType: 'insertText',
       }))
       await vi.waitFor(() => expect(mounted.host.querySelectorAll('[role="option"]')).toHaveLength(1))
       const option = mounted.host.querySelector<HTMLElement>('[role="option"]')!
@@ -7831,7 +7859,7 @@ describe('React view and accessibility', () => {
     expect(stylesSource).toMatch(
       /@media \(forced-colors: active\)[\s\S]*\.result-row\.is-selected \.built-in-result-icon,[\s\S]*color:\s*HighlightText !important;/s,
     )
-    expect(launcherViewSource).toMatch(/import \{[^}]*\bArrowRightLeft\b[^}]*\bClock\b[^}]*\bRuler\b[^}]*\} from 'lucide-react'/s)
+    expect(readFileSync('src/builtin-result-icon.tsx', 'utf8')).toMatch(/import \{[^}]*\bArrowRightLeft\b[^}]*\bClock\b[^}]*\bRuler\b[^}]*\} from 'lucide-react'/s)
     expect(stylesSource).toMatch(/\.built-in-result-icon-badge\s*\{[^}]*position:\s*absolute;/s)
     await mounted.unmount()
   })
@@ -8728,7 +8756,7 @@ describe('React view and accessibility', () => {
     expect(mounted.host.querySelector('.plugin-item')).toBeNull()
 
     await activateSettingsTab(mounted.host, '插件')
-    expect(mounted.host.querySelector('.plugin-item h3')?.textContent).toBe('internal.math')
+    expect(mounted.host.querySelector('.plugin-item:not([data-builtin-feature]) h3')?.textContent).toBe('internal.math')
     expect(mounted.host.textContent).not.toContain('private settings error')
 
     await mounted.unmount()
@@ -9094,8 +9122,11 @@ describe('React view and accessibility', () => {
     const mounted = await mountLauncherView(core)
     await act(async () => fake.emit(shown('public-settings', 'settings')))
     await activateSettingsTab(mounted.host, '插件')
-    await vi.waitFor(() => expect(mounted.host.querySelector('.public-plugin-item')).not.toBeNull())
-    const row = mounted.host.querySelector<HTMLElement>('.public-plugin-item')!
+    const row = await vi.waitFor(() => {
+      const details = mounted.host.querySelector('button[aria-label="查看插件详情"]')
+      expect(details).not.toBeNull()
+      return details!.closest<HTMLElement>('.public-plugin-item')!
+    })
     expect(row.querySelector('.public-plugin-icon-cell .plugin-icon-image')?.getAttribute('src'))
       .toBe('uipilot-public-plugin://localhost/__uipilot_icon/installed/com.example.demo/1/icon.png')
     expect(row.querySelector('.plugin-title-line')?.textContent).toContain('Demo')
@@ -9186,6 +9217,10 @@ describe('React view and accessibility', () => {
     installMatchMedia(false)
     const fake = fakeClient()
     vi.mocked(fake.client.loadSettings).mockResolvedValueOnce(settingsFixture)
+    vi.mocked(fake.client.listBuiltinFeatures).mockResolvedValue([{
+      feature: 'kill', name: '终止进程', command: '/kill', defaultCommand: '/kill', description: '查找并终止进程',
+      examples: ['/kill'], version: '0.22.1', enabled: true, favorite: false, hotkey: null, hotkeyStatus: 'unset', directory: null,
+    }])
     vi.mocked(fake.client.listPublicPlugins).mockResolvedValue({
       revision: '1', hotkeyRevision: '0',
       items: [
@@ -9206,7 +9241,8 @@ describe('React view and accessibility', () => {
     const mounted = await mountLauncherView(core)
     await act(async () => fake.emit(shown('public-filter', 'settings')))
     await activateSettingsTab(mounted.host, '插件')
-    await vi.waitFor(() => expect(mounted.host.querySelectorAll('.public-plugin-item')).toHaveLength(2))
+    await vi.waitFor(() => expect(mounted.host.querySelectorAll('.public-plugin-item')).toHaveLength(3))
+    expect(mounted.host.querySelector('[data-builtin-feature="kill"] h3')?.textContent).toBe('/kill')
     vi.useFakeTimers()
     try {
       const filter = mounted.host.querySelector<HTMLInputElement>('input[aria-label="搜索插件名称或启动命令"]')
@@ -9217,10 +9253,10 @@ describe('React view and accessibility', () => {
         filter!.dispatchEvent(new Event('input', { bubbles: true }))
         filter!.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      expect(mounted.host.querySelectorAll('.public-plugin-item')).toHaveLength(2)
+      expect(mounted.host.querySelectorAll('.public-plugin-item')).toHaveLength(3)
 
       await act(async () => { vi.advanceTimersByTime(149) })
-      expect(mounted.host.querySelectorAll('.public-plugin-item')).toHaveLength(2)
+      expect(mounted.host.querySelectorAll('.public-plugin-item')).toHaveLength(3)
 
       await act(async () => { vi.advanceTimersByTime(1) })
       await vi.waitFor(() => expect(mounted.host.querySelectorAll('.public-plugin-item')).toHaveLength(1))
@@ -9231,6 +9267,13 @@ describe('React view and accessibility', () => {
       })
       await act(async () => { vi.advanceTimersByTime(150) })
       await vi.waitFor(() => expect(mounted.host.querySelector('.plugin-title-line h3')?.textContent).toBe('Notes'))
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(filter!, '/kill')
+        filter!.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => { vi.advanceTimersByTime(150) })
+      expect(mounted.host.querySelectorAll('.public-plugin-item')).toHaveLength(1)
+      expect(mounted.host.querySelector('[data-builtin-feature="kill"] .public-plugin-builtin-description')?.textContent).toBe('终止进程')
     } finally {
       vi.useRealTimers()
       await mounted.unmount()
@@ -9502,9 +9545,9 @@ describe('React view and accessibility', () => {
     const mounted = await mountLauncherView(core)
     await act(async () => fake.emit(shown('plugin-markdown', 'settings')))
     await activateSettingsTab(mounted.host, '插件')
-    await vi.waitFor(() => expect(mounted.host.querySelectorAll('.plugin-item')).toHaveLength(2))
+    await vi.waitFor(() => expect(mounted.host.querySelectorAll('.plugin-item:not([data-builtin-feature])')).toHaveLength(2))
 
-    expect(mounted.host.querySelector('.plugin-item h3')?.textContent).toBe('internal.math')
+    expect(mounted.host.querySelector('.plugin-item:not([data-builtin-feature]) h3')?.textContent).toBe('internal.math')
     expect(mounted.host.textContent).toContain('已安装版本：0.9.0、1.0.0')
     expect(mounted.host.querySelector('.plugin-description h1')?.textContent).toBe('Math')
     expect(mounted.host.querySelector('.plugin-description li')?.textContent).toBe('item')
@@ -13164,6 +13207,188 @@ it('keeps the Mac web command capability limited to its fixed completion and own
     const host = { ...previewCapabilities, platform: 'macos' as const, plugins: false, builtinFeatures: false, webSearch }
     expect(resultAvailable(host, entry.activation, entry)).toBe(webSearch)
     for (const row of invalid) expect(resultAvailable(host, row.activation, row)).toBe(false)
+  }
+})
+
+it.each(['macos', 'windows'] as const)('opens /kill as a built-in page with fuzzy filtering and confirmation on %s', async (platform) => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const modal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
+  const close = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+    configurable: true,
+    value(this: HTMLDialogElement) { this.open = false },
+  })
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+    configurable: true,
+    value(this: HTMLDialogElement) { this.open = true },
+  })
+  const { client, emit } = fakeClient()
+  client.listLauncherProcesses = vi.fn(async () => ({
+    revision: '4',
+    rows: [
+      { id: 0, pid: 401, name: 'Fixture Editor', displayName: '笔记', path: '/Applications/Fixture.app/Contents/MacOS/Fixture' },
+      { id: 1, pid: 42, name: 'other', path: null },
+      { id: 2, pid: 420, name: 'WeChat', displayName: '微信', path: '/Applications/WeChat.app/Contents/Frameworks/WeChatAppEx.app/Contents/MacOS/WeChatAppEx' },
+      { id: 3, pid: 403, name: 'Alpha.exe', path: null },
+      { id: 4, pid: 911, name: 'Google Chrome', path: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' },
+    ],
+  }))
+  client.stopLauncherProcess = vi.fn(async () => {})
+  const processIcon = 'data:image/png;base64,iVBORw0KGgo='
+  client.listLauncherProcessIcons = vi.fn(async () => ({
+    images: [processIcon, 'https://example.test/unsafe.png'],
+    rows: [[0, 0], [2, 1]] as const,
+  }))
+  const entry: ResultItem = {
+    resultId: 'kill', title: '/kill', iconKind: 'kill',
+    activation: { kind: 'openProcessControl', query: 'fixture' }, hasDefaultAction: true,
+    favorite: { target: { kind: 'builtin', feature: 'kill' }, favorite: false },
+  }
+  vi.mocked(client.searchApps).mockResolvedValue({ requestId: 'processes', replaceLocalResults: true, items: [entry] })
+  const host = { ...previewCapabilities, platform, plugins: false, builtinFeatures: false }
+  const core = createLauncherCore(client, undefined, host)
+  await core.start()
+  const mounted = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('processes')))
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    expect(core.getSnapshot().query).toBe('')
+    expect(mounted.host.textContent).toContain('所有功能')
+    expect(mounted.host.querySelector('[data-result-icon-kind="kill"] svg.lucide-square-activity')).not.toBeNull()
+    await act(async () => core.keyDown('Enter', false))
+    const page = mounted.host.querySelector<HTMLElement>('.process-control-page')!
+    const input = page.querySelector('input')!
+    const list = page.querySelector<HTMLElement>('[role="listbox"]')!
+    const selected = () => list.querySelector('[aria-selected="true"]')?.textContent
+    const names = () => [...list.querySelectorAll('[role="option"]')].map(row => row.firstElementChild?.textContent)
+    const key = (key: string, modifiers: KeyboardEventInit = {}) =>
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers }))
+    const operations = () => key('k', platform === 'macos' ? { metaKey: true } : { ctrlKey: true })
+    const action = (title: string) => [...document.querySelectorAll<HTMLButtonElement>('.uipilot-context-action')]
+      .find(element => element.querySelector('.uipilot-context-action-label')?.textContent === title)
+    const button = (label: string) => [...mounted.host.querySelectorAll<HTMLButtonElement>('.process-control-dialog button')]
+      .find(element => element.textContent?.replace(/\s/g, '') === label)!
+    const filter = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(mounted.host.querySelector('.launcher-view')).toBeNull()
+    expect(document.activeElement).toBe(input)
+    expect(mounted.host.querySelector('dialog[open]')).toBeNull()
+    expect(list.textContent).toContain('/Applications/Fixture.app/Contents/MacOS/Fixture')
+    expect(list.textContent).not.toContain('other')
+    expect(client.listLauncherProcesses).toHaveBeenCalledWith({ requestId: 'processes', resultId: 'kill' })
+    await vi.waitFor(() => expect(list.querySelector('#kill-process-0 img')?.getAttribute('src')).toBe(processIcon))
+    expect(client.listLauncherProcessIcons).toHaveBeenCalledWith({ revision: '4' })
+    for (const query of ['41', '笔记', 'fxtr ed', 'applictions\\macos', '401 fxtr macos']) {
+      await filter(query)
+      expect(selected()).toContain('笔记')
+      expect(list.textContent).not.toContain('other')
+    }
+    await filter('chrome')
+    expect(names()).toEqual(['Google Chrome'])
+    if (platform === 'macos') {
+      input.setSelectionRange(6, 6)
+      await act(async () => {
+        expect(key('\uf702')).toBe(false)
+        expect(input.selectionStart).toBe(5)
+        const fallback = new InputEvent('beforeinput', {
+          inputType: 'insertText', data: '\uf702', bubbles: true, cancelable: true,
+        })
+        expect(input.dispatchEvent(fallback)).toBe(false)
+        expect(key('\uf703')).toBe(false)
+      })
+      expect(input.selectionStart).toBe(6)
+      expect(input.value).toBe('chrome')
+    }
+    await filter('42')
+    expect(selected()).toContain('other')
+    expect(selected()).toContain('路径不可用')
+    expect(names()).toEqual(['other', '微信'])
+    await filter('never-matches')
+    expect(page.textContent).toContain('没有匹配的进程')
+    await filter('')
+    expect(selected()).toBeUndefined()
+    expect(names()).toEqual(['笔记', '微信', 'Alpha.exe', 'Google Chrome', 'other'])
+    expect(list.querySelector('#kill-process-2 img')).toBeNull()
+    expect(list.querySelector('#kill-process-2 .process-control-icon svg')).not.toBeNull()
+    const down = platform === 'macos' ? '\uf701' : 'ArrowDown'
+    const up = platform === 'macos' ? '\uf700' : 'ArrowUp'
+    await act(async () => { key(down) })
+    expect(selected()).toContain('笔记')
+    const editor = () => list.querySelector('#kill-process-0')
+    expect(document.activeElement).toBe(editor())
+    await act(async () => { key(down) })
+    expect(document.activeElement).toBe(list.querySelector('#kill-process-2'))
+    await act(async () => { key(up) })
+    await act(async () => { operations() })
+    expect(action('搜索进程')).toBeUndefined()
+    expect(action('终止进程')?.querySelector('kbd')?.textContent).toBe('Enter')
+    await act(async () => action('强制终止进程')!.click())
+    expect(client.stopLauncherProcess).not.toHaveBeenCalled()
+    expect(mounted.host.querySelector('dialog[open]')?.textContent).toContain('笔记（PID 401）')
+    await act(async () => button('取消').click())
+    expect(mounted.host.querySelector('dialog[open]')).toBeNull()
+    expect(client.stopLauncherProcess).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor()))
+    await act(async () => { key(up) })
+    expect(document.activeElement).toBe(input)
+    await filter('chrome')
+    await act(async () => { operations() })
+    expect(action('搜索进程')?.querySelector('kbd')?.textContent).toBe('Enter')
+    expect(action('终止进程')).toBeUndefined()
+    expect(action('强制终止进程')).toBeUndefined()
+    await act(async () => { operations() })
+    expect(document.activeElement).toBe(input)
+    await act(async () => {
+      input.focus()
+      key('Enter', { isComposing: true })
+      key('Enter', { repeat: true })
+    })
+    expect(client.listLauncherProcesses).toHaveBeenCalledOnce()
+    await act(async () => { key('Enter') })
+    expect(client.listLauncherProcesses).toHaveBeenCalledTimes(2)
+    expect(mounted.host.querySelector('dialog[open]')).toBeNull()
+    expect(document.activeElement).toBe(input)
+    expect(names()).toEqual(['Google Chrome'])
+    expect(list.closest('.process-control-scroll')?.querySelector('.os-scrollbar-vertical.os-theme-uipilot')).toBeTruthy()
+    await act(async () => { operations() })
+    await act(async () => action('搜索进程')!.click())
+    expect(client.listLauncherProcesses).toHaveBeenCalledTimes(3)
+    expect(mounted.host.querySelector('dialog[open]')).toBeNull()
+    expect(document.activeElement).toBe(input)
+
+    await filter('401')
+    expect(selected()).toContain('笔记')
+    await act(async () => { key(down) })
+    expect(document.activeElement).toBe(editor())
+    await act(async () => { key('Enter') })
+    expect(mounted.host.querySelector('dialog[open]')?.textContent).toContain('笔记（PID 401）')
+    expect(client.stopLauncherProcess).not.toHaveBeenCalled()
+    await act(async () => button('确认终止').click())
+    expect(client.stopLauncherProcess).toHaveBeenCalledExactlyOnceWith({ revision: '4', id: 0, force: false })
+    await vi.waitFor(() => expect(document.activeElement).toBe(input))
+    await act(async () => {
+      input.setSelectionRange(1, 1)
+      expect(key('Backspace')).toBe(true)
+      input.setSelectionRange(0, 1)
+      expect(key('Backspace')).toBe(true)
+      input.setSelectionRange(0, 0)
+      key('Backspace', { isComposing: true })
+    })
+    expect(mounted.host.querySelector('.process-control-page')).toBe(page)
+    await act(async () => { expect(key('Backspace')).toBe(false) })
+    expect(mounted.host.querySelector('.process-control-page')).toBeNull()
+    expect(mounted.host.querySelector('.launcher-view')).not.toBeNull()
+    expect(document.activeElement).toBe(mounted.host.querySelector('input[id^="launcher-query-"]'))
+  } finally {
+    await mounted.unmount()
+    if (close) Object.defineProperty(HTMLDialogElement.prototype, 'close', close)
+    else Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+    if (modal) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', modal)
+    else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+    core.destroy()
   }
 })
 

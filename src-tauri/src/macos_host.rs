@@ -520,7 +520,7 @@ fn set_builtin_feature_favorite(window: WebviewWindow, input: FavoriteInput) -> 
 
 fn favorite_feature_available(feature: crate::settings::BuiltinFeature) -> bool {
     use crate::settings::BuiltinFeature;
-    matches!(feature, BuiltinFeature::WebSearch | BuiltinFeature::Quicklinks)
+    matches!(feature, BuiltinFeature::Kill | BuiltinFeature::WebSearch | BuiltinFeature::Quicklinks)
         || (feature == BuiltinFeature::Find && crate::host_capabilities::mac_find_enabled())
         || (feature == BuiltinFeature::Screenshot && crate::host_capabilities::mac_screenshot_enabled())
 }
@@ -704,6 +704,7 @@ pub fn run() {
         .manage(command_hotkeys::Registry::default())
         .manage(hotkey::LauncherHotkey::default())
         .manage(Mutex::new(Presentation::default()))
+        .manage(crate::process_launcher::ProcessLauncher::default())
         .manage(crate::macos_launcher_image_session::Images::default())
         .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::native()))
         .invoke_handler(tauri::generate_handler![
@@ -776,6 +777,8 @@ pub fn run() {
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::select_screenshot_save_directory,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::set_screenshot_save_directory,
             set_builtin_feature_favorite,
+            crate::process_launcher::list_launcher_processes, crate::process_launcher::list_launcher_process_icons,
+            crate::process_launcher::stop_launcher_process,
             crate::macos_quicklinks::list_quicklinks, crate::macos_quicklinks::save_quicklink,
             crate::macos_quicklinks::delete_quicklink, crate::macos_quicklinks::choose_quicklink_icon,
             #[cfg(feature = "macos-find-preview")] crate::macos_find_host::open_find_window,

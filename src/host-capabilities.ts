@@ -61,6 +61,11 @@ export function settingsTabAvailable(host: HostCapabilities, tab: string): boole
 }
 
 export function resultAvailable(host: HostCapabilities, activation: LauncherResultActivation, item: ResultItem, mainResultPluginId?: string): boolean {
+  if (activation.kind === 'openProcessControl') {
+    return (host.platform === 'windows' || host.platform === 'macos') &&
+      item.title === '/kill' && item.iconKind === 'kill' && !item.actions && !item.pluginIconUrl &&
+      item.favorite?.target.kind === 'builtin' && item.favorite.target.feature === 'kill'
+  }
   if (activation.kind === 'unavailablePlugin') return host.platform === 'macos' && host.pluginManagement === true && !host.plugins && !item.actions && (!item.pluginIconUrl || installedMacPluginIcon(item.pluginIconUrl, activation.pluginId)) && !item.iconKind && item.hasDefaultAction === false
   if (host.platform === 'macos' && host.pluginManagement === true && !host.plugins &&
       ((activation.kind === 'panelActivation' && host.macPluginPanels === true) ||

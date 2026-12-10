@@ -1,5 +1,5 @@
 //! Inventory and enable switches for the managed Mac built-ins.
-use crate::{host_capabilities::require_main, settings::{ManagedBuiltinFeature, SettingsStore}};
+use crate::{host_capabilities::require_main, settings::{BuiltinFeature, SettingsStore}};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, WebviewWindow};
 
@@ -8,16 +8,18 @@ use tauri::{Manager, WebviewWindow};
 pub(crate) enum Feature {
     WebSearch,
     Quicklinks,
+    Kill,
     #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
     Screenshot,
 }
 impl Feature {
-    fn managed(self) -> ManagedBuiltinFeature {
+    fn builtin(self) -> BuiltinFeature {
         match self {
-            Self::WebSearch => ManagedBuiltinFeature::WebSearch,
-            Self::Quicklinks => ManagedBuiltinFeature::Quicklinks,
+            Self::WebSearch => BuiltinFeature::WebSearch,
+            Self::Quicklinks => BuiltinFeature::Quicklinks,
+            Self::Kill => BuiltinFeature::Kill,
             #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
-            Self::Screenshot => ManagedBuiltinFeature::Screenshot,
+            Self::Screenshot => BuiltinFeature::Screenshot,
         }
     }
 }
@@ -30,11 +32,12 @@ fn inventory(settings: &SettingsStore) -> Vec<Row> {
     let settings = settings.snapshot();
     [(Feature::WebSearch, "网页搜索", "/web-search"), (Feature::Quicklinks, "快速链接", "/quicklinks"),
      #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
-     (Feature::Screenshot, "区域截图", "/screenshot")]
-        .into_iter().map(|(feature, name, command)| Row { feature, name, command, enabled: settings.builtin_feature_enabled(feature.managed()) }).collect()
+     (Feature::Screenshot, "区域截图", "/screenshot"),
+     (Feature::Kill, "终止进程", "/kill")]
+        .into_iter().map(|(feature, name, command)| Row { feature, name, command, enabled: settings.builtin_feature_enabled(feature.builtin()) }).collect()
 }
 fn update(settings: &SettingsStore, input: Update) -> Result<Vec<Row>, &'static str> {
-    settings.set_builtin_feature_enabled(input.feature.managed(), input.enabled).map_err(|_| "builtinManagementUnavailable")?;
+    settings.set_builtin_feature_enabled(input.feature.builtin(), input.enabled).map_err(|_| "builtinManagementUnavailable")?;
     Ok(inventory(settings))
 }
 #[tauri::command]
@@ -53,7 +56,7 @@ pub(crate) async fn set_macos_builtin_enabled(window: WebviewWindow, input: Upda
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{BuiltinFeature, WebSearchEngine};
+    use crate::settings::WebSearchEngine;
     #[test]
     fn rejects_unavailable_features_and_extra_fields() {
         for value in [
@@ -77,7 +80,7 @@ mod tests {
         assert_eq!(loaded.snapshot().web_search_engine, WebSearchEngine::Baidu);
         assert!(loaded.snapshot().favorite_builtin_features.contains(&BuiltinFeature::Quicklinks));
         update(&loaded, Update { feature: Feature::Quicklinks, enabled: true }).unwrap();
-        assert!(SettingsStore::load(&root).unwrap().snapshot().builtin_feature_enabled(ManagedBuiltinFeature::Quicklinks));
+        assert!(SettingsStore::load(&root).unwrap().snapshot().builtin_feature_enabled(BuiltinFeature::Quicklinks));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

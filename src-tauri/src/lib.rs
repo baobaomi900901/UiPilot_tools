@@ -34,8 +34,10 @@ mod message_center;
 mod native_attention;
 
 #[cfg(any(test, not(feature = "test-instrumentation")))]
-#[allow(dead_code, reason = "Stage 2 supplies the first production caller")]
+#[allow(dead_code, reason = "The launcher uses the single-process operations")]
 mod process_control;
+#[cfg(any(test, not(feature = "test-instrumentation")))]
+mod process_launcher;
 
 #[cfg(any(test, not(feature = "test-instrumentation")))]
 #[allow(dead_code, reason = "Task 2 supplies the private protocol boundary")]
@@ -361,7 +363,7 @@ fn setup_production_lifecycle(
     message_center
         .install_native_effects(toast, tray_attention, attention_audio)
         .map_err(|_| lifecycle_setup_error())?;
-    let mut reserved_plugin_names = vec!["find".into(), "math".into()];
+    let mut reserved_plugin_names = vec!["find".into(), "kill".into(), "math".into()];
     reserved_plugin_names.extend(quicklink_reserved_names);
     dev_startup::stage("初始化公开插件与剪贴板服务");
     public_plugin_service.initialize(
@@ -516,6 +518,7 @@ pub fn run() {
             }
         })
         .manage(result_registries)
+        .manage(process_launcher::ProcessLauncher::default())
         .manage(Arc::clone(&find_controller))
         .manage(Arc::clone(&plugin_window_controller))
         .manage(Arc::clone(&plugin_panel_controller))
@@ -558,6 +561,9 @@ pub fn run() {
             commands::set_public_plugin_command_hotkey,
             commands::resolve_public_plugin_command_entry,
             commands::list_quicklinks,
+            process_launcher::list_launcher_processes,
+            process_launcher::list_launcher_process_icons,
+            process_launcher::stop_launcher_process,
             commands::save_quicklink,
             commands::delete_quicklink,
             commands::choose_quicklink_icon,
@@ -992,6 +998,9 @@ mod tests {
             "commands::set_public_plugin_command_hotkey",
             "commands::resolve_public_plugin_command_entry",
             "commands::list_quicklinks",
+            "process_launcher::list_launcher_processes",
+            "process_launcher::list_launcher_process_icons",
+            "process_launcher::stop_launcher_process",
             "commands::save_quicklink",
             "commands::delete_quicklink",
             "commands::choose_quicklink_icon",
@@ -1887,7 +1896,7 @@ mod tests {
     }
 
     #[test]
-    fn process_control_stage_one_module_is_scoped_and_unwired() {
+    fn process_authority_is_wired_only_through_the_launcher_adapter() {
         let source = include_str!("lib.rs").replace("\r\n", "\n");
         let production = source
             .split("#[cfg(test)]\nmod tests")
@@ -1895,12 +1904,15 @@ mod tests {
             .expect("test module marker is missing");
         let declaration = concat!(
             "#[cfg(any(test, not(feature = \"test-instrumentation\")))]\n",
-            "#[allow(dead_code, reason = \"Stage 2 supplies the first production caller\")]\n",
+            "#[allow(dead_code, reason = \"The launcher uses the single-process operations\")]\n",
             "mod process_control;"
         );
 
         assert_eq!(production.matches(declaration).count(), 1);
         assert_eq!(production.matches("process_control").count(), 1);
+        assert_eq!(production.matches("process_launcher::list_launcher_processes").count(), 1);
+        assert_eq!(production.matches("process_launcher::list_launcher_process_icons").count(), 1);
+        assert_eq!(production.matches("process_launcher::stop_launcher_process").count(), 1);
         for forbidden in [
             ".manage(process_control",
             ".manage(Arc::new(process_control",
@@ -1911,7 +1923,7 @@ mod tests {
         ] {
             assert!(
                 !production.contains(forbidden),
-                "Stage 1 process control wiring is forbidden: {forbidden}"
+                "Unexpected direct process authority wiring: {forbidden}"
             );
         }
     }
@@ -1946,7 +1958,7 @@ mod tests {
             .next()
             .expect("test module marker is missing");
         let process_control_exception = concat!(
-            "#[allow(dead_code, reason = \"Stage 2 supplies the first production caller\")]\n",
+            "#[allow(dead_code, reason = \"The launcher uses the single-process operations\")]\n",
             "mod process_control;"
         );
         assert_eq!(

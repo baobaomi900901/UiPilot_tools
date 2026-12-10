@@ -51,6 +51,7 @@ impl<G: PackageModules> Loader for SnapshotLoader<G> {
 }
 
 pub enum DataOperation {
+    ProcessList,
     NotificationPublish(Value),
     NotificationSchedule(Value),
     NetworkRequest(Value),
@@ -78,6 +79,7 @@ const API_FACTORY: &str = r#"(call, extensions, notificationsEnabled) => {
     };
     return freeze({
         ...extensions,
+        processes: freeze({ list: () => invoke('processList', '', '') }),
         ...(notificationsEnabled ? {notifications: freeze({
             publish: async input => {await invoke('notificationPublish','',stringify(input) ?? 'null')},
             schedule: async input => {await invoke('notificationSchedule','',stringify(input) ?? 'null')},
@@ -186,6 +188,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
                 ctx.clone(),
                 move |op: String, key: String, value: String| {
                     let operation = match op.as_str() {
+                        "processList" => DataOperation::ProcessList,
                         "notificationPublish" if notifications_enabled => DataOperation::NotificationPublish(serde_json::from_str(&value).map_err(|_|bridge_error())?),
                         "notificationSchedule" if notifications_enabled => DataOperation::NotificationSchedule(serde_json::from_str(&value).map_err(|_|bridge_error())?),
                         "baiduOcr" if network_enabled => DataOperation::BaiduOcr(serde_json::from_str(&value).map_err(|_| bridge_error())?),
@@ -206,7 +209,7 @@ pub fn evaluate_cancellable<G: PackageModules>(
                     if Instant::now() >= deadline {
                         return Err(bridge_error());
                     }
-                    let core = matches!(&operation, DataOperation::SettingGet(_) | DataOperation::SecretConfigured(_)
+                    let core = matches!(&operation, DataOperation::ProcessList | DataOperation::SettingGet(_) | DataOperation::SecretConfigured(_)
                         | DataOperation::StorageGet(_) | DataOperation::StorageSet(..) | DataOperation::StorageRemove(_)
                         | DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_));
                     let reply = call(operation).map(|value| if core { core_reply(&op, value) } else { value });

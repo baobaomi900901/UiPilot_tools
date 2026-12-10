@@ -152,6 +152,34 @@ fn localized(path: &Path) -> Localizations {
     names
 }
 
+fn chinese_locale_rank(locale: &str) -> Option<u8> {
+    let locale = locale.to_ascii_lowercase().replace('_', "-");
+    let segments = locale.split('-').collect::<Vec<_>>();
+    match segments.as_slice() {
+        ["zh", "hans" | "cn" | "sg", ..] | ["zh", "chs"] => Some(0),
+        ["zh"] | ["chinese"] => Some(1),
+        ["zh", "hant" | "tw" | "hk" | "mo", ..] | ["zh", "cht"] => Some(2),
+        _ => None,
+    }
+}
+
+pub(super) fn chinese_display_name(path: &Path, info: &plist::Dictionary) -> Option<String> {
+    let localizations = localized(path);
+    localizations.iter()
+        .filter_map(|(locale, names)| Some((chinese_locale_rank(locale)?, names)))
+        .flat_map(|(locale_rank, names)| names.iter().map(move |(key_rank, name)| (locale_rank, *key_rank, name)))
+        .filter(|(_, _, text)| super::contains_han(text))
+        .min_by_key(|(locale_rank, key_rank, _)| (*locale_rank, *key_rank))
+        .map(|(_, _, text)| text.clone())
+        .or_else(|| plist_names(info).into_iter().map(|(_, name)| name).find(|name| super::contains_han(name)))
+        // Some applications put their Chinese name in a default or English resource.
+        .or_else(|| localizations.values().flatten()
+            .filter(|(_, text)| super::contains_han(text))
+            .min_by_key(|(key_rank, _)| *key_rank)
+            .map(|(_, text)| text.clone()))
+        .or_else(|| path.file_stem()?.to_str().and_then(name).filter(|name| super::contains_han(name)))
+}
+
 pub(super) fn read(path: &Path, info: &plist::Dictionary) -> Option<(String, Vec<String>)> {
     let localized = localized(path);
     let base = plist_names(info);
@@ -211,6 +239,42 @@ mod tests {
             assert_eq!(found.first(), apps.first(), "{query}");
             assert_eq!(found.len(), 1);
         }
+    }
+
+    #[test]
+    fn process_prefers_simplified_then_traditional_and_checks_the_bundle_executable() {
+        use crate::apps::macos_backend::process_chinese_name;
+
+        let fixture = Fixture::new();
+        let app = fixture.bundle("Tool.app", "com.fixture.localized", "Workbench");
+        let executable = app.join("Contents/MacOS/test");
+        let resources = app.join("Contents/Resources");
+        fs::create_dir_all(&resources).unwrap();
+        assert_eq!(process_chinese_name(&executable), None);
+
+        let english = resources.join("English.lproj");
+        fs::create_dir(&english).unwrap();
+        let utf16: Vec<u8> = std::iter::once(0xfeffu16)
+            .chain(r#""CFBundleDisplayName" = "中文工具";"#.encode_utf16())
+            .flat_map(u16::to_le_bytes).collect();
+        fs::write(english.join("InfoPlist.strings"), utf16).unwrap();
+        assert_eq!(process_chinese_name(&executable).as_deref(), Some("中文工具"));
+
+        let traditional = |name: &str| {
+            let mut fields = plist::Dictionary::new();
+            fields.insert("CFBundleDisplayName".into(), name.into());
+            plist::Value::Dictionary(fields)
+        };
+        let resources_file = resources.join("InfoPlist.loctable");
+        let mut names = plist::Dictionary::new();
+        names.insert("zh-Hant".into(), traditional("測試臺"));
+        plist::Value::Dictionary(names.clone()).to_file_binary(&resources_file).unwrap();
+        assert_eq!(process_chinese_name(&executable).as_deref(), Some("測試臺"));
+
+        names.extend(table("测试台").into_dictionary().unwrap());
+        plist::Value::Dictionary(names).to_file_binary(&resources_file).unwrap();
+        assert_eq!(process_chinese_name(&executable).as_deref(), Some("测试台"));
+        assert_eq!(process_chinese_name(&executable.with_file_name("helper")), None);
     }
 
     // Each array refers to its child twice. The on-disk graph is linear in depth.

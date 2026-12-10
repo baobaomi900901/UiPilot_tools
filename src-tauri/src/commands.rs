@@ -1665,7 +1665,7 @@ pub(crate) fn resolve_public_plugin_command_entry(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BuiltinFeatureView {
-    feature: ManagedBuiltinFeature,
+    feature: BuiltinFeature,
     name: &'static str,
     command: String,
     default_command: String,
@@ -1683,28 +1683,25 @@ fn builtin_feature_views(settings: &Settings) -> Vec<BuiltinFeatureView> {
     ManagedBuiltinFeature::ALL
         .into_iter()
         .map(|feature| {
-            let (name, command, description, _examples) = match feature {
+            let (name, command, description) = match feature {
                 ManagedBuiltinFeature::Screenshot => (
-                    "截图",
+                    "区域截图",
                     "/screenshot",
                     "截取屏幕区域，编辑、复制、保存或贴图。",
-                    vec!["/screenshot"],
                 ),
                 ManagedBuiltinFeature::Quicklinks => (
-                    "快捷链接",
+                    "快速链接",
                     "/quicklinks",
                     "管理快捷链接，使用自定义命令打开链接。",
-                    vec!["/quicklinks"],
                 ),
                 ManagedBuiltinFeature::WebSearch => (
                     "网页搜索",
                     "/web-search",
                     "使用默认搜索引擎搜索网页。",
-                    vec!["/web-search UiPilot"],
                 ),
             };
             BuiltinFeatureView {
-                feature,
+                feature: feature.into(),
                 name,
                 command: settings.builtin_command(feature),
                 default_command: command.into(),
@@ -1730,6 +1727,20 @@ fn builtin_feature_views(settings: &Settings) -> Vec<BuiltinFeatureView> {
                 enabled: settings.builtin_feature_enabled(feature),
             }
         })
+        .chain(std::iter::once(BuiltinFeatureView {
+            feature: BuiltinFeature::Kill,
+            name: "终止进程",
+            command: "/kill".into(),
+            default_command: "/kill".into(),
+            favorite: settings.favorite_builtin_features.contains(&BuiltinFeature::Kill),
+            hotkey: None,
+            hotkey_status: "unset",
+            directory: None,
+            description: "查找并终止进程。",
+            examples: vec!["/kill".into()],
+            version: env!("UIPILOT_HOST_RELEASE"),
+            enabled: settings.builtin_feature_enabled(BuiltinFeature::Kill),
+        }))
         .collect()
 }
 
@@ -1753,7 +1764,7 @@ fn normalized_builtin_name(value: &str, reserved: &[String]) -> Result<String, C
         || !value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        || matches!(value, "find" | "math")
+        || matches!(value, "find" | "kill" | "math")
         || reserved.iter().any(|name| name.eq_ignore_ascii_case(value))
     {
         return Err(CommandError::settings_failed());
@@ -1841,16 +1852,23 @@ pub(crate) fn list_builtin_features(
 ) -> Result<Vec<BuiltinFeatureView>, CommandError> {
     require_main_window(&window)?;
     let settings = window.app_handle().state::<SettingsStore>();
-    let mut views = builtin_feature_views(&settings.snapshot());
     let coordinator = window.app_handle().state::<Arc<LifecycleCoordinator>>();
+    Ok(builtin_views_with_hotkeys(&settings.snapshot(), &coordinator))
+}
+
+fn builtin_views_with_hotkeys(
+    settings: &Settings,
+    coordinator: &LifecycleCoordinator,
+) -> Vec<BuiltinFeatureView> {
+    let mut views = builtin_feature_views(settings);
     for view in &mut views {
         if view.enabled {
-            view.hotkey_status = coordinator
-                .builtin_hotkeys(view.feature)
-                .status(view.hotkey.as_deref());
+            if let Some(feature) = view.feature.managed() {
+                view.hotkey_status = coordinator.builtin_hotkeys(feature).status(view.hotkey.as_deref());
+            }
         }
     }
-    Ok(views)
+    views
 }
 
 fn set_builtin_enabled_with(
@@ -1890,7 +1908,12 @@ pub(crate) async fn set_builtin_feature_enabled(
     feature: String,
     enabled: bool,
 ) -> Result<Vec<BuiltinFeatureView>, CommandError> {
-    let feature = with_managed_builtin(window.label(), &feature, Ok)?;
+    let feature = if feature == "kill" {
+        require_main_window(&window)?;
+        None
+    } else {
+        Some(with_managed_builtin(window.label(), &feature, Ok)?)
+    };
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let coordinator = app.state::<Arc<LifecycleCoordinator>>();
@@ -1901,25 +1924,22 @@ pub(crate) async fn set_builtin_feature_enabled(
             .lock_hotkey_operation()
             .map_err(|_| CommandError::settings_failed())?;
         let settings = app.state::<SettingsStore>();
-        let native = app.global_shortcut();
-        set_builtin_enabled_with(
-            &settings,
-            coordinator.builtin_hotkeys(feature),
-            feature,
-            enabled,
-            &mut |s| native.register(s).map_err(|_| ()),
-            &mut |s| native.unregister(s).map_err(|_| ()),
-        )?;
-        let mut views = builtin_feature_views(&settings.snapshot());
-        for view in &mut views {
-            if view.enabled {
-                view.hotkey_status = coordinator
-                    .builtin_hotkeys(view.feature)
-                    .status(view.hotkey.as_deref());
-            }
+        if let Some(feature) = feature {
+            let native = app.global_shortcut();
+            set_builtin_enabled_with(
+                &settings,
+                coordinator.builtin_hotkeys(feature),
+                feature,
+                enabled,
+                &mut |s| native.register(s).map_err(|_| ()),
+                &mut |s| native.unregister(s).map_err(|_| ()),
+            )?;
+        } else {
+            settings.set_builtin_feature_enabled(BuiltinFeature::Kill, enabled)
+                .map_err(|_| CommandError::settings_failed())?;
         }
         let _ = app.emit_to("main", "builtin-features://changed", ());
-        Ok(views)
+        Ok(builtin_views_with_hotkeys(&settings.snapshot(), &coordinator))
     })
     .await
     .map_err(|_| CommandError::settings_failed())?
@@ -2720,7 +2740,7 @@ pub(crate) async fn plugin_network_request(
         .map_err(PluginNetworkCommandError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn plugin_api_call(
     window: WebviewWindow,
     app: AppHandle,
@@ -5072,6 +5092,19 @@ pub(crate) async fn search_apps(
             |_| {},
         ));
     }
+    if image_id.is_none() && stable_command_target.is_none() && completion_origin.is_none() {
+        if let Some(argument) = crate::process_launcher::argument(&normalized_query)
+            .filter(|_| normalized_query == "/kill" || normalized_query.starts_with("/kill "))
+        {
+            let token = registry.begin_query(QueryDomain::Application, &invocation_id, query_sequence);
+            return Ok(token.and_then(|token| registry.publish_if_latest(
+                token, crate::process_launcher::enabled_entry(argument, &settings_snapshot).into_iter().collect(), || true,
+                |request_id, items| SearchResponse {
+                    replace_local_results: true, ..search_response(request_id, items)
+                },
+            )));
+        }
+    }
     let mut matched_public_identity = None;
     if image_id.is_none()
         && stable_command_target.is_none()
@@ -5155,6 +5188,9 @@ pub(crate) async fn search_apps(
                     .into_iter()
                     .filter_map(|suggestion| public_plugin_completion_result(suggestion, None))
                     .collect();
+                if "kill".starts_with(name) {
+                    entries.extend(crate::process_launcher::enabled_entry("", &settings_snapshot));
+                }
                 if "find".starts_with(name) {
                     entries.push(find_result(
                         String::new(),
@@ -5931,7 +5967,7 @@ where
 }
 
 #[cfg(test)]
-static EMPTY_DISABLED_BUILTINS: BTreeSet<ManagedBuiltinFeature> = BTreeSet::new();
+static EMPTY_DISABLED_BUILTINS: BTreeSet<BuiltinFeature> = BTreeSet::new();
 
 #[derive(Clone, Copy)]
 struct CatalogSearchRequest<'a> {
@@ -5941,7 +5977,7 @@ struct CatalogSearchRequest<'a> {
     submit: bool,
     web_search_engine: WebSearchEngine,
     favorite_builtin_features: &'a BTreeSet<BuiltinFeature>,
-    disabled_builtin_features: &'a BTreeSet<ManagedBuiltinFeature>,
+    disabled_builtin_features: &'a BTreeSet<BuiltinFeature>,
     quicklinks: &'a [QuicklinkView],
 }
 
@@ -6710,6 +6746,10 @@ where
         });
         if catalog_query.is_empty() {
             entries.push(find_result(String::new(), "搜索文件".into(), find_favorite));
+            entries.push(crate::process_launcher::entry(
+                "",
+                request.favorite_builtin_features.contains(&BuiltinFeature::Kill),
+            ));
             entries.push(quicklinks_result(quicklinks_favorite));
             entries.push(screenshot_result(screenshot_favorite));
             entries.extend(builtin_completion_result(
@@ -6787,11 +6827,12 @@ where
     // Saved child command names still resolve above, keeping their names reserved.
     let disabled = |feature| request.disabled_builtin_features.contains(&feature);
     entries.retain(|(item, _)| match item.icon_kind {
-        Some(ResultIconKind::Screenshot) => !disabled(ManagedBuiltinFeature::Screenshot),
-        Some(ResultIconKind::Quicklinks) => !disabled(ManagedBuiltinFeature::Quicklinks),
-        Some(ResultIconKind::WebSearch) => !disabled(ManagedBuiltinFeature::WebSearch),
+        Some(ResultIconKind::Kill) => !disabled(BuiltinFeature::Kill),
+        Some(ResultIconKind::Screenshot) => !disabled(BuiltinFeature::Screenshot),
+        Some(ResultIconKind::Quicklinks) => !disabled(BuiltinFeature::Quicklinks),
+        Some(ResultIconKind::WebSearch) => !disabled(BuiltinFeature::WebSearch),
         _ => {
-            !disabled(ManagedBuiltinFeature::Quicklinks)
+            !disabled(BuiltinFeature::Quicklinks)
                 || !request
                     .quicklinks
                     .iter()
@@ -7585,6 +7626,23 @@ pub(crate) async fn execute_result_action(
         Err(code) => return Ok(O::failed(code, false)),
     };
     let legacy = Arc::clone(app.state::<Arc<PluginManager>>().inner());
+    if let PublicResultAction::TerminateProcess { .. } = &origin.action {
+        return Ok(tauri::async_runtime::spawn_blocking(move || {
+            let PublicResultAction::TerminateProcess { target, force, .. } = &origin.action else { unreachable!() };
+            let mut admission = None;
+            let stopped = crate::process_launcher::plugin::stop(target, *force, || {
+                let result = legacy.with_public_result_admission(|| public.manager()
+                    .map_err(|_| E::ActionUnavailable)?.claim_process_action(&registry, &origin))
+                    .unwrap_or(Err(E::ActionUnavailable));
+                admission = Some(result);
+                result.is_ok()
+            });
+            match admission {
+                Some(Err(code)) => O::failed(code, false),
+                _ => crate::process_launcher::plugin::outcome(stopped, admission.is_some()),
+            }
+        }).await.unwrap_or_else(|_| O::failed(E::ActionUnavailable, true)));
+    }
     if matches!(origin.action, PublicResultAction::PasteText { .. }) {
         return Ok(execute_paste_result_action(window, registry, public, legacy, origin).await);
     }
@@ -7958,7 +8016,8 @@ where
             clear_and_hide()?;
             Ok(response)
         }
-        ResultAction::CopyBuiltInText { .. }
+        ResultAction::OpenProcessControl
+        | ResultAction::CopyBuiltInText { .. }
         | ResultAction::OpenWebSearch { .. }
         | ResultAction::OpenQuicklink { .. }
         | ResultAction::CopyText { .. } => Err(CommandError::application_entry_unavailable()),
@@ -8357,6 +8416,8 @@ mod tests {
         for query in [
             "",
             "/",
+            "/kill",
+            "/ki",
             "/screenshot",
             "screenshot",
             "/quicklinks",
@@ -8384,8 +8445,13 @@ mod tests {
                     query_sequence: 1,
                     submit: true,
                     web_search_engine: WebSearchEngine::Bing,
-                    favorite_builtin_features: &BTreeSet::new(),
-                    disabled_builtin_features: &BTreeSet::from(ManagedBuiltinFeature::ALL),
+                    favorite_builtin_features: &BTreeSet::from([BuiltinFeature::Kill]),
+                    disabled_builtin_features: &BTreeSet::from([
+                        BuiltinFeature::Kill,
+                        BuiltinFeature::Screenshot,
+                        BuiltinFeature::Quicklinks,
+                        BuiltinFeature::WebSearch,
+                    ]),
                     quicklinks: &quicklinks,
                 },
                 |_| Ok(Vec::new()),
@@ -8397,7 +8463,7 @@ mod tests {
                 response
                     .items
                     .iter()
-                    .all(|item| item.icon_kind == Some(crate::model::ResultIconKind::Find)),
+                    .all(|item| matches!(item.icon_kind, Some(crate::model::ResultIconKind::Find))),
                 "disabled entries for {query}: {:?}",
                 response.items
             );
@@ -9384,7 +9450,7 @@ mod tests {
         );
         settings
             .disabled_builtin_features
-            .insert(ManagedBuiltinFeature::Screenshot);
+            .insert(BuiltinFeature::Screenshot);
         assert_eq!(
             super::exact_launch_aliases(&settings, "shared", Vec::new()).1,
             vec![ManagedBuiltinFeature::Quicklinks]
@@ -9875,6 +9941,7 @@ mod tests {
                 .map(|item| item.title.as_str())
                 .collect::<Vec<_>>(),
             vec![
+                "/kill",
                 "/find",
                 "/quicklinks",
                 "/screenshot",
@@ -10000,7 +10067,7 @@ mod tests {
                 .iter()
                 .map(|item| item.title.as_str())
                 .collect::<Vec<_>>(),
-            vec!["/find", "/quicklinks", "/screenshot", "/web-search"]
+            vec!["/find", "/kill", "/quicklinks", "/screenshot", "/web-search"]
         );
 
         let direct = search_apps_with_catalog(
@@ -10210,14 +10277,14 @@ mod tests {
         let value = builtin_feature_views(&Settings::default());
         assert_eq!(
             value.iter().map(|item| item.feature).collect::<Vec<_>>(),
-            ManagedBuiltinFeature::ALL
+            [BuiltinFeature::Screenshot, BuiltinFeature::Quicklinks, BuiltinFeature::WebSearch, BuiltinFeature::Kill]
         );
         assert_eq!(
             value
                 .iter()
                 .map(|item| item.command.as_str())
                 .collect::<Vec<_>>(),
-            ["/screenshot", "/quicklinks", "/web-search"]
+            ["/screenshot", "/quicklinks", "/web-search", "/kill"]
         );
         assert_eq!(value[1].examples, vec!["/quicklinks"]);
         assert!(value.iter().all(|item| item.enabled
@@ -10699,7 +10766,7 @@ mod tests {
             ),
             (
                 "uninstall_plugin",
-                "#[tauri::command]\npub(crate) fn plugin_api_call",
+                "#[tauri::command(async)]\npub(crate) fn plugin_api_call",
             ),
         ] {
             let signature = if command == "uninstall_plugin" {
@@ -12462,7 +12529,7 @@ mod tests {
                 .iter()
                 .map(|item| item.title.as_str())
                 .collect::<Vec<_>>(),
-            vec!["/find", "/quicklinks", "/screenshot", "/web-search"]
+            vec!["/find", "/kill", "/quicklinks", "/screenshot", "/web-search"]
         );
     }
 

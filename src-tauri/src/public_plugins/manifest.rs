@@ -55,6 +55,10 @@ pub(crate) enum PublicPermission {
     SpeechSpeak,
     #[serde(rename = "clipboard.paste")]
     ClipboardPaste,
+    #[serde(rename = "process.list")]
+    ProcessList,
+    #[serde(rename = "process.terminate")]
+    ProcessTerminate,
     #[serde(rename = "files.openText")]
     FilesOpenText,
     #[serde(rename = "url.open")]
@@ -102,7 +106,7 @@ impl PublicPermission {
         matches!(self, Self::UiWindow | Self::UiPanel | Self::ClipboardWrite)
             || (matches!(
                 self,
-                Self::SpeechSpeak
+                Self::ProcessList | Self::ProcessTerminate | Self::SpeechSpeak
                     | Self::SelectionRead
                     | Self::UrlOpen
                     | Self::ClipboardPaste
@@ -662,7 +666,7 @@ impl PublicManifestV1 {
         let supported_permissions = self.permissions.iter().all(|permission| {
             matches!(permission, PublicPermission::ClipboardWrite | PublicPermission::ClipboardPaste
                 | PublicPermission::UrlOpen | PublicPermission::NetworkHttps)
-        }) || is_desktop_youdao_main_result(self) || is_notification_main_result(self);
+        }) || is_desktop_youdao_main_result(self) || is_notification_main_result(self) || process_main_result(self);
         self.panel.is_none() && self.window.is_none() && self.share.is_none()
             && supported_permissions
             && (self.network.is_none() || !self.runtime.result_actions || is_network_result_action(self))
@@ -941,6 +945,16 @@ pub(super) fn mac_provider_panel(manifest: &PublicManifestV1) -> bool {
     manifest.network.as_ref().is_some_and(|net| net.credentials.is_none() && net.https_hosts == [host])
         && manifest.permissions.len() == permissions.len()
         && permissions.iter().all(|permission| manifest.permissions.contains(permission))
+}
+
+pub(super) fn process_main_result(m: &PublicManifestV1) -> bool {
+    use PublicPermission::{ClipboardWrite, ProcessList, ProcessTerminate};
+    m.permissions.contains(&ProcessList)
+        && m.permissions.iter().all(|p| matches!(p, ClipboardWrite | ProcessList | ProcessTerminate))
+        && (!m.permissions.contains(&ProcessTerminate) || m.runtime.result_actions)
+        && m.normalized_commands().all(|(_, c)| c.output_mode == PublicOutputMode::MainResult
+            && c.activation_mode == PublicActivationMode::Submit && c.input_capabilities.is_empty())
+        && m.network.is_none() && m.share.is_none() && m.panel.is_none() && m.window.is_none()
 }
 
 pub(super) fn is_notification_main_result(manifest: &PublicManifestV1) -> bool {
@@ -1400,7 +1414,13 @@ fn validate_manifest(
                     && command.input_capabilities.is_empty()))
         });
     let scoped_network_action = mac_https_candidate && host.platform == PublicPlatform::Macos && is_network_result_action(manifest);
-    let scoped_actions = scoped_actions || scoped_network_action;
+    let process_package = process_main_result(manifest)
+        && (host.platform == PublicPlatform::Windows || mac_https_candidate);
+    if manifest.permissions.iter().any(|p| matches!(p, PublicPermission::ProcessList | PublicPermission::ProcessTerminate))
+        && (!process_package || minimum_host < [0, 22, 1]) {
+        return Err(PublicPackageError::IncompatibleApi);
+    }
+    let scoped_actions = scoped_actions || scoped_network_action || process_package;
     let windows_actions = windows_only || (shared_windows_target && (is_shared_result_action_package(manifest) || is_network_result_action(manifest)));
     let scoped_https = mac_https_candidate && host.platform == PublicPlatform::Macos
         && manifest.supported_platforms.contains(&PublicPlatform::Macos)
@@ -1567,7 +1587,7 @@ fn validate_manifest(
     if manifest
         .permissions
         .iter()
-        .any(|permission| !(notification_command && *permission == PublicPermission::NotificationsPublish) && !permission.is_available(host.platform) && !local_provider && !(desktop_image && matches!(permission, PublicPermission::CredentialsBaiduOcr | PublicPermission::NetworkHttps)) && !(local_panel && *permission == PublicPermission::SpeechSpeak) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
+        .any(|permission| !(process_package && matches!(permission, PublicPermission::ProcessList | PublicPermission::ProcessTerminate)) && !(notification_command && *permission == PublicPermission::NotificationsPublish) && !permission.is_available(host.platform) && !local_provider && !(desktop_image && matches!(permission, PublicPermission::CredentialsBaiduOcr | PublicPermission::NetworkHttps)) && !(local_panel && *permission == PublicPermission::SpeechSpeak) && !(basic_window && matches!(permission, PublicPermission::NotificationsPublish | PublicPermission::TimerControl)) && !(scoped_file_window && *permission == PublicPermission::FilesOpenText) && !(scoped_history && matches!(permission,PublicPermission::ClipboardHistoryRead|PublicPermission::ClipboardHistoryCopy|PublicPermission::ClipboardHistoryPaste)) && !(scoped_actions && matches!(permission, PublicPermission::UrlOpen | PublicPermission::ClipboardPaste)) && !(scoped_https && *permission == PublicPermission::NetworkHttps) && !(scoped_youdao && *permission == PublicPermission::CredentialsYoudaoTranslation))
     {
         return Err(PublicPackageError::UnsupportedPermission);
     }

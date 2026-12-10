@@ -2,14 +2,14 @@ import { installedMacPluginIcon } from './plugin-icon-url'
 import { parsePublicPluginDiagnostics, parseNetworkCredentials, parsePublicSettingView, parseU64Decimal } from './protocol'
 import type { PublicPluginDiagnosticReport, PluginNetworkCredential, PublicSettingDefinition } from './protocol'
 
-export type MacPluginPermission = 'selection.read' | 'speech.speak' | 'credentials.baiduOcr' | 'credentials.deepseek' | 'ui.window' | 'timer.control' | 'notifications.publish' | 'files.openText' | 'clipboard.paste' | 'clipboard.history.paste' | 'clipboard.history.copy' | 'ui.panel' | 'clipboard.history.read' | 'url.open' | 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation'
+export type MacPluginPermission = 'process.list' | 'process.terminate' | 'selection.read' | 'speech.speak' | 'credentials.baiduOcr' | 'credentials.deepseek' | 'ui.window' | 'timer.control' | 'notifications.publish' | 'files.openText' | 'clipboard.paste' | 'clipboard.history.paste' | 'clipboard.history.copy' | 'ui.panel' | 'clipboard.history.read' | 'url.open' | 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation'
 export function macProviderPermissions(id: unknown, names: readonly string[]): boolean {
   const base = ['ui.panel', 'clipboard.write', 'network.https', 'credentials.baiduOcr']
   const expected = id === 'com.uipilot.ocr' ? base : id === 'com.uipilot.translate'
     ? [...base, 'selection.read', 'speech.speak', 'credentials.deepseek', 'credentials.youdaoTranslation'] : []
   return expected.length > 0 && expected.length === names.length && expected.every(name => names.includes(name))
 }
-export function isMacPluginPermission(v: unknown): v is MacPluginPermission { return v === 'selection.read' || v === 'speech.speak' || v === 'credentials.baiduOcr' || v === 'credentials.deepseek' || v === 'ui.window' || v === 'timer.control' || v === 'notifications.publish' || v === 'files.openText' || v === 'clipboard.paste' || v === 'clipboard.history.paste' || v === 'clipboard.history.copy' || v === 'ui.panel' || v === 'clipboard.history.read' || v === 'url.open' || v === 'clipboard.write' || v === 'network.https' || v === 'credentials.youdaoTranslation' }
+export function isMacPluginPermission(v: unknown): v is MacPluginPermission { return v === 'process.list' || v === 'process.terminate' || v === 'selection.read' || v === 'speech.speak' || v === 'credentials.baiduOcr' || v === 'credentials.deepseek' || v === 'ui.window' || v === 'timer.control' || v === 'notifications.publish' || v === 'files.openText' || v === 'clipboard.paste' || v === 'clipboard.history.paste' || v === 'clipboard.history.copy' || v === 'ui.panel' || v === 'clipboard.history.read' || v === 'url.open' || v === 'clipboard.write' || v === 'network.https' || v === 'credentials.youdaoTranslation' }
 export type OrdinarySetting = Exclude<PublicSettingDefinition, { type: 'secret' }>
 export type SettingValues = Readonly<Record<string, string | number | boolean>>
 export interface MacPluginRow {
@@ -28,7 +28,7 @@ export interface MacPluginRow {
 export interface MacPluginSnapshot { revision: string; plugins: readonly MacPluginRow[] }
 export interface MacPluginPreview { token: string; expectedRevision: string; plugin: MacPluginRow; requiredPermissions: readonly MacPluginPermission[] }
 export interface MacPluginBatch { previews: MacPluginPreview[]; rejected: { file: string; reason: string }[] }
-export type MacBuiltinFeature = 'webSearch' | 'quicklinks' | 'screenshot'
+export type MacBuiltinFeature = 'webSearch' | 'quicklinks' | 'screenshot' | 'kill'
 export interface MacBuiltinRow { feature: MacBuiltinFeature; name: string; command: string; enabled: boolean }
 export type FolderEffect = {action:'status'|'choose'|'revoke'} | {action:'confirm'|'discard';receipt:string}
 export type FolderReply = {kind:'active'|'inactive'|'unavailable'|'cancelled'} | {kind:'selected';receipt:string}
@@ -78,6 +78,8 @@ function row(v: unknown, previewToken?: string): MacPluginRow | null {
   for (const p of v.permissions) if (!record(p) || !exact(p, ['permission', 'granted']) || !isMacPluginPermission(p.permission) || typeof p.granted !== 'boolean' || (v.cleanupPending && p.granted)) return null
   if (new Set(v.permissions.map(p => p.permission)).size !== v.permissions.length) return null
   const names = v.permissions.map(p => p.permission as MacPluginPermission)
+  if (names.some(p => p === 'process.list' || p === 'process.terminate') &&
+      (!names.includes('process.list') || names.some(p => p !== 'process.list' && p !== 'process.terminate' && p !== 'clipboard.write'))) return null
   if (names.includes('timer.control') && !(names.includes('notifications.publish') && names.includes('ui.window'))) return null
   if ((names.includes('files.openText') || (names.includes('notifications.publish') && names.length !== 1)) && !names.includes('ui.window')) return null
   if (names.includes('ui.window')) {
@@ -156,18 +158,19 @@ function parseInstallSelection(value: unknown): MacPluginPreview | MacPluginBatc
   throw 'pluginManagementUnavailable'
 }
 export function parseMacBuiltinRows(value: unknown): readonly MacBuiltinRow[] | null {
-  if (!Array.isArray(value) || (value.length !== 2 && value.length !== 3)) return null
+  if (!Array.isArray(value) || (value.length !== 3 && value.length !== 4)) return null
   const names = {
     webSearch: ['网页搜索', '/web-search'], quicklinks: ['快速链接', '/quicklinks'], screenshot: ['区域截图', '/screenshot'],
+    kill: ['终止进程', '/kill'],
   } as const
   const seen = new Set<string>()
   for (const item of value) {
     if (!record(item) || !exact(item, ['feature', 'name', 'command', 'enabled']) ||
-        (item.feature !== 'webSearch' && item.feature !== 'quicklinks' && item.feature !== 'screenshot') || seen.has(item.feature) ||
+        (item.feature !== 'webSearch' && item.feature !== 'quicklinks' && item.feature !== 'screenshot' && item.feature !== 'kill') || seen.has(item.feature) ||
         item.name !== names[item.feature][0] || item.command !== names[item.feature][1] || typeof item.enabled !== 'boolean') return null
     seen.add(item.feature)
   }
-  return seen.has('webSearch') && seen.has('quicklinks') ? value as MacBuiltinRow[] : null
+  return seen.has('webSearch') && seen.has('quicklinks') && seen.has('kill') ? value as MacBuiltinRow[] : null
 }
 export function createMacPluginManagementClient(invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>): MacPluginManagementClient {
   // Shared by mounted pages. A new inventory read waits for an earlier write,

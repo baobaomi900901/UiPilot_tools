@@ -641,3 +641,12 @@ The Host injects Share into the existing Ctrl+K menu and presents compatible rec
 After normal update/ACK and settled asynchronous Ready, the exact target document privately claims once, then its bridge invokes the receiver once. Delivery is hidden/input-disabled until acceptance, with a total 30-second startup/delivery deadline. Catalog, text and private metadata are not broadcast. Actual calling Webview, target epoch/document and initialization identity are checked. Duplicate/late claims and callbacks cannot affect replacement sessions; no retry of a lost claim response occurs. Theme/layout updates do not reinitialize or redeliver text.
 
 Cancel before selection preserves the current source. Selection leaves it through the ordinary single-Panel lifecycle: target startup/receive failure stays under the target tag with a Host error surface, ends that delivery session and permits no stale editing. Accepted business failure belongs to the target plugin, retaining its received text for explicit retry. Neither failure returns to OCR, automatically resends, nor starts a second Panel. Close/hide/navigation/disable/uninstall/revocation releases transfer state. See [delivery and manual acceptance](sharing-delivery-2026-11-06.md).
+
+## Windows 与 macOS 进程列表和终止动作
+
+支持此扩展的宿主使用 API v1，Manifest 的 `minimumHostVersion` 至少为 `0.22.1`。插件使用 `submit + mainResult`，可声明一个或多个命令。双平台包声明 `"supportedPlatforms": ["windows", "macos"]`。macOS 需要启用公共插件运行时的宿主。
+
+- `process.list` 授权当前 Runtime 调用 `await api.processes.list()`。返回按名称、PID 排序的数组。每项包含 `pid`、可执行文件名 `name`、不透明字符串 `token`。可见范围取决于系统和当前账户。插件可以在本地按名称或 PID 筛选。
+- 提供终止操作的包同时声明 `process.list`、`process.terminate` 和 `runtime.resultActions: true`。可选声明 `clipboard.write` 以提供复制动作。返回命名动作 `{id, title, type: "terminateProcess", target, force}`，其中 `target` 是本次调用返回的一项。宿主用插件身份、插件代次和请求验证它。插件可在同一结果中提供正常退出和强制终止两个动作。
+- 用户选择动作后，启动器用宿主核验的名称、PID 和动作方式请求确认。取消可以重新选择。确认时宿主重新检查权限、结果是否有效以及进程身份。正常退出遵循平台机制，无法正常退出时由用户另行选择强制终止。系统保护与当前用户权限继续生效。
+- 授权可在「设置 → 权限 → 进程」中撤销。读取权限关闭后，列表调用会拒绝，错误带有 `code: "permissionDenied"`。进程退出、权限撤销、结果被替换或请求结束后，插件应重新运行命令取得新的目标。由宿主显示动作结果。

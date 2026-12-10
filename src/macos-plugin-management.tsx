@@ -3,11 +3,11 @@ import { createPortal } from 'react-dom'
 import { TranslationSelectionHotkey } from './translation-selection-hotkey'
 import { CredentialBindings, CLIPBOARD_HISTORY_NOTICE, permissionSummary } from './public-plugin-panel'
 import { HistoryFolderSettings } from './macos-history-folder-settings'
-import { PluginInventoryHeader, PluginInventoryRow } from './plugin-inventory-view'
+import { BuiltinInventoryRow, PluginInventoryHeader, PluginInventoryRow } from './plugin-inventory-view'
 import { HotkeyRecorderInput } from './hotkey-recorder-input'
 import type { HotkeyRecordingPhase } from './launcher-core'
 import { Button, Checkbox, Input, Modal, Select, Switch, type SwitchProps } from 'antd'
-import { ArrowLeft, FolderOpen, Globe, Link, RefreshCw, Star, Upload } from 'lucide-react'
+import { ArrowLeft, FolderOpen, RefreshCw, Star, Upload } from 'lucide-react'
 import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import type { MacBuiltinFeature, MacBuiltinRow, MacPluginPermission, MacPluginManagementClient, MacPluginBatch, MacPluginPreview, MacPluginRow, MacPluginSnapshot, OrdinarySetting, SettingValues } from './macos-plugin-management-client'
 import { formatPublicPluginDiagnostics, type LauncherClient, type PublicPluginDiagnosticReport } from './protocol'
@@ -82,6 +82,8 @@ function permissionLabel(permission: MacPluginPermission, row: MacPluginRow) {
   if (permission === 'ui.window') return '显示插件独立窗口'
   if (permission === 'timer.control') return '控制计时器和到期闹铃'
   if (permission === 'notifications.publish') return '发送插件通知'
+  if (permission === 'process.list') return '读取运行中进程的名称和 PID'
+  if (permission === 'process.terminate') return '确认后终止选定进程'
   if (permission === 'files.openText') return '读取用户在文件选择器中选定的文本文件'
   if (permission === 'url.open') return '允许通过默认浏览器打开 HTTP 或 HTTPS 链接'
   if (permission === 'clipboard.history.paste') return '在插件面板按回车时，将选中的历史记录粘贴到原窗口'
@@ -530,6 +532,7 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
   const query = filter.trim().toLocaleLowerCase()
   const visibleBuiltins = builtins.filter(item => `${item.name} ${item.command}`.toLocaleLowerCase().includes(query))
   const list = snapshot?.plugins.filter(p => `${p.name} ${p.commands.map(c => '/' + c.name).join(' ')}`.toLocaleLowerCase().includes(query)) ?? []
+  const hasMatches = visibleBuiltins.length > 0 || list.length > 0
   const previewCurrent = !!prepared && prepared.expectedRevision === snapshot?.revision
   const installed = previewCurrent ? snapshot?.plugins.find(p => p.pluginId === prepared.plugin.pluginId) : undefined
   const listKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -579,17 +582,11 @@ export function MacPluginManagement({ client, selectionClient, onDetailChange, h
     {!selected ? <>
       <div className="public-plugin-filter"><Input aria-label="搜索插件名称或启动命令" placeholder="搜索插件名称或启动命令" value={filter} onChange={e => setFilter(e.target.value)} allowClear disabled={busy && !snapshot} /></div>
       {snapshot && !snapshot.plugins.length && <div className="plugin-list-state">未安装公开插件</div>}
-      {snapshot && (snapshot.plugins.length > 0 || builtins.length > 0) && !visibleBuiltins.length && !list.length && <div className="plugin-list-state">未找到匹配插件</div>}
-      {!!(visibleBuiltins.length || list.length) && <div className="public-plugin-list" onKeyDown={listKeyDown}>
-        {visibleBuiltins.map(item => {
-          const Icon = item.feature === 'quicklinks' ? Link : Globe
-          return <article key={item.feature} className="plugin-item public-plugin-item" aria-label={`内置功能：${item.name}`}>
-            <div className="public-plugin-icon-cell builtin-feature-icon"><Icon aria-hidden size={20} strokeWidth={1.8} /></div>
-            <div className="plugin-title-line public-plugin-name"><h3 title={item.name}>{item.name}</h3></div>
-            <div className="public-plugin-command" title={item.command}><code>{item.command}</code></div>
-            <div className="plugin-actions public-plugin-actions"><ConfigurationSwitch size="small" aria-label={`启用内置功能：${item.name}`} checked={item.enabled} busy={busy} disabled={configurationBlocked} onChange={enabled => void setBuiltinEnabled(item.feature, enabled)} /></div>
-          </article>
-        })}
+      {snapshot && !hasMatches && <div className="plugin-list-state">未找到匹配插件</div>}
+      {hasMatches && <div className="public-plugin-list" onKeyDown={listKeyDown}>
+        {visibleBuiltins.map(item => <BuiltinInventoryRow key={item.feature} item={item}
+          toggle={<ConfigurationSwitch size="small" aria-label={`启用内置功能：${item.name}`} checked={item.enabled} busy={busy}
+            disabled={configurationBlocked} onChange={enabled => void setBuiltinEnabled(item.feature, enabled)} />} />)}
         {list.map(p => <PluginInventoryRow key={p.pluginId} name={p.name} iconUrl={p.iconUrl} commands={p.commands}
           status={p.cleanupPending ? '待清理' : p.fault ? '运行故障，已停用' : undefined}
           toggle={<ConfigurationSwitch size="small" aria-label={`启用插件：${p.name}`} checked={p.enabled} busy={busy} disabled={configurationBlocked || p.cleanupPending} onChange={enabled => setPluginEnabled(p.pluginId, enabled)} />}

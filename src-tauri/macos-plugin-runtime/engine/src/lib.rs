@@ -185,14 +185,14 @@ fn run_body(
         deadline,
         move |op| {
             let key = match &op {
-                DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_) | DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => "",
+                DataOperation::ProcessList | DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_) | DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => "",
                 DataOperation::SettingGet(key)
                 | DataOperation::SecretConfigured(key)
                 | DataOperation::StorageGet(key)
                 | DataOperation::StorageRemove(key)
                 | DataOperation::StorageSet(key, _) => key,
             };
-            if !matches!(&op, DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_) | DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_))
+            if !matches!(&op, DataOperation::ProcessList | DataOperation::NotificationPublish(_) | DataOperation::NotificationSchedule(_) | DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_))
                 && (key.is_empty() || key.len() > 64)
             {
                 return Ok(json!({"ok":false,"error":"invalidOperation"}));
@@ -248,10 +248,11 @@ fn exchange(
     let (write_limit, read_limit) = match &operation {
         DataOperation::BaiduOcr(_) | DataOperation::NetworkRequest(_) | DataOperation::YoudaoTranslate(_) => (NETWORK_REQUEST_FRAME, NETWORK_REPLY_FRAME),
         DataOperation::StorageSet(_, _) => (VALUE_FRAME, CONTROL_FRAME),
-        DataOperation::StorageGet(_) | DataOperation::SettingGet(_) => (CONTROL_FRAME, VALUE_FRAME),
+        DataOperation::ProcessList | DataOperation::StorageGet(_) | DataOperation::SettingGet(_) => (CONTROL_FRAME, VALUE_FRAME),
         _ => (CONTROL_FRAME, CONTROL_FRAME),
     };
     let request = match operation {
+        DataOperation::ProcessList => json!({"operation":"processList"}),
         DataOperation::NotificationPublish(input) => json!({"operation":"notificationPublish","input":input}),
         DataOperation::NotificationSchedule(input) => json!({"operation":"notificationSchedule","input":input}),
         DataOperation::BaiduOcr(input) => json!({"operation":"baiduOcr","input":input}),

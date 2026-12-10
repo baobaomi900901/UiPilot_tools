@@ -1998,32 +1998,33 @@ label,
   background: var(--uipilot-ui-icon-blue-soft);
 }
 
+.built-in-result-icon-kill,
 .launcher-view .built-in-result-icon-unit {
   color: var(--uipilot-ui-icon-red);
   background: var(--uipilot-ui-icon-red-soft);
 }
 
-.launcher-view .built-in-result-icon-find,
-.launcher-view .built-in-result-icon-quicklinks {
+.built-in-result-icon-find,
+.built-in-result-icon-quicklinks {
   color: var(--uipilot-ui-icon-blue);
   background: var(--uipilot-ui-icon-blue-soft);
 }
 
-.launcher-view .built-in-result-icon-web-search {
+.built-in-result-icon-web-search {
   color: var(--uipilot-ui-icon-green);
   background: var(--uipilot-ui-icon-green-soft);
 }
 
-.launcher-view .built-in-result-icon {
+.built-in-result-icon {
   border-radius: var(--uipilot-ui-control-radius);
 }
 
-.launcher-view .built-in-result-icon-web-search > .lucide:first-child,
-.launcher-view .built-in-result-icon-badge {
+.built-in-result-icon-web-search > .lucide:first-child,
+.built-in-result-icon-badge {
   color: currentColor;
 }
 
-.launcher-view .built-in-result-icon-badge {
+.built-in-result-icon-badge {
   background: var(--uipilot-ui-surface-card);
   box-shadow: 0 0 0 1px var(--uipilot-ui-background);
 }
@@ -3093,10 +3094,12 @@ label,
   opacity: 0.6;
 }
 
-.builtin-feature-icon {
-  color: var(--uipilot-ui-icon-blue);
-  background: var(--uipilot-ui-surface-card);
-  border-radius: 8px;
+.public-plugin-builtin-description {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--uipilot-ui-muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .builtin-feature-label {
   color: var(--uipilot-ui-muted-foreground);
@@ -3189,3 +3192,131 @@ label,
 
 .plugin-install-success { color: var(--uipilot-ui-icon-green); }
 .plugin-install-error { color: var(--uipilot-ui-destructive); }
+
+.process-control-dialog {
+  box-sizing: border-box;
+  width: min(530px, calc(100% - 32px));
+  max-height: calc(100% - 30px);
+  padding: 16px;
+  border: 1px solid var(--uipilot-ui-border);
+  border-radius: 10px;
+  background: var(--uipilot-ui-surface);
+  color: var(--uipilot-ui-foreground);
+}
+
+.process-control-dialog::backdrop { background: rgb(0 0 0 / 38%); }
+.process-control-dialog h2 { margin: 0 0 12px; font-size: 16px; }
+.process-control-content {
+  position: relative;
+  display: grid;
+  grid-template-rows: 30px minmax(0, 1fr);
+  min-height: 0;
+  app-region: no-drag;
+}
+
+.process-command-tag > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.process-command-tag svg.lucide-square-activity {
+  color: var(--uipilot-ui-icon-red);
+}
+
+.process-control-columns,
+.process-control-list [role="option"] {
+  display: grid;
+  grid-template-columns: minmax(0, 28%) minmax(48px, 12%) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding-inline: 10px;
+}
+
+.process-control-columns {
+  margin-inline: 8px 22px;
+  color: var(--uipilot-ui-muted-foreground);
+  font-size: 12px;
+}
+
+.process-control-scroll {
+  min-height: 0;
+  --result-scrollbar-thumb: var(--uipilot-ui-scrollbar);
+}
+
+.process-control-list {
+  min-height: 100%;
+  padding: 0 14px 8px 8px;
+}
+
+.process-control-list [role="option"] {
+  min-height: 53px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+.process-control-list [role="option"] > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.process-control-list [role="option"] > :not(:first-child) {
+  color: var(--uipilot-ui-muted-foreground);
+  font-size: 12px;
+}
+
+.process-control-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.process-control-name bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.process-control-icon {
+  display: grid;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: var(--uipilot-ui-control-radius);
+  color: var(--uipilot-ui-muted-foreground);
+  background: var(--uipilot-ui-surface-card);
+}
+
+.process-control-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.process-control-icon img:not([hidden]) + svg { display: none; }
+
+.process-control-list [role="option"]:hover {
+  background: var(--uipilot-ui-surface-elevated);
+}
+
+.process-control-list [aria-selected="true"] {
+  background: var(--uipilot-ui-selection);
+  box-shadow: inset 0 0 0 1px var(--uipilot-ui-selection-border);
+}
+
+.process-control-list [role="option"]:focus-visible { outline: 2px solid var(--uipilot-ui-ring); outline-offset: -2px; }
+
+.process-control-empty {
+  position: absolute;
+  inset: 30px 0 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  color: var(--uipilot-ui-muted-foreground);
+  pointer-events: none;
+}
+
+.process-stop-path { color: var(--uipilot-ui-muted-foreground); overflow-wrap: anywhere; }
+.process-control-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

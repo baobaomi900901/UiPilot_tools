@@ -1202,7 +1202,7 @@ fn snapshot_value_constructors_and_stable_error_strings_are_strict() {
 }
 
 #[test]
-fn snapshot_stage_one_source_has_no_tauri_or_frontend_wiring() {
+fn process_authority_has_no_tauri_or_frontend_dependencies() {
     let lib = include_str!("../lib.rs").replace("\r\n", "\n");
     let production = lib
         .split("#[cfg(test)]\nmod tests")
@@ -1214,7 +1214,7 @@ fn snapshot_stage_one_source_has_no_tauri_or_frontend_wiring() {
     assert_eq!(production.matches("process_control").count(), 1);
     assert_eq!(
         production
-            .matches("reason = \"Stage 2 supplies the first production caller\"")
+            .matches("reason = \"The launcher uses the single-process operations\"")
             .count(),
         1
     );

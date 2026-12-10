@@ -38,6 +38,7 @@ import {
   type QuicklinkView,
   type QuicklinksOperation,
   type QuicklinksSnapshot,
+  type ProcessControlSource,
   type ResultItem,
   type ResultFavorite,
   type ResultFavoriteTarget,
@@ -83,6 +84,7 @@ export interface LauncherCore {
   readonly selectShareReceiver: (pluginId: string, receiverId: string) => Promise<void>
   readonly endShare: () => Promise<void>
   readonly closeQuicklinks: () => void
+  readonly closeProcessControl: () => void
   readonly newQuicklink: () => void
   readonly closeNewQuicklink: () => void
   readonly selectQuicklink: (id: string) => void
@@ -100,6 +102,7 @@ export interface LauncherCore {
   readonly activateResult: (index: number) => void
   readonly openResultActionMenu: (index?: number) => void
   readonly closeResultActionMenu: () => void
+  readonly confirmProcessAction: (confirmed: boolean) => void
   readonly executeResultAction: (index: number, actionId: string) => void
   readonly rerunResultCommand: () => void
   readonly openPluginContextMenu: (index: number) => void
@@ -231,6 +234,7 @@ interface Model {
   hidePending: boolean
   favoriteMutationPending: boolean
   resultActionsDisabled: boolean
+  processConfirmation?: LauncherSnapshot['processConfirmation']
   resultActionMenu?: Readonly<{ resultKey: number }>
   resultActionRerun: boolean
   shownNotice?: string
@@ -245,6 +249,7 @@ interface Model {
   mainResultCommand?: PrivateMainResultCommandState
   panel?: PrivatePanelState
   quicklinks?: PrivateQuicklinksState
+  processControl?: ProcessControlSource
   plugins: PrivatePluginList
 }
 
@@ -511,14 +516,14 @@ const UTF8_ENCODER = new TextEncoder()
 const PUBLIC_PLUGIN_ID = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
 const QUERY_SEQUENCE_EXHAUSTED = '查询次数已达上限，请重新打开主界面。'
 
-function safeApplicationIcon(value: unknown): string | undefined {
+export function safeApplicationIcon(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > MAX_ICON_LENGTH || !value.startsWith(ICON_PREFIX)) return undefined
   const payload = value.slice(ICON_PREFIX.length)
   return payload.length > 0 && BASE64.test(payload) ? value : undefined
 }
 
 function safeResultIconKind(value: unknown): ResultIconKind | undefined {
-  return value === 'find' || value === 'quicklinks' || value === 'screenshot' || value === 'calculator' || value === 'currency' || value === 'date' || value === 'timeZone' || value === 'unit' || value === 'webSearch'
+  return value === 'kill' || value === 'find' || value === 'quicklinks' || value === 'screenshot' || value === 'calculator' || value === 'currency' || value === 'date' || value === 'timeZone' || value === 'unit' || value === 'webSearch'
     ? value
     : undefined
 }
@@ -545,7 +550,7 @@ function safeResultFavorite(value: unknown): ResultFavorite | undefined {
   }
   if (target?.kind === 'builtin') {
     const record = exactPlainRecord(target, ['feature', 'kind'])
-    return record && (record.feature === 'find' || record.feature === 'quicklinks' || record.feature === 'screenshot' || record.feature === 'webSearch')
+    return record && (record.feature === 'kill' || record.feature === 'find' || record.feature === 'quicklinks' || record.feature === 'screenshot' || record.feature === 'webSearch')
       ? { target: { kind: 'builtin', feature: record.feature }, favorite: favorite.favorite }
       : undefined
   }
@@ -587,6 +592,11 @@ export function safeLauncherActivation(value: unknown): LauncherResultActivation
   if (candidate?.kind === 'openFind') {
     const record = exactPlainRecord(value, ['kind', 'query'])
     return record && typeof record.query === 'string' ? { kind: 'openFind', query: record.query } : undefined
+  }
+  if (candidate?.kind === 'openProcessControl') {
+    const record = exactPlainRecord(value, ['kind', 'query'])
+    return record && typeof record.query === 'string' && !UNICODE_CONTROL.test(record.query)
+      ? { kind: 'openProcessControl', query: record.query } : undefined
   }
   if (candidate?.kind === 'openQuicklinks') {
     return exactPlainRecord(value, ['kind']) ? { kind: 'openQuicklinks' } : undefined
@@ -731,6 +741,7 @@ function favoriteMatchesResult(
     const plugin = pluginFavoriteActivation(activation)
     return plugin?.pluginId === favorite.target.pluginId && (plugin.kind === 'pluginCompletion' ? 'default' : plugin.commandId) === favorite.target.commandId && plugin.favorite === favorite.favorite
   }
+  if (favorite.target.feature === 'kill') return activation.kind === 'openProcessControl' && iconKind === 'kill'
   if (favorite.target.feature === 'find') {
     return activation.kind === 'openFind' && iconKind === 'find'
   }
@@ -936,6 +947,7 @@ function projectSnapshot(model: Model, compositionPreview?: readonly ViewResult[
     favoriteMutationPending: model.favoriteMutationPending,
     resultActionsDisabled: model.resultActionsDisabled || (model.executePending && model.results.some((row) => row.actions !== undefined)),
     resultActionRerun: model.resultActionRerun,
+    ...(model.processConfirmation && { processConfirmation: model.processConfirmation }),
     ...(model.resultActionMenu === undefined ? {} : { resultActionMenu: model.resultActionMenu }),
     ...(model.shownNotice === undefined ? {} : { shownNotice: model.shownNotice }),
     ...(model.commandHint === undefined ? {} : { commandHint: model.commandHint }),
@@ -951,6 +963,7 @@ function projectSnapshot(model: Model, compositionPreview?: readonly ViewResult[
     ...(mainResultCommand === undefined ? {} : { mainResultCommand }),
     ...(panel === undefined ? {} : { panel }),
     ...(quicklinks === undefined ? {} : { quicklinks }),
+    ...(model.processControl === undefined ? {} : { processControl: model.processControl }),
   })
 }
 
@@ -1299,7 +1312,14 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     )
   }
 
+  function closeProcessControl(): void {
+    if (!model.processControl) return
+    model.processControl = undefined
+    publish(true)
+  }
+
   function clearResults(): void {
+    model.processControl = undefined
     if (model.executePending && model.results.some((result) => result.transientPanelEntry)) {
       panelActionToken++
       model.executePending = false
@@ -2428,6 +2448,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       }
       if (mainResultCommand && !model.image) activateMainResultCommand(mainResultCommand)
       retireResultActionSource()
+      if (model.processControl?.requestId !== response.requestId) model.processControl = undefined
       model.requestId = response.requestId
       model.commandHint = safeCommandHint(response.commandHint)
       const applications: PrivateApplicationResult[] = response.items.flatMap((item: ResultItem) => {
@@ -2811,6 +2832,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     retireResultActionSource()
     cancelMinuteRefresh()
     invalidateFavoriteInteraction()
+    model.processControl = undefined
     const nextView = target === 'launcher' ? 'launcher' : 'settings'
     const restoreSettingsQuery = source === 'local' && model.view === 'settings' && nextView === 'launcher'
     const nextSettingsTab: SettingsTabKey =
@@ -3555,10 +3577,12 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     cancelMinuteRefresh()
     const discardedPanel = discardPanelUi()
     const discardedQuicklinks = discardQuicklinksUi()
+    const discardedProcesses = model.processControl !== undefined
+    model.processControl = undefined
     const wasHiding = model.hidePending
     model.hidePending = false
     const resetView = resetHiddenNonLauncherView()
-    publish(discardedImage || retiredActions || discardedPanel || discardedQuicklinks || wasHiding || resetView)
+    publish(discardedImage || retiredActions || discardedPanel || discardedQuicklinks || discardedProcesses || wasHiding || resetView)
   }
 
   let recordingQueue: Promise<void> = Promise.resolve()
@@ -4062,6 +4086,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     const requestId = resultActionSource
     const changed = requestId !== undefined || resultActionOwner !== undefined || model.resultActionMenu !== undefined
     resultActionSource = undefined
+    model.processConfirmation = undefined
     model.resultActionMenu = undefined
     if (screenshotExecutionToken !== undefined) {
       screenshotExecutionToken = undefined
@@ -4178,6 +4203,25 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     model.resultActionMenu = undefined
     model.executePending = true
     model.shownNotice = undefined
+    model.processConfirmation = row.actions?.find(action => action.actionId === actionId)?.process
+    if (model.processConfirmation) {
+      model.status = '等待确认终止进程'
+      publish(true)
+      return
+    }
+    dispatchResultAction(owner)
+  }
+
+  function confirmProcessAction(confirmed: boolean): void {
+    const owner = resultActionOwner
+    if (!owner || !model.processConfirmation || !ownsResultAction(owner)) return
+    model.processConfirmation = undefined
+    if (confirmed) dispatchResultAction(owner)
+    else failResultAction(owner, '已取消', false)
+  }
+
+  function dispatchResultAction(owner: ResultActionOwner): void {
+    const { requestId, actionId } = owner
     model.status = '正在执行动作…'
     publish(true)
     let pending: Promise<unknown>
@@ -4187,6 +4231,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       if (!ownsResultAction(owner)) return
       const outcome = parseResultActionOutcome(value)
       if (!outcome) { failResultAction(owner, actionUncertain, true); return }
+      if (outcome.kind === 'processTerminated') { failResultAction(owner, '进程已终止', true); return }
       if (outcome.kind === 'copied') { failResultAction(owner, '已复制', true); return }
       if (outcome.kind === 'pasteSent') { failResultAction(owner, '已请求粘贴', true); return }
       if (outcome.kind === 'urlOpened') { failResultAction(owner, '已请求打开链接', true); return }
@@ -4195,6 +4240,10 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         const status = outcome.code === 'pasteTargetUnavailable' ? '无法返回原应用，请从目标应用重新唤起后重试。'
           : outcome.code === 'pasteInputBusy' ? '请松开按键后重新执行。'
           : outcome.code === 'pasteFailed' ? '粘贴未确认，请检查目标应用后重新运行命令。'
+          : outcome.code === 'processExited' ? '进程已退出或发生变化，请重新读取列表。'
+          : outcome.code === 'processDenied' ? '系统拒绝终止此进程。'
+          : outcome.code === 'processPending' ? '已请求终止，请重新读取列表确认。'
+          : outcome.code === 'gracefulUnavailable' ? '此进程不支持正常退出。'
           : stale ? '结果已过期，请重新运行'
           : outcome.sourceConsumed ? actionUncertain
           : outcome.code === 'actionBusy' ? '插件正忙，请稍后再试'
@@ -4248,7 +4297,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function executeSelection(): void {
-    if (model.view !== 'launcher' || model.executePending) return
+    if (model.view !== 'launcher' || model.executePending || model.processControl) return
     invalidateFavoriteInteraction()
     let resultId: string | undefined
     if (model.launcherMode === 'applications') {
@@ -4287,6 +4336,15 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       }
       if (selected.activation.kind === 'openFind') {
         submitFind(selected.activation.query)
+        return
+      }
+      if (selected.activation.kind === 'openProcessControl') {
+        if (!model.searchPending && model.requestId && selected.resultId && client.listLauncherProcesses && client.stopLauncherProcess) {
+          model.processControl = Object.freeze({
+            requestId: model.requestId, resultId: selected.resultId, query: selected.activation.query,
+          })
+          publish(true)
+        }
         return
       }
       if (selected.activation.kind === 'openQuicklinks') {
@@ -4568,6 +4626,10 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   function keyDown(key: 'ArrowUp' | 'ArrowDown' | 'Enter' | 'Escape', isComposing: boolean, repeat = false): void {
     if (shareLocked()) { if (key === 'Escape' && !isComposing && !repeat) void endShare(); return }
     if (destroyed || isComposing || composition?.preview) return
+    if (model.processControl) {
+      if (key === 'Escape') closeProcessControl()
+      return
+    }
     if (key === 'Escape') {
       if (model.resultActionMenu) { closeResultActionMenu(); return }
       if (model.image) {
@@ -4961,6 +5023,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     closeMainResultCommand,
     closePanel,
     closeQuicklinks,
+    closeProcessControl,
     newQuicklink,
     closeNewQuicklink,
     selectQuicklink,
@@ -4980,6 +5043,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     activateResult,
     openResultActionMenu,
     closeResultActionMenu,
+    confirmProcessAction,
     executeResultAction,
     rerunResultCommand,
     openPluginContextMenu,

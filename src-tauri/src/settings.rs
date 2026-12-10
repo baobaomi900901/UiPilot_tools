@@ -41,9 +41,22 @@ pub(crate) enum WebSearchEngine {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum BuiltinFeature {
     Find,
+    Kill,
     Quicklinks,
     Screenshot,
     WebSearch,
+}
+
+impl BuiltinFeature {
+    #[cfg(windows)]
+    pub(crate) fn managed(self) -> Option<ManagedBuiltinFeature> {
+        match self {
+            Self::Quicklinks => Some(ManagedBuiltinFeature::Quicklinks),
+            Self::Screenshot => Some(ManagedBuiltinFeature::Screenshot),
+            Self::WebSearch => Some(ManagedBuiltinFeature::WebSearch),
+            Self::Find | Self::Kill => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -82,6 +95,12 @@ impl ManagedBuiltinFeature {
     }
 }
 
+impl From<ManagedBuiltinFeature> for BuiltinFeature {
+    fn from(feature: ManagedBuiltinFeature) -> Self {
+        feature.favorite_feature()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Settings {
@@ -109,7 +128,7 @@ pub(crate) struct Settings {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) favorite_builtin_features: BTreeSet<BuiltinFeature>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub(crate) disabled_builtin_features: BTreeSet<ManagedBuiltinFeature>,
+    pub(crate) disabled_builtin_features: BTreeSet<BuiltinFeature>,
     #[serde(default)]
     pub(crate) use_counts: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -202,8 +221,8 @@ impl Settings {
                 .unwrap_or(feature.default_name())
         )
     }
-    pub(crate) fn builtin_feature_enabled(&self, feature: ManagedBuiltinFeature) -> bool {
-        !self.disabled_builtin_features.contains(&feature)
+    pub(crate) fn builtin_feature_enabled(&self, feature: impl Into<BuiltinFeature>) -> bool {
+        !self.disabled_builtin_features.contains(&feature.into())
     }
 }
 
@@ -314,7 +333,7 @@ impl SettingsStore {
     // Execute only the admission/side effect here; do not reenter SettingsStore.
     pub(crate) fn with_enabled_builtin<T>(
         &self,
-        feature: ManagedBuiltinFeature,
+        feature: impl Into<BuiltinFeature>,
         action: impl FnOnce() -> T,
     ) -> Result<T, ()> {
         let state = self.state.lock().map_err(|_| ())?;
@@ -338,11 +357,12 @@ impl SettingsStore {
 
     pub(crate) fn set_builtin_feature_enabled(
         &self,
-        feature: ManagedBuiltinFeature,
+        feature: impl Into<BuiltinFeature>,
         enabled: bool,
     ) -> Result<(), SettingsError> {
         let mut state = self.state.lock().expect("settings lock poisoned");
         let mut candidate = state.value.clone();
+        let feature = feature.into();
         if enabled {
             candidate.disabled_builtin_features.remove(&feature);
         } else {

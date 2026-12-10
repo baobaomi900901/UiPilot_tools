@@ -30,6 +30,7 @@ type Result<T> = std::result::Result<T, DataRuntimeError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum DataOperation {
+    ProcessList {},
     NotificationPublish {input:Value},
     NotificationSchedule {input:Value},
     BaiduOcr { input: super::baidu_ocr::BaiduInput },
@@ -60,6 +61,7 @@ pub(crate) type PrepareBaidu = Arc<dyn Fn(&crate::credentials::macos::Retire) ->
 
 #[derive(Default, Clone)]
 pub(crate) struct ServiceAccess {
+    pub(crate) process_list: bool,
     pub(crate) notification_name: Option<String>,
     pub(crate) baidu_granted: bool,
     pub(crate) ocr_command: bool,
@@ -198,6 +200,9 @@ impl RuntimeDataBinding {
         let identity = call.identity();
         let id = identity.plugin_id();
         let result = match request.request {
+            DataOperation::ProcessList {} if installed && self.services.process_list =>
+                crate::process_launcher::plugin::list(&self.context).map_err(DataRuntimeError::Service),
+            DataOperation::ProcessList {} => Err(DataRuntimeError::Service("permissionDenied")),
             DataOperation::NotificationPublish{input} => self.notify(installed,false,&input),
             DataOperation::NotificationSchedule{input} => self.notify(installed,true,&input),
             DataOperation::BaiduOcr { input } if installed => self.recognize(input).map_err(DataRuntimeError::Service),

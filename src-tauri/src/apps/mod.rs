@@ -20,6 +20,8 @@ mod cache;
 mod discovery;
 #[cfg(windows)]
 mod icon;
+#[cfg(windows)]
+pub(crate) use icon::process_icon;
 mod rank;
 #[cfg(target_os = "macos")]
 mod macos_names;
@@ -91,6 +93,13 @@ pub(crate) enum RootKind {
     Common,
     UserTopLevel,
     CommonTopLevel,
+}
+
+// Han characters identify localized Chinese display names on both platform paths.
+pub(crate) fn contains_han(name: &str) -> bool {
+    name.chars().any(|c| matches!(c,
+        '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'
+        | '\u{20000}'..='\u{2EE5F}' | '\u{2F800}'..='\u{2FA1F}' | '\u{30000}'..='\u{323AF}'))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -4557,6 +4557,10 @@ impl PublicPluginManager {
         {
             return Err(E::PluginPermissionDenied);
         }
+        if requirements.terminate && [PublicPermission::ProcessList, PublicPermission::ProcessTerminate]
+            .iter().any(|p| !c.permission_grants.contains(p) || !m.permissions.contains(p)) {
+            return Err(E::PluginPermissionDenied);
+        }
         if requirements.url
             && (!c.permission_grants.contains(&PublicPermission::UrlOpen)
                 || !m.permissions.contains(&PublicPermission::UrlOpen))
@@ -4583,6 +4587,18 @@ impl PublicPluginManager {
             publish,
         )
     }
+    pub(crate) fn claim_process_action(
+        &self, registry: &crate::result_registry::ResultRegistry,
+        origin: &super::result_action::ResultActionOrigin,
+    ) -> Result<(), super::result_action::ResultActionErrorCode> {
+        use super::result_action::ResultActionErrorCode as E;
+        let _mutation = self.lock_mutation().map_err(|_| E::ActionUnavailable)?;
+        self.checked_result_owner(&origin.route, origin.requirements)?;
+        self.scheduler.with_result_publication(&origin.route.plugin_id,
+            origin.route.result_publication.as_ref().ok_or(E::StaleRequest)?,
+            || registry.claim_result_action(origin, None))?
+    }
+
     pub(crate) fn copy_result_action(
         &self,
         registry: &crate::result_registry::ResultRegistry,
@@ -14789,7 +14805,8 @@ mod tests {
                 ResultActionRequirements {
                     copy: true,
                     url: false,
-                    paste: true
+                    paste: true,
+                    terminate: false
                 }
             );
             let mut calls = 0;
@@ -14955,7 +14972,8 @@ mod tests {
                 ResultActionRequirements {
                     copy: true,
                     url: true,
-                    paste: false
+                    paste: false,
+                    terminate: false
                 }
             );
             let mut calls = 0;

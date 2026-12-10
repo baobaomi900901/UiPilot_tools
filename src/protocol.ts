@@ -2,11 +2,11 @@ import type { MacLoginItemClient } from './macos-login-item'
 import { safePublicPluginIconUrl } from './plugin-icon-url'
 import type { CredentialClient } from './credential-protocol'
 
-export type ResultIconKind = 'find' | 'quicklinks' | 'screenshot' | 'calculator' | 'currency' | 'date' | 'timeZone' | 'unit' | 'webSearch'
-export type BuiltinFeature = 'find' | 'quicklinks' | 'screenshot' | 'webSearch'
+export type ResultIconKind = 'kill' | 'find' | 'quicklinks' | 'screenshot' | 'calculator' | 'currency' | 'date' | 'timeZone' | 'unit' | 'webSearch'
+export type BuiltinFeature = 'kill' | 'find' | 'quicklinks' | 'screenshot' | 'webSearch'
 export type ManagedBuiltinFeature = 'screenshot' | 'quicklinks' | 'webSearch'
-export interface BuiltinFeatureView {
-  feature: ManagedBuiltinFeature
+export type SwitchableBuiltinFeature = ManagedBuiltinFeature | 'kill'
+interface BuiltinFeatureFields {
   name: string
   command: string
   defaultCommand: string
@@ -20,9 +20,12 @@ export interface BuiltinFeatureView {
   enabled: boolean
 }
 
+export type ManagedBuiltinFeatureView = BuiltinFeatureFields & { feature: ManagedBuiltinFeature }
+export type BuiltinFeatureView = ManagedBuiltinFeatureView | (BuiltinFeatureFields & { feature: 'kill' })
+
 export function parseBuiltinFeatures(value: unknown): readonly BuiltinFeatureView[] | null {
-  if (!Array.isArray(value) || !exactDenseArray(value) || value.length !== 3) return null
-  const features: readonly ManagedBuiltinFeature[] = ['screenshot', 'quicklinks', 'webSearch']
+  const features: readonly SwitchableBuiltinFeature[] = ['screenshot', 'quicklinks', 'webSearch', 'kill']
+  if (!Array.isArray(value) || !exactDenseArray(value) || value.length !== features.length) return null
   const items: BuiltinFeatureView[] = []
   for (const [index, candidate] of value.entries()) {
     const item = plainRecord(candidate)
@@ -31,6 +34,7 @@ export function parseBuiltinFeatures(value: unknown): readonly BuiltinFeatureVie
     if (['command', 'defaultCommand'].some((key) => typeof item[key] !== 'string' || !/^\/[a-z][a-z0-9-]{0,31}$/u.test(item[key] as string))) return null
     if (item.directory !== null && (typeof item.directory !== 'string' || !item.directory.length)) return null
     if (!validCommandHotkeyState(item.hotkey, item.hotkeyStatus)) return null
+    if (item.feature === 'kill' && (item.command !== '/kill' || item.defaultCommand !== '/kill' || item.hotkey !== null || item.hotkeyStatus !== 'unset')) return null
     if (!Array.isArray(item.examples) || !exactDenseArray(item.examples) || item.examples.length === 0 || !item.examples.every((example) => typeof example === 'string' && example.length > 0)) return null
     items.push({ ...(item as unknown as BuiltinFeatureView), examples: [...item.examples] })
   }
@@ -63,6 +67,7 @@ export type LauncherResultActivation =
     }
   | { kind: 'panelActivation'; commandId: string; pluginId: string; initialArgument: string; favorite: boolean }
   | { kind: 'openFind'; query: string }
+  | { kind: 'openProcessControl'; query: string }
   | { kind: 'openQuicklinks' }
   | { kind: 'openScreenshot' }
   | { kind: 'builtinActivation'; feature: 'webSearch'; initialArgument: string }
@@ -120,7 +125,8 @@ export interface ResultItem {
   defaultActionId?: string
 }
 
-export interface ResultActionDisplay { readonly actionId: string; readonly title: string }
+export interface ProcessConfirmation { readonly pid: number; readonly name: string; readonly force: boolean }
+export interface ResultActionDisplay { readonly process?: ProcessConfirmation; readonly actionId: string; readonly title: string }
 export interface ResultActionMetadata {
   readonly actions: readonly ResultActionDisplay[]
   readonly defaultActionId?: string
@@ -128,9 +134,10 @@ export interface ResultActionMetadata {
 export type ResultActionErrorCode =
   | 'actionBusy' | 'actionInProgress' | 'actionAlreadyExecuted' | 'actionFailed'
   | 'actionInvalidResponse' | 'actionTimedOut' | 'actionUnavailable' | 'actionCancelled'
-  | 'staleRequest' | 'unknownResult' | 'pluginPermissionDenied' | 'clipboardWriteFailed' | 'urlOpenFailed' | 'pasteTargetUnavailable' | 'pasteInputBusy' | 'pasteFailed'
+  | 'staleRequest' | 'unknownResult' | 'pluginPermissionDenied' | 'clipboardWriteFailed' | 'processExited' | 'processDenied' | 'processPending' | 'gracefulUnavailable' | 'urlOpenFailed' | 'pasteTargetUnavailable' | 'pasteInputBusy' | 'pasteFailed'
 export type ResultActionOutcome =
   | { kind: 'copied' }
+  | { kind: 'processTerminated' }
   | { kind: 'urlOpened' }
   | { kind: 'pasteSent' }
   | { kind: 'resultsUpdated'; response: SearchResponse }
@@ -193,6 +200,22 @@ export interface QuicklinkDraftSnapshot {
   template: string
   iconDataUrl?: string
   iconToken?: string
+}
+
+export interface LauncherProcessList {
+  revision: string
+  rows: readonly { id: number; pid: number; name: string; displayName?: string; path: string | null }[]
+}
+
+export interface LauncherProcessIcons {
+  images: readonly string[]
+  rows: readonly (readonly [rowId: number, imageIndex: number])[]
+}
+
+export interface ProcessControlSource {
+  requestId: string
+  resultId: string
+  query: string
 }
 
 export interface QuicklinksSnapshot {
@@ -278,6 +301,8 @@ export type PublicPermission =
   | 'clipboard.write'
   | 'clipboard.paste'
   | 'url.open'
+  | 'process.list'
+  | 'process.terminate'
   | 'files.openText'
   | 'clipboard.read'
   | 'clipboard.history.read'
@@ -509,6 +534,9 @@ export interface LauncherClient {
   readMessageCenter(): Promise<unknown>
   clearMessages(): Promise<unknown>
   searchApps(input: SearchAppsInput): Promise<SearchResponse | null>
+  listLauncherProcesses?(input: { requestId: string; resultId: string }): Promise<LauncherProcessList>
+  listLauncherProcessIcons?(input: { revision: string }): Promise<LauncherProcessIcons>
+  stopLauncherProcess?(input: { revision: string; id: number; force: boolean }): Promise<void>
   listQuicklinks(): Promise<QuicklinkListResponse>
   saveQuicklink(input: { input: QuicklinkSaveInput }): Promise<QuicklinkView>
   deleteQuicklink(input: { id: string }): Promise<void>
@@ -536,7 +564,7 @@ export interface LauncherClient {
   setTranslationSelectionHotkey?(input: { hotkey: string | null }): Promise<TranslationSelectionSettings>
   resolvePublicPluginCommandEntry(input: { entry: CommandHotkeyEntry }): Promise<CommandEntryResolution>
   listBuiltinFeatures(): Promise<readonly BuiltinFeatureView[]>
-  setBuiltinFeatureEnabled(input: { feature: ManagedBuiltinFeature; enabled: boolean }): Promise<readonly BuiltinFeatureView[]>
+  setBuiltinFeatureEnabled(input: { feature: SwitchableBuiltinFeature; enabled: boolean }): Promise<readonly BuiltinFeatureView[]>
   setBuiltinFeatureName(input: { feature: ManagedBuiltinFeature; nameOverride: string | null }): Promise<void>
   setBuiltinFeatureHotkey(input: { feature: ManagedBuiltinFeature; hotkey: string | null }): Promise<void>
   listPublicPlugins(): Promise<PublicPluginInventory>
@@ -879,6 +907,7 @@ export interface LauncherSnapshot {
   hidePending: boolean
   favoriteMutationPending: boolean
   resultActionsDisabled: boolean
+  processConfirmation?: ProcessConfirmation
   resultActionMenu?: Readonly<{ resultKey: number }>
   resultActionRerun: boolean
   shownNotice?: string
@@ -892,6 +921,7 @@ export interface LauncherSnapshot {
   mainResultCommand?: MainResultCommandSnapshot
   panel?: PluginPanelSnapshot
   quicklinks?: QuicklinksSnapshot
+  processControl?: ProcessControlSource
 }
 
 const shownKeys = ['invocationId', 'notice', 'target']
@@ -978,7 +1008,7 @@ function exactDenseArray(value: unknown[]): boolean {
 const resultActionErrors = new Set<ResultActionErrorCode>([
   'actionBusy', 'actionInProgress', 'actionAlreadyExecuted', 'actionFailed',
   'actionInvalidResponse', 'actionTimedOut', 'actionUnavailable', 'actionCancelled',
-  'staleRequest', 'unknownResult', 'pluginPermissionDenied', 'clipboardWriteFailed', 'urlOpenFailed', 'pasteTargetUnavailable', 'pasteInputBusy', 'pasteFailed',
+  'staleRequest', 'unknownResult', 'pluginPermissionDenied', 'clipboardWriteFailed', 'processExited', 'processDenied', 'processPending', 'gracefulUnavailable', 'urlOpenFailed', 'pasteTargetUnavailable', 'pasteInputBusy', 'pasteFailed',
 ])
 
 function opaqueResultHandle(value: unknown): value is string {
@@ -995,11 +1025,15 @@ export function parseResultActionMetadata(value: unknown): ResultActionMetadata 
   const handles = new Set<string>()
   for (const value of row.actions) {
     const action = plainRecord(value)
-    if (!action || !exactKeys(action, ['actionId', 'title']) || !opaqueResultHandle(action.actionId) ||
+    const process = action && 'process' in action ? plainRecord(action.process) : undefined
+    if (process !== undefined && (!process || !exactKeys(process, ['force', 'name', 'pid']) ||
+        typeof process.pid !== 'number' || !Number.isInteger(process.pid) || process.pid < 1 || process.pid > 0xffffffff ||
+        typeof process.name !== 'string' || !process.name || typeof process.force !== 'boolean')) return null
+    if (!action || !exactKeys(action, process ? ['actionId', 'process', 'title'] : ['actionId', 'title']) || !opaqueResultHandle(action.actionId) ||
         handles.has(action.actionId) || typeof action.title !== 'string' ||
         !action.title.trim() || [...action.title].length > 80 || /\p{Cc}/u.test(action.title)) return null
     handles.add(action.actionId)
-    actions.push(Object.freeze({ actionId: action.actionId, title: action.title }))
+    actions.push(Object.freeze({ actionId: action.actionId, title: action.title, ...(process ? {process: {pid: process.pid as number, name: process.name as string, force: process.force as boolean}} : {}) }))
   }
   const hasDefault = Object.prototype.hasOwnProperty.call(row, 'defaultActionId')
   if (row.hasDefaultAction !== hasDefault || (hasDefault &&
@@ -1011,7 +1045,7 @@ export function parseResultActionMetadata(value: unknown): ResultActionMetadata 
 export function parseResultActionOutcome(value: unknown): ResultActionOutcome | null {
   const outcome = plainRecord(value)
   if (!outcome) return null
-  if (outcome.kind === 'copied' || outcome.kind === 'urlOpened' || outcome.kind === 'pasteSent') return exactKeys(outcome, ['kind']) ? { kind: outcome.kind } : null
+  if (outcome.kind === 'copied' || outcome.kind === 'urlOpened' || outcome.kind === 'processTerminated' || outcome.kind === 'pasteSent') return exactKeys(outcome, ['kind']) ? { kind: outcome.kind } : null
   if (outcome.kind === 'failed') {
     return exactKeys(outcome, ['code', 'kind', 'sourceConsumed']) &&
       resultActionErrors.has(outcome.code as ResultActionErrorCode) && typeof outcome.sourceConsumed === 'boolean'
@@ -1145,7 +1179,7 @@ export function parsePluginInventorySnapshot(value: unknown): PluginInventorySna
 const publicPermissions = new Set<PublicPermission>([
   'selection.read',
   'credentials.youdaoTranslation', 'credentials.baiduOcr', 'credentials.deepseek',
-  'speech.speak', 'files.openText', 'ui.window', 'ui.panel', 'clipboard.write', 'clipboard.paste', 'url.open', 'clipboard.read', 'clipboard.history.read', 'clipboard.history.paste', 'clipboard.history.copy', 'network.https',
+  'process.list', 'process.terminate', 'speech.speak', 'files.openText', 'ui.window', 'ui.panel', 'clipboard.write', 'clipboard.paste', 'url.open', 'clipboard.read', 'clipboard.history.read', 'clipboard.history.paste', 'clipboard.history.copy', 'network.https',
   'files.userSelected', 'files.index.readAll', 'notifications.publish', 'timer.control', 'background.schedule',
 ])
 const publicFaults = new Set<PublicPluginFault>(['runtimeUnavailable', 'consecutiveFailures'])

@@ -109,6 +109,28 @@ fn bundle_icon(path: &Path, plist: &plist::Dictionary) -> Option<String> {
     icon::decode(&bytes)
 }
 
+pub(crate) fn process_icon(bundle: &Path) -> Option<String> {
+    let (_, info) = inspect(bundle.parent()?, bundle)?;
+    bundle_icon(bundle, &info)
+}
+
+pub(crate) fn process_chinese_name(executable: &Path) -> Option<String> {
+    let bin = executable.parent()?;
+    let contents = bin.parent()?;
+    if bin.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
+        return None;
+    }
+    let bundle = contents.parent()?;
+    if !bundle.extension()?.eq_ignore_ascii_case("app") {
+        return None;
+    }
+    let (_, info) = inspect(bundle.parent()?, bundle)?;
+    if info.get("CFBundleExecutable")?.as_string()? != executable.file_name()?.to_str()? {
+        return None;
+    }
+    super::macos_names::chinese_display_name(bundle, &info)
+}
+
 pub(crate) fn application(root: &Path, path: &Path) -> Option<Application> {
     let (target, plist) = inspect(root, path)?;
     let (display_name, search_aliases) = super::macos_names::read(path, &plist)?;

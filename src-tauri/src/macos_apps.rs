@@ -208,6 +208,21 @@ pub(crate) async fn search_apps(
     if completion_origin.is_some() && !service.runtime.available() {
         return Err(Error { code: "searchUnavailable", message: "此平台未启用命令搜索" });
     }
+    if completion_origin.is_none() && stable_command_target.is_none() {
+        let text = query.trim();
+        if let Some(argument) = crate::process_launcher::argument(text)
+            .filter(|_| text == "/kill" || text.starts_with("/kill "))
+        {
+            let settings = app.state::<SettingsStore>().snapshot();
+            let token = service.registry.begin_query(QueryDomain::Application, &invocation_id, query_sequence);
+            return Ok(token.and_then(|token| service.registry.publish_if_latest(
+                token, crate::process_launcher::enabled_entry(argument, &settings).into_iter().collect(), || true,
+                |request_id, items| SearchResponse {
+                    replace_local_results: true, ..search_response(request_id, items)
+                },
+            )));
+        }
+    }
     // The production factory is closed until an isolated transport is verified.
     // Only the installed metadata catalog is read in that configuration; no Runtime worker starts.
     if service.runtime.available() {
@@ -372,6 +387,10 @@ fn publish_catalog_with_links(service: &MacApplications, settings: &SettingsStor
             (item, Some(action))
         }));
     }
+    let builtin_settings = settings.snapshot();
+    if let Some(argument) = crate::process_launcher::argument(query) {
+        entries.extend(crate::process_launcher::enabled_entry(argument, &builtin_settings));
+    }
     if preview {
         let arg = if !command { Some(query) }
             else if query.is_empty() || "/find".starts_with(query) { Some("") }
@@ -399,6 +418,9 @@ fn publish_catalog_with_links(service: &MacApplications, settings: &SettingsStor
     }
     entries.extend(crate::macos_quicklinks::entries(&settings.snapshot(), query, links));
     if let Some(entry) = web_command_entry(settings, query) { entries.push(entry); }
+    if query.is_empty() {
+        entries.extend(crate::process_launcher::enabled_entry("", &builtin_settings));
+    }
     entries.extend(plugins.into_iter().map(|item| catalog_entry(item, _revision)));
     if let Some(entry) = web_entry(settings, query) { entries.push(entry); }
     service.registry.publish_if_latest(token, entries, || true, |id, items| {
@@ -682,6 +704,36 @@ mod platform_app_commands {
         let settings = SettingsStore::load(&f.0.join("settings")).unwrap();
         service.registry.on_show("1".into());
         (f, service, settings)
+    }
+
+    #[test]
+    fn empty_query_includes_unfavorited_process_control() {
+        let (_f, service, settings) = fixture();
+        let token = service.registry.begin_query(QueryDomain::Application, "1", 1).unwrap();
+        let response = publish(&service, &settings, token, "").unwrap();
+        let row = response.items.iter().find(|row| row.title == "/kill").unwrap();
+        assert!(matches!(&row.activation, crate::model::LauncherResultActivation::OpenProcessControl { query } if query.is_empty()));
+        assert_eq!(row.favorite, Some(crate::model::ResultFavorite::builtin(crate::settings::BuiltinFeature::Kill, false)));
+        assert_eq!(service.registry.resolve(&response.request_id, &row.result_id), Ok(ResultAction::OpenProcessControl));
+    }
+
+    #[test]
+    fn disabled_process_control_is_hidden_after_settings_reload_and_can_be_restored() {
+        use crate::settings::BuiltinFeature::Kill;
+        let (f, service, settings) = fixture();
+        settings.set_builtin_feature_favorite(Kill, true).unwrap();
+        settings.set_builtin_feature_enabled(Kill, false).unwrap();
+        let settings = SettingsStore::load(&f.0.join("settings")).unwrap();
+        for (index, query) in ["", "/", "/ki", "/kill", "/kill Chrome"].into_iter().enumerate() {
+            let token = service.registry.begin_query(QueryDomain::Application, "1", index as u64 + 1).unwrap();
+            let response = publish(&service, &settings, token, query).unwrap();
+            assert!(response.items.iter().all(|row| row.title != "/kill"), "{query:?}");
+        }
+        settings.set_builtin_feature_enabled(Kill, true).unwrap();
+        let token = service.registry.begin_query(QueryDomain::Application, "1", 6).unwrap();
+        let response = publish(&service, &settings, token, "").unwrap();
+        let row = response.items.iter().find(|row| row.title == "/kill").unwrap();
+        assert_eq!(row.favorite, Some(crate::model::ResultFavorite::builtin(Kill, true)));
     }
 
     #[test]

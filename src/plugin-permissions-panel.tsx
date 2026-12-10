@@ -9,7 +9,7 @@ import type { LauncherClient, PublicPermission, PublicPluginInventoryItem } from
 import './plugin-permissions-panel.css'
 import { HOST_CREDENTIALS, HOST_CREDENTIAL_CONSENT, SELECTION_CONSENT, SPEECH_CONSENT, isHostCredentialPermission, useHostCredentialStatus } from './host-credential-permissions'
 
-const GROUPS = ['选中文字', '朗读', '网络', '剪贴板', '文件访问', '界面', '通知', '计时器', '后台运行', '主程序密钥'] as const
+const GROUPS = ['进程', '选中文字', '朗读', '网络', '剪贴板', '文件访问', '界面', '通知', '计时器', '后台运行', '主程序密钥'] as const
 const ENGLISH_LABELS: Record<PublicPermission, string> = {
   ...Object.fromEntries(Object.entries(HOST_CREDENTIALS).map(([key, value]) => [key, value.english])) as Record<keyof typeof HOST_CREDENTIALS, string>,
   'speech.speak': 'Local Speech',
@@ -22,6 +22,8 @@ const ENGLISH_LABELS: Record<PublicPermission, string> = {
   'clipboard.history.read': 'Read Clipboard History',
   'clipboard.history.paste': 'Paste Clipboard History',
   'clipboard.history.copy': 'Copy Clipboard History',
+  'process.list': 'List Processes',
+  'process.terminate': 'Terminate Processes',
   'files.openText': 'Read Text Files',
   'files.userSelected': 'Selected Files',
   'files.index.readAll': 'Read File Index',
@@ -43,6 +45,8 @@ const PERMISSIONS: Record<PublicPermission, { group: typeof GROUPS[number]; labe
   'clipboard.history.read': { group: '剪贴板', label: '剪贴板历史读取', description: '启用且授权期间在本机记录可用的历史摘要；不会自动识别敏感来源' },
   'clipboard.history.copy': { group: '剪贴板', label: '剪贴板历史复制', description: '将选定的完整历史记录写入剪贴板' },
   'clipboard.history.paste': { group: '剪贴板', label: '剪贴板历史粘贴', description: '将选定的剪贴板历史粘贴到原应用' },
+  'process.list': { group: '进程', label: '读取进程列表', description: '读取本机运行中进程的名称和 PID' },
+  'process.terminate': { group: '进程', label: '终止进程', description: '用户确认后终止或强制终止选定进程' },
   'files.openText': { group: '文件访问', label: '读取文本文件', description: '选择并读取本地 UTF-8 文本文件（最多 8 KiB）' },
   'files.userSelected': { group: '文件访问', label: '访问所选文件', description: '访问用户选择的文件' },
   'files.index.readAll': { group: '文件访问', label: '读取文件索引', description: '读取文件索引中的内容' },

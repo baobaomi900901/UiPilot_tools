@@ -228,6 +228,8 @@
         "clipboard.write",
         "speech.speak",
         "clipboard.paste",
+        "process.list",
+        "process.terminate",
         "files.openText",
         "url.open",
         "clipboard.read",

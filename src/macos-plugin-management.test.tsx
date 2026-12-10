@@ -299,8 +299,9 @@ it('toggles a whole package from the list without opening details or rewriting c
   await act(async () => resolve(current))
   expect(toggle.getAttribute('aria-checked')).toBe('false')
   expect(host.querySelector('.mac-plugin-detail')).toBeNull()
-  expect(host.querySelector('.public-plugin-command')?.textContent).toBe('/mac-upper+1')
-  expect(host.querySelector('.public-plugin-command')?.getAttribute('title')).toBe('upper: /mac-upper · lower: /demo-lower')
+  const command = toggle.closest('article')?.querySelector('.public-plugin-command')
+  expect(command?.textContent).toBe('/mac-upper+1')
+  expect(command?.getAttribute('title')).toBe('upper: /mac-upper · lower: /demo-lower')
   expect(onStatusChange).toHaveBeenLastCalledWith({ message: '插件已停用，命令和设置已保留。', tone: 'success' })
   expect(client.command).not.toHaveBeenCalled()
   expect(client.permission).not.toHaveBeenCalled()
@@ -394,12 +395,21 @@ it('manages supported Mac builtins separately, filters them, and keeps toggle fo
   let items = [
     { feature: 'webSearch' as const, name: '网页搜索', command: '/web-search', enabled: true },
     { feature: 'quicklinks' as const, name: '快速链接', command: '/quicklinks', enabled: true },
+    { feature: 'screenshot' as const, name: '区域截图', command: '/screenshot', enabled: true },
+    { feature: 'kill' as const, name: '终止进程', command: '/kill', enabled: true },
   ]
   const client = { ...fixture(), listBuiltins: vi.fn(async () => items), builtinEnabled: vi.fn(async (input: { feature: string; enabled: boolean }) => {
     items = items.map(item => item.feature === input.feature ? { ...item, enabled: input.enabled } : item); return items
   }) }
   const { onStatusChange } = await render(client)
   const toggle = button('启用内置功能：网页搜索')
+  for (const item of items) {
+    const entry = host.querySelector(`[data-builtin-feature="${item.feature}"]`)!
+    expect(entry.querySelector('h3')?.textContent).toBe(item.command)
+    expect(entry.querySelector('.public-plugin-builtin-description')?.textContent).toBe(item.name)
+    expect(entry.querySelector(`[data-result-icon-kind="${item.feature}"]`)).not.toBeNull()
+    expect(entry.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true')
+  }
   expect(toggle).toBeDefined()
   toggle.focus(); await act(async () => toggle.click())
   expect(document.activeElement).toBe(toggle)
@@ -411,6 +421,12 @@ it('manages supported Mac builtins separately, filters them, and keeps toggle fo
   await input('搜索插件名称或启动命令', '/quicklinks')
   expect(button('启用内置功能：网页搜索')).toBeUndefined()
   expect(button('启用内置功能：快速链接')).toBeDefined()
+  expect(host.querySelector('[data-builtin-feature="kill"]')).toBeNull()
+  await input('搜索插件名称或启动命令', '/KILL')
+  expect(host.querySelector('[data-builtin-feature="kill"] h3')?.textContent).toBe('/kill')
+  await click('启用内置功能：终止进程')
+  expect(client.builtinEnabled).toHaveBeenLastCalledWith({ feature: 'kill', enabled: false })
+  expect(button('启用内置功能：终止进程').getAttribute('aria-checked')).toBe('false')
   expect(host.textContent).not.toContain('没有匹配的插件')
 })
 

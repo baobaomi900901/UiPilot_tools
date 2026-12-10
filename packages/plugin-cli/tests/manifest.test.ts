@@ -816,3 +816,20 @@ it('requires speech to be a Host 0.18 submit Panel capability', () => {
   expect(validate({ ...value, supportedPlatforms: ['windows', 'macos'] })).toMatchObject({ ok: true })
   expect(validate({ ...value, command: { ...value.command, outputMode: 'mainResult' } })).toMatchObject({ ok: false })
 })
+
+it('validates process list and user-selected termination for the two desktop hosts', () => {
+  const pkg = {
+    ...timerManifest(), minimumHostVersion: '0.22.1', supportedPlatforms: ['windows', 'macos'],
+    command: {defaultName: 'process-demo', activationMode: 'submit', outputMode: 'mainResult', inputRequired: false},
+    runtime: {entry: 'dist/runtime.js', resultActions: true}, window: undefined,
+    permissions: ['process.list', 'process.terminate'],
+  }
+  for (const platform of ['windows', 'macos'] as const) {
+    const check = (p: unknown) => validateManifest(Buffer.from(JSON.stringify(p)), platform,
+      undefined, platform === 'macos' ? 'macos-signed' : undefined).ok
+    expect(check(pkg)).toBe(true)
+    expect(check({...pkg, permissions: ['process.list'], runtime: {entry: 'dist/runtime.js'}})).toBe(true)
+    expect(check({...pkg, permissions: ['process.terminate']})).toBe(false)
+    expect(check({...pkg, runtime: {entry: 'dist/runtime.js'}})).toBe(false)
+  }
+})
