@@ -55,6 +55,10 @@ pub(crate) async fn freeze_snapshot() -> Option<Snapshot> {
             if snapshot.complete {
                 return Some(snapshot);
             }
+            #[cfg(feature = "macos-plugin-local-qa")]
+            if crate::local_launcher_smoke::screenshot_tracing() {
+                crate::local_launcher_smoke::screenshot_trace(&format!("freezeIncomplete:{:?}", snapshot.cg_diagnostics));
+            }
         }
         if attempt < 2 {
             tokio::time::sleep(Duration::from_millis(18)).await;
@@ -269,7 +273,19 @@ impl Elements {
         if self.cancel.is_cancelled() {
             return None;
         }
-        let current = current_snapshot(masks.clone()).await?;
+        let current = current_snapshot(masks.clone()).await.or_else(|| {
+            #[cfg(feature = "macos-plugin-local-qa")]
+            crate::local_launcher_smoke::screenshot_trace("currentSnapshotUnavailable");
+            None
+        })?;
+        #[cfg(feature = "macos-plugin-local-qa")]
+        if crate::local_launcher_smoke::screenshot_tracing() {
+            for observation in [&self.after, &current] {
+                if let Err(reason) = model::stable_window_at_reason(&self.before, observation, point) {
+                    crate::local_launcher_smoke::screenshot_trace(&format!("stableWindow:{reason}:{:?}", observation.cg_diagnostics));
+                }
+            }
+        }
         let strict_target = model::stable_window_at(&self.before, &self.after, point)
             .filter(|target| model::stable_window_at(&self.before, &current, point) == Some(*target));
         let surface = self.surface.as_ref().filter(|_| strict_target.is_none()
@@ -288,6 +304,8 @@ impl Elements {
             return None;
         }
         if matches!(*connection, Connection::Unstarted) {
+            #[cfg(feature = "macos-plugin-local-qa")]
+            crate::local_launcher_smoke::screenshot_trace("providerStart");
             *connection = Connection::Retired;
             let helper = tauri::async_runtime::spawn_blocking(|| embedded_helper("mac-acc-provider", PROVIDER_SHA)).await.ok()??;
             let mut provider = Provider::spawn(&helper).ok()?;
@@ -300,13 +318,20 @@ impl Elements {
             }.await;
             match apps {
                 Ok(apps) => *connection = Connection::Running(Box::new(Worker { provider, apps, directory: None })),
-                Err(_) => {
+                Err(error) => {
+                    #[cfg(feature = "macos-plugin-local-qa")]
+                    if crate::local_launcher_smoke::screenshot_tracing() {
+                        crate::local_launcher_smoke::screenshot_trace(&format!("providerHandshake:{error}"));
+                    }
+                    let _ = error;
                     provider.shutdown().await;
                     return None;
                 }
             }
         }
         let Connection::Running(worker) = &mut *connection else { return None; };
+        #[cfg(feature = "macos-plugin-local-qa")]
+        crate::local_launcher_smoke::screenshot_trace("providerReady");
         let tag = format!("shot/{}/{sequence}", &token[..12]);
         let started = Instant::now();
         let hit = async {
@@ -332,7 +357,13 @@ impl Elements {
             Ok(None)
         }.await;
         let (candidate, directory) = match hit {
-            Ok(value) => value?,
+            Ok(value) => {
+                #[cfg(feature = "macos-plugin-local-qa")]
+                if value.is_none() {
+                    crate::local_launcher_smoke::screenshot_trace("providerReturnedNoElement");
+                }
+                value?
+            }
             Err(error) if error.starts_with("rpc:") && error != "rpc:permission_denied" => {
                 // Drop stale directory state before the next request.
                 worker.reset_directory().await.ok()?;

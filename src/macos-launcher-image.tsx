@@ -13,6 +13,7 @@ export interface LauncherImagePreview {
 export type ImagePasteSource = { kind: 'bytes'; mimeType: string; bytes: number[] }
 
 export interface ImageCommand { panel?: boolean; pluginId: string; commandId: string; name: string; displayName?: string; disabledReason?: string | null; runnable?: boolean }
+export const canRunImageCommand = (command: ImageCommand) => command.runnable === true && !command.disabledReason
 export interface MacLauncherImageClient {
   commands?(invocationId: string, sequence: number): Promise<ImageCommand[]>
   import(invocationId: string, sequence: number, source: ImagePasteSource, displayedImageId?: string, panelEpoch?: string): Promise<LauncherImagePreview>
@@ -31,6 +32,7 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
   const launcherQuery = useRef(initialQuery)
   useLayoutEffect(() => { launcherQuery.current = initialQuery }, [initialQuery])
   const [commands, setCommands] = useState<ImageCommand[]>([])
+  const [preferredCommand, setPreferredCommand] = useState<ImageCommand>()
   const [resultsSequence, setResultsSequence] = useState<number>()
   const recognizing = useRef(false)
   const searched = useRef(false)
@@ -42,6 +44,7 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
     setComposingFilter(false)
     recognizing.current = searched.current = false
     setCommands([])
+    setPreferredCommand(undefined)
     setResultsSequence(undefined)
     setImage(undefined)
     setStatus('')
@@ -96,7 +99,8 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
   }
 
   const run = async (command: ImageCommand) => {
-    if (!image || !submit || recognizing.current || !command.runnable || command.disabledReason || !commands.includes(command)) return
+    if (!image || !submit || recognizing.current || !canRunImageCommand(command) || !commands.includes(command)) return
+    setPreferredCommand(command)
     const ticket = sequence.current
     recognizing.current = searched.current = true
     setResultsSequence(undefined)
@@ -114,8 +118,20 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
       if (current()) recognizing.current = false
     }
   }
-  const filtered = composingFilter ? [] : commands.filter(row => row.name.startsWith(query.trim()) ||
-    row.displayName?.toLowerCase().includes(query.trim().toLowerCase()))
+  const filter = query.trim().replace(/^\//, '').toLowerCase()
+  const filtered = composingFilter ? [] : commands.filter(row => row.name.toLowerCase().startsWith(filter) ||
+    row.displayName?.toLowerCase().includes(filter))
+  const runnable = filtered.filter(canRunImageCommand)
+  const selected = preferredCommand && runnable.includes(preferredCommand) ? preferredCommand : runnable[0]
+  const move = (key: 'ArrowUp' | 'ArrowDown') => {
+    if (!selected || recognizing.current) return
+    const offset = key === 'ArrowUp' ? -1 : 1
+    setPreferredCommand(runnable[(runnable.indexOf(selected) + offset + runnable.length) % runnable.length])
+  }
+  const returnToCommands = () => {
+    setResultsSequence(undefined)
+    setStatus('选择图片插件命令')
+  }
   const edit = (record: ClassifiedTextRecord) => {
     let value: string
     if (record.kind === 'compositionStart') {
@@ -158,5 +174,5 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
       if (ticket === sequence.current) setStatus('无法清除图片')
     })
   }
-  return { paste, image, status: composingFilter ? '' : status === '选择图片插件命令' && !filtered.length ? '没有匹配的图片插件命令' : status, clear, run, query, edit, composingFilter, commands: filtered, resultsSequence, capturing: status === '正在读取图片' }
+  return { paste, image, status: composingFilter ? '' : status === '选择图片插件命令' && !filtered.length ? '没有匹配的图片插件命令' : status, clear, run, query, edit, composingFilter, commands: filtered, selected, move, returnToCommands, resultsSequence, capturing: status === '正在读取图片', busy: status === '正在识别图片' }
 }

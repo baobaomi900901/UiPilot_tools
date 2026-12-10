@@ -4,7 +4,7 @@ use crate::macos_keychain::{
 };
 use crate::public_plugins::HostCredentialMetadata;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use tauri::{Manager, WebviewWindow};
@@ -22,6 +22,8 @@ struct Row {
     enabled: bool,
     saved: Option<u64>,
     pending: bool,
+    #[serde(default, skip_serializing_if = "CredentialStorage::is_keychain")]
+    storage: CredentialStorage,
 }
 impl Document {
     fn inventory(&self) -> Inventory {
@@ -36,6 +38,7 @@ impl Document {
                     enabled: row.enabled,
                     configured: !row.pending && row.saved.is_some(),
                     needs_review: row.pending,
+                    storage: row.storage,
                 })
                 .collect(),
         }
@@ -66,17 +69,31 @@ pub(crate) type Retire = Arc<dyn Fn() + Send + Sync>;
 pub(crate) struct Store<B: Backend> {
     uses: Mutex<BTreeMap<Service, Vec<std::sync::Weak<dyn Fn() + Send + Sync>>>>,
     path: PathBuf,
+    login_keychain: bool,
     vault: Vault<B>,
     state: Mutex<State>,
 }
 type NativeStore = Arc<Store<NativeKeychain>>;
+
+impl Store<NativeKeychain> {
+    pub(crate) fn for_host(path: PathBuf, home: &Path, identifier: &str) -> Self {
+        let backend = NativeKeychain::for_host_credentials(home, identifier);
+        let login_keychain = backend.uses_login_keychain();
+        let mut store = Self::new(path, backend);
+        store.login_keychain = login_keychain;
+        store
+    }
+}
 fn owner(service: Service) -> Owner {
-    Owner::Host(match service {
+    Owner::Host(host_service(service))
+}
+fn host_service(service: Service) -> HostService {
+    match service {
         Service::YoudaoTranslation => HostService::YoudaoTranslation,
         Service::BaiduTranslation => HostService::BaiduTranslation,
         Service::BaiduOcr => HostService::BaiduOcr,
         Service::Deepseek => HostService::Deepseek,
-    })
+    }
 }
 fn vault_error(error: VaultError) -> Error {
     let code = match error {
@@ -94,6 +111,7 @@ impl<B: Backend> Store<B> {
     pub(crate) fn new(path: PathBuf, backend: B) -> Self {
         Self {
             path,
+            login_keychain: false,
             uses: Mutex::default(),
             vault: Vault::new(backend),
             state: Mutex::new(State {
@@ -102,6 +120,45 @@ impl<B: Backend> Store<B> {
             }),
         }
     }
+    fn with_local<T>(
+        &self,
+        service: Service,
+        operation: impl FnOnce(&HostCredentialMetadata, &str) -> Result<T, ()>,
+    ) -> Result<T, VaultError> {
+        let guard = self.state.lock().map_err(|_| VaultError::Unavailable)?;
+        let file = guard.file.as_ref().ok_or(VaultError::Unavailable)?;
+        operation(file, &host_service(service).name().to_ascii_lowercase())
+            .map_err(|_| VaultError::Unavailable)
+    }
+    fn read_secret(&self, service: Service, storage: CredentialStorage) -> Result<Option<SecretBytes>, VaultError> {
+        match storage {
+            CredentialStorage::LocalFile => self.with_local(service, HostCredentialMetadata::read_local),
+            CredentialStorage::Keychain => {
+                let token = self.vault.authorize(owner(service))?;
+                self.vault.read(&token, "record")
+            }
+        }
+    }
+    fn write_or_delete_secret(
+        &self,
+        service: Service,
+        storage: CredentialStorage,
+        bytes: Option<&SecretBytes>,
+    ) -> Result<(), VaultError> {
+        if storage == CredentialStorage::Keychain {
+            let token = self.vault.authorize(owner(service))?;
+            match bytes {
+                Some(bytes) => self.vault.write(&token, "record", bytes)?,
+                None => { self.vault.delete(&token, "record")?; }
+            }
+            return Ok(());
+        } else if let Some(bytes) = bytes {
+            return self.with_local(service, |file, owner| file.write_local(owner, bytes))
+                .map_err(|_| VaultError::MutationUnconfirmed);
+        }
+        self.with_local(service, HostCredentialMetadata::delete_local)
+            .map_err(|_| VaultError::MutationUnconfirmed)
+    }
     fn access<T>(
         &self,
         action: impl FnOnce(&mut Document, &mut bool) -> Result<(T, bool), Error>,
@@ -109,7 +166,8 @@ impl<B: Backend> Store<B> {
         let mut guard = self.state.lock().map_err(|_| Error::storage())?;
         let State { file, writing } = &mut *guard;
         if file.is_none() {
-            *file = Some(HostCredentialMetadata::open(&self.path).map_err(|_| Error::storage())?);
+            *file = Some(HostCredentialMetadata::open(&self.path, self.login_keychain)
+                .map_err(|_| Error::storage())?);
         }
         let file = file.as_mut().ok_or_else(Error::storage)?;
         let old = file.read().map_err(|_| Error::storage())?;
@@ -189,7 +247,7 @@ impl<B: Backend> Store<B> {
             &'static str,
         >,
     ) -> Result<crate::public_plugins::network::PluginNetworkRequest, &'static str> {
-        let version = |doc: &Document| -> Result<u64, Error> {
+        let version = |doc: &Document| -> Result<(u64, CredentialStorage), Error> {
             let unavailable = |code| Error {
                 code,
                 message: "Service credential is unavailable",
@@ -207,21 +265,16 @@ impl<B: Backend> Store<B> {
             if !row.enabled {
                 return Err(unavailable("credentialDisabled"));
             }
-            Ok(saved)
+            Ok((saved, row.storage))
         };
-        let (revision, saved) = self
+        let (revision, (saved, storage)) = self
             .access(|doc, _| Ok(((doc.revision, version(doc)?), false)))
             .map_err(|e| match e.code {
                 "credentialNotConfigured" | "credentialDisabled" => e.code,
                 _ => "credentialUnavailable",
             })?;
-        let token = self
-            .vault
-            .authorize(owner(service))
-            .map_err(|_| "credentialUnavailable")?;
         let bytes = self
-            .vault
-            .read(&token, "record")
+            .read_secret(service, storage)
             .map_err(|_| "credentialUnavailable")?
             .ok_or("credentialUnavailable")?;
         let stored: SecretRecord =
@@ -235,7 +288,7 @@ impl<B: Backend> Store<B> {
         }
         let request = prepare(&stored.record.values)?;
         self.access(|doc, _| {
-            if doc.revision != revision || version(doc)? != saved {
+            if doc.revision != revision || version(doc)? != (saved, storage) {
                 return Err(Error::stale());
             }
             let mut uses = self.uses.lock().map_err(|_| Error::storage())?;
@@ -290,6 +343,7 @@ impl<B: Backend> Store<B> {
                     enabled: false,
                     saved: None,
                     pending: false,
+                    storage: CredentialStorage::Keychain,
                 },
             );
             Ok(())
@@ -322,10 +376,11 @@ impl<B: Backend> Store<B> {
         expected: &str,
         service: Service,
         candidate: Option<Record>,
+        requested_storage: Option<CredentialStorage>,
     ) -> Result<Inventory, Error> {
-        // Commit a disabled pending marker before any Keychain call. An interrupted change
+        // Commit a disabled pending marker before changing a secret. An interrupted change
         // remains visible for explicit repair. The store mutex never covers a native call.
-        let (pending, previous) = self.access(|doc, writing| {
+        let (pending, previous, storage) = self.access(|doc, writing| {
             doc.check(expected)?;
             if *writing {
                 return Err(Error::stale());
@@ -335,12 +390,12 @@ impl<B: Backend> Store<B> {
             self.retire(service)?;
             row.enabled = false;
             row.pending = true;
+            row.storage = requested_storage.unwrap_or(row.storage);
             doc.revision = doc.revision.checked_add(1).ok_or_else(Error::storage)?;
             *writing = true;
-            Ok(((doc.revision, previous), true))
+            Ok(((doc.revision, previous, row.storage), true))
         })?;
         let result = (|| {
-            let token = self.vault.authorize(owner(service)).map_err(vault_error)?;
             let saving = candidate.is_some();
             let mutation = if let Some(record) = candidate {
                 let row = Row {
@@ -348,6 +403,7 @@ impl<B: Backend> Store<B> {
                     enabled: record.enabled,
                     saved: Some(pending),
                     pending: false,
+                    storage,
                 };
                 let bytes = SecretBytes::new(
                     serde_json::to_vec(&SecretRecord {
@@ -356,12 +412,20 @@ impl<B: Backend> Store<B> {
                     })
                     .map_err(|_| Error::storage())?,
                 );
-                self.vault
-                    .write(&token, "record", &bytes)
+                self.write_or_delete_secret(service, storage, Some(&bytes))
                     .map(|()| Some(row))
             } else {
-                self.vault.delete(&token, "record").map(|_| None)
-            };
+                self.write_or_delete_secret(service, storage, None).map(|()| None)
+            }.and_then(|row| {
+                // Discard a prior local copy only after the Keychain mutation succeeds.
+                if storage == CredentialStorage::Keychain
+                    && (previous.storage == CredentialStorage::LocalFile || previous.pending)
+                {
+                    self.with_local(service, HostCredentialMetadata::delete_local)
+                        .map_err(|_| VaultError::MutationUnconfirmed)?;
+                }
+                Ok(row)
+            });
             // A missing entitlement is returned directly from the mutation call.
             // Its rejection leaves the old item intact. Every ambiguous failure
             // keeps the durable pending marker and the service disabled.
@@ -402,6 +466,7 @@ impl<B: Backend> Store<B> {
             return Err(Error::invalid_input());
         }
         let row = self.snapshot(&input.expected_revision, input.service)?;
+        let storage_changed = input.storage.is_some_and(|target| target != row.storage);
         let mut candidate = Record {
             service: input.service,
             name: input.name.trim().into(),
@@ -409,6 +474,7 @@ impl<B: Backend> Store<B> {
             values: BTreeMap::new(),
         };
         if !row.pending
+            && !storage_changed
             && row.saved.is_some()
             && input
                 .service
@@ -416,14 +482,9 @@ impl<B: Backend> Store<B> {
                 .iter()
                 .any(|k| input.values.get(*k).is_none_or(String::is_empty))
         {
-            let token = self
-                .vault
-                .authorize(owner(input.service))
-                .map_err(vault_error)?;
             let bytes = self
-                .vault
-                .read(&token, "record")
-                .map_err(vault_error)?
+                .read_secret(input.service, row.storage)
+                .map_err(|error| if row.storage == CredentialStorage::LocalFile { Error::storage() } else { vault_error(error) })?
                 .ok_or_else(Error::missing)?;
             let mut old: SecretRecord =
                 serde_json::from_slice(bytes.as_bytes()).map_err(|_| Error::missing())?;
@@ -493,7 +554,7 @@ pub(crate) async fn delete_credential(
 ) -> Result<Inventory, Error> {
     let store = trusted(&window)?;
     let input: MutationInput = parse_input(input)?;
-    work(move || store.change_secret(&input.expected_revision, input.service, None)).await
+    work(move || store.change_secret(&input.expected_revision, input.service, None, None)).await
 }
 #[tauri::command]
 pub(crate) async fn save_credential(
@@ -504,11 +565,12 @@ pub(crate) async fn save_credential(
     let input: SaveInput = parse_input(input)?;
     let service = input.service;
     let expected = input.expected_revision.clone();
+    let storage = input.storage;
     let candidate = work(move || store.prepare(&input)).await?;
     trusted(&window)?;
     providers::verify(candidate.clone()).await?;
     let store = trusted(&window)?;
-    work(move || store.change_secret(&expected, service, Some(candidate))).await
+    work(move || store.change_secret(&expected, service, Some(candidate), storage)).await
 }
 
 #[cfg(test)]

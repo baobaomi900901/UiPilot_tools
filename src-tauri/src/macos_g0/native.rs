@@ -33,6 +33,7 @@ use tauri::WebviewWindow;
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> CFArrayRef;
+    fn CGWindowLevelForKey(key: i32) -> i32;
     fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut NSRect) -> bool;
     fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
     fn CGDisplayBounds(display: u32) -> NSRect;
@@ -75,14 +76,20 @@ pub fn is_same_notification_center(pid: u32, expected_launch: &str) -> bool {
 }
 
 fn same_running_image(pid: u32, expected_launch: &str, matches: impl FnOnce(&std::path::Path) -> bool) -> bool {
-    if pid == 0 || pid > i32::MAX as u32 || launch_id(pid).as_deref() != Some(expected_launch) { return false; }
+    launch_id(pid).as_deref() == Some(expected_launch)
+        && running_image_matches(pid, matches)
+        && launch_id(pid).as_deref() == Some(expected_launch)
+}
+
+fn running_image_matches(pid: u32, matches: impl FnOnce(&std::path::Path) -> bool) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 { return false; }
     let mut buffer = [0u8; 4096];
     let len = unsafe { libc::proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
     if len <= 0 || len as usize >= buffer.len() { return false; }
     use std::os::unix::ffi::OsStrExt;
     let end = buffer[..len as usize].iter().position(|b| *b == 0).unwrap_or(len as usize);
     let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&buffer[..end]));
-    matches(path) && launch_id(pid).as_deref() == Some(expected_launch)
+    matches(path)
 }
 
 fn reconcile_identity(first: Option<(String, u128)>, second: Option<(String, u128)>, captured_micros: u128,
@@ -157,6 +164,13 @@ pub fn layout() -> Result<Vec<Display>, String> {
         Ok(result)
     }
 }
+fn window_alpha(value: f64) -> Option<f64> {
+    // WindowServer can report an opaque window one Float32 step above 1.0.
+    (0.0..=1.0 + f64::from(f32::EPSILON))
+        .contains(&value)
+        .then(|| value.min(1.0))
+}
+
 fn decode_window(d: &CFDictionary<CFString, CFType>) -> Result<Option<CgWindow>, &'static str> {
     let get = |key| {
         d.find(&unsafe { CFString::wrap_under_get_rule(key) })
@@ -180,7 +194,7 @@ fn decode_window(d: &CFDictionary<CFString, CFType>) -> Result<Option<CgWindow>,
     let alpha = get(unsafe { kCGWindowAlpha })
         .and_then(|v| v.downcast::<CFNumber>())
         .and_then(|v| v.to_f64())
-        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .and_then(window_alpha)
         .ok_or("invalid_alpha")?;
     let bounds = get(unsafe { kCGWindowBounds })
         .and_then(|v| v.downcast::<CFDictionary>())
@@ -232,6 +246,27 @@ fn window_list(
     Ok(windows)
 }
 
+fn is_window_server_path(path: &std::path::Path) -> bool {
+    matches!(path.to_str(), Some(
+        "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer"
+        | "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
+    ))
+}
+
+fn exclude_system_cursor(
+    all: &mut Vec<CgWindow>,
+    onscreen: &mut Vec<CgWindow>,
+    level: i32,
+    verified_window_server: impl Fn(u32) -> bool,
+) {
+    let owner = all.iter().chain(onscreen.iter())
+        .find(|window| window.layer == level && verified_window_server(window.pid))
+        .map(|window| window.pid);
+    let keep = |window: &CgWindow| window.layer != level || Some(window.pid) != owner;
+    all.retain(keep);
+    onscreen.retain(keep);
+}
+
 pub fn snapshot() -> Result<Snapshot, String> { snapshot_impl(false) }
 /// Freeze observations additionally recheck every process identity; hot-path P
 /// performs one lookup per PID and retains the start-time barrier.
@@ -267,6 +302,13 @@ fn snapshot_impl(recheck_identities: bool) -> Result<Snapshot, String> {
     for window in all.iter_mut().chain(onscreen.iter_mut()) {
         window.launch_id = verified.get(&window.pid).cloned().flatten();
     }
+    // Frozen frames omit the cursor. WindowServer can still list its moving
+    // surface at the cursor level, where it would mask every target under it.
+    const CURSOR_LEVEL_KEY: i32 = 19; // kCGCursorWindowLevelKey
+    let cursor_level = unsafe { CGWindowLevelForKey(CURSOR_LEVEL_KEY) };
+    exclude_system_cursor(&mut all, &mut onscreen, cursor_level, |pid| {
+        running_image_matches(pid, is_window_server_path)
+    });
     let elapsed_wall = SystemTime::now().duration_since(UNIX_EPOCH).ok()
         .and_then(|end| end.checked_sub(wall));
     if elapsed_wall.is_none_or(|elapsed| elapsed.abs_diff(clock.elapsed()) > std::time::Duration::from_millis(100)) {
@@ -700,6 +742,55 @@ mod sampling_identity_tests {
     }
 
     use super::*;
+    #[test]
+    fn window_server_alpha_roundoff_keeps_opaque_window_in_catalog() {
+        let opaque_roundoff = 1.0 + f64::from(f32::EPSILON);
+        assert_eq!(window_alpha(opaque_roundoff), Some(1.0));
+        assert_eq!(window_alpha(0.5), Some(0.5));
+        for invalid in [1.0 + 2.0 * f64::from(f32::EPSILON), -f64::EPSILON, f64::NAN, f64::INFINITY] {
+            assert_eq!(window_alpha(invalid), None);
+        }
+    }
+
+    #[test]
+    fn system_cursor_does_not_cover_a_target_or_hide_other_overlays() {
+        const CURSOR: i32 = 2_147_483_630;
+        let window = |id, pid, layer, x| CgWindow {
+            id,
+            pid,
+            layer,
+            launch_id: Some(format!("p{pid}")),
+            onscreen: true,
+            alpha: 1.,
+            bounds: Rect { x, y: 0., width: 20., height: 20. },
+        };
+        let mut cursor = window(1, 10, CURSOR, 0.);
+        cursor.launch_id = None; // The caller cannot read WindowServer's start time.
+        let target = window(2, 20, 0, 0.);
+        let foreign = window(3, 30, CURSOR, 30.);
+        let system_overlay = window(4, 10, 25, 60.);
+        let mut all = vec![cursor.clone(), target, foreign, system_overlay];
+        let mut onscreen = all.clone();
+        onscreen[0].bounds.x = 1.; // The cursor can move between observations.
+        exclude_system_cursor(&mut all, &mut onscreen, CURSOR, |pid| pid == 10);
+        let (windows, mismatch) = model::order_cg_windows(
+            all.into_iter().map(|window| (window.id, window)).collect(),
+            onscreen,
+        );
+        assert_eq!(mismatch.total(), 0);
+        let snapshot = Snapshot {
+            complete: true,
+            displays: vec![],
+            windows,
+            cg_diagnostics: BTreeMap::new(),
+        };
+        assert_eq!(model::stable_window_at(&snapshot, &snapshot, Point { x: 5., y: 5. }).unwrap().id, 2);
+        for x in [35., 65.] {
+            assert_eq!(model::stable_window_at_reason(&snapshot, &snapshot, Point { x, y: 5. }), Err("front_layer_nonzero"));
+        }
+        assert!(!is_window_server_path(std::path::Path::new("/Applications/Fake.app/WindowServer")));
+    }
+
     #[test]
     fn native_event_coordinates_keep_fractional_screen_position() {
         assert_eq!(global_event_point(NSPoint::new(-100.25, 40.75), 1000.), Some(Point { x: -100.25, y: 959.25 }));

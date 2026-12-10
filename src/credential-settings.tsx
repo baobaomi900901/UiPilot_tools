@@ -1,9 +1,9 @@
-import { Button, Dropdown, Form, Input, Modal, Spin, Switch, Tooltip } from 'antd'
+import { Button, Dropdown, Form, Input, Modal, Radio, Spin, Switch, Tooltip } from 'antd'
 import type { InputRef } from 'antd'
 import { ArrowLeft, BrainCircuit, KeyRound, Languages, Plus, RefreshCw, ScanText, Search, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { Ref } from 'react'
-import type { CredentialClient, CredentialEntry, CredentialInventory, CredentialService } from './credential-protocol'
+import type { CredentialClient, CredentialEntry, CredentialInventory, CredentialService, CredentialStorage } from './credential-protocol'
 import './credential-settings.css'
 
 const groups = [
@@ -21,7 +21,7 @@ const errors: Record<string, string> = {
   keychainLocked: '钥匙串已锁定，无法确认凭据状态。请解锁后重试。', keychainUnavailable: '钥匙串不可用，无法确认凭据状态。',
   keychainMissingEntitlement: '当前 Mac 版缺少钥匙串签名授权，无法访问这项凭据。',
   validatedCredentialMissingEntitlement: '服务验证通过。当前 Mac 版缺少钥匙串签名授权，凭据未保存。',
-  credentialWriteUnconfirmed: '无法确认钥匙串更改，请重新验证或删除此配置。',
+  credentialWriteUnconfirmed: '无法确认凭据已保存，请重新验证或删除此配置。',
   invalidInput: '请检查名称和必填凭据。', staleInventory: '配置已变化，已刷新列表。请核对后重新保存。',
   notConfigured: '请先验证并保存凭据，再启用此配置。', credentialUnavailable: '已保存的凭据不可用，请重新填写。',
   invalidCredentials: '凭据验证未通过，请检查后重试。', networkFailed: '无法连接验证服务，请检查网络后重试。',
@@ -33,8 +33,9 @@ function errorCode(error: unknown): string {
 export interface CredentialSettingsStatus { message: string; tone: 'default' | 'success' | 'error'; detail: boolean }
 export interface CredentialSettingsHandle { requestLeave: (action: () => void) => void; back: () => boolean }
 
-export function CredentialSettings({ client, ref, onStatusChange }: {
+export function CredentialSettings({ client, mac = false, ref, onStatusChange }: {
   client?: CredentialClient
+  mac?: boolean
   ref?: Ref<CredentialSettingsHandle>
   onStatusChange?: (status: CredentialSettingsStatus) => void
 }) {
@@ -44,6 +45,7 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
   const [name, setName] = useState('')
   const [originalName, setOriginalName] = useState('')
   const [values, setValues] = useState<Record<string, string>>({})
+  const [draftStorage, setDraftStorage] = useState<CredentialStorage>()
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -60,7 +62,10 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
   const search = useRef<InputRef>(null)
   const detailBack = useRef<HTMLButtonElement | null>(null)
   const item = inventory?.items.find((candidate) => candidate.service === selected)
-  const dirty = name !== originalName || Object.values(values).some((value) => value !== '')
+  const savedStorage = item?.storage ?? 'keychain'
+  const storage = draftStorage ?? savedStorage
+  const storageChanged = mac && storage !== savedStorage
+  const dirty = name !== originalName || storageChanged || Object.values(values).some((value) => value !== '')
   const missing = (Object.keys(services) as CredentialService[]).filter((service) => !inventory?.items.some((item) => item.service === service))
 
   const publish = useCallback((next: CredentialInventory) => {
@@ -84,6 +89,7 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
   useEffect(() => {
     live.current = true; epoch.current++; current.current = null; setInventory(null); busy.current = false; setPending(false)
     setSelected(null); setName(''); setOriginalName(''); setValues({}); setRemoving(null); setLeaveAction(null)
+    setDraftStorage(undefined)
     setNotice({ message: '', tone: 'default' })
     void reload()
     return () => { live.current = false; epoch.current++; readSequence.current++ }
@@ -102,6 +108,7 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
 
   const closeDetail = () => {
     setSelected(null); setName(''); setOriginalName(''); setValues({}); setNotice({ message: '', tone: 'default' })
+    setDraftStorage(undefined)
     const service = selected
     requestAnimationFrame(() => {
       const origin = listOrigin.current
@@ -149,18 +156,22 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
   const open = (entry: CredentialEntry) => {
     listOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setSelected(entry.service); setName(entry.name); setOriginalName(entry.name); setValues({}); setNotice({ message: '', tone: 'default' })
+    setDraftStorage(undefined)
   }
   const save = () => {
     if (!item || !client || !current.current) return
     const submittedName = name.trim()
     const submittedValues = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== ''))
-    void mutate(() => client.save({ service: item.service, name: submittedName, values: submittedValues, expectedRevision: current.current!.revision }), '验证成功，已保存', (next) => {
+    void mutate(() => client.save({ service: item.service, name: submittedName, values: submittedValues,
+      expectedRevision: current.current!.revision, ...(storageChanged ? { storage } : {}) }), '验证成功，已保存', (next) => {
       const saved = next.items.find((entry) => entry.service === item.service)
       if (!saved) return
       setName(saved.name); setOriginalName(saved.name); setValues({})
+      setDraftStorage(undefined)
     })
   }
-  const canSave = !!item && !!name.trim() && [...name.trim()].length <= 80 && (item.configured || services[item.service].fields.every(({ key }) => values[key]?.trim()))
+  const canKeepSaved = item?.configured && !storageChanged
+  const canSave = !!item && !!name.trim() && [...name.trim()].length <= 80 && (canKeepSaved || services[item.service].fields.every(({ key }) => values[key]?.trim()))
   const locked = pending || loading || !!loadError || !client
   const cancelLeave = () => { leaveFocusReturn.current = leaveAction?.origin ?? null; setLeaveAction(null) }
   const filtered = inventory?.items.filter((entry) => `${entry.name} ${services[entry.service].name}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) ?? []
@@ -182,12 +193,20 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
       </header>
       <Form component="div" layout="horizontal" className="credential-form">
         <Form.Item label="名称" htmlFor="credential-name"><Input id="credential-name" aria-label="名称" value={name} placeholder="请输入配置名称" disabled={locked || !item} onChange={(event) => { setName(event.target.value); setNotice({ message: '', tone: 'default' }) }} /></Form.Item>
+        {mac ? <Form.Item label="存储位置">
+          <Radio.Group value={storage} role="radiogroup" aria-label="存储位置" disabled={locked || !item}
+            onChange={(event) => { setDraftStorage(event.target.value); setNotice({ message: '', tone: 'default' }) }}>
+            <Radio value="keychain">macOS 钥匙串</Radio>
+            <Radio value="localFile">仅保存在本机</Radio>
+          </Radio.Group>
+        </Form.Item> : null}
         {services[selected].fields.map(({ key, label }) => <Form.Item key={key} label={label} htmlFor={`credential-${key}`}>
           <Input.Password id={`credential-${key}`} aria-label={label} value={values[key] ?? ''} autoComplete="off" spellCheck={false} disabled={locked || !item}
-            placeholder={item?.configured ? '已保存，留空保留原值' : `请输入 ${label}`} onChange={(event) => { setValues((previous) => ({ ...previous, [key]: event.target.value })); setNotice({ message: '', tone: 'default' }) }} />
+            placeholder={canKeepSaved ? '已保存，留空保留原值' : `请输入 ${label}`} onChange={(event) => { setValues((previous) => ({ ...previous, [key]: event.target.value })); setNotice({ message: '', tone: 'default' }) }} />
         </Form.Item>)}
         <p className="credential-hint">{services[selected].hint}</p>
-        <p className="credential-hint">{item?.needsReview ? '上次更改的结果待确认。请重新填写后验证，或删除配置。' : item?.configured ? '已保存的凭据不会回填。留空保留原值，输入新值可替换。' : '验证通过后才保存到本机。'}此配置不会自动授予插件网络权限。</p>
+        <p className="credential-hint">{storageChanged ? '切换存储位置需要重新填写全部凭据。' : item?.needsReview ? '上次更改的结果待确认。请重新填写后验证，或删除配置。' : canKeepSaved ? '已保存的凭据不会回填。留空保留原值，输入新值可替换。' : '验证通过后才保存到本机。'}此配置不会自动授予插件网络权限。</p>
+        {mac && storage === 'localFile' ? <p className="credential-hint">使用本机文件可避免钥匙串弹窗。同一 macOS 账号运行的其他程序可能读取此文件。</p> : null}
         {!item && !loading ? <p className="credential-error" role="alert">此配置已被删除，请返回列表。</p> : null}
         <div className="credential-save"><Button type="primary" loading={pending} disabled={locked || !canSave} onClick={save}>验证并保存</Button></div>
       </Form>
@@ -228,7 +247,7 @@ export function CredentialSettings({ client, ref, onStatusChange }: {
       const origin = leaveFocusReturn.current; leaveFocusReturn.current = null
       if (live.current && origin?.isConnected) origin.focus()
     }} onOk={() => {
-      const action = leaveAction?.action; leaveFocusReturn.current = null; setLeaveAction(null); setValues({}); setName(originalName); action?.()
+      const action = leaveAction?.action; leaveFocusReturn.current = null; setLeaveAction(null); setValues({}); setName(originalName); setDraftStorage(undefined); action?.()
     }}><p>本次修改尚未验证保存。放弃后，已保存的配置保持不变。</p></Modal>
   </div>
 }

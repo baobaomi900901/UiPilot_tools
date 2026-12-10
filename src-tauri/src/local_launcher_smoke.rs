@@ -165,6 +165,47 @@ fn enter(main:&WebviewWindow,prefix:&str)->bool {
     evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true,cancelable:true}}));return true"))
 }
 fn stage(name:&str) {println!("{{\"launcherSmokeStage\":\"{name}\"}}");}
+#[cfg(feature = "macos-screenshot-elements")]
+fn screenshot_selected() -> bool {
+    std::env::var("UIPILOT_SCREENSHOT_SMOKE").as_deref() == Ok("1")
+}
+#[cfg(feature = "macos-screenshot-elements")]
+pub(crate) fn screenshot_tracing() -> bool {
+    active() && screenshot_selected()
+}
+#[cfg(feature = "macos-screenshot-elements")]
+pub(crate) fn screenshot_trace(reason: &str) {
+    if screenshot_tracing() {
+        static SEEN: OnceLock<Mutex<std::collections::BTreeSet<String>>> = OnceLock::new();
+        if SEEN.get_or_init(Default::default).lock().unwrap().insert(reason.to_owned()) {
+            println!("{}", serde_json::json!({"screenshotSmokeStage": reason}));
+        }
+    }
+}
+#[cfg(feature = "macos-screenshot-elements")]
+fn screenshot_drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
+    if !show() || !input(main, "launcher-query-", "/screenshot") {
+        return Err("screenshotQuery");
+    }
+    if !wait(|| evaluate(main, "const e=document.querySelector('[role=option][aria-selected=true]');return !!e&&e.textContent.includes('截图')"))
+        || !enter(main, "launcher-query-")
+    {
+        return Err("screenshotDispatch");
+    }
+    stage("screenshotDispatched");
+    let visible = || app.webview_windows().into_iter()
+        .find(|(label, window)| label.starts_with("mac-shot-") && window.is_visible().unwrap_or(false))
+        .map(|(_, window)| window);
+    if !wait(|| visible().is_some_and(|window| evaluate(&window, "return !!document.querySelector('#capture')"))) {
+        return Err("screenshotOverlay");
+    }
+    stage("screenshotOverlay");
+    if !wait(|| visible().is_some_and(|window| evaluate(&window, "return document.querySelector('#capture')?.hasAttribute('data-hover')===true"))) {
+        return Err("screenshotNoHover");
+    }
+    stage("screenshotHoverRendered");
+    Ok(())
+}
 fn query_arrows(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'static str> {
     if !active() || locked_ipc() { return Err("queryArrowOwner"); }
     let invocation = crate::macos_host::visible_invocation(app).ok_or("queryArrowOwner")?;
@@ -224,6 +265,8 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             main.is_visible().unwrap_or(false) && (main.is_focused().unwrap_or(false) || locked_ipc()) &&
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
+    #[cfg(feature = "macos-screenshot-elements")]
+    if screenshot_selected() { return screenshot_drive(app, &main, show); }
     if providers::selected() { return providers::drive(app,&main,show); }
     if workbench::selected() { return workbench::drive(app, &main, show); }
     if storage::selected() { return storage::drive(app, &main, show); }

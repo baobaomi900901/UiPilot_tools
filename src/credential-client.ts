@@ -14,12 +14,15 @@ export function parseCredentialInventory(value: unknown): CredentialInventory | 
   const seen = new Set<string>()
   const items: CredentialInventory['items'] = []
   for (const item of value.items) {
-    if (!record(item) || !exactKeys(item, ['service', 'name', 'enabled', 'configured', ...(item.needsReview === true ? ['needsReview'] : [])]) ||
+    if (!record(item)) return null
+    const storage = item.storage === 'localFile' || item.storage === 'keychain' ? item.storage : undefined
+    if (!exactKeys(item, ['service', 'name', 'enabled', 'configured', ...(item.needsReview === true ? ['needsReview'] : []), ...(storage ? ['storage'] : [])]) ||
       typeof item.service !== 'string' || !services.has(item.service as CredentialService) || seen.has(item.service) ||
       typeof item.name !== 'string' || !item.name.trim() || [...item.name].length > 80 ||
       typeof item.enabled !== 'boolean' || typeof item.configured !== 'boolean' || (item.enabled && !item.configured) || (item.needsReview === true && item.configured)) return null
     seen.add(item.service)
-    items.push({ service: item.service as CredentialService, name: item.name, enabled: item.enabled, configured: item.configured, ...(item.needsReview === true ? { needsReview: true } : {}) })
+    items.push({ service: item.service as CredentialService, name: item.name, enabled: item.enabled, configured: item.configured,
+      ...(item.needsReview === true ? { needsReview: true } : {}), ...(storage ? { storage } : {}) })
   }
   return { revision: value.revision, items }
 }

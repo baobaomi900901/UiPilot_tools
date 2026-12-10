@@ -21,6 +21,7 @@ pub(super) enum FileKind {
     Settings,
     Lifecycle,
     HostCredentials,
+    HostCredentialSecret,
 }
 impl FileKind {
     fn current(self) -> &'static str {
@@ -29,6 +30,7 @@ impl FileKind {
             Self::Settings => "settings.json",
             Self::Lifecycle => "plugins.json",
             Self::HostCredentials => "services.json",
+            Self::HostCredentialSecret => "credential.json",
         }
     }
     fn stage(self) -> &'static str {
@@ -37,6 +39,7 @@ impl FileKind {
             Self::Settings => "settings.pending",
             Self::Lifecycle => "plugins.pending",
             Self::HostCredentials => "services.pending",
+            Self::HostCredentialSecret => "credential.pending",
         }
     }
 }
@@ -325,7 +328,7 @@ impl PrivateFile {
         if bytes.len() > MAX_DOCUMENT {
             return Err(FileError::Corrupt);
         }
-        if self.read(root)?.as_deref() != previous {
+        if !self.matches_current(root, previous)? {
             return Err(FileError::Storage);
         }
         let fd = checked(fs::openat(
@@ -349,7 +352,7 @@ impl PrivateFile {
                 self.failure = None;
                 return Err(FileError::Storage);
             }
-            if self.read(root)?.as_deref() != previous {
+            if !self.matches_current(root, previous)? {
                 return Err(FileError::Storage);
             }
             private(&stage, false)?;
@@ -380,7 +383,7 @@ impl PrivateFile {
                 return Err(FileError::Storage);
             }
             checked(fs::fsync(&self.directory))?;
-            if self.read(root)?.as_deref() != Some(bytes) {
+            if !self.matches_current(root, Some(bytes))? {
                 return Err(FileError::Storage);
             }
             Ok(())
@@ -390,6 +393,16 @@ impl PrivateFile {
             return Err(FileError::CommitUncertain);
         }
         Ok(())
+    }
+
+    fn matches_current(&self, root: &PrivateRoot, expected: Option<&[u8]>) -> Result<bool> {
+        let current = self.read(root)?;
+        if matches!(self.kind, FileKind::HostCredentialSecret) {
+            let current = current.map(crate::macos_keychain::SecretBytes::new);
+            Ok(current.as_ref().map(|value| value.as_bytes()) == expected)
+        } else {
+            Ok(current.as_deref() == expected)
+        }
     }
 }
 #[cfg(test)]

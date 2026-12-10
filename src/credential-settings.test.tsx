@@ -18,13 +18,13 @@ beforeEach(() => {
   vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => computedStyle(element))
 })
 afterEach(async () => { await act(async () => cleanups.splice(0).forEach((cleanup) => cleanup())); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals() })
-async function setup(initial = inventory(), unavailable = false, guardedTab = false) {
+async function setup(initial = inventory(), unavailable = false, guardedTab = false, mac = false) {
   const client = { list: vi.fn(async () => initial), add: vi.fn<CredentialClient['add']>(async () => initial), save: vi.fn<CredentialClient['save']>(async () => initial), remove: vi.fn<CredentialClient['remove']>(async () => inventory([], '2')), setEnabled: vi.fn<CredentialClient['setEnabled']>(async () => initial) } satisfies CredentialClient
   const host = document.createElement('div'); document.body.append(host); const root = createRoot(host)
   const ref = createRef<CredentialSettingsHandle>(); const status = vi.fn(); const leave = vi.fn()
   await act(async () => root.render(<ConfigProvider theme={{ token: { motion: false } }}><div onFocusCapture={(event) => {
     if ((event.target as HTMLElement).getAttribute('role') === 'tab') ref.current?.requestLeave(leave)
-  }}>{guardedTab ? <button type="button" role="tab">权限</button> : null}<CredentialSettings ref={ref} client={unavailable ? undefined : client} onStatusChange={status} /></div></ConfigProvider>))
+  }}>{guardedTab ? <button type="button" role="tab">权限</button> : null}<CredentialSettings ref={ref} mac={mac} client={unavailable ? undefined : client} onStatusChange={status} /></div></ConfigProvider>))
   cleanups.push(() => root.unmount()); return { client, host, ref, status, leave, root }
 }
 function button(label: string) { return [...document.querySelectorAll<HTMLButtonElement>('button')].find((node) => node.getAttribute('aria-label') === label || node.textContent?.replace(/\s/g, '') === label)! }
@@ -61,6 +61,25 @@ describe('CredentialSettings', () => {
     expect(document.querySelector<HTMLInputElement>('input[aria-label="App Key"]')!.value).toBe('')
     await input('名称', '工作翻译'); await click(button('验证并保存'))
     expect(client.save.mock.calls[client.save.mock.calls.length - 1]?.[0]).toEqual({ service: 'youdaoTranslation', name: '工作翻译', values: {}, expectedRevision: '2' })
+  })
+  it('requires fresh values when switching a saved Mac credential to a local file', async () => {
+    const saved = { ...entry, configured: true, enabled: true }
+    const { client, host } = await setup(inventory([saved]), false, false, true)
+    await click(button('有道翻译'))
+    const local = host.querySelector<HTMLInputElement>('input[type="radio"][value="localFile"]')!
+    await click(local)
+    expect(button('验证并保存').disabled).toBe(true)
+    await input('App ID', 'synthetic-app')
+    expect(button('验证并保存').disabled).toBe(true)
+    await input('App Key', 'synthetic-secret')
+    client.save.mockResolvedValueOnce(inventory([{ ...saved, storage: 'localFile' }], '2'))
+    await click(button('验证并保存'))
+    expect(client.save).toHaveBeenCalledExactlyOnceWith({
+      service: 'youdaoTranslation', name: saved.name, expectedRevision: '1', storage: 'localFile',
+      values: { appId: 'synthetic-app', appKey: 'synthetic-secret' },
+    })
+    expect(local.checked).toBe(true)
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="App Key"]')!.value).toBe('')
   })
   it('discards pending verification replies and secret drafts when the credential client changes', async () => {
     const { client, root, host } = await setup()

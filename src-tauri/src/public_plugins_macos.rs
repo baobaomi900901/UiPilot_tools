@@ -196,12 +196,13 @@ mod runtime_modules;
 #[path = "public_plugins/host_command_names.rs"]
 mod host_command_names;
 
-/// Owner-private, descriptor-relative storage containing only host service metadata.
+/// Owner-private host service inventory and separately stored opt-in local credentials.
 pub(crate) struct HostCredentialMetadata(private_file_macos::PrivateRoot, private_file_macos::PrivateFile);
 impl HostCredentialMetadata {
-    pub(crate) fn open(parent: &std::path::Path) -> Result<Self, ()> {
+    pub(crate) fn open(parent: &std::path::Path, login_keychain: bool) -> Result<Self, ()> {
         use private_file_macos::*;
-        let path = ensure_child(parent, "host-credentials-v1", true).map_err(|_| ())?;
+        let namespace = if login_keychain { "host-credentials-login-v1" } else { "host-credentials-v1" };
+        let path = ensure_child(parent, namespace, true).map_err(|_| ())?;
         let root = PrivateRoot::open(&path).map_err(|_| ())?;
         let file = PrivateFile::open_kind(&root, "inventory", true, FileKind::HostCredentials)
             .map_err(|_| ())?.ok_or(())?;
@@ -216,5 +217,36 @@ impl HostCredentialMetadata {
     }
     pub(crate) fn commit(&mut self, previous: Option<&[u8]>, bytes: &[u8]) -> Result<(), ()> {
         self.1.commit(&self.0, previous, bytes).map_err(|_| ())
+    }
+
+    pub(crate) fn read_local(
+        &self,
+        owner: &str,
+    ) -> Result<Option<crate::macos_keychain::SecretBytes>, ()> {
+        use private_file_macos::*;
+        let Some(file) = PrivateFile::open_kind(&self.0, owner, false, FileKind::HostCredentialSecret)
+            .map_err(|_| ())? else { return Ok(None); };
+        file.read(&self.0)
+            .map(|bytes| bytes.map(crate::macos_keychain::SecretBytes::new))
+            .map_err(|_| ())
+    }
+
+    pub(crate) fn write_local(
+        &self,
+        owner: &str,
+        value: &crate::macos_keychain::SecretBytes,
+    ) -> Result<(), ()> {
+        use private_file_macos::*;
+        let mut file = PrivateFile::open_kind(&self.0, owner, true, FileKind::HostCredentialSecret)
+            .map_err(|_| ())?.ok_or(())?;
+        let previous = file.read(&self.0).map_err(|_| ())?
+            .map(crate::macos_keychain::SecretBytes::new);
+        file.commit(&self.0, previous.as_ref().map(|bytes| bytes.as_bytes()), value.as_bytes())
+            .map_err(|_| ())
+    }
+
+    pub(crate) fn delete_local(&self, owner: &str) -> Result<(), ()> {
+        use private_file_macos::*;
+        PrivateFile::remove_document(&self.0, owner, FileKind::HostCredentialSecret).map_err(|_| ())
     }
 }

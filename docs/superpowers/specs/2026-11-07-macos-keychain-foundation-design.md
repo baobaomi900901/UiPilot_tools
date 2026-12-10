@@ -2,6 +2,8 @@
 
 本单元实现移植计划 Task 9.3 的内部存储边界，尚不连接宿主凭据 UI、网络服务或插件 RPC。沿用现有 service 种类及插件 ID/设置 key 校验规则，Windows DPAPI 路径不变。
 
+后续扩展允许无 Team ID 的临时签名宿主在启动时为第三方服务凭据选择独立的登录钥匙串后端。本文的数据保护钥匙串契约仍适用于团队签名宿主和插件自有密钥。运行中的操作失败不会触发介质切换。见[本机与签名验收说明](../../testing/macos-keychain-signed-qa.md)。
+
 ## 身份、授权与介质
 
 宿主凭据使用 `com.uipilot.launcher.host-credentials.v1`，公开插件秘密使用 `com.uipilot.launcher.public-plugin-secrets.v1`，两者均为 generic password。account 由类型化 owner 和 key 按字节长度分隔编码；宿主 owner 只允许四种既有服务且 key 固定为 record，插件只允许有效插件 ID 和已有设置 key。不接受调用方指定 service、任意 Keychain 查询、通配符或搜索前缀。

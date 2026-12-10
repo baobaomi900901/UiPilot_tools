@@ -8,6 +8,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
+    time::Duration,
 };
 
 use bytes::Bytes;
@@ -19,8 +20,8 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use native_tls::{Certificate, Protocol};
-use tokio::{net::TcpStream, sync::oneshot, task::JoinHandle, time::Instant};
-use tokio_native_tls::TlsConnector;
+use tokio::{net::TcpStream, sync::oneshot, task::{JoinHandle, JoinSet}, time::Instant};
+use tokio_native_tls::{TlsConnector, TlsStream};
 use tokio_util::sync::CancellationToken;
 
 use super::address_policy::{validate_resolved_addresses, AddressPolicyError};
@@ -29,6 +30,9 @@ const DNS_WORKERS: usize = 4;
 const DNS_QUEUE_CAPACITY: usize = 16;
 const RESPONSE_HEADER_FIELDS: usize = 64;
 const RESPONSE_HEADER_BYTES: usize = 32 * 1024;
+const CONNECTION_ATTEMPT_DELAY: Duration = Duration::from_millis(250);
+const CONNECTION_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_PENDING_CONNECTIONS: usize = 2;
 
 type Lookup = dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync + 'static;
 
@@ -255,6 +259,53 @@ impl NativeHttpsTransport {
         }
     }
 
+    async fn connect(&self, request: &NativeHttpsRequest) -> Result<TlsStream<TcpStream>, NativeTransportError> {
+        let mut addresses = request.addresses.iter().copied();
+        let mut attempts = JoinSet::new();
+        let mut stagger = tokio::time::interval(CONNECTION_ATTEMPT_DELAY);
+        stagger.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut failure = NativeTransportError::Connect;
+        // Race only connection setup. HTTP headers and body are sent once, on
+        // the first verified TLS stream. Dropping the set cancels other attempts.
+        while addresses.len() != 0 || !attempts.is_empty() {
+            tokio::select! {
+                biased;
+                result = attempts.join_next(), if !attempts.is_empty() => {
+                    match result {
+                        Some(Ok(Ok(stream))) => return Ok(stream),
+                        Some(Ok(Err(error))) if error == NativeTransportError::Tls || failure == NativeTransportError::Connect => failure = error,
+                        _ => {}
+                    }
+                    if attempts.is_empty() {
+                        stagger.reset_immediately();
+                    }
+                }
+                _ = stagger.tick(), if addresses.len() != 0 && attempts.len() < MAX_PENDING_CONNECTIONS => {
+                    // Give later addresses time within the overall deadline
+                    // when there are more candidates than connection slots.
+                    let limit = addresses.len() + attempts.len() > MAX_PENDING_CONNECTIONS;
+                    let address = addresses.next().expect("a connection candidate is available");
+                    let tls = self.tls.clone();
+                    let hostname = request.hostname.clone();
+                    attempts.spawn(async move {
+                        let connect = async {
+                            let stream = TcpStream::connect(address).await.map_err(|_| NativeTransportError::Connect)?;
+                            let _ = stream.set_nodelay(true);
+                            tls.connect(&hostname, stream).await.map_err(|_| NativeTransportError::Tls)
+                        };
+                        if limit {
+                            tokio::time::timeout(CONNECTION_ATTEMPT_TIMEOUT, connect)
+                                .await.map_err(|_| NativeTransportError::Timeout)?
+                        } else {
+                            connect.await
+                        }
+                    });
+                }
+            }
+        }
+        Err(failure)
+    }
+
     async fn execute_inner(
         &self,
         request: NativeHttpsRequest,
@@ -265,20 +316,7 @@ impl NativeHttpsTransport {
         {
             return Err(NativeTransportError::InvalidRequest);
         }
-        let mut connected = None;
-        for address in &request.addresses {
-            if let Ok(stream) = TcpStream::connect(address).await {
-                let _ = stream.set_nodelay(true);
-                connected = Some(stream);
-                break;
-            }
-        }
-        let stream = connected.ok_or(NativeTransportError::Connect)?;
-        let stream = self
-            .tls
-            .connect(&request.hostname, stream)
-            .await
-            .map_err(|_| NativeTransportError::Tls)?;
+        let stream = self.connect(&request).await?;
 
         let mut builder = http1::Builder::new();
         builder
@@ -857,6 +895,30 @@ mod tests {
         );
         seen.recv().await.unwrap();
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_https_transport_uses_another_address_when_tls_stalls() {
+        let hostname = "api.example.com";
+        let stalled = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let stalled_address = stalled.local_addr().unwrap();
+        let hold_connection = tokio::spawn(async move {
+            let (_stream, _) = stalled.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let (address, cert, mut seen, server) = spawn_tls_server(hostname, vec![ServerReply {
+            delay: Duration::ZERO,
+            chunks: vec![b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK".to_vec()],
+        }]).await;
+        let mut request = request(address, hostname);
+        request.addresses.insert(0, stalled_address);
+        let transport = NativeHttpsTransport::with_test_root(&cert).unwrap();
+        let result = transport.execute(request, &CancellationToken::new()).await;
+        hold_connection.abort();
+        assert_eq!(result.unwrap().body, b"OK");
+        assert!(seen.recv().await.is_some());
+        server.await.unwrap();
+        assert!(seen.try_recv().is_err());
     }
 
     #[test]

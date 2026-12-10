@@ -87,8 +87,164 @@ fn save_input(revision: &str, value: &str) -> SaveInput {
         expected_revision: revision.into(),
         name: "Example".into(),
         values: BTreeMap::from([("apiKey".into(), value.into())]),
+        storage: None,
     }
 }
+
+#[test]
+fn switching_to_local_credentials_survives_restart_without_accessing_keychain() {
+    let dir = Temp::new();
+    let keychain = Fake::default();
+    let mut store = Store::new(dir.0.clone(), keychain.clone());
+    for service in [Service::YoudaoTranslation, Service::BaiduOcr, Service::Deepseek] {
+        let added = store.add(MutationInput {
+            service,
+            expected_revision: store.list().unwrap().revision,
+        }).unwrap();
+        let mut input = SaveInput {
+            service,
+            name: "Synthetic".into(),
+            values: service.fields().iter().map(|field| ((*field).into(), "old-keychain-value".into())).collect(),
+            expected_revision: added.revision,
+            storage: None,
+        };
+        let old = store.prepare(&input).unwrap();
+        let saved = store.change_secret(&input.expected_revision, service, Some(old), None).unwrap();
+        let enabled = store.enabled(EnabledInput { service, expected_revision: saved.revision, enabled: true }).unwrap();
+        input.expected_revision = enabled.revision;
+        input.storage = Some(CredentialStorage::LocalFile);
+        let calls = keychain.0.calls.load(Ordering::Relaxed);
+        keychain.0.locked.store(true, Ordering::Relaxed);
+        for value in input.values.values_mut() { *value = "local-fixture-value".into(); }
+        let field = service.fields()[0];
+        input.values.remove(field);
+        assert_eq!(store.prepare(&input).err(), Some(Error::invalid_input()));
+        input.values.insert(field.into(), "local-fixture-value".into());
+        let candidate = store.prepare(&input).unwrap();
+        let saved = store.change_secret(&input.expected_revision, service, Some(candidate), input.storage).unwrap();
+        let entry = saved.items.iter().find(|entry| entry.service == service).unwrap();
+        assert!(entry.configured && entry.enabled);
+        assert_eq!(entry.storage, CredentialStorage::LocalFile);
+
+        drop(store);
+        store = Store::new(dir.0.clone(), keychain.clone());
+        let retire: Retire = Arc::new(|| {});
+        let request = store.prepare_service(service, &retire, |values| {
+            assert!(values.values().all(|value| value == "local-fixture-value"));
+            Ok(crate::public_plugins::baidu_ocr::form_request("https://example.com", BTreeMap::new()))
+        });
+        assert!(request.is_ok());
+        let host_dir = dir.0.join("host-credentials-v1");
+        let file_dir = host_dir.join(host_service(service).name().to_ascii_lowercase());
+        let file = file_dir.join("credential.json");
+        assert_eq!(fs::metadata(&file_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let metadata = fs::read_to_string(host_dir.join("inventory/services.json")).unwrap();
+        assert!(!metadata.contains("local-fixture-value") && !metadata.contains("old-keychain-value"));
+
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(store.prepare_service(service, &retire, |_| panic!("unsafe file was read")).err(), Some("credentialUnavailable"));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        let revision = store.list().unwrap().revision;
+        assert!(store.change_secret(&revision, service, None, None).unwrap().items.is_empty());
+        assert!(!file.exists());
+        assert_eq!(keychain.0.calls.load(Ordering::Relaxed), calls);
+        keychain.0.locked.store(false, Ordering::Relaxed);
+    }
+}
+
+#[test]
+#[ignore = "writes and deletes a uniquely named synthetic item in the unlocked login keychain"]
+fn login_keychain_survives_process_restart() {
+    let child_root = std::env::var_os("UIPILOT_LOGIN_KEYCHAIN_TEST_ROOT").map(PathBuf::from);
+    let parent_root = child_root.is_none().then(Temp::new);
+    let root = child_root
+        .as_deref()
+        .unwrap_or_else(|| &parent_root.as_ref().unwrap().0);
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let identifier = format!(
+        "com.uipilot.keychain-smoke.{}",
+        root.file_name().unwrap().to_str().unwrap()
+    );
+    let store = Store::for_host(root.to_owned(), &home, &identifier);
+    assert!(
+        store.login_keychain,
+        "test executable must have a valid ad-hoc signature"
+    );
+    let service = Service::YoudaoTranslation;
+    let secret = "uipilot-synthetic-persistence-fixture";
+    if child_root.is_some() {
+        let inventory = store.list().unwrap();
+        assert!(inventory.items[0].configured && inventory.items[0].enabled);
+        assert_eq!(
+            store
+                .prepare(&youdao_input(&inventory.revision, ""))
+                .unwrap()
+                .values["appKey"],
+            secret
+        );
+        let input = serde_json::from_value(serde_json::json!({
+            "text": "Offline QA", "from": "auto", "to": "zh-CHS"
+        }))
+        .unwrap();
+        let retire: Retire = Arc::new(|| {});
+        assert!(store.prepare_youdao(&input, &retire).is_ok());
+        return;
+    }
+
+    let added = store
+        .add(MutationInput {
+            service,
+            expected_revision: "0".into(),
+        })
+        .unwrap();
+    let candidate = store
+        .prepare(&youdao_input(
+            &added.revision,
+            "superseded-synthetic-fixture",
+        ))
+        .unwrap();
+    let saved = store
+        .change_secret(&added.revision, service, Some(candidate), None)
+        .unwrap();
+    let candidate = store
+        .prepare(&youdao_input(&saved.revision, secret))
+        .unwrap();
+    let saved = store
+        .change_secret(&saved.revision, service, Some(candidate), None)
+        .unwrap();
+    let enabled = store
+        .enabled(EnabledInput {
+            service,
+            enabled: true,
+            expected_revision: saved.revision,
+        })
+        .unwrap();
+    let metadata =
+        fs::read(root.join("host-credentials-login-v1/inventory/services.json")).unwrap();
+    drop(store);
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test_name = format!("{module}::login_keychain_survives_process_restart");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", &test_name])
+        .env("UIPILOT_LOGIN_KEYCHAIN_TEST_ROOT", root)
+        .output();
+    // Clear the fixture even when the child fails.
+    let store = Store::for_host(root.to_owned(), &home, &identifier);
+    let removed = store
+        .change_secret(&enabled.revision, service, None, None)
+        .unwrap();
+    assert!(removed.items.is_empty());
+    assert!(!String::from_utf8(metadata).unwrap().contains(secret));
+    let child = child.unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+}
+
 #[test]
 fn metadata_is_secret_free_and_pending_deletion_is_repairable_after_restart() {
     let dir = Temp::new();
@@ -105,7 +261,7 @@ fn metadata_is_secret_free_and_pending_deletion_is_repairable_after_restart() {
     let input = save_input(&added.revision, "synthetic-test-secret");
     let candidate = store.prepare(&input).unwrap();
     let saved = store
-        .change_secret(&added.revision, SERVICE, Some(candidate))
+        .change_secret(&added.revision, SERVICE, Some(candidate), None)
         .unwrap();
     assert!(saved.items[0].configured);
     assert_eq!(
@@ -130,7 +286,7 @@ fn metadata_is_secret_free_and_pending_deletion_is_repairable_after_restart() {
     );
     assert_eq!(
         store
-            .change_secret(&saved.revision, SERVICE, None)
+            .change_secret(&saved.revision, SERVICE, None, None)
             .unwrap_err()
             .code,
         "keychainLocked"
@@ -153,7 +309,7 @@ fn metadata_is_secret_free_and_pending_deletion_is_repairable_after_restart() {
     );
     fake.0.locked.store(false, Ordering::Relaxed);
     assert!(store
-        .change_secret(&pending.revision, SERVICE, None)
+        .change_secret(&pending.revision, SERVICE, None, None)
         .unwrap()
         .items
         .is_empty());
@@ -168,6 +324,7 @@ fn youdao_input(revision: &str, key: &str) -> SaveInput {
             ("appKey".into(), key.into()),
         ]),
         expected_revision: revision.into(),
+        storage: None,
     }
 }
 
@@ -188,7 +345,7 @@ fn youdao_entitlement_denial_preserves_the_last_confirmed_item_and_separates_sav
         .unwrap();
     fake.0.missing_entitlement.store(true, Ordering::Relaxed);
     let error = store
-        .change_secret(&added.revision, service, Some(candidate))
+        .change_secret(&added.revision, service, Some(candidate), None)
         .unwrap_err();
     assert_eq!(error.code, "validatedCredentialMissingEntitlement");
     let rejected = store.list().unwrap();
@@ -199,7 +356,7 @@ fn youdao_entitlement_denial_preserves_the_last_confirmed_item_and_separates_sav
         .prepare(&youdao_input(&rejected.revision, "old-synthetic"))
         .unwrap();
     let saved = store
-        .change_secret(&rejected.revision, service, Some(candidate))
+        .change_secret(&rejected.revision, service, Some(candidate), None)
         .unwrap();
     let enabled = store
         .enabled(EnabledInput {
@@ -222,7 +379,7 @@ fn youdao_entitlement_denial_preserves_the_last_confirmed_item_and_separates_sav
     );
     assert_eq!(
         store
-            .change_secret(&enabled.revision, service, Some(candidate))
+            .change_secret(&enabled.revision, service, Some(candidate), None)
             .unwrap_err()
             .code,
         "validatedCredentialMissingEntitlement"
@@ -230,7 +387,7 @@ fn youdao_entitlement_denial_preserves_the_last_confirmed_item_and_separates_sav
     let current = store.list().unwrap();
     assert_eq!(
         store
-            .change_secret(&current.revision, service, None)
+            .change_secret(&current.revision, service, None, None)
             .unwrap_err()
             .code,
         "keychainMissingEntitlement"
@@ -271,7 +428,7 @@ fn denied_retry_of_an_interrupted_first_youdao_save_preserves_the_pending_row() 
     fake.0.put_unconfirmed.store(true, Ordering::Relaxed);
     assert_eq!(
         store
-            .change_secret(&added.revision, service, Some(first))
+            .change_secret(&added.revision, service, Some(first), None)
             .unwrap_err()
             .code,
         "credentialWriteUnconfirmed"
@@ -288,7 +445,7 @@ fn denied_retry_of_an_interrupted_first_youdao_save_preserves_the_pending_row() 
     fake.0.missing_entitlement.store(true, Ordering::Relaxed);
     assert_eq!(
         store
-            .change_secret(&pending.revision, service, Some(repair))
+            .change_secret(&pending.revision, service, Some(repair), None)
             .unwrap_err()
             .code,
         "validatedCredentialMissingEntitlement"
@@ -323,12 +480,12 @@ fn validated_candidate_cannot_overwrite_a_replacement_service_configuration() {
         .prepare(&save_input(&added.revision, "replacement-synthetic"))
         .unwrap();
     let saved = store
-        .change_secret(&added.revision, SERVICE, Some(replacement))
+        .change_secret(&added.revision, SERVICE, Some(replacement), None)
         .unwrap();
     let calls = fake.0.calls.load(Ordering::Relaxed);
     assert_eq!(
         store
-            .change_secret(&added.revision, SERVICE, Some(old))
+            .change_secret(&added.revision, SERVICE, Some(old), None)
             .unwrap_err()
             .code,
         "staleInventory"
@@ -396,10 +553,11 @@ fn synthetic_service(
         expected_revision: added.revision.clone(),
         name: "Offline QA".into(),
         values,
+        storage: None,
     };
     let candidate = store.prepare(&input).unwrap();
     let saved = store
-        .change_secret(&added.revision, service, Some(candidate))
+        .change_secret(&added.revision, service, Some(candidate), None)
         .unwrap();
     store
         .enabled(EnabledInput {
@@ -450,7 +608,7 @@ fn ocr_discovery_reads_only_metadata_and_distinguishes_absent_disabled_and_uncer
     let saved = store.change_secret(&added.revision, Service::BaiduOcr, Some(Record {
         service: Service::BaiduOcr, name: "Synthetic".into(), enabled: false,
         values: BTreeMap::from([("appId".into(),"fixture-app".into()),("apiKey".into(),"fixture-api".into()),("secretKey".into(),"fixture-secret".into())]),
-    })).unwrap();
+    }), None).unwrap();
     let reads = vault.0.calls.load(Ordering::Relaxed);
     assert_eq!(store.baidu_ocr_disabled_reason(),Some("请在设置中启用百度 OCR 配置"));
     store.enabled(EnabledInput {service: Service::BaiduOcr, expected_revision:saved.revision, enabled:true}).unwrap();

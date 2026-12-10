@@ -547,7 +547,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(settings);
     let messages=std::sync::Arc::new(crate::macos_messages::Messages::load(&app.path().app_data_dir()?));
     app.manage(messages.clone());
-    let credentials = std::sync::Arc::new(crate::credentials::macos::Store::new(app.path().app_data_dir()?, crate::macos_keychain::NativeKeychain::default() as crate::macos_keychain::NativeKeychain));
+    let credentials = std::sync::Arc::new(crate::credentials::macos::Store::for_host(
+        app.path().app_data_dir()?,
+        &app.path().home_dir()?,
+        &app.config().identifier,
+    ));
     app.manage(credentials.clone());
     let ocr_credentials = credentials.clone();
     if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()

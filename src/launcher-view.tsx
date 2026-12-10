@@ -1,6 +1,6 @@
 import { ShareSurface } from './plugin-share'
 import { TranslationSelectionHotkey } from './translation-selection-hotkey'
-import { useMacLauncherImage } from './macos-launcher-image'
+import { canRunImageCommand, useMacLauncherImage } from './macos-launcher-image'
 import { bindMacTextNavigation } from './macos-text-navigation'
 import { isPrimaryShortcut, primaryModifierPressed, primaryShortcutLabel } from './platform-shortcuts'
 import { MacPluginManagement, type MacPluginManagementHandle, type MacPluginManagementStatus, type MacPluginCommandTarget } from './macos-plugin-management'
@@ -118,7 +118,7 @@ export interface LauncherViewProps {
 interface BoundInputProps extends Omit<InputProps, 'onChange' | 'value'> {
   core: LauncherCore
   control: ControlKey
-  macResultNavigation?: 'results' | 'image'
+  macResultNavigation?: 'results' | ((key: 'ArrowUp' | 'ArrowDown') => void)
   consumeText?: (record: import('./protocol').ClassifiedTextRecord) => boolean
   value: string
   onBound?: (input: HTMLInputElement) => void
@@ -173,6 +173,7 @@ function BoundInput({ core, control, imagePaste = false, consumeText, macResultN
       unbindKeys = handlesResultNavigation ? bindMacTextNavigation(input, key => {
         if (key !== 'ArrowUp' && key !== 'ArrowDown') return false
         if (resultNavigation.current === 'results') core.keyDown(key, false)
+        else resultNavigation.current?.(key)
         return true
       }) : bindCompositionKeys(input)
       const unbindText = bindNativeTextInput(input, control, record => { if (!consume.current?.(record)) core.text(record) })
@@ -1003,6 +1004,12 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   }, [activeFileIndex, file, snapshot.view])
 
   const imageMode = Boolean(imagePaste.image || imagePaste.capturing) && imagePaste.resultsSequence !== snapshot.querySequence
+  const imageOptionId = (index: number) => `launcher-image-command-${index}`
+  const selectedImageIndex = imageMode && imagePaste.selected ? imagePaste.commands.indexOf(imagePaste.selected) : -1
+  const imageOptionRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    imageOptionRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [selectedImageIndex])
   const previewingResults = snapshot.compositionPreview !== undefined
   const visibleResults = imageMode ? [] : snapshot.compositionPreview ?? snapshot.results
   const statusResult = visibleResults[snapshot.selectedIndex]
@@ -1135,7 +1142,15 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       return
     }
     if (imageMode && ['Enter', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
-      if (!composing(event)) event.preventDefault()
+      if (composing(event) || imagePaste.composingFilter) return
+      event.preventDefault()
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') imagePaste.move(event.key)
+      if (event.key === 'Enter' && !event.repeat && imagePaste.selected) void imagePaste.run(imagePaste.selected)
+      return
+    }
+    if (event.key === 'Escape' && imagePaste.image && !imageMode && !composing(event)) {
+      event.preventDefault()
+      imagePaste.returnToCommands()
       return
     }
     if (
@@ -1704,9 +1719,9 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               role="combobox"
               aria-autocomplete="list"
               aria-controls="launcher-results"
-              aria-expanded={visibleResults.length > 0}
+              aria-expanded={(imageMode ? imagePaste.commands : visibleResults).length > 0}
               aria-activedescendant={
-                statusResult ? `launcher-result-${statusResult.key}` : undefined
+                selectedImageIndex >= 0 ? imageOptionId(selectedImageIndex) : statusResult ? `launcher-result-${statusResult.key}` : undefined
               }
               prefix={(snapshot.image || imagePaste.image) ? <span className="launcher-image-input">
                 <img src={(snapshot.image ?? imagePaste.image)?.previewDataUrl} alt="已粘贴的图片" />
@@ -1715,7 +1730,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               suffix={settingsControl}
               imagePaste
               onPaste={core.capabilities.platform === 'macos' ? imagePaste.paste : undefined}
-              macResultNavigation={imageMode ? 'image' : 'results'}
+              macResultNavigation={imageMode ? imagePaste.move : 'results'}
               onKeyDown={queryKeyDown}
               onBound={reportQueryBound}
               onBindingFailed={reportFailed}
@@ -1725,12 +1740,6 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       </div>
 
       <div className={`launcher-results-region${snapshot.image?.phase === 'result' ? ' launcher-image-results' : ''}`}>
-        {imagePaste.image && imagePaste.commands.length > 0 && <div className="launcher-image-commands">
-          {imagePaste.commands.map(command => <button key={JSON.stringify([command.pluginId, command.commandId])} type="button"
-            disabled={!command.runnable || Boolean(command.disabledReason) || imagePaste.status === '正在识别图片'} onClick={() => void imagePaste.run(command)}>
-            /{command.name}{command.disabledReason ? ` · ${command.disabledReason}` : command.runnable ? '' : ' · 当前 Mac 版本暂不可运行'}
-          </button>)}
-        </div>}
         <Spin spinning={!imageMode && snapshot.searchPending} size="small">
         <div className="launcher-result-surface">
           {!imageMode && snapshot.commandHint ? <div className="command-hint">{snapshot.commandHint}</div> : null}
@@ -1738,10 +1747,33 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
             id="launcher-results"
             className="result-list"
             role="listbox"
-            aria-label="搜索结果"
+            aria-label={imageMode ? '图片插件命令' : '搜索结果'}
+            aria-busy={imageMode && (imagePaste.capturing || imagePaste.busy) || undefined}
             onKeyDown={queryKeyDown}
           >
-            {launcherResultSections
+            {imageMode ? imagePaste.commands.map((command, index) => {
+              const selected = index === selectedImageIndex
+              const disabled = !canRunImageCommand(command) || imagePaste.busy
+              const subtitle = command.disabledReason || (command.runnable ? command.displayName : '当前 Mac 版本暂不可运行')
+              return (
+                <div key={JSON.stringify([command.pluginId, command.commandId])}
+                  id={imageOptionId(index)}
+                  ref={selected ? imageOptionRef : undefined}
+                  role="option"
+                  aria-selected={selected}
+                  aria-disabled={disabled || undefined}
+                  className={selected ? 'result-row launcher-image-command is-selected' : 'result-row launcher-image-command'}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => { if (!disabled) void imagePaste.run(command) }}
+                >
+                  <span className="result-icon" aria-hidden="true"><ScanLine size={20} /></span>
+                  <span className="result-copy">
+                    <span className="result-title">/{command.name}</span>
+                    {subtitle && <span className="result-subtitle">{subtitle}</span>}
+                  </span>
+                </div>
+              )
+            }) : launcherResultSections
               ? launcherResultSections.map((section) => (
                   <div
                     key={section.key}
@@ -2709,7 +2741,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               children: (
                 <OverlayScrollbarsComponent className="settings-tab-panel" options={settingsScrollbarOptions}>
                   <div className="settings-scroll-content">
-                    <CredentialSettings ref={credentialSettingsRef} client={core.client.credentials} onStatusChange={setCredentialStatus} />
+                    <CredentialSettings ref={credentialSettingsRef} mac={core.capabilities.platform === 'macos'} client={core.client.credentials} onStatusChange={setCredentialStatus} />
                   </div>
                 </OverlayScrollbarsComponent>
               ),

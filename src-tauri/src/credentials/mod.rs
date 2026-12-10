@@ -21,6 +21,20 @@ pub(crate) enum Service {
     BaiduOcr,
     Deepseek,
 }
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum CredentialStorage {
+    #[default]
+    Keychain,
+    LocalFile,
+}
+#[cfg(target_os = "macos")]
+impl CredentialStorage {
+    fn is_keychain(&self) -> bool {
+        *self == Self::Keychain
+    }
+}
 impl Service {
     fn fields(self) -> &'static [&'static str] {
         match self {
@@ -54,6 +68,9 @@ struct Entry {
     #[cfg(target_os = "macos")]
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     needs_review: bool,
+    #[cfg(target_os = "macos")]
+    #[serde(skip_serializing_if = "CredentialStorage::is_keychain")]
+    storage: CredentialStorage,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -75,6 +92,8 @@ struct SaveInput {
     name: String,
     values: BTreeMap<String, String>,
     expected_revision: String,
+    #[cfg(target_os = "macos")]
+    storage: Option<CredentialStorage>,
 }
 impl Drop for SaveInput {
     fn drop(&mut self) {
@@ -105,6 +124,8 @@ impl Record {
             configured: self.configured(),
             #[cfg(target_os = "macos")]
             needs_review: false,
+            #[cfg(target_os = "macos")]
+            storage: CredentialStorage::Keychain,
         }
     }
 }
@@ -175,7 +196,7 @@ impl Error {
     fn storage() -> Self {
         Self {
             code: "storageFailed",
-            message: "Encrypted credential storage is unavailable",
+            message: "Credential storage is unavailable",
         }
     }
 }

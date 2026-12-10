@@ -1967,6 +1967,10 @@ label,
   box-shadow: inset 0 0 0 1px var(--uipilot-ui-selection-border);
 }
 
+.launcher-image-command[aria-disabled='true'] {
+  opacity: 0.6;
+}
+
 .launcher-view .plugin-icon,
 .launcher-view .result-icon .app-mark {
   background: var(--uipilot-ui-surface-card);
@@ -3182,7 +3186,6 @@ label,
 .plugin-share-receivers button:disabled { opacity:.6; }
 .plugin-share-message { margin:auto; padding:16px; text-align:center; }
 .plugin-share-message [role=alert] { color:var(--uipilot-ui-destructive); }
-.launcher-image-commands { display: flex; align-items: center; gap: 8px; }
 
 .plugin-install-success { color: var(--uipilot-ui-icon-green); }
 .plugin-install-error { color: var(--uipilot-ui-destructive); }

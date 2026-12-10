@@ -25,7 +25,12 @@ describe('credential IPC client', () => {
     { ...inventory, items: [{ ...inventory.items[0], service: 'other' }] },
     { ...inventory, items: [{ ...inventory.items[0], values: { apiKey: 'must-not-reach-UI' } }] },
     { ...inventory, items: [{ ...inventory.items[0], enabled: true, configured: false }] },
+    { ...inventory, items: [{ ...inventory.items[0], storage: '/tmp/credentials' }] },
   ])('rejects malformed or secret-bearing responses', async (response) => {
     await expect(createCredentialClient(async () => response).list()).rejects.toEqual({ code: 'invalidResponse', message: 'credential response is invalid' })
+  })
+  it('preserves the selected Mac storage without exposing credentials', async () => {
+    const local = { ...inventory, items: [{ ...inventory.items[0], storage: 'localFile' }] }
+    expect(await createCredentialClient(async () => local).list()).toEqual(local)
   })
 })

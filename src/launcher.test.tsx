@@ -13374,7 +13374,7 @@ it('runs Mac main-result suggestions, submit, and registered copy with full plug
   } finally { await mounted.unmount(); core.destroy() }
 })
 
-it('submits the selected Mac image receiver and exposes only its registered result', async () => {
+it.each(['click', 'keyboard'] as const)('submits the selected Mac image receiver by %s and exposes only its registered result', async method => {
   installMatchMedia(false)
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
   const { client, emit } = fakeClient()
@@ -13384,7 +13384,11 @@ it('submits the selected Mac image receiver and exposes only its registered resu
   } : { requestId: 'ordinary', items: [{ resultId: 'app', title: '普通应用', activation: { kind: 'openQuicklinks' } }] })
   const macLauncherImage = {
     import: vi.fn(async () => ({ id: 'shown-id', width: 2, height: 2, mimeType: 'image/png' as const, byteLength: 1, previewDataUrl: 'data:image/png;base64,AA==' })),
-    commands: vi.fn(async () => [{ ...target, name: 'qa-ocr', displayName: 'Image Reader', runnable: true }, { pluginId: 'com.uipilot.more', commandId: 'default', name: 'second', displayName: 'Second', disabledReason: '请在设置中授予 OCR 所需权限', runnable: false }]), clear: vi.fn(async () => {}),
+    commands: vi.fn(async () => [
+      { ...target, name: 'qa-ocr', displayName: 'Image Reader', runnable: true },
+      { pluginId: 'com.uipilot.more', commandId: 'default', name: 'second', displayName: 'Second', disabledReason: '请在设置中授予 OCR 所需权限', runnable: false },
+      { pluginId: 'com.uipilot.third', commandId: 'default', name: 'third', runnable: true },
+    ]), clear: vi.fn(async () => {}),
   }
   const core = createLauncherCore({ ...client, macLauncherImage }, undefined, { ...previewCapabilities, platform: 'macos', plugins: false, macPluginMainResults: true })
   await core.start()
@@ -13398,8 +13402,15 @@ it('submits the selected Mac image receiver and exposes only its registered resu
     Object.defineProperty(paste, 'clipboardData', { value: { items: [{ type: file.type, getAsFile: () => file }], files: [file] } })
     await act(async () => { input.dispatchEvent(paste) })
     expect(view.host.textContent).not.toContain('普通应用')
-    const blocked = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-commands button')].find(button => button.textContent?.includes('请在设置中授予 OCR 所需权限'))
-    expect(blocked?.disabled).toBe(true)
+    const active = () => document.getElementById(input.getAttribute('aria-activedescendant') ?? '')
+    const press = (key: string) => act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+    const blocked = [...view.host.querySelectorAll('[role="option"]')].find(row => row.textContent?.includes('请在设置中授予 OCR 所需权限'))
+    expect(blocked?.getAttribute('aria-disabled')).toBe('true')
+    expect(active()?.textContent).toContain('/qa-ocr')
+    await press('ArrowDown')
+    expect(active()?.textContent).toContain('/third')
+    await press('ArrowUp')
+    expect(active()?.textContent).toContain('/qa-ocr')
     const ordinaryCalls = vi.mocked(client.searchApps).mock.calls.length
     await act(async () => {
       const registration = bind.mock.calls.find(([node]) => node === input)!
@@ -13407,16 +13418,17 @@ it('submits the selected Mac image receiver and exposes only its registered resu
       registration[2]({kind:'compositionInput',control:registration[1],value:'READER',inputType:'insertCompositionText'})
     })
     expect(input.value).toBe('READER')
-    expect(view.host.querySelector('.launcher-image-commands button')).toBeNull()
+    expect(view.host.querySelector('[role="option"]')).toBeNull()
+    await press('Enter')
     await act(async () => {
       const registration = bind.mock.calls.find(([node]) => node === input)!
       registration[2]({kind:'compositionBoundary',control:registration[1]})
     })
     expect(view.host.textContent).not.toContain('/second')
     expect(client.searchApps).toHaveBeenCalledTimes(ordinaryCalls)
-    const receiver = [...view.host.querySelectorAll<HTMLButtonElement>('.launcher-image-commands button')].find(button => button.textContent === '/qa-ocr')
-    expect(receiver).toBeDefined()
-    await act(async () => receiver!.click())
+    expect(active()?.textContent).toContain('/qa-ocr')
+    if (method === 'keyboard') await press('Enter')
+    else await act(async () => active()!.click())
     expect(client.searchApps).toHaveBeenCalledWith(expect.objectContaining({ imageId: 'shown-id', imageCommand: target, submit: true }))
     await vi.waitFor(() => expect(view.host.querySelector('[role="option"]')?.textContent).toContain('识别出的文字'))
     expect(client.executeResult).not.toHaveBeenCalled()

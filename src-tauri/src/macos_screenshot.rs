@@ -543,6 +543,12 @@ async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>, 
     } else {
         None
     };
+    #[cfg(all(feature = "macos-screenshot-elements", feature = "macos-plugin-local-qa"))]
+    crate::local_launcher_smoke::screenshot_trace(if frozen_elements.is_some() {
+        "frozenElementsReady"
+    } else {
+        "frozenElementsUnavailable"
+    });
     let owner = token.to_owned();
     main_thread(app, move |app| -> Result<(), String> {
         let frames: HashMap<_, _> = frames.into_iter().map(|(id, data)| (id, Arc::new(data))).collect();
@@ -786,6 +792,8 @@ fn verified_masks(app: &AppHandle, session: &Session, elements: &elements::Eleme
 #[cfg(feature = "macos-screenshot-elements")]
 #[tauri::command]
 pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> Result<Option<ElementRegion>, String> {
+    #[cfg(feature = "macos-plugin-local-qa")]
+    crate::local_launcher_smoke::screenshot_trace("probeCommandEntered");
     let token = caller(&window)?.to_owned();
     let app = window.app_handle().clone();
     let sample = main_thread(&app, {
@@ -798,7 +806,11 @@ pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> 
             if session.selection.is_some() || !native::preflight() { return None; }
             let id = session.display_for(window.label())?.id;
             let elements = session.elements.clone()?;
-            let masks = verified_masks(&app, session, &elements)?;
+            let masks = verified_masks(&app, session, &elements).or_else(|| {
+                #[cfg(feature = "macos-plugin-local-qa")]
+                crate::local_launcher_smoke::screenshot_trace("maskIdentityUnavailable");
+                None
+            })?;
             if let Some(offer_id) = lock {
                 let (sequence, point, expected) = session.hover.begin_confirmation(id, offer_id, std::time::Instant::now())?;
                 if !elements.intercepts(id, &window, point) {
@@ -809,6 +821,8 @@ pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> 
             } else {
                 let point = elements::pointer_location();
                 if objc2_app_kit::NSEvent::pressedMouseButtons() != 0 || !elements.intercepts(id, &window, point) {
+                    #[cfg(feature = "macos-plugin-local-qa")]
+                    crate::local_launcher_smoke::screenshot_trace("overlayDoesNotInterceptHover");
                     return None;
                 }
                 let sequence = session.hover.begin_hover(std::time::Instant::now())?;
@@ -817,6 +831,8 @@ pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> 
         }
     }).await?;
     let Some((id, point, elements, masks, sequence, movement, expected)) = sample else { return Ok(None); };
+    #[cfg(feature = "macos-plugin-local-qa")]
+    crate::local_launcher_smoke::screenshot_trace("hoverSampleAdmitted");
     let click = expected.is_some();
     let hit = elements.probe(id, point, masks.clone(), &token, sequence, expected.as_ref()).await;
     let hit = hit.filter(|hit| expected.as_ref().is_none_or(|expected| expected.matches_confirmation(hit)));

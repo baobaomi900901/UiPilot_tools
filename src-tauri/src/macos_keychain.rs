@@ -3,9 +3,11 @@
 use std::{collections::BTreeMap, fmt, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, Weak}};
 use sha2::{Digest, Sha256};
 
+mod login;
 mod native;
 pub(crate) use native::NativeKeychain;
 
+const HOST_SERVICE: &str = "com.uipilot.launcher.host-credentials.v1";
 const MAGIC: &[u8] = b"UIPILOT-KEYCHAIN-V1\0";
 const ENVELOPE_OVERHEAD: usize = MAGIC.len() + 32;
 
@@ -31,7 +33,7 @@ pub(crate) type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum HostService { YoudaoTranslation, BaiduTranslation, BaiduOcr, Deepseek }
 impl HostService {
-    fn name(self) -> &'static str { match self {
+    pub(crate) fn name(self) -> &'static str { match self {
         Self::YoudaoTranslation => "youdaoTranslation", Self::BaiduTranslation => "baiduTranslation",
         Self::BaiduOcr => "baiduOcr", Self::Deepseek => "deepseek",
     } }
@@ -43,7 +45,7 @@ impl Owner {
     fn limit(&self) -> usize { match self { Self::Host(_) => 128 * 1024, Self::Plugin(_) => 64 * 1024 } }
     fn address(&self, key: &str) -> Result<Address> {
         let (service, owner) = match self {
-            Self::Host(service) if key == "record" => ("com.uipilot.launcher.host-credentials.v1", service.name()),
+            Self::Host(service) if key == "record" => (HOST_SERVICE, service.name()),
             Self::Host(_) => return Err(Error::InvalidKey),
             Self::Plugin(id) if crate::manifest::valid_setting_key(key) => ("com.uipilot.launcher.public-plugin-secrets.v1", id.as_str()),
             Self::Plugin(_) => return Err(Error::InvalidKey),

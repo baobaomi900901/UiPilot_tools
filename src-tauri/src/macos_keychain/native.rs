@@ -1,6 +1,7 @@
-//! Data Protection Keychain only. Never fall back to the classic implementation.
+//! A fixed Keychain backend per vault. Failed operations never change the backend.
+use super::login::LoginKeychain;
 use super::*;
-use core_foundation::{base::{CFType, TCFType}, boolean::CFBoolean, data::CFData,
+use core_foundation::{array::{CFArray, CFArrayRef}, base::{CFType, CFTypeRef, TCFType}, boolean::CFBoolean, data::CFData,
     dictionary::CFDictionary, string::{CFString, CFStringRef}};
 use security_framework_sys::{item::*, access_control::kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
     keychain_item::{SecItemAdd, SecItemCopyMatching, SecItemDelete, SecItemUpdate}};
@@ -8,6 +9,8 @@ use security_framework_sys::{item::*, access_control::kSecAttrAccessibleWhenUnlo
 extern "C" {
     static kSecUseAuthenticationUIFail: CFStringRef;
     static kSecAttrAccessible: CFStringRef;
+    static kSecAttrAccess: CFStringRef;
+    fn SecAccessCreate(label: CFStringRef, trusted: CFArrayRef, access: *mut CFTypeRef) -> i32;
 }
 type Dictionary = CFDictionary<CFString, CFType>;
 pub(crate) trait NativeCalls: Send + Sync {
@@ -40,18 +43,104 @@ impl NativeCalls for SecurityCalls {
     }
 }
 #[derive(Default)]
-pub(crate) struct NativeKeychain<C: NativeCalls = SecurityCalls> { calls: C }
+pub(crate) struct NativeKeychain<C: NativeCalls = SecurityCalls> {
+    calls: C,
+    login: Option<LoginKeychain>,
+}
+impl NativeKeychain {
+    pub(crate) fn for_host_credentials(home: &std::path::Path, identifier: &str) -> Self {
+        Self { calls: SecurityCalls, login: LoginKeychain::for_host(home, identifier) }
+    }
+
+    pub(crate) fn uses_login_keychain(&self) -> bool {
+        self.login.is_some()
+    }
+}
 fn constant(value: CFStringRef) -> CFString { unsafe { CFString::wrap_under_get_rule(value) } }
-fn query(address: &Address) -> Vec<(CFString, CFType)> {
-    unsafe { vec![
-        (constant(kSecClass), constant(kSecClassGenericPassword).into_CFType()),
-        (constant(kSecAttrService), CFString::new(address.service).into_CFType()),
-        (constant(kSecAttrAccount), CFString::new(&address.account).into_CFType()),
-        (constant(kSecUseDataProtectionKeychain), CFBoolean::true_value().into_CFType()),
-        (constant(kSecAttrSynchronizable), CFBoolean::false_value().into_CFType()),
-        (constant(kSecAttrAccessible), constant(kSecAttrAccessibleWhenUnlockedThisDeviceOnly).into_CFType()),
-        (constant(kSecUseAuthenticationUI), constant(kSecUseAuthenticationUIFail).into_CFType()),
-    ] }
+struct Query {
+    item: Vec<(CFString, CFType)>,
+    login: Option<CFType>,
+}
+enum Access {
+    Presence,
+    Read,
+    Change,
+}
+
+impl Query {
+    fn new(address: &Address, login: Option<&LoginKeychain>) -> Result<Self> {
+        let (service, login) = match login {
+            Some(login) => {
+                let (service, keychain) = login.open(address)?;
+                (service, Some(keychain))
+            }
+            None => (CFString::new(address.service), None),
+        };
+        let mut item = unsafe { vec![
+            (constant(kSecClass), constant(kSecClassGenericPassword).into_CFType()),
+            (constant(kSecAttrService), service.into_CFType()),
+            (constant(kSecAttrAccount), CFString::new(&address.account).into_CFType()),
+        ] };
+        if login.is_none() {
+            item.extend(unsafe { [
+                (constant(kSecUseDataProtectionKeychain), CFBoolean::true_value().into_CFType()),
+                (constant(kSecAttrSynchronizable), CFBoolean::false_value().into_CFType()),
+                (constant(kSecAttrAccessible), constant(kSecAttrAccessibleWhenUnlockedThisDeviceOnly).into_CFType()),
+                (constant(kSecUseAuthenticationUI), constant(kSecUseAuthenticationUIFail).into_CFType()),
+            ] });
+        }
+        Ok(Self { item, login })
+    }
+
+    fn search(&self, access: Access) -> Dictionary {
+        let mut item = self.item.clone();
+        if let Some(keychain) = &self.login {
+            item.push(unsafe {
+                (
+                    constant(kSecMatchSearchList),
+                    CFArray::from_CFTypes(std::slice::from_ref(keychain)).into_CFType(),
+                )
+            });
+            // Explicit saves and deletes can request approval after an ad-hoc rebuild.
+            if !matches!(access, Access::Change) {
+                item.push(unsafe {
+                    (
+                        constant(kSecUseAuthenticationUI),
+                        constant(kSecUseAuthenticationUIFail).into_CFType(),
+                    )
+                });
+            }
+        }
+        if matches!(access, Access::Read) {
+            item.push((unsafe { constant(kSecReturnData) }, CFBoolean::true_value().into_CFType()));
+        }
+        CFDictionary::from_CFType_pairs(&item)
+    }
+
+    fn add(mut self, value: (CFString, CFType)) -> Result<Dictionary> {
+        if let Some(keychain) = self.login {
+            self.item.extend(unsafe { [
+                (constant(kSecUseKeychain), keychain),
+                (constant(kSecAttrAccess), host_only_access()?),
+            ] });
+        }
+        self.item.push(value);
+        Ok(CFDictionary::from_CFType_pairs(&self.item))
+    }
+}
+
+fn host_only_access() -> Result<CFType> {
+    let label = CFString::new("UiPilot service credential");
+    let mut access = std::ptr::null();
+    // A null trusted-app list uses the calling app as the only trusted reader.
+    let status = unsafe { SecAccessCreate(label.as_concrete_TypeRef(), std::ptr::null(), &mut access) };
+    if status != 0 {
+        return Err(failure(status, false));
+    }
+    if access.is_null() {
+        return Err(Error::Unavailable);
+    }
+    Ok(unsafe { CFType::wrap_under_create_rule(access) })
 }
 fn failure(status: i32, mutation: bool) -> Error {
     match status {
@@ -65,7 +154,7 @@ fn failure(status: i32, mutation: bool) -> Error {
 }
 impl<C: NativeCalls> Backend for NativeKeychain<C> {
     fn contains(&self, address: &Address) -> Result<bool> {
-        let dictionary = CFDictionary::from_CFType_pairs(&query(address));
+        let dictionary = Query::new(address, self.login.as_ref())?.search(Access::Presence);
         match self.calls.contains(&dictionary) {
             0 => Ok(true),
             -25300 => Ok(false),
@@ -73,9 +162,7 @@ impl<C: NativeCalls> Backend for NativeKeychain<C> {
         }
     }
     fn get(&self, address: &Address, max_bytes: usize) -> Result<Option<SecretBytes>> {
-        let mut values = query(address);
-        values.push((unsafe { constant(kSecReturnData) }, CFBoolean::true_value().into_CFType()));
-        let dictionary = CFDictionary::from_CFType_pairs(&values);
+        let dictionary = Query::new(address, self.login.as_ref())?.search(Access::Read);
         let (status, owned) = self.calls.copy(&dictionary);
         if status == -25300 { return Ok(None); }
         if status != 0 { return Err(failure(status, false)); }
@@ -86,21 +173,21 @@ impl<C: NativeCalls> Backend for NativeKeychain<C> {
         Ok(Some(SecretBytes::new(data.bytes().to_vec())))
     }
     fn put(&self, address: &Address, value: &SecretBytes) -> Result<()> {
+        let query = Query::new(address, self.login.as_ref())?;
         let data = CFData::from_buffer(value.as_bytes());
         let value_pair = (unsafe { constant(kSecValueData) }, data.into_CFType());
-        let search = CFDictionary::from_CFType_pairs(&query(address));
+        let search = query.search(Access::Change);
         let update = CFDictionary::from_CFType_pairs(&[value_pair.clone()]);
         let status = self.calls.update(&search, &update);
         if status == 0 { return Ok(()); }
         if status != -25300 { return Err(failure(status, true)); }
-        let mut values = query(address); values.push(value_pair);
-        let add = CFDictionary::from_CFType_pairs(&values);
+        let add = query.add(value_pair)?;
         let status = self.calls.add(&add);
         // A competing creation is Conflict. Never delete or retry over that item.
         if status == 0 { Ok(()) } else { Err(failure(status, true)) }
     }
     fn delete(&self, address: &Address) -> Result<bool> {
-        let search = CFDictionary::from_CFType_pairs(&query(address));
+        let search = Query::new(address, self.login.as_ref())?.search(Access::Change);
         match self.calls.delete(&search) {
             0 => Ok(true), -25300 => Ok(false), status => Err(failure(status, true)),
         }
@@ -150,7 +237,7 @@ mod tests {
         fn delete(&self, query: &Dictionary) -> i32 { verify_query(query, false, false); self.status("delete") }
     }
     fn backend(statuses: &[i32]) -> NativeKeychain<Calls> {
-        NativeKeychain { calls: Calls { statuses: Mutex::new(statuses.iter().copied().collect()), seen: Mutex::new(vec![]), value: b"synthetic".to_vec() } }
+        NativeKeychain { login: None, calls: Calls { statuses: Mutex::new(statuses.iter().copied().collect()), seen: Mutex::new(vec![]), value: b"synthetic".to_vec() } }
     }
     fn address() -> Address { Owner::Plugin("com.example.one".into()).address("token").unwrap() }
     #[test]
