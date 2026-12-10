@@ -619,9 +619,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     command_hotkeys::setup(app.handle());
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
-    let icon = app.default_window_icon().ok_or_else(|| std::io::Error::other("missing launcher icon"))?;
+    let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-macos@2x.png"))?;
     TrayIconBuilder::with_id("launcher")
-        .icon(icon.clone()).tooltip("UiPilot").menu(&menu)
+        .icon(tray_icon)
+        .icon_as_template(true)
+        .tooltip("UiPilot")
+        .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show(app),
             "quit" => {

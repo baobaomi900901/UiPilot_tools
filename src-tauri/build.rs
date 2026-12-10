@@ -103,6 +103,8 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Security");
         println!("cargo:rustc-link-lib=framework=Foundation");
     }
+    // Refresh bundled resources and embedded images when only the artwork changes.
+    println!("cargo:rerun-if-changed=icons");
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "g0_status", "g0_directory", "g0_copy_logs", "g0_clear_logs", "g0_passive", "g0_begin", "g0_overlay_info", "g0_overlay_ready", "g0_end",

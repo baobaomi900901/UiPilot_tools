@@ -326,14 +326,10 @@ fn setup_production_lifecycle(
             .map_err(|_| lifecycle_setup_error())?;
     let menu = tauri::menu::Menu::with_items(app, &[&open_launcher, &open_settings, &quit])
         .map_err(|_| lifecycle_setup_error())?;
-    let icon = app
-        .default_window_icon()
-        .cloned()
-        .map(tauri::image::Image::to_owned)
-        .ok_or_else(lifecycle_setup_error)?;
+    let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-windows.png"))?;
     let tray_coordinator = Arc::clone(coordinator);
     let tray = tauri::tray::TrayIconBuilder::new()
-        .icon(icon.clone())
+        .icon(tray_icon.clone())
         .menu(&menu)
         .on_menu_event(
             move |app, event| match lifecycle::tray_action(event.id().as_ref()) {
@@ -353,7 +349,7 @@ fn setup_production_lifecycle(
         let _ = notification_coordinator.request_show(&notification_app, ShowTarget::Messages);
     });
     let toast = native_attention::windows_toast();
-    let tray_attention = native_attention::tauri_tray(tray, icon);
+    let tray_attention = native_attention::tauri_tray(tray, tray_icon);
     let message_sound = app
         .path()
         .resolve(
