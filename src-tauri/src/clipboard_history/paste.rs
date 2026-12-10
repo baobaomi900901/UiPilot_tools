@@ -42,10 +42,6 @@ pub(crate) fn send_ctrl_v_to_foreground_target(target: ClipboardPasteTarget) -> 
 mod platform {
 
     use super::*;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-        VK_CONTROL, VK_V,
-    };
 
     const CF_HDROP: u32 = 15;
     const CF_UNICODETEXT: u32 = 13;
@@ -164,32 +160,7 @@ mod platform {
     }
 
     pub(super) fn send_ctrl_v(_target: ClipboardPasteTarget) -> bool {
-        let inputs = [
-            key_input(VK_CONTROL, false),
-            key_input(VK_V, false),
-            key_input(VK_V, true),
-            key_input(VK_CONTROL, true),
-        ];
-        unsafe { SendInput(&inputs, mem::size_of::<INPUT>() as i32) == inputs.len() as u32 }
-    }
-
-    fn key_input(key: VIRTUAL_KEY, key_up: bool) -> INPUT {
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: key,
-                    wScan: 0,
-                    dwFlags: if key_up {
-                        KEYEVENTF_KEYUP
-                    } else {
-                        Default::default()
-                    },
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        }
+        crate::result_paste::native::send_ctrl_v() == 4
     }
 }
 
