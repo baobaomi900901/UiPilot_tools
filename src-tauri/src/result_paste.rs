@@ -132,8 +132,8 @@ pub(crate) mod native {
         UI::{
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-                KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
-                VK_SHIFT, VK_SPACE, VK_V,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU,
+                VK_RCONTROL, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_V,
             },
             WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsWindow},
         },
@@ -259,29 +259,50 @@ pub(crate) mod native {
             keys_released: keys_released(),
             sequence: unsafe { GetClipboardSequenceNumber() },
         };
-        let key = |key: VIRTUAL_KEY, up| INPUT {
+        send_once_with(guard, sequence, send_ctrl_v)
+    }
+
+    pub(crate) fn send_ctrl_v() -> u32 {
+        let batch = ctrl_v_inputs();
+        unsafe { SendInput(&batch, mem::size_of::<INPUT>() as i32) }
+    }
+
+    fn ctrl_v_inputs() -> [INPUT; 4] {
+        let key = |key: VIRTUAL_KEY, flags| INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: key,
-                    dwFlags: if up {
-                        KEYEVENTF_KEYUP
-                    } else {
-                        Default::default()
-                    },
+                    dwFlags: flags,
                     ..Default::default()
                 },
             },
         };
-        let batch = [
-            key(VK_CONTROL, false),
-            key(VK_V, false),
-            key(VK_V, true),
-            key(VK_CONTROL, true),
-        ];
-        send_once_with(guard, sequence, || unsafe {
-            SendInput(&batch, mem::size_of::<INPUT>() as i32)
-        })
+        // Generic Ctrl is delivered as left Ctrl, which may be remapped to Win.
+        [
+            key(VK_RCONTROL, KEYEVENTF_EXTENDEDKEY),
+            key(VK_V, Default::default()),
+            key(VK_V, KEYEVENTF_KEYUP),
+            key(VK_RCONTROL, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+        ]
+    }
+
+    #[test]
+    fn paste_chord_uses_extended_right_ctrl_on_press_and_release() {
+        let events = ctrl_v_inputs().map(|input| {
+            assert_eq!(input.r#type, INPUT_KEYBOARD);
+            let key = unsafe { input.Anonymous.ki };
+            (key.wVk, key.dwFlags)
+        });
+        assert_eq!(
+            events,
+            [
+                (VK_RCONTROL, KEYEVENTF_EXTENDEDKEY),
+                (VK_V, Default::default()),
+                (VK_V, KEYEVENTF_KEYUP),
+                (VK_RCONTROL, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+            ]
+        );
     }
 }
 
