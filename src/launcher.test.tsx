@@ -9874,7 +9874,7 @@ describe('real adapter and startup', () => {
   })
 
   it.each([
-    ['public-preview', '本机公共字体与共享目录'],
+    ['public-preview', '当前用户主目录（Spotlight 索引）'],
     ['indexed-local-qa', '本地 Spotlight 索引（隔离验收）'],
   ])('boots the %s Mac Find adapter, forwards the query and reveals only the selected handle', async (scope, description) => {
     resetAdapterDocument()
@@ -9894,12 +9894,11 @@ describe('real adapter and startup', () => {
       }
       if (command === 'commit_find_ready') return {status: 'ready', initializationToken: 'init'}
       if (command === 'search_files') return fileResponse('1', [{
-        ...fileItem(), fullPath: '/Users/Shared/example.png', name: 'example.png', canOpenDocument: true,
+        ...fileItem(), fullPath: '/Users/fixture/example.png', name: 'example.png', canOpenDocument: true,
       }])
       if (command === 'execute_result') return {status: 'fileRevealRequested'}
       if (command === 'load_find_thumbnail') return 'data:image/png;base64,UE5H'
-      if (command === 'get_find_documents_access') return {status: 'notGranted', persistence: 'none', revision: '0'}
-      if (command === 'grant_find_documents_access') return {status: 'granted', persistence: 'remembered', revision: '1'}
+      if (command === 'get_find_documents_access') return {status: 'granted', persistence: 'remembered', revision: '1'}
       if (command === 'revoke_find_documents_access') return {status: 'notGranted', persistence: 'none', revision: '2'}
       throw new Error(command)
     })
@@ -9913,15 +9912,22 @@ describe('real adapter and startup', () => {
       const row = document.querySelector<HTMLElement>('[role=option]')!
       expect(row.textContent).toContain('example.png')
       expect(document.body.textContent).toContain(description)
-      const documents = document.querySelector<HTMLButtonElement>('.find-documents-button')
+      expect(document.querySelector('.find-header')?.textContent).not.toContain('添加搜索文件夹')
       if (scope === 'public-preview') {
+        const input = document.querySelector<HTMLInputElement>('.find-header input')!
+        const choose = async (title: string) => {
+          await act(async () => {
+            input.focus()
+            input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }))
+          })
+          const action = [...document.querySelectorAll<HTMLButtonElement>('.uipilot-context-action')]
+            .find(button => button.textContent === title)!
+          await act(async () => action.click())
+        }
         expect(tauriCapture.invoke).toHaveBeenCalledWith('get_find_documents_access', { invocationId: 'find-1' })
-        await act(async () => documents!.click())
-        expect(tauriCapture.invoke).toHaveBeenCalledWith('grant_find_documents_access', { invocationId: 'find-1', remember: true })
-        await act(async () => documents!.click())
+        await choose('忘记文件夹授权')
         expect(tauriCapture.invoke).toHaveBeenCalledWith('revoke_find_documents_access', { invocationId: 'find-1' })
       } else {
-        expect(documents).toBeNull()
         expect(tauriCapture.invoke.mock.calls.some(([command]) => command.includes('documents_access'))).toBe(false)
       }
       const activeRow = document.querySelector<HTMLElement>('[role=option]')!

@@ -2502,7 +2502,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
           ...(activation.kind === 'openScreenshot' ? {
             actions: [
               { actionId: 'screenshot-region', title: '区域截图' },
-              ...(capabilities.platform === 'windows' ? [{ actionId: 'screenshot-window', title: '窗口截图' }] : []),
+              ...(capabilities.platform === 'windows' || capabilities.macScreenshotWindows ? [{ actionId: 'screenshot-window', title: '窗口截图' }] : []),
             ],
             defaultActionId: 'screenshot-region',
           } : {}),

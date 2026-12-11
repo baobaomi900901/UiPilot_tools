@@ -360,10 +360,14 @@ fn load_settings(window: WebviewWindow) -> Result<serde_json::Value, &'static st
     };
     if let Some(id) = pending { schedule_show(app, id); }
     let screenshot_path = snapshot.screenshot_save_directory.clone().or_else(|| app.path().desktop_dir().ok());
+    #[cfg(feature = "macos-screenshot-preview")]
+    let screenshot_hotkey_status = hotkey::screenshot_shortcut::status(app, snapshot.screenshot_hotkey.as_deref());
+    #[cfg(not(feature = "macos-screenshot-preview"))]
+    let screenshot_hotkey_status = "unset";
     Ok(serde_json::json!({
         "hotkey": snapshot.hotkey, "autostart": snapshot.autostart, "theme": snapshot.theme,
         "webSearchEngine": snapshot.web_search_engine, "filePreviewEnabled": snapshot.file_preview_enabled,
-        "screenshotHotkey": null, "screenshotHotkeyStatus": "unset",
+        "screenshotHotkey": snapshot.screenshot_hotkey, "screenshotHotkeyStatus": screenshot_hotkey_status,
         "screenshotSaveDirectory": snapshot.screenshot_save_directory, "screenshotSaveDirectoryPath": screenshot_path
     }))
 }
@@ -615,11 +619,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app, "show", "显示 UiPilot", true, None::<&str>)?;
     app.manage(hotkey::ShowMenu(open.clone()));
     if let Err(error) = app.handle().plugin(ShortcutBuilder::new().with_handler(|app, shortcut, event| {
+        #[cfg(feature = "macos-screenshot-preview")]
+        if hotkey::screenshot_shortcut::pressed(app, shortcut, event.state) { return; }
         if !command_hotkeys::handle(app, shortcut, event.state) { hotkey::on_pressed(app, shortcut, event.state); }
     }).build()) {
         eprintln!("UiPilot: global shortcut service unavailable: {error}");
     }
     hotkey::initialize(app.handle());
+    #[cfg(feature = "macos-screenshot-preview")]
+    hotkey::screenshot_shortcut::initialize(app.handle());
     command_hotkeys::setup(app.handle());
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
@@ -694,6 +702,7 @@ pub fn run() {
         });
     #[cfg(feature = "macos-screenshot-preview")]
     let builder = builder.manage(crate::macos_screenshot::Controller::default())
+        .manage(crate::macos_screenshot_hotkeys::ScreenshotHotkeys::default())
         .register_uri_scheme_protocol("mac-shot-frame", |context, request| {
             crate::macos_screenshot::serve_frame(context.app_handle(), context.webview_label(), request)
         });
@@ -760,10 +769,13 @@ pub fn run() {
             crate::macos_apps::search_apps, crate::macos_apps::execute_result,
             crate::macos_apps::execute_result_action,crate::macos_apps::retire_result_actions,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::start_screenshot,
+            #[cfg(feature = "macos-screenshot-preview")] hotkey::screenshot_shortcut::set_screenshot_hotkey,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_info,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_ready,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_select,
+            #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_span,
             #[cfg(feature = "macos-screenshot-elements")] crate::macos_screenshot::mac_shot_probe,
+            #[cfg(feature = "macos-screenshot-elements")] crate::macos_screenshot::mac_shot_window,
             #[cfg(feature = "macos-screenshot-elements")] crate::macos_screenshot::mac_shot_preview_painted,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_output,
             #[cfg(feature = "macos-screenshot-preview")] crate::macos_screenshot::mac_shot_frame,

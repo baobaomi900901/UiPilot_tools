@@ -17,6 +17,7 @@ pub(crate) struct HostCapabilities {
     mac_plugin_windows: bool,
     files: bool,
     screenshot: bool,
+    mac_screenshot_windows: bool,
     messages: bool,
     credentials: bool,
     builtin_features: bool,
@@ -131,6 +132,7 @@ pub(crate) fn get_host_capabilities(window: WebviewWindow) -> Result<HostCapabil
         mac_plugin_panels: surfaces.0, mac_plugin_windows: surfaces.1,
         plugin_management: cfg!(target_os = "macos"),
         plugins: windows, files: windows || mac_find_enabled(), screenshot: windows || mac_screenshot_enabled(), messages: windows || cfg!(target_os = "macos"), credentials: windows || cfg!(target_os = "macos"),
+        mac_screenshot_windows: mac_screenshot_enabled() && cfg!(feature = "macos-screenshot-elements"),
         login_items: cfg!(all(target_os = "macos", feature = "macos-login-item-preview")),
         quicklinks: true, web_search: true, builtin_features: windows, command_hotkeys: windows, autostart: windows, double_tap: cfg!(any(windows, target_os = "macos")),
     })

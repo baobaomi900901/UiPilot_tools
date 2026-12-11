@@ -401,8 +401,8 @@ pub(super) async fn save_hotkey(window: WebviewWindow, hotkey: HotkeyValue) -> R
         } else {
             let mut bindings = state.bindings.lock().expect("hotkey bindings");
             let settings = app.state::<SettingsStore>().snapshot();
-            if settings.translation_selection_hotkey.as_deref().and_then(|text| gesture(text).ok())
-                .is_some_and(|selection| gesture(&hotkey.hotkey).ok() == Some(selection)) {
+            if settings.translation_selection_hotkey.iter().chain(settings.screenshot_hotkey.iter())
+                .any(|saved| gesture(saved).ok().is_some_and(|key| gesture(&hotkey.hotkey).ok() == Some(key))) {
                 return Err(CONFLICT);
             }
             let previous = settings.hotkey;
@@ -415,6 +415,10 @@ pub(super) async fn save_hotkey(window: WebviewWindow, hotkey: HotkeyValue) -> R
     }).map_err(|_| FAILED)?;
     receive.await.map_err(|_| FAILED)?
 }
+
+#[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+#[path = "macos_screenshot_shortcut.rs"]
+pub(crate) mod screenshot_shortcut;
 
 #[cfg(test)]
 mod tests {

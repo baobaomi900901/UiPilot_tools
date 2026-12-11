@@ -91,6 +91,9 @@ mod macos_g0;
 mod macos_capture;
 #[cfg(all(target_os = "macos", feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
 mod macos_screenshot;
+#[cfg(all(target_os = "macos", feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+#[path = "screenshot/hotkey.rs"]
+mod macos_screenshot_hotkeys;
 
 // The schema generator uses the same Rust model without loading a plugin service.
 #[cfg(target_os = "macos")]

@@ -148,3 +148,7 @@ body:has(#capture[data-pin-editor]) { background: transparent; }
 #capture[data-pin-editor][data-text-hit="border"] { cursor: move; }
 
 #capture[data-pin-editor] #status { pointer-events: none; }
+
+#combined-frame { position: absolute; pointer-events: none; background: #151515; }
+#capture[data-spanning][data-selected] #shade { visibility: visible; }
+#capture[data-spanning] #selection [data-edge] { display: none; }

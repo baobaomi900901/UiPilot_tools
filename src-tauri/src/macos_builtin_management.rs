@@ -49,8 +49,22 @@ pub(crate) fn list_macos_builtin_features(window: WebviewWindow) -> Result<Vec<R
 pub(crate) async fn set_macos_builtin_enabled(window: WebviewWindow, input: Update) -> Result<Vec<Row>, &'static str> {
     require_main(&window)?;
     let app = window.app_handle().clone();
-    tauri::async_runtime::spawn_blocking(move || update(app.state::<SettingsStore>().inner(), input))
-        .await.map_err(|_| "builtinManagementUnavailable")?
+    #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+    let screenshot = matches!(input.feature, Feature::Screenshot);
+    let worker = app.clone();
+    let rows = tauri::async_runtime::spawn_blocking(move || update(worker.state::<SettingsStore>().inner(), input))
+        .await.map_err(|_| "builtinManagementUnavailable")??;
+    #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+    if screenshot {
+        let handle = app.clone();
+        let (done, wait) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            crate::macos_host::hotkey::screenshot_shortcut::initialize(&handle);
+            let _ = done.send(());
+        }).map_err(|_| "builtinManagementUnavailable")?;
+        wait.await.map_err(|_| "builtinManagementUnavailable")?;
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]

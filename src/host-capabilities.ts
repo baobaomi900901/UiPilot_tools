@@ -15,6 +15,7 @@ export type HostCapabilities = Readonly<{
   macPluginShare?: boolean
   macPluginPanels?: boolean
   macPluginWindows?: boolean
+  macScreenshotWindows?: boolean
   quicklinks?: boolean
 } & Record<typeof flags[number], boolean>>
 
@@ -45,6 +46,8 @@ export function parseHostCapabilities(value: unknown): HostCapabilities | null {
       (snapshot.macPluginCommandShortcutSettings && (snapshot.platform !== 'macos' || snapshot.pluginManagement !== true)))) return null
   if (snapshot.macSelectionShortcutSettings !== undefined && (typeof snapshot.macSelectionShortcutSettings !== 'boolean' ||
       (snapshot.macSelectionShortcutSettings && snapshot.platform !== 'macos'))) return null
+  if (snapshot.macScreenshotWindows !== undefined && (typeof snapshot.macScreenshotWindows !== 'boolean' ||
+      (snapshot.macScreenshotWindows && (snapshot.platform !== 'macos' || snapshot.screenshot !== true)))) return null
   if (snapshot.quicklinks !== undefined && typeof snapshot.quicklinks !== 'boolean') return null
   return Object.freeze({ ...snapshot }) as HostCapabilities
 }

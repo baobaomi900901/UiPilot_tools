@@ -67,6 +67,24 @@ pub(crate) async fn freeze_snapshot() -> Option<Snapshot> {
     None
 }
 
+pub(crate) struct FrozenWindows {
+    before: Snapshot,
+    after: Snapshot,
+}
+
+impl FrozenWindows {
+    pub(crate) fn new(before: Snapshot, after: Snapshot) -> Option<Self> {
+        (before.displays == after.displays).then_some(Self { before, after })
+    }
+
+    pub(crate) fn at(&self, point: Point) -> Option<Rect> {
+        let first = model::front(&self.before, point)?;
+        let last = model::front(&self.after, point)?;
+        (first == last && first.layer == 0 && first.pid != std::process::id()
+            && first.launch_id.is_some() && first.bounds.valid()).then_some(first.bounds)
+    }
+}
+
 pub(crate) async fn finder_helper() -> Option<PathBuf> {
     tauri::async_runtime::spawn_blocking(|| embedded_helper("mac-acc-hover-preview", FINDER_SHA)).await.ok()?
 }

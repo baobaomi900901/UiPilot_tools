@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mac-shot-span"
+description = "Enables the mac_shot_span command without any pre-configured scope."
+commands.allow = ["mac_shot_span"]
+
+[[permission]]
+identifier = "deny-mac-shot-span"
+description = "Denies the mac_shot_span command without any pre-configured scope."
+commands.deny = ["mac_shot_span"]

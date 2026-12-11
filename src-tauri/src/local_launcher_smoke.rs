@@ -658,10 +658,58 @@ fn screenshot_drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bo
         return Err("screenshotOverlay");
     }
     stage("screenshotOverlay");
+    if std::env::var("UIPILOT_SCREENSHOT_SPAN_SMOKE").as_deref() == Ok("1") {
+        return screenshot_span_drive(app);
+    }
     if !wait(|| visible().is_some_and(|window| evaluate(&window, "return document.querySelector('#capture')?.hasAttribute('data-hover')===true"))) {
         return Err("screenshotNoHover");
     }
     stage("screenshotHoverRendered");
+    Ok(())
+}
+#[cfg(feature = "macos-screenshot-elements")]
+fn screenshot_span_drive(app: &AppHandle) -> Result<(), &'static str> {
+    let displays = crate::macos_capture::layout().map_err(|_| "screenshotSpanLayout")?;
+    let [first, second, ..] = displays.as_slice() else { return Err("screenshotSpanDisplays"); };
+    let a = first.bounds;
+    let b = second.bounds;
+    let (ax, ay) = (a.x + a.width / 2., a.y + a.height / 2.);
+    let (bx, by) = (b.x + b.width / 2., b.y + b.height / 2.);
+    let region = serde_json::json!({
+        "left": ax.min(bx) - a.x - 24., "right": ax.max(bx) - a.x + 24.,
+        "top": ay.min(by) - a.y - 24., "bottom": ay.max(by) - a.y + 24.,
+    });
+    let root = ROOT.get().ok_or("screenshotSpanDirectory")?;
+    let folder = root.join("screenshots");
+    std::fs::create_dir(&folder).map_err(|_| "screenshotSpanDirectory")?;
+    app.state::<crate::settings::SettingsStore>().set_screenshot_save_directory(Some(folder.clone()))
+        .map_err(|_| "screenshotSpanDirectory")?;
+    let choose = || app.webview_windows().into_iter()
+        .find(|(label, window)| label.starts_with(&format!("mac-shot-{}-", first.id)) && window.is_visible().unwrap_or(false))
+        .map(|(_, window)| window);
+    if !wait(|| choose().is_some_and(|window| evaluate(&window, "return document.activeElement?.id==='capture'"))) {
+        return Err("screenshotSpanOverlay");
+    }
+    let window = choose().ok_or("screenshotSpanOverlay")?;
+    if !evaluate(&window, &format!(r"
+        const state=document.querySelector('#capture');
+        window.__TAURI_INTERNALS__.invoke('mac_shot_span',{{region:{region},commit:true}}).then(
+        pixels=>{{if(!pixels||pixels.width<=48&&pixels.height<=48)throw Error('span dimensions');
+        state.dataset.spanResult='selected';
+        return window.__TAURI_INTERNALS__.invoke('mac_shot_output',{{action:'save'}});}}).catch(error=>{{state.dataset.spanResult=String(error);}});
+        return true;")) {
+        return Err("screenshotSpanDispatch");
+    }
+    if !wait(|| std::fs::read_dir(&folder).ok().is_some_and(|mut rows| rows.any(|entry| entry.ok()
+        .and_then(|entry| std::fs::read(entry.path()).ok()).is_some_and(|bytes| bytes.starts_with(b"\x89PNG\r\n\x1a\n"))))) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let _ = window.eval_with_callback("document.querySelector('#capture')?.dataset.spanResult || 'no result'", move |value| { let _ = tx.try_send(value); });
+        if let Ok(value) = rx.recv_timeout(Duration::from_secs(2)) {
+            println!("{}", serde_json::json!({"screenshotSpanDiagnostic":value}));
+        }
+        return Err("screenshotSpanOutput");
+    }
+    stage("screenshotSpanPngSaved");
     Ok(())
 }
 fn query_arrows(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'static str> {

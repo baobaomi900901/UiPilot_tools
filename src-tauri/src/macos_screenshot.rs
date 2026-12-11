@@ -16,6 +16,7 @@ use crate::{host_capabilities, macos_capture::{self as native, Display}, result_
 
 #[path = "macos_screenshot/pin.rs"]
 pub(crate) mod pin;
+mod span;
 
 const OVERLAY: &str = "macos-screenshot.html";
 const PREFIX: &str = "mac-shot-";
@@ -33,10 +34,14 @@ pub(crate) struct Controller(Arc<Mutex<Option<Session>>>);
 struct Session {
     token: String,
     theme: ThemePreference,
+    window_mode: bool,
+    #[cfg(feature = "macos-screenshot-elements")]
+    windows: Option<elements::FrozenWindows>,
     displays: Vec<Display>,
     frames: HashMap<u32, Arc<Vec<u8>>>,
     ready: HashSet<u32>,
     selection: Option<(u32, Pixels)>,
+    span: Option<span::Span>,
     startup: watch::Sender<Startup>,
     cancel: CancellationToken,
     writing: bool,
@@ -440,18 +445,46 @@ pub(crate) async fn start_screenshot(
     window: WebviewWindow, mode: String, invocation_id: String, query_sequence: u64,
 ) -> Result<(), String> {
     host_capabilities::require_main(&window).map_err(str::to_owned)?;
-    if mode != "region" { return Err("请选择区域截图。".into()); }
-    let app = window.app_handle().clone();
+    let window_mode = match mode.as_str() {
+        "region" => false,
+        "window" if cfg!(feature = "macos-screenshot-elements") => true,
+        _ => return Err("此版本不支持所选截图模式。".into()),
+    };
     let id: u64 = invocation_id.parse().map_err(|_| UNAVAILABLE.to_string())?;
+    let app = window.app_handle().clone();
+    start(&app, Some((id, invocation_id, query_sequence)), None, window_mode).await
+}
+
+pub(super) async fn start_from_shortcut(app: &AppHandle, binding: crate::macos_screenshot_hotkeys::Binding) {
+    if let Err(message) = start(app, None, Some(binding), false).await {
+        if message != RETIRED { crate::macos_messages::present("截图", &message); }
+    }
+}
+
+async fn start(
+    app: &AppHandle,
+    invocation: Option<(u64, String, u64)>,
+    shortcut: Option<crate::macos_screenshot_hotkeys::Binding>,
+    window_mode: bool,
+) -> Result<(), String> {
     let token = native::token().map_err(|_| UNAVAILABLE.to_string())?;
     let owner = token.clone();
     let cancel = CancellationToken::new();
     let start_cancel = cancel.clone();
-    let startup = main_thread(&app, move |app| -> Result<watch::Receiver<Startup>, String> {
-        if !application_query_is_current(&app, &invocation_id, query_sequence)
-            || !crate::macos_host::main_invocation_current(&app, id) {
-            return Err(UNAVAILABLE.into());
+    let (startup, launcher_id) = main_thread(app, move |app| -> Result<_, String> {
+        if let Some((id, invocation_id, sequence)) = invocation {
+            if !application_query_is_current(&app, &invocation_id, sequence)
+                || !crate::macos_host::main_invocation_current(&app, id) {
+                return Err(UNAVAILABLE.into());
+            }
         }
+        if let Some(binding) = shortcut {
+            let keys = app.state::<crate::macos_screenshot_hotkeys::ScreenshotHotkeys>();
+            if keys.candidate(binding.shortcut.id()) != Some(binding) {
+                return Err(RETIRED.into());
+            }
+        }
+        let launcher_id = crate::macos_host::visible_invocation(&app);
         if !native::preflight() { return Err(PERMISSION.into()); }
         let (startup, receiver) = watch::channel(Startup::Waiting);
         let start = app.state::<SettingsStore>().with_enabled_builtin_settings(ManagedBuiltinFeature::Screenshot, |settings| -> Result<(), String> {
@@ -461,8 +494,11 @@ pub(crate) async fn start_screenshot(
             *slot = Some(Session {
                 token: owner.clone(),
                 theme: settings.theme,
+                window_mode,
+                #[cfg(feature = "macos-screenshot-elements")]
+                windows: None,
                 displays: Vec::new(), frames: HashMap::new(), ready: HashSet::new(),
-                selection: None, startup, cancel: start_cancel, writing: false, typing: false,
+                selection: None, span: None, startup, cancel: start_cancel, writing: false, typing: false,
                 #[cfg(feature = "macos-screenshot-elements")]
                 elements: None,
                 #[cfg(feature = "macos-screenshot-elements")]
@@ -471,50 +507,55 @@ pub(crate) async fn start_screenshot(
             Ok(())
         });
         start.map_err(|_| "截图已停用。")??;
-        if !install_input_monitor(&app, owner) || window.hide().is_err() {
+        let ready = install_input_monitor(&app, owner) && (launcher_id.is_none()
+            || app.get_webview_window("main").is_some_and(|window| window.hide().is_ok()));
+        if !ready {
             shutdown(&app);
+            if let Some(id) = launcher_id { crate::macos_host::restore_launcher(&app, id); }
             return Err(UNAVAILABLE.into());
         }
-        Ok(receiver)
+        Ok((receiver, launcher_id))
     }).await??;
 
     let outcome = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(RETIRED.into()),
-        result = begin(&app, &token, startup.clone(), cancel.clone()) => result,
+        result = begin(app, &token, startup.clone(), cancel.clone(), window_mode) => result,
     };
     let owner = token.clone();
     let success = outcome.is_ok();
-    let (presented, cancelled) = main_thread(&app, move |app| {
+    let (presented, cancelled) = main_thread(app, move |app| {
         if *startup.borrow() == Startup::Cancelled {
             close(&app, &owner, false);
-            let _ = crate::macos_host::hide_if_current(&app, id);
+            if let Some(id) = launcher_id { let _ = crate::macos_host::hide_if_current(&app, id); }
             return (false, true);
         }
         let active = owned(&app.state::<Controller>().0.lock().unwrap(), &owner)
             .is_ok_and(Session::presented);
         if success && active {
-            let _ = crate::macos_host::hide_if_current(&app, id);
+            if let Some(id) = launcher_id { let _ = crate::macos_host::hide_if_current(&app, id); }
             (true, false)
         } else {
             close(&app, &owner, true);
-            crate::macos_host::restore_launcher(&app, id);
+            if let Some(id) = launcher_id { crate::macos_host::restore_launcher(&app, id); }
             (false, false)
         }
     }).await?;
     if cancelled { return Ok(()); }
     if presented {
-        tauri::async_runtime::spawn(watch_layout(app, token));
+        tauri::async_runtime::spawn(watch_layout(app.clone(), token));
     }
     outcome
 }
 
-async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>, cancel: CancellationToken) -> Result<(), String> {
+async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>, cancel: CancellationToken, window_mode: bool) -> Result<(), String> {
     // Allow the WindowServer to remove the hidden launcher before sampling.
     tokio::time::sleep(Duration::from_millis(80)).await;
     let displays = native::layout().map_err(|_| LAYOUT.to_string())?;
     #[cfg(feature = "macos-screenshot-elements")]
-    let (before, finder) = tokio::join!(elements::freeze_snapshot(), elements::finder_helper());
+    let (before, finder) = tokio::join!(elements::freeze_snapshot(), async {
+        if window_mode { None } else { elements::finder_helper().await }
+    });
     #[cfg(feature = "macos-screenshot-elements")]
     let covering_surface = finder.as_ref().and(before.as_ref()).and_then(elements::surface_candidate);
     #[cfg(feature = "macos-screenshot-elements")]
@@ -530,18 +571,26 @@ async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>, 
     })?;
     if native::layout().ok().as_ref() != Some(&displays) { return Err(LAYOUT.into()); }
     #[cfg(feature = "macos-screenshot-elements")]
-    let frozen_elements = if let Some(before) = before {
-        let second = if let Some(surface) = covering_surface.as_ref().filter(|_| pre_alpha.is_some() && capture_started.elapsed() < Duration::from_millis(1200)) {
-            elements::surface_alpha(surface.clone(), cancel.clone()).await
-        } else { None };
-        elements::freeze_snapshot().await.and_then(|after| {
-            let evidence = covering_surface.zip(pre_alpha).zip(second).and_then(|((surface, first), second)| {
-                elements::surface_evidence(&before, &after, surface, first, second)
-            });
-            elements::Elements::new(before, after, &displays, cancel.clone(), finder, evidence)
-        }).map(Arc::new)
+    let (windows, frozen_elements) = if window_mode {
+        let after = elements::freeze_snapshot().await;
+        let snapshot = before.zip(after).and_then(|(a, b)| elements::FrozenWindows::new(a, b))
+            .ok_or("无法读取窗口位置，请重新截图。")?;
+        (Some(snapshot), None)
     } else {
-        None
+        let frozen = if let Some(before) = before {
+            let second = if let Some(surface) = covering_surface.as_ref().filter(|_| pre_alpha.is_some() && capture_started.elapsed() < Duration::from_millis(1200)) {
+                elements::surface_alpha(surface.clone(), cancel.clone()).await
+            } else { None };
+            elements::freeze_snapshot().await.and_then(|after| {
+                let evidence = covering_surface.zip(pre_alpha).zip(second).and_then(|((surface, first), second)| {
+                    elements::surface_evidence(&before, &after, surface, first, second)
+                });
+                elements::Elements::new(before, after, &displays, cancel.clone(), finder, evidence)
+            }).map(Arc::new)
+        } else {
+            None
+        };
+        (None, frozen)
     };
     #[cfg(all(feature = "macos-screenshot-elements", feature = "macos-plugin-local-qa"))]
     crate::local_launcher_smoke::screenshot_trace(if frozen_elements.is_some() {
@@ -564,7 +613,7 @@ async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>, 
             session.displays = displays.clone();
             session.frames = frames.clone();
             #[cfg(feature = "macos-screenshot-elements")]
-            { session.elements = frozen_elements; }
+            { session.elements = frozen_elements; session.windows = windows; }
         }
         let point = objc2_app_kit::NSEvent::mouseLocation();
         let y = native::primary_height() - point.y;
@@ -576,7 +625,7 @@ async fn begin(app: &AppHandle, token: &str, startup: watch::Receiver<Startup>, 
                 focus = windows.len();
             }
             let window = WebviewWindowBuilder::new(&app, format!("{PREFIX}{}-{owner}", display.id), WebviewUrl::App(OVERLAY.into()))
-                .title("UiPilot · 区域截图").decorations(false).resizable(false)
+                .title(if window_mode { "UiPilot · 窗口截图" } else { "UiPilot · 区域截图" }).decorations(false).resizable(false)
                 .visible(false).focused(false).focusable(true).always_on_top(true).shadow(false).accept_first_mouse(true)
                 .build().map_err(|_| UNAVAILABLE.to_string())?;
             let frame = frames.get(&display.id).ok_or(UNAVAILABLE)?;
@@ -632,6 +681,10 @@ pub(crate) struct OverlayInfo {
     frame: String,
     theme: ThemePreference,
     elements: bool,
+    #[serde(rename = "windowMode")]
+    window_mode: bool,
+    #[serde(rename = "multiDisplay")]
+    multi_display: bool,
 }
 
 #[tauri::command]
@@ -644,6 +697,8 @@ pub(crate) fn mac_shot_info(window: WebviewWindow) -> Result<OverlayInfo, String
     Ok(OverlayInfo {
         frame: format!("mac-shot-frame://localhost/{token}/{}.png", display.id),
         theme: session.theme,
+        window_mode: session.window_mode,
+        multi_display: session.displays.len() > 1,
         #[cfg(feature = "macos-screenshot-elements")]
         elements: session.elements.is_some(),
         #[cfg(not(feature = "macos-screenshot-elements"))]
@@ -735,6 +790,7 @@ pub(crate) fn mac_shot_select(window: WebviewWindow, region: Region) -> Result<P
         let display = session.display_for(window.label()).ok_or(RETIRED)?;
         let pixels = pixel_region(display, region).ok_or("请拖出有效的截图范围。")?;
         session.selection = Some((display.id, pixels));
+        session.span = None;
         session.typing = false;
         #[cfg(feature = "macos-screenshot-elements")]
         session.hover.clear();
@@ -744,6 +800,57 @@ pub(crate) fn mac_shot_select(window: WebviewWindow, region: Region) -> Result<P
     };
     clear_other_overlays(window.app_handle(), other_labels);
     Ok(pixels)
+}
+
+#[tauri::command]
+pub(crate) async fn mac_shot_span(window: WebviewWindow, region: Option<Region>, commit: bool) -> Result<Option<Pixels>, String> {
+    let token = caller(&window)?.to_owned();
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    let (area, displays, frames, anchor) = {
+        let state = window.state::<Controller>();
+        let slot = state.0.lock().unwrap();
+        let session = slot.as_ref().filter(|s| s.token == token && s.presented() && s.selection.is_none() && !s.writing)
+            .ok_or(RETIRED)?;
+        let origin = session.display_for(&label).ok_or(RETIRED)?;
+        let area = region.and_then(|r| span::global_region(&session.displays, origin, r));
+        if !commit {
+            let previews: Vec<_> = session.displays.iter().filter(|d| d.id != origin.id).map(|d| {
+                let clipped = area.and_then(|r| span::intersection(span::region_on_display(d), r))
+                    .map(|r| span::translate(r, -d.bounds.x, -d.bounds.y));
+                (session.label(d.id), clipped)
+            }).collect();
+            drop(slot);
+            for (label, preview) in previews {
+                let _ = app.emit_to(tauri::EventTarget::webview_window(label), "mac-shot://span-preview", preview);
+            }
+            return Ok(None);
+        }
+        let area = area.ok_or("请拖出有效的截图范围。")?;
+        if session.displays.iter().filter(|d| span::intersection(span::region_on_display(d), area).is_some()).take(2).count() < 2 {
+            return Ok(None);
+        }
+        (area, session.displays.clone(), session.frames.clone(), origin.clone())
+    };
+    let image = tauri::async_runtime::spawn_blocking(move || span::compose(&displays, &frames, area))
+        .await.map_err(|_| "无法合成跨屏截图。")??;
+    let pixels = image.pixels;
+    main_thread(&app, move |app| -> Result<(), String> {
+        let state = app.state::<Controller>();
+        let mut slot = state.0.lock().unwrap();
+        let session = slot.as_mut().filter(|s| s.token == token && s.selection.is_none() && !s.writing).ok_or(RETIRED)?;
+        if !still_visible(&app, session) { return Err(LAYOUT.into()); }
+        session.selection = Some((anchor.id, pixels));
+        session.span = Some(image);
+        session.typing = false;
+        #[cfg(feature = "macos-screenshot-elements")]
+        session.hover.clear();
+        let labels = session.displays.iter().filter(|d| d.id != anchor.id).map(|d| session.label(d.id)).collect();
+        drop(slot);
+        clear_other_overlays(&app, labels);
+        Ok(())
+    }).await??;
+    Ok(Some(pixels))
 }
 
 fn clear_other_overlays(app: &AppHandle, other_labels: Vec<String>) {
@@ -761,12 +868,56 @@ pub(crate) struct ElementRegion {
     region: Region,
     pixels: Option<Pixels>,
     kind: ElementKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    span: Option<Region>,
 }
 
 #[cfg(feature = "macos-screenshot-elements")]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-enum ElementKind { Verified, FinderPreview, FrozenRectangle }
+enum ElementKind { Verified, FinderPreview, FrozenRectangle, Window }
+
+#[cfg(feature = "macos-screenshot-elements")]
+#[tauri::command]
+pub(crate) async fn mac_shot_window(window: WebviewWindow, select: bool) -> Result<Option<ElementRegion>, String> {
+    let token = caller(&window)?.to_owned();
+    let app = window.app_handle().clone();
+    main_thread(&app, move |app| {
+        let state = app.state::<Controller>();
+        let mut slot = state.0.lock().unwrap();
+        let session = slot.as_mut().filter(|s| s.token == token && s.presented() && !s.writing && s.selection.is_none())?;
+        let display = session.display_for(window.label())?;
+        let bounds = display.bounds;
+        let point = elements::pointer_location();
+        if point.x < bounds.x || point.x >= bounds.x + bounds.width
+            || point.y < bounds.y || point.y >= bounds.y + bounds.height
+            || !native::overlay_verified(&window, display) || !native::preflight() {
+            return None;
+        }
+        let target = session.windows.as_ref()?.at(point)?;
+        let region = Region {
+            left: (target.x - bounds.x).max(0.),
+            top: (target.y - bounds.y).max(0.),
+            right: (target.x + target.width - bounds.x).min(bounds.width),
+            bottom: (target.y + target.height - bounds.y).min(bounds.height),
+        };
+        let display_id = display.id;
+        let pixels = pixel_region(display, region)?;
+        let global = Region { left: target.x, top: target.y, right: target.x + target.width, bottom: target.y + target.height };
+        let spanning = session.displays.iter().filter(|d| span::intersection(span::region_on_display(d), global).is_some())
+            .take(2).count() > 1;
+        let span = spanning.then(|| span::translate(global, -bounds.x, -bounds.y));
+        if select && !spanning {
+            session.selection = Some((display_id, pixels));
+            let other_labels = session.displays.iter().filter(|d| d.id != display_id)
+                .map(|d| session.label(d.id)).collect();
+            drop(slot);
+            clear_other_overlays(&app, other_labels);
+        }
+        Some(ElementRegion { sequence: None, region, pixels: (select && !spanning).then_some(pixels),
+            kind: ElementKind::Window, span })
+    }).await
+}
 
 #[cfg(feature = "macos-screenshot-elements")]
 #[tauri::command]
@@ -881,18 +1032,23 @@ pub(crate) async fn mac_shot_probe(window: WebviewWindow, lock: Option<u64>) -> 
         } else {
             None
         };
-        Some(ElementRegion { sequence: issued_sequence, region, pixels: click.then_some(pixels), kind })
+        Some(ElementRegion { sequence: issued_sequence, region, pixels: click.then_some(pixels), kind, span: None })
     }).await
 }
 
 #[tauri::command]
-pub(crate) fn mac_shot_frame(window: WebviewWindow) -> Result<tauri::ipc::Response, String> {
+pub(crate) fn mac_shot_frame(window: WebviewWindow, span: Option<bool>) -> Result<tauri::ipc::Response, String> {
     let token = caller(&window)?;
     let state = window.state::<Controller>();
     let slot = state.0.lock().unwrap();
     let session = owned(&slot, token)?;
     let display = session.display_for(window.label()).ok_or(RETIRED)?;
-    let frame = session.frames.get(&display.id).ok_or(FRAME_DECODE)?.clone();
+    let frame = if span == Some(true) {
+        if session.selection.is_none_or(|(id, _)| id != display.id) { return Err(RETIRED.into()); }
+        session.span.as_ref().map(|image| image.png.clone()).ok_or(FRAME_DECODE)?
+    } else {
+        session.frames.get(&display.id).ok_or(FRAME_DECODE)?.clone()
+    };
     drop(slot);
     Ok(tauri::ipc::Response::new(frame.as_ref().clone()))
 }
@@ -1026,23 +1182,29 @@ async fn write_output(window: WebviewWindow, action: Output, edited: Option<Vec<
     let app = window.app_handle().clone();
     let label = window.label().to_owned();
     let owner = token.clone();
-    let (frame, display, pixels) = main_thread(&app, move |app| {
+    let (frame, display, pixels, spanning) = main_thread(&app, move |app| {
         let state = app.state::<Controller>();
         let mut slot = state.0.lock().unwrap();
         let session = slot.as_mut().filter(|s| s.token == owner && s.presented() && !s.writing).ok_or(RETIRED)?;
         if !still_visible(&app, session) { return Err(LAYOUT); }
         let display = session.display_for(&label).ok_or(RETIRED)?.clone();
         let (id, pixels) = session.selection.ok_or("请先选择截图区域。")?;
-        let frame = session.frames.get(&id).filter(|_| id == display.id).ok_or("请先选择截图区域。")?.clone();
+        if id != display.id { return Err("请先选择截图区域。"); }
+        let (frame, display, spanning) = if let Some(span) = &session.span {
+            (span.png.clone(), span.display.clone(), true)
+        } else {
+            (session.frames.get(&id).ok_or(FRAME_DECODE)?.clone(), display, false)
+        };
         session.writing = true;
         session.typing = false;
-        Ok((frame, display, pixels))
+        Ok((frame, display, pixels, spanning))
     }).await??;
 
     let result = (async {
         let source_display = display.clone();
         let png = tauri::async_runtime::spawn_blocking(move || match edited {
             Some(png) => decode_edited_png(&png, pixels),
+            None if spanning => Ok(frame.as_ref().clone()),
             None => crop_png(&frame, &source_display, pixels),
         }).await.map_err(|_| "无法处理截图。")??;
         let owner = token.clone();

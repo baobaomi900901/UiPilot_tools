@@ -270,7 +270,7 @@ fn main() {
             "set_file_preview_preference",
             "set_theme_preference",
             "start_screenshot",
-            "mac_shot_info", "mac_shot_ready", "mac_shot_probe", "mac_shot_preview_painted", "mac_shot_select", "mac_shot_output", "mac_shot_cancel", "mac_shot_frame", "mac_shot_typing", "mac_shot_output_edited",
+            "mac_shot_info", "mac_shot_ready", "mac_shot_probe", "mac_shot_window", "mac_shot_preview_painted", "mac_shot_select", "mac_shot_span", "mac_shot_output", "mac_shot_cancel", "mac_shot_frame", "mac_shot_typing", "mac_shot_output_edited",
             "mac_pin_edit_info", "mac_pin_edit_ready", "mac_pin_edit_chrome", "mac_pin_edit_frame", "mac_pin_edit_typing", "mac_pin_edit_output", "mac_pin_edit_cancel",
             "get_screenshot_state",
             "read_screenshot_image",

@@ -1,4 +1,5 @@
 //! Dedicated host binding. The lifecycle operation gate serializes every edit.
+#[cfg(windows)]
 use crate::{hotkey::command_chord, settings::Settings};
 use std::{
     collections::BTreeMap,
@@ -56,6 +57,7 @@ impl ScreenshotHotkeys {
             .chain(state.retired.values().copied())
             .collect()
     }
+    #[cfg(windows)]
     pub(crate) fn status(&self, saved: Option<&str>) -> &'static str {
         let Some(saved) = saved else {
             return "unset";
@@ -159,6 +161,7 @@ impl ScreenshotHotkeys {
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn conflicts(settings: &Settings, chord: &str) -> bool {
     builtin_conflicts(
         settings,
@@ -167,6 +170,7 @@ pub(crate) fn conflicts(settings: &Settings, chord: &str) -> bool {
     )
 }
 
+#[cfg(windows)]
 pub(crate) fn builtin_conflicts(
     settings: &Settings,
     feature: crate::settings::ManagedBuiltinFeature,
@@ -192,7 +196,7 @@ pub(crate) fn builtin_conflicts(
             })
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::{

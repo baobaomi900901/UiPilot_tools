@@ -16,11 +16,13 @@ type ElementRegion = {
   sequence: number | null
   region: Region
   pixels: Pixels | null
-  kind: 'verified' | 'finderPreview' | 'frozenRectangle'
+  kind: 'verified' | 'finderPreview' | 'frozenRectangle' | 'window'
+  span?: Region
 }
 
 const capture = document.querySelector<HTMLElement>('#capture')!
 const frame = document.querySelector<HTMLImageElement>('#frame')!
+const combinedFrame = document.querySelector<HTMLImageElement>('#combined-frame')!
 const selection = document.querySelector<HTMLElement>('#selection')!
 const toolbar = document.querySelector<HTMLElement>('#toolbar')!
 const size = document.querySelector<HTMLOutputElement>('#size')!
@@ -54,6 +56,12 @@ const status = document.querySelector<HTMLElement>('#status')!
 let drag: { pointer: number; start: Point; element?: ElementRegion; moved: boolean } | undefined
 let hover: ElementRegion | undefined
 let probeInFlight = false
+let windowMode = false
+let multiDisplay = false
+let spanBounds: Region | undefined
+let frameBeforeSpan: HTMLImageElement | undefined
+let spanPreviewPending = false
+let spanPreviewActive = false
 let paintedFinder: number | null = null
 let selecting = false
 let revision = 0
@@ -75,14 +83,14 @@ let hintText = hint.textContent ?? ''
 const finderHint = '访达控件预览 · 单击固定矩形或拖框 · Esc 取消'
 const visualHint = '访达控件预览 · 拖动选择区域 · Esc 取消'
 const point = (event: PointerEvent) => ({ x: clamp(event.clientX, innerWidth), y: clamp(event.clientY, innerHeight) })
-const frameBounds = () => pinBounds ?? { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
+const frameBounds = () => spanBounds ?? pinBounds ?? { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
 const scale = () => {
   const bounds = frameBounds()
-  return frame.naturalWidth / (bounds.right - bounds.left)
+  return (spanBounds ? editableFrame?.naturalWidth ?? 0 : frame.naturalWidth) / (bounds.right - bounds.left)
 }
 const verticalScale = () => {
   const bounds = frameBounds()
-  return frame.naturalHeight / (bounds.bottom - bounds.top)
+  return (spanBounds ? editableFrame?.naturalHeight ?? 0 : frame.naturalHeight) / (bounds.bottom - bounds.top)
 }
 const physical = ({ x, y }: Point) => {
   const bounds = frameBounds()
@@ -100,6 +108,14 @@ function clear() {
   brushCursor.hidden = canvas.hidden = selection.hidden = toolbar.hidden = size.hidden = true
   canvas.width = canvas.height = 1
   delete capture.dataset.editing
+  if (spanBounds) {
+    spanBounds = undefined
+    editableFrame = frameBeforeSpan
+    frameBeforeSpan = undefined
+    combinedFrame.hidden = true
+    combinedFrame.removeAttribute('src')
+    delete capture.dataset.spanning
+  }
   hover = undefined
   paintedFinder = null
   delete capture.dataset.selected
@@ -116,6 +132,59 @@ function draw(rect: Region, hovering = false) {
   capture.toggleAttribute('data-hover', hovering)
   capture.toggleAttribute('data-selected', !hovering)
   selection.hidden = false
+}
+
+function rawPoint(event: PointerEvent): Point {
+  return { x: event.clientX, y: event.clientY }
+}
+
+function outsideViewport(rect: Region) {
+  return rect.left < 0 || rect.top < 0 || rect.right > innerWidth || rect.bottom > innerHeight
+}
+
+function previewSpan(rect: Region) {
+  const across = multiDisplay && outsideViewport(rect)
+  if ((!across && !spanPreviewActive) || spanPreviewPending) return
+  spanPreviewActive = across
+  spanPreviewPending = true
+  void invoke('mac_shot_span', { region: across ? rect : null, commit: false })
+    .catch(() => {}).finally(() => { spanPreviewPending = false })
+}
+
+function deleteSpanPreview() {
+  if (!spanPreviewActive) return
+  spanPreviewActive = false
+  void invoke('mac_shot_span', { region: null, commit: false }).catch(() => {})
+}
+
+async function showSpan(pixels: Pixels, owner: number) {
+  const ratio = Math.min(1, (innerWidth - 64) / pixels.width, (innerHeight - 160) / pixels.height)
+  const width = Math.max(1, pixels.width * ratio)
+  const height = Math.max(1, pixels.height * ratio)
+  const left = (innerWidth - width) / 2
+  const top = (innerHeight - height) / 2
+  const bounds = { left, top, right: left + width, bottom: top + height }
+  frameBeforeSpan = editableFrame
+  editableFrame = undefined
+  spanBounds = bounds
+  capture.setAttribute('data-spanning', '')
+  try {
+    const bytes = await invoke<ArrayBuffer>('mac_shot_frame', { span: true })
+    if (owner !== revision) return
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+    try {
+      combinedFrame.src = url
+      await combinedFrame.decode()
+    } finally { URL.revokeObjectURL(url) }
+    if (owner !== revision) return
+    combinedFrame.hidden = false
+    Object.assign(combinedFrame.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` })
+    editableFrame = combinedFrame
+  } catch {
+    if (owner !== revision) return
+    status.textContent = '无法预览跨屏截图，仍可复制、保存或贴图。'
+  }
+  showActions(bounds, pixels)
 }
 
 function dismissHover() {
@@ -149,14 +218,19 @@ async function probeHover() {
   const owner = revision
   probeInFlight = true
   try {
-    const hit = await invoke<ElementRegion | null>('mac_shot_probe', { lock: null })
+    const hit = windowMode
+      ? await invoke<ElementRegion | null>('mac_shot_window', { select: false })
+      : await invoke<ElementRegion | null>('mac_shot_probe', { lock: null })
     if (owner !== revision || drag || selecting) return
     if (!hit) {
+      if (windowMode) deleteSpanPreview()
       dismissHover()
       return
     }
     const prior = hover
     hover = hit
+    if (hit.span) previewSpan(hit.span)
+    else if (windowMode) deleteSpanPreview()
     const finder = hit.kind === 'finderPreview'
     if (prior?.sequence !== hit.sequence) paintedFinder = null
     capture.toggleAttribute('data-preview', finder)
@@ -198,7 +272,9 @@ function arrangeToolbar(rect: Region): { space: Region; above: boolean } {
 
 function positionSize(rect: Region, { space, above }: ReturnType<typeof arrangeToolbar>) {
   const points = (extent: number) => Math.round(extent * 10) / 10
-  size.value = `${points(rect.right - rect.left)} × ${points(rect.bottom - rect.top)} pt`
+  size.value = spanBounds && editor ? `${editor.current.pixels.width} × ${editor.current.pixels.height} px`
+    : `${points(rect.right - rect.left)} × ${points(rect.bottom - rect.top)} pt`
+  size.setAttribute('aria-label', spanBounds ? '选区尺寸（像素）' : '选区尺寸（点）')
   size.hidden = false
   const width = size.offsetWidth, height = size.offsetHeight, gap = 6
   // A pin starts offscreen. Use the viewport assigned by AppKit during that handshake.
@@ -416,7 +492,7 @@ async function changeSelection(bounds: Region, restore?: boolean) {
 function history(forward: boolean) {
   const target = editor?.target(forward)
   if (!target || !ready || exporting || textDraft || textDrag || markDrag || resizeDrag) return
-  if (pinned) {
+  if (pinned || spanBounds) {
     editor?.restore(forward, target.pixels)
     showTextOutline()
     refresh()
@@ -489,7 +565,7 @@ capture.addEventListener('pointerdown', event => {
   if (!ready || exporting || selecting || drag || resizeDrag || markDrag || textDrag || event.button !== 0
     || (event.target as HTMLElement).closest('#toolbar, #text-editor')) return
   event.preventDefault()
-  if (editPointerDown(event) || pinned) return
+  if (editPointerDown(event) || pinned || windowMode) return
   const start = point(event)
   const element = hover && hover.sequence !== null && contains(hover.region, start)
     && (hover.kind === 'verified' || paintedFinder === hover.sequence) ? hover : undefined
@@ -518,7 +594,10 @@ capture.addEventListener('pointermove', event => {
   const current = point(event)
   if (drag && event.pointerId === drag.pointer) {
     if (!drag.element || Math.hypot(current.x - drag.start.x, current.y - drag.start.y) >= 3) drag.moved = true
-    if (drag.moved) draw(region(drag.start, current))
+    if (drag.moved) {
+      draw(region(drag.start, current))
+      previewSpan(region(drag.start, rawPoint(event)))
+    }
   } else if (hover && !contains(hover.region, current)) {
     revision += 1
     dismissHover()
@@ -532,7 +611,7 @@ capture.addEventListener('pointerleave', () => {
   dismissHover()
 })
 function cancelPointer(event: PointerEvent) {
-  if (event.pointerId === drag?.pointer) clear()
+  if (event.pointerId === drag?.pointer) { deleteSpanPreview(); clear() }
   if (event.pointerId === textDrag?.pointer) {
     textDrag = undefined
     showTextOutline()
@@ -546,6 +625,21 @@ function cancelPointer(event: PointerEvent) {
 capture.addEventListener('pointercancel', cancelPointer)
 capture.addEventListener('lostpointercapture', cancelPointer)
 capture.addEventListener('pointerup', async event => {
+  if (windowMode && !editor && ready && !selecting && event.button === 0) {
+    selecting = true
+    const owner = ++revision
+    try {
+      const hit = await invoke<ElementRegion | null>('mac_shot_window', { select: true })
+      if (owner !== revision) return
+      if (hit?.span) {
+        const pixels = await invoke<Pixels | null>('mac_shot_span', { region: hit.span, commit: true })
+        if (owner === revision && pixels) await showSpan(pixels, owner)
+      } else if (hit?.pixels) showActions(hit.region, hit.pixels)
+    } catch (error) {
+      if (owner === revision) status.textContent = errorMessage(error)
+    } finally { selecting = false }
+    return
+  }
   if (resizeDrag?.pointer === event.pointerId) {
     const { region: original, edge, start } = resizeDrag
     resizeDrag = undefined
@@ -575,10 +669,13 @@ capture.addEventListener('pointerup', async event => {
   const end = point(event)
   const { start, moved, element } = drag
   const rect = region(start, end)
+  const raw = region(start, rawPoint(event))
+  const crossing = multiDisplay && outsideViewport(raw)
   drag = undefined
+  spanPreviewActive = false
   const lock = !moved && element && contains(element.region, end)
     && Math.hypot(end.x - start.x, end.y - start.y) < 3 ? element.sequence ?? undefined : undefined
-  if (lock === undefined && (rect.right - rect.left < 1 || rect.bottom - rect.top < 1)) { clear(); return }
+  if (!crossing && lock === undefined && (rect.right - rect.left < 1 || rect.bottom - rect.top < 1)) { clear(); return }
   if (lock === undefined) draw(rect)
   const owner = ++revision
   selecting = true
@@ -590,6 +687,14 @@ capture.addEventListener('pointerup', async event => {
       else {
         clear()
         status.textContent = '控件范围已变化，请重试或拖动选择区域。'
+      }
+    } else if (crossing) {
+      const pixels = await invoke<Pixels | null>('mac_shot_span', { region: raw, commit: true })
+      if (owner !== revision) return
+      if (pixels) await showSpan(pixels, owner)
+      else {
+        const local = await invoke<Pixels>('mac_shot_select', { region: rect })
+        if (owner === revision) showActions(rect, local)
       }
     } else {
       const pixels = await invoke<Pixels>('mac_shot_select', { region: rect })
@@ -716,11 +821,18 @@ function setTheme(theme: Theme) {
 }
 
 async function initialize() {
-  const info = await invoke<{ frame: string; theme: Theme; elements: boolean }>('mac_shot_info')
+  const info = await invoke<{ frame: string; theme: Theme; elements: boolean; windowMode?: boolean; multiDisplay?: boolean }>('mac_shot_info')
+  windowMode = info.windowMode === true
+  multiDisplay = info.multiDisplay === true
   setTheme(info.theme)
   const overlay = getCurrentWebviewWindow()
   await Promise.all([
     overlay.listen('mac-shot://clear', () => { if (!drag && !exporting) clear() }),
+    overlay.listen<Region | null>('mac-shot://span-preview', ({ payload }) => {
+      if (drag || editor || selecting || exporting) return
+      if (payload) draw(payload)
+      else clear()
+    }),
     overlay.listen<boolean>('mac-shot://history', ({ payload }) => { if (typeof payload === 'boolean') history(payload) }),
   ])
   frame.src = info.frame
@@ -735,8 +847,13 @@ async function initialize() {
   ready = true
   capture.focus({ preventScroll: true })
   void loadEditableFrame()
-  if (info.elements) {
-    hintText = '单击可选控件或拖动选择区域 · Esc 取消'
+  if (multiDisplay && !windowMode) {
+    hintText = info.elements ? '单击控件或拖动选择区域，可跨显示器 · Esc 取消' : '拖动选择区域，可跨显示器 · Esc 取消'
+    hint.textContent = hintText
+  }
+  if (info.elements || windowMode) {
+    if (windowMode) hintText = '单击选择窗口 · Esc 取消'
+    else if (!multiDisplay) hintText = '单击可选控件或拖动选择区域 · Esc 取消'
     hint.textContent = hintText
     void probeHover()
     window.setInterval(() => void probeHover(), 100)
@@ -752,7 +869,8 @@ async function loadEditableFrame() {
       image.src = url
       await image.decode()
       if (image.naturalWidth !== frame.naturalWidth || image.naturalHeight !== frame.naturalHeight) return
-      editableFrame = image
+      if (spanBounds) frameBeforeSpan = image
+      else editableFrame = image
       refresh()
     } finally { URL.revokeObjectURL(url) }
   } catch {

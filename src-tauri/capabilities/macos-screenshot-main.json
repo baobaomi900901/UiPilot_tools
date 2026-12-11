@@ -3,5 +3,5 @@
   "description": "Start an internal Mac region capture from the local launcher",
   "platforms": ["macOS"],
   "webviews": ["main"],
-  "permissions": ["allow-start-screenshot", "allow-select-screenshot-save-directory", "allow-set-screenshot-save-directory"]
+  "permissions": ["allow-start-screenshot", "allow-set-screenshot-hotkey", "allow-select-screenshot-save-directory", "allow-set-screenshot-save-directory"]
 }
