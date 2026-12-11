@@ -11,6 +11,8 @@
 | Mac 插件运行验收包 | 启用 `macos-plugin-local-qa`，使用固定路径组装宿主、XPC 和 CEF | 分别跑身份预检和启动器验收。[操作说明](testing/macos-local-plugin-qa.md) |
 | 五个业务插件 | `node scripts/desktop-business-archives.mjs pack <新目录>` 从业务源码打包，使用已构建的插件 CLI | 两端核对五份归档的 SHA-256，再按清单声明的平台运行 CLI 校验 |
 
+Windows 主程序编译时嵌入 OCR 与翻译的业务资源，ZIP 与 Setup 都包含这两项内置功能。Mac 继续使用对应的插件归档。
+
 五个业务插件直接从仓库中各自的 `package/` 目录生成，清单同时声明 Windows 和 macOS。[桌面验证工作流](../.github/workflows/desktop-port.yml) 发布对应宿主源码提交的候选归档及校验值。Windows 和 Mac 的原生任务下载同一份候选，Windows 使用 x64 runner，Mac 使用 Apple Silicon runner。
 
 ### 生成同一份双平台业务候选

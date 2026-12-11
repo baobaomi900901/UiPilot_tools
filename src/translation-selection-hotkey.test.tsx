@@ -26,4 +26,26 @@ it('refreshes real settings after failed clear without retrying the write', asyn
   } finally { await act(async () => root.unmount()); host.remove() }
 })
 
+it('updates a saved Windows shortcut after native registration follows selection consent', async () => {
+  const host = document.createElement('div'); document.body.append(host)
+  const root = createRoot(host)
+  let changed: (() => void) | undefined
+  let status: 'suspended' | 'active' = 'suspended'
+  const stop = vi.fn()
+  const client = {
+    getTranslationSelectionSettings: async () => ({ hotkey: 'Alt+A', status }),
+    listenTranslationSelectionChanged: async (callback: () => void) => { changed = callback; return stop },
+  } as unknown as LauncherClient
+  try {
+    await act(async () => root.render(<TranslationSelectionHotkey client={client} disabled={false} platform="windows" />))
+    expect(host.textContent).toContain('已暂停')
+    status = 'active'
+    await act(async () => changed?.())
+    expect(host.textContent).toContain('划词快捷键已启用')
+  } finally {
+    await act(async () => root.unmount()); host.remove()
+  }
+  expect(stop).toHaveBeenCalledOnce()
+})
+
 it('keeps speech opt-in independent of installation consent', () => { expect(installationPermissionGrants(['speech.speak', 'clipboard.write'])).toEqual(['clipboard.write']) })

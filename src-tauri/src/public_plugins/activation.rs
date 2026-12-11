@@ -1,4 +1,6 @@
 mod share_catalog;
+mod windows_builtins;
+use windows_builtins::WindowsBuiltins;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt, fs,
@@ -225,6 +227,7 @@ pub(crate) struct PublicPluginRoute {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PublicCommandSuggestion {
+    pub(crate) builtin: bool,
     pub(crate) command_id: String,
     pub(crate) plugin_id: String,
     pub(crate) effective_name: String,
@@ -544,6 +547,7 @@ pub(crate) struct ManagementEffects {
 }
 
 pub(crate) struct PublicPluginManager {
+    windows_builtins: WindowsBuiltins,
     pub(crate) launcher_images: Arc<crate::launcher_image::LauncherImageStore>,
     pub(crate) panel_images: Mutex<std::collections::HashMap<PluginRequestContext, Arc<crate::panel_image::PanelImageBinding>>>,
     host: PublicPluginHost,
@@ -869,6 +873,29 @@ impl PublicPluginManager {
         host: PublicPluginHost,
         reserved_names: impl IntoIterator<Item = String>,
         message_center: Arc<MessageCenterService>,
+        settings: &crate::settings::Settings,
+    ) -> Result<Self, PublicPluginManagementError> {
+        let timer_publisher: Arc<dyn MessagePublisher> = message_center.clone();
+        let network_authority = Arc::new(PluginNetworkAuthorityGate::new()
+            .map_err(|_| PublicPluginManagementError::Unavailable)?);
+        Self::load_catalog(
+            app_data_dir,
+            host,
+            reserved_names,
+            message_center,
+            Arc::new(SystemClock),
+            timer_publisher,
+            network_authority,
+            Some(settings),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_package_fixture(
+        app_data_dir: &Path,
+        host: PublicPluginHost,
+        reserved_names: impl IntoIterator<Item = String>,
+        message_center: Arc<MessageCenterService>,
     ) -> Result<Self, PublicPluginManagementError> {
         let timer_publisher: Arc<dyn MessagePublisher> = message_center.clone();
         Self::load_with_timer_dependencies(
@@ -881,6 +908,7 @@ impl PublicPluginManager {
         )
     }
 
+    #[cfg(test)]
     fn load_with_timer_dependencies(
         app_data_dir: &Path,
         host: PublicPluginHost,
@@ -904,6 +932,7 @@ impl PublicPluginManager {
         )
     }
 
+    #[cfg(test)]
     fn load_with_timer_and_network_dependencies(
         app_data_dir: &Path,
         host: PublicPluginHost,
@@ -913,6 +942,21 @@ impl PublicPluginManager {
         timer_publisher: Arc<dyn MessagePublisher>,
         network_authority: Arc<PluginNetworkAuthorityGate>,
     ) -> Result<Self, PublicPluginManagementError> {
+        Self::load_catalog(app_data_dir, host, reserved_names, message_center, timer_clock,
+            timer_publisher, network_authority, None)
+    }
+
+    fn load_catalog(
+        app_data_dir: &Path,
+        host: PublicPluginHost,
+        reserved_names: impl IntoIterator<Item = String>,
+        message_center: Arc<MessageCenterService>,
+        timer_clock: Arc<dyn Clock>,
+        timer_publisher: Arc<dyn MessagePublisher>,
+        network_authority: Arc<PluginNetworkAuthorityGate>,
+        settings: Option<&crate::settings::Settings>,
+    ) -> Result<Self, PublicPluginManagementError> {
+        let mut windows_builtins = settings.map_or_else(WindowsBuiltins::default, |_| WindowsBuiltins::for_host(&host));
         let root = app_data_dir.join("public-plugins");
         let staging_root = root.join("staging");
         let packages_root = root.join("packages");
@@ -922,7 +966,9 @@ impl PublicPluginManager {
         );
         fs::create_dir_all(&staging_root).map_err(|_| PublicPluginManagementError::Unavailable)?;
         fs::create_dir_all(&packages_root).map_err(|_| PublicPluginManagementError::Unavailable)?;
-        let state = Arc::new(PluginStateStore::load(&root.join("state"), reserved_names)?);
+        let state = Arc::new(PluginStateStore::load_before_name_migration(
+            &root.join("state"), reserved_names, |owner| windows_builtins.reserved_for_install(owner),
+        )?);
         let storage = Arc::new(
             PluginStorageStore::load(&root.join("storage"))
                 .map_err(|_| PublicPluginManagementError::Unavailable)?,
@@ -931,6 +977,14 @@ impl PublicPluginManager {
             PluginSecretStore::load(&root.join("secrets"))
                 .map_err(|_| PublicPluginManagementError::Unavailable)?,
         );
+        if let Some(settings) = settings {
+            let builtin_aliases = crate::settings::ManagedBuiltinFeature::ALL.into_iter()
+                .filter(|&feature| settings.builtin_feature_enabled(feature))
+                .map(|feature| settings.builtin_command(feature).trim_start_matches('/').to_owned());
+            state.replace_external_reserved_names(builtin_aliases)?;
+            windows_builtins.migrate(&packages_root, &state, &owner_cleanup, &host)?;
+            state.replace_external_reserved_names([])?;
+        }
         let scheduler = Arc::new(PluginRequestScheduler::default());
         let data_gate = Arc::new(PluginDataCallGate::default());
         let delayed_messages = Arc::new(DelayedMessageScheduler::default());
@@ -963,8 +1017,7 @@ impl PublicPluginManager {
             let Some(digest) = config.package_digest.as_deref() else {
                 continue;
             };
-            let package_root = package_destination(&packages_root, &config.plugin_id, digest);
-            match load_runtime_snapshot(&package_root, &host, digest, config.active_generation) {
+            match windows_builtins.load(&packages_root, &config.plugin_id, &host, digest, config.active_generation) {
                 Ok((snapshot, alarm))
                     if snapshot.manifest.plugin_id == config.plugin_id
                         && snapshot.manifest.version == config.version =>
@@ -1062,6 +1115,7 @@ impl PublicPluginManager {
             }
         }
         let manager = Self {
+            windows_builtins,
             launcher_images: Arc::new(crate::launcher_image::LauncherImageStore::default()),
             panel_images: Mutex::new(std::collections::HashMap::new()),
             host,
@@ -1106,6 +1160,10 @@ impl PublicPluginManager {
         };
         manager.refresh_clipboard_history_authorization()?;
         Ok(manager)
+    }
+
+    pub(crate) fn is_builtin(&self, plugin_id: &str) -> bool {
+        self.windows_builtins.owns(plugin_id)
     }
 
     pub(crate) fn attach_command_hotkeys(
@@ -1181,7 +1239,7 @@ impl PublicPluginManager {
             config.active_generation,
         ))
     }
-    pub(crate) fn selection_translation_authority(&self) -> Option<u64> {
+    pub(crate) fn selection_translation_authority(&self) -> Option<(u64, u64)> {
         if self
             .owner_cleanup
             .is_blocked("com.uipilot.translate")
@@ -1205,7 +1263,9 @@ impl PublicPluginManager {
                 .is_some_and(|c| c.output_mode == PublicOutputMode::MainResult)
                 || (m.translation_panel_compatible()
                     && c.permission_grants.contains(&PublicPermission::UiPanel))))
-        .then_some(c.active_generation)
+        // Permission edits keep the runtime generation. Include their revision so
+        // a revoke and regrant cannot resurrect an earlier capture.
+        .then_some((c.active_generation, c.inventory_revision))
     }
 
     pub(crate) fn command_hotkey_authority(
@@ -1709,6 +1769,9 @@ impl PublicPluginManager {
             self.cleanup_expired(now)?;
             let prepared =
                 stage_public_package(source.into_package_source(), &self.staging_root, &self.host)?;
+            if self.windows_builtins.reserved_for_install(&prepared.manifest.plugin_id) {
+                return Err(PublicPluginManagementError::PermissionDenied);
+            }
             if self
                 .owner_cleanup
                 .is_blocked(&prepared.manifest.plugin_id)
@@ -2388,9 +2451,9 @@ impl PublicPluginManager {
                     .package_digest
                     .as_deref()
                     .ok_or(PublicPluginManagementError::Unavailable)?;
-                let package_root = package_destination(&self.packages_root, plugin_id, digest);
-                let (snapshot, alarm) =
-                    load_runtime_snapshot(&package_root, &self.host, digest, generation)?;
+                let (snapshot, alarm) = self.windows_builtins.load(
+                    &self.packages_root, plugin_id, &self.host, digest, generation,
+                )?;
                 if snapshot.manifest.plugin_id != plugin_id
                     || snapshot.manifest.version != before.version
                 {
@@ -2669,6 +2732,40 @@ impl PublicPluginManager {
         )
     }
 
+    // A disabled embedded command has persistent settings but no live bundle. Reserve its
+    // identity so a concurrent enable cannot publish a runtime with the old preferences.
+    fn edit_disabled_builtin_command(
+        &self,
+        plugin_id: &str,
+        command_id: &str,
+        effects: &mut ManagementEffects,
+        prepare: impl FnOnce() -> Result<Option<PreparedStateCommit>, PluginStateError>,
+    ) -> Result<Option<PublicPluginMutation>, PublicPluginManagementError> {
+        if !self.is_builtin(plugin_id) || command_id != "default" {
+            return Ok(None);
+        }
+        let (reservation, prepared) = {
+            let _mutation = self.lock_mutation()?;
+            let config = self.state.config(plugin_id)?
+                .filter(|config| config.installed && config.command(command_id).is_some())
+                .ok_or(PublicPluginManagementError::Unavailable)?;
+            if config.enabled {
+                return Ok(None);
+            }
+            let reservation = self.bundles.reserve(plugin_id)?;
+            let Some(prepared) = prepare()? else {
+                return Ok(Some(mutation_from_config(&config)));
+            };
+            (reservation, prepared)
+        };
+        self.make_state_durable_with_effects(&reservation, &prepared, Some(effects))?;
+        let _mutation = self.lock_mutation()?;
+        let config = self.state.publish_prepared(prepared)?;
+        reservation.publish(None)?;
+        effects.changed = true;
+        Ok(Some(mutation_from_config(&config)))
+    }
+
     pub(crate) fn rename_command_with_effects(
         &self,
         plugin_id: &str,
@@ -2676,6 +2773,11 @@ impl PublicPluginManager {
         name_override: Option<&str>,
         effects: &mut ManagementEffects,
     ) -> Result<PublicPluginMutation, PublicPluginManagementError> {
+        if let Some(updated) = self.edit_disabled_builtin_command(plugin_id, command_id, effects, || {
+            self.state.prepare_rename(plugin_id, command_id, name_override)
+        })? {
+            return Ok(updated);
+        }
         let (bundle, reservation, prepared_state) = {
             let _mutation = self.lock_mutation()?;
             let bundle = self
@@ -2765,6 +2867,11 @@ impl PublicPluginManager {
         favorite: bool,
         effects: &mut ManagementEffects,
     ) -> Result<PublicPluginMutation, PublicPluginManagementError> {
+        if let Some(updated) = self.edit_disabled_builtin_command(plugin_id, command_id, effects, || {
+            self.state.prepare_set_favorite(plugin_id, command_id, favorite)
+        })? {
+            return Ok(updated);
+        }
         let (bundle, reservation, prepared_state) = {
             let _mutation = self.lock_mutation()?;
             let bundle = self
@@ -3252,6 +3359,9 @@ impl PublicPluginManager {
         retain_data: bool,
         effects: &mut ManagementEffects,
     ) -> Result<Option<PublicPluginUninstallTransaction>, PublicPluginManagementError> {
+        if self.windows_builtins.owns(plugin_id) {
+            return Err(PublicPluginManagementError::PermissionDenied);
+        }
         if self
             .owner_cleanup
             .is_blocked(plugin_id)
@@ -3636,6 +3746,21 @@ impl PublicPluginManager {
     }
 
     pub(crate) fn inventory(&self) -> Result<PublicPluginInventory, PublicPluginManagementError> {
+        self.inventory_for(|_| true)
+    }
+
+    pub(crate) fn builtin_inventory(&self) -> Result<PublicPluginInventory, PublicPluginManagementError> {
+        self.inventory_for(|id| self.is_builtin(id))
+    }
+
+    pub(crate) fn public_inventory(&self) -> Result<PublicPluginInventory, PublicPluginManagementError> {
+        self.inventory_for(|id| !self.is_builtin(id))
+    }
+
+    fn inventory_for(
+        &self,
+        include: impl Fn(&str) -> bool,
+    ) -> Result<PublicPluginInventory, PublicPluginManagementError> {
         let _mutation = self.lock_mutation()?;
         let configs = self.state.configs()?;
         let active = self
@@ -3647,7 +3772,10 @@ impl PublicPluginManager {
         let data = self.lock_data()?;
         let revision = self.state.inventory_revision()?;
         let mut items = Vec::new();
-        for stored_config in configs.into_iter().filter(|config| config.installed) {
+        for stored_config in configs
+            .into_iter()
+            .filter(|config| config.installed && include(&config.plugin_id))
+        {
             let active_bundle = active.get(&stored_config.plugin_id);
             let config = active_bundle
                 .map(|bundle| bundle.config.clone())
@@ -3702,8 +3830,8 @@ impl PublicPluginManager {
                 name: snapshot.manifest.name.clone(),
                 description: snapshot.manifest.description.clone(),
                 version: config.version.clone(),
-                source: "localPackage",
-                installation_directory: config.package_digest.as_deref().map(|digest| {
+                source: if self.is_builtin(&config.plugin_id) { "builtin" } else { "localPackage" },
+                installation_directory: config.package_digest.as_deref().filter(|_| !self.is_builtin(&config.plugin_id)).map(|digest| {
                     package_destination(&self.packages_root, &config.plugin_id, digest)
                         .to_string_lossy()
                         .into_owned()
@@ -4030,6 +4158,7 @@ impl PublicPluginManager {
                     .command_by_id(command_id)
                     .ok_or(PublicPluginManagementError::Unavailable)?;
                 suggestions.push(PublicCommandSuggestion {
+                    builtin: self.is_builtin(&config.plugin_id),
                     command_id: command_id.clone(),
                     plugin_id: config.plugin_id.clone(),
                     effective_name: command_config.effective_name.clone(),
@@ -4081,6 +4210,7 @@ impl PublicPluginManager {
                     .command_by_id(command_id)
                     .ok_or(PublicPluginManagementError::Unavailable)?;
                 suggestions.push(PublicCommandSuggestion {
+                    builtin: self.is_builtin(&config.plugin_id),
                     command_id: command_id.clone(),
                     plugin_id: config.plugin_id.clone(),
                     effective_name: command_config.effective_name.clone(),
@@ -6167,9 +6297,9 @@ impl PublicPluginManager {
             .package_digest
             .as_deref()
             .ok_or(PublicPluginManagementError::Unavailable)?;
-        let package_root = package_destination(&self.packages_root, &config.plugin_id, digest);
-        let (snapshot, _) =
-            load_runtime_snapshot(&package_root, &self.host, digest, config.active_generation)?;
+        let (snapshot, _) = self.windows_builtins.load(
+            &self.packages_root, &config.plugin_id, &self.host, digest, config.active_generation,
+        )?;
         if snapshot.manifest.plugin_id != config.plugin_id
             || snapshot.manifest.version != config.version
             || snapshot.generation != config.active_generation
@@ -6776,6 +6906,8 @@ mod tests {
         )
         .unwrap()
     }
+
+    include!("activation/windows_builtins_tests.rs");
 
     #[test]
     #[ignore = "requires the exact archives from scripts/verify-macos-plugin-archives.mjs"]
@@ -11092,6 +11224,7 @@ mod tests {
             manager.command_suggestions("d").unwrap(),
             vec![
                 PublicCommandSuggestion {
+                    builtin: false,
                     command_id: "default".into(),
                     plugin_id: "com.example.demo-return".into(),
                     effective_name: "demo-return".into(),
@@ -11103,6 +11236,7 @@ mod tests {
                     output_mode: PublicOutputMode::MainResult,
                 },
                 PublicCommandSuggestion {
+                    builtin: false,
                     command_id: "default".into(),
                     plugin_id: "com.example.demo-win".into(),
                     effective_name: "demo-win".into(),
@@ -11126,6 +11260,7 @@ mod tests {
         assert_eq!(
             manager.launcher_command_suggestions("WIN").unwrap(),
             vec![PublicCommandSuggestion {
+                builtin: false,
                 command_id: "default".into(),
                 plugin_id: "com.example.demo-win".into(),
                 effective_name: "demo-win".into(),
@@ -16838,10 +16973,8 @@ mod tests {
                 &mut ManagementEffects::default(),
             )
             .unwrap();
-        assert_eq!(
-            manager.selection_translation_authority(),
-            Some(identity.generation)
-        );
+        let authority = manager.selection_translation_authority().unwrap();
+        assert_eq!(authority.0, identity.generation);
         manager
             .set_permission_access_with_effects(
                 "com.uipilot.translate",
@@ -16852,5 +16985,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(manager.selection_translation_authority(), None);
+        manager
+            .set_permission_access_with_effects(
+                "com.uipilot.translate",
+                PublicPermission::UiPanel,
+                true,
+                &manager.state.inventory_revision().unwrap().to_string(),
+                &mut ManagementEffects::default(),
+            )
+            .unwrap();
+        let renewed = manager.selection_translation_authority().unwrap();
+        assert_eq!(renewed.0, authority.0);
+        assert_ne!(renewed.1, authority.1);
     }
 }

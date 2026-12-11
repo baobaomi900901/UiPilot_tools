@@ -155,6 +155,7 @@ fn main() {
             "set_builtin_feature_enabled",
             "set_builtin_feature_name",
             "set_builtin_feature_hotkey",
+            "get_builtin_feature_access",
             "list_public_plugins",
             "cancel_translation_selection",
             "get_translation_selection_settings",

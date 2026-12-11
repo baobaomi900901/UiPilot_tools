@@ -2,11 +2,12 @@ import type { MacLoginItemClient } from './macos-login-item'
 import { safePublicPluginIconUrl } from './plugin-icon-url'
 import type { CredentialClient } from './credential-protocol'
 
-export type ResultIconKind = 'kill' | 'find' | 'quicklinks' | 'screenshot' | 'calculator' | 'currency' | 'date' | 'timeZone' | 'unit' | 'webSearch'
-export type BuiltinFeature = 'kill' | 'find' | 'quicklinks' | 'screenshot' | 'webSearch'
-export type ManagedBuiltinFeature = 'screenshot' | 'quicklinks' | 'webSearch'
+export type ResultIconKind = 'kill' | 'find' | 'quicklinks' | 'screenshot' | 'calculator' | 'currency' | 'date' | 'timeZone' | 'unit' | 'webSearch' | 'ocr' | 'translate'
+export type BuiltinFeature = ManagedBuiltinFeature | 'kill' | 'find'
+export type ManagedBuiltinFeature = 'screenshot' | 'quicklinks' | 'webSearch' | 'ocr' | 'translate'
 export type SwitchableBuiltinFeature = ManagedBuiltinFeature | 'kill'
 interface BuiltinFeatureFields {
+  nameConflict?: true
   name: string
   command: string
   defaultCommand: string
@@ -23,13 +24,23 @@ interface BuiltinFeatureFields {
 export type ManagedBuiltinFeatureView = BuiltinFeatureFields & { feature: ManagedBuiltinFeature }
 export type BuiltinFeatureView = ManagedBuiltinFeatureView | (BuiltinFeatureFields & { feature: 'kill' })
 
+export const builtinFeatureOrder = ['screenshot', 'quicklinks', 'webSearch', 'kill', 'ocr', 'translate'] as const
+
 export function parseBuiltinFeatures(value: unknown): readonly BuiltinFeatureView[] | null {
-  const features: readonly SwitchableBuiltinFeature[] = ['screenshot', 'quicklinks', 'webSearch', 'kill']
-  if (!Array.isArray(value) || !exactDenseArray(value) || value.length !== features.length) return null
+  if (!Array.isArray(value) || !exactDenseArray(value) || value.length < 4 || value.length > builtinFeatureOrder.length) return null
   const items: BuiltinFeatureView[] = []
+  let previousIndex = -1
   for (const [index, candidate] of value.entries()) {
     const item = plainRecord(candidate)
-    if (!item || !exactKeys(item, ['command', 'defaultCommand', 'description', 'directory', 'enabled', 'examples', 'favorite', 'feature', 'hotkey', 'hotkeyStatus', 'name', 'version']) || item.feature !== features[index] || typeof item.enabled !== 'boolean' || typeof item.favorite !== 'boolean') return null
+    if (!item) return null
+    const featureIndex = builtinFeatureOrder.findIndex(feature => feature === item.feature)
+    // A deferred migration can omit either embedded feature until the next launch.
+    if (featureIndex <= previousIndex || (index < 4 && featureIndex !== index)) return null
+    previousIndex = featureIndex
+    const keys = ['command', 'defaultCommand', 'description', 'directory', 'enabled', 'examples', 'favorite', 'feature', 'hotkey', 'hotkeyStatus', 'name']
+    if (item.nameConflict === true && (item.feature === 'ocr' || item.feature === 'translate')) keys.push('nameConflict')
+    keys.push('version')
+    if (!exactKeys(item, keys) || typeof item.enabled !== 'boolean' || typeof item.favorite !== 'boolean') return null
     if (['name', 'command', 'description', 'version'].some((key) => typeof item[key] !== 'string' || (item[key] as string).length === 0)) return null
     if (['command', 'defaultCommand'].some((key) => typeof item[key] !== 'string' || !/^\/[a-z][a-z0-9-]{0,31}$/u.test(item[key] as string))) return null
     if (item.directory !== null && (typeof item.directory !== 'string' || !item.directory.length)) return null
@@ -289,7 +300,7 @@ export interface PluginInventorySnapshot {
   items: PluginInventoryView[]
 }
 
-export type PublicPluginFault = 'runtimeUnavailable' | 'consecutiveFailures'
+export type PublicPluginFault = 'runtimeUnavailable' | 'consecutiveFailures' | 'commandNameConflict'
 export type PublicPermission =
   | 'selection.read'
   | 'credentials.youdaoTranslation'
@@ -367,7 +378,7 @@ export interface PublicPluginInventoryItem {
   name: string
   description: string | null
   version: string
-  source: 'localPackage'
+  source: 'localPackage' | 'builtin'
   installationDirectory: string | null
   commands: readonly PublicPluginInventoryCommand[]
   enabled: boolean
@@ -520,6 +531,7 @@ export interface LauncherClient {
   clearLauncherImage?(input: { importSequence: number }): Promise<void>
   getLauncherClipboardSequence?(): Promise<number>
   listenHidden(handler: () => void): Promise<() => void>
+  listenTranslationSelectionChanged?(handler: () => void): Promise<() => void>
   listenBuiltinFeaturesChanged?(handler: () => void): Promise<() => void>
   listenPublicPluginPermissionsChanged?(handler: () => void): Promise<() => void>
   watchMacPluginPresentation?(handler: (panels: boolean, windows: boolean, share?: boolean) => void): Promise<() => void>
@@ -568,6 +580,7 @@ export interface LauncherClient {
   setBuiltinFeatureEnabled(input: { feature: SwitchableBuiltinFeature; enabled: boolean }): Promise<readonly BuiltinFeatureView[]>
   setBuiltinFeatureName(input: { feature: ManagedBuiltinFeature; nameOverride: string | null }): Promise<void>
   setBuiltinFeatureHotkey(input: { feature: ManagedBuiltinFeature; hotkey: string | null }): Promise<void>
+  getBuiltinFeatureAccess?(feature: 'ocr' | 'translate'): Promise<PublicPluginInventory>
   listPublicPlugins(): Promise<PublicPluginInventory>
   selectPublicPluginArchive(): Promise<string | null>
   selectPublicPluginDirectory(): Promise<string | null>
@@ -1229,10 +1242,10 @@ export function parsePublicSettingView(value: unknown): PublicSettingView | null
   return view.value === undefined ? { definition } : { definition, value: view.value as string | number | boolean }
 }
 
-function parsePublicPluginItem(value: unknown): PublicPluginInventoryItem | null {
+function parsePublicPluginItem(value: unknown, source: PublicPluginInventoryItem['source']): PublicPluginInventoryItem | null {
   const item = plainRecord(value)
   const keys = ['commands', 'description', 'enabled', 'fault', 'generation', 'iconUrl', 'installationDirectory', 'name', 'network', 'permissions', 'pluginId', 'settings', 'source', 'version']
-  if (!item || !exactKeys(item, keys) || typeof item.pluginId !== 'string' || item.pluginId.length === 0 || typeof item.name !== 'string' || typeof item.version !== 'string' || typeof item.enabled !== 'boolean' || item.source !== 'localPackage' || !Number.isSafeInteger(item.generation) || (item.description !== null && typeof item.description !== 'string') || (item.iconUrl !== null && safePublicPluginIconUrl(item.iconUrl) === undefined) || (item.fault !== null && (typeof item.fault !== 'string' || !publicFaults.has(item.fault as PublicPluginFault)))) return null
+  if (!item || !exactKeys(item, keys) || typeof item.pluginId !== 'string' || item.pluginId.length === 0 || typeof item.name !== 'string' || typeof item.version !== 'string' || typeof item.enabled !== 'boolean' || item.source !== source || !Number.isSafeInteger(item.generation) || (item.description !== null && typeof item.description !== 'string') || (item.iconUrl !== null && safePublicPluginIconUrl(item.iconUrl) === undefined) || (item.fault !== null && (typeof item.fault !== 'string' || !(publicFaults.has(item.fault as PublicPluginFault) || (source === 'builtin' && !item.enabled && item.fault === 'commandNameConflict'))))) return null
   if (item.installationDirectory !== null && (typeof item.installationDirectory !== 'string' || !item.installationDirectory.length)) return null
   if (!Array.isArray(item.permissions) || !exactDenseArray(item.permissions) || !Array.isArray(item.settings) || !exactDenseArray(item.settings)) return null
   if (!Array.isArray(item.commands) || !exactDenseArray(item.commands) || item.commands.length < 1 || item.commands.length > 16) return null
@@ -1271,13 +1284,13 @@ function parsePublicPluginItem(value: unknown): PublicPluginInventoryItem | null
   return { ...(item as unknown as PublicPluginInventoryItem), commands, network, permissions, settings }
 }
 
-export function parsePublicPluginInventory(value: unknown): PublicPluginInventory | null {
+export function parsePublicPluginInventory(value: unknown, source: PublicPluginInventoryItem['source'] = 'localPackage'): PublicPluginInventory | null {
   const inventory = plainRecord(value)
   if (!inventory || !exactKeys(inventory, ['hotkeyRevision', 'items', 'revision']) || !canonicalU64(inventory.hotkeyRevision) || !canonicalU64(inventory.revision) || !Array.isArray(inventory.items) || !exactDenseArray(inventory.items)) return null
   const items: PublicPluginInventoryItem[] = []
   const ids = new Set<string>()
   for (const valueItem of inventory.items) {
-    const item = parsePublicPluginItem(valueItem)
+    const item = parsePublicPluginItem(valueItem, source)
     if (!item || !ids.add(item.pluginId)) return null
     items.push(item)
   }

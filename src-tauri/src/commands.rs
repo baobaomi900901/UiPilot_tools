@@ -1548,6 +1548,21 @@ pub(crate) fn cancel_translation_selection(window: WebviewWindow) -> Result<(), 
     Ok(())
 }
 #[tauri::command]
+pub(crate) fn get_builtin_feature_access(
+    window: WebviewWindow,
+    service: State<'_, Arc<PublicPluginService>>,
+    feature: String,
+) -> Result<PublicPluginInventory, CommandError> {
+    require_main_window(&window)?;
+    let plugin_id = BuiltinFeature::runtime_from_name(&feature)
+        .and_then(BuiltinFeature::runtime_plugin_id)
+        .ok_or_else(CommandError::settings_failed)?;
+    let mut inventory = service.manager()?.builtin_inventory()?;
+    inventory.items.retain(|item| item.plugin_id == plugin_id);
+    Ok(inventory)
+}
+
+#[tauri::command]
 pub(crate) fn get_translation_selection_settings(
     window: WebviewWindow,
 ) -> Result<crate::selection_translation::TranslationSelectionSettings, CommandError> {
@@ -1667,6 +1682,8 @@ pub(crate) fn resolve_public_plugin_command_entry(
 pub(crate) struct BuiltinFeatureView {
     feature: BuiltinFeature,
     name: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name_conflict: Option<bool>,
     command: String,
     default_command: String,
     favorite: bool,
@@ -1703,6 +1720,7 @@ fn builtin_feature_views(settings: &Settings) -> Vec<BuiltinFeatureView> {
             BuiltinFeatureView {
                 feature: feature.into(),
                 name,
+                name_conflict: None,
                 command: settings.builtin_command(feature),
                 default_command: command.into(),
                 favorite: settings
@@ -1730,6 +1748,7 @@ fn builtin_feature_views(settings: &Settings) -> Vec<BuiltinFeatureView> {
         .chain(std::iter::once(BuiltinFeatureView {
             feature: BuiltinFeature::Kill,
             name: "终止进程",
+            name_conflict: None,
             command: "/kill".into(),
             default_command: "/kill".into(),
             favorite: settings.favorite_builtin_features.contains(&BuiltinFeature::Kill),
@@ -1772,14 +1791,42 @@ fn normalized_builtin_name(value: &str, reserved: &[String]) -> Result<String, C
     Ok(value.to_owned())
 }
 
+fn managed_runtime_owner(app: &AppHandle, name: &str) -> Result<Option<&'static str>, CommandError> {
+    let Some(owner) = BuiltinFeature::runtime_from_name(name).and_then(BuiltinFeature::runtime_plugin_id) else {
+        return Ok(None);
+    };
+    let service = app.state::<Arc<PublicPluginService>>();
+    if !service.manager()?.is_builtin(owner) {
+        return Err(CommandError::settings_failed());
+    }
+    Ok(Some(owner))
+}
+
 #[tauri::command]
 pub(crate) fn set_builtin_feature_name(
     window: WebviewWindow,
     feature: String,
     name_override: Option<String>,
 ) -> Result<(), CommandError> {
-    let feature = with_managed_builtin(window.label(), &feature, Ok)?;
+    require_main_window(&window)?;
     let app = window.app_handle();
+    if let Some(id) = managed_runtime_owner(window.app_handle(), &feature)? {
+        let service = app.state::<Arc<PublicPluginService>>();
+        let quicklinks = app.state::<Arc<QuicklinksStore>>();
+        service.manager()?.replace_external_reserved_names(quicklinks.commands())?;
+        let normalized = name_override.as_deref().map(str::trim)
+            .map(|name| name.strip_prefix('/').unwrap_or(name));
+        finish_public_plugin_management(
+            &service,
+            service.rename_command(id, "default", normalized),
+            app.state::<ResultRegistries>().main(),
+            &app.state::<Arc<PluginManager>>(),
+            || plugin_window::teardown_current(app, &app.state::<Arc<PluginWindowController>>(), id),
+        )?;
+        let _ = app.emit_to("main", "builtin-features://changed", ());
+        return Ok(());
+    }
+    let feature = with_managed_builtin(window.label(), &feature, Ok)?;
     let name = name_override
         .as_deref()
         .map(|value| normalized_builtin_name(value, &[]))
@@ -1801,8 +1848,18 @@ pub(crate) async fn set_builtin_feature_hotkey(
     feature: String,
     hotkey: Option<String>,
 ) -> Result<(), CommandError> {
-    let feature = with_managed_builtin(window.label(), &feature, Ok)?;
+    require_main_window(&window)?;
     let app = window.app_handle().clone();
+    if let Some(id) = managed_runtime_owner(window.app_handle(), &feature)? {
+        set_public_plugin_command_hotkey(window, CommandHotkeyInput {
+            plugin_id: id.to_owned(),
+            command_id: "default".to_owned(),
+            hotkey,
+        }).await?;
+        let _ = app.emit_to("main", "builtin-features://changed", ());
+        return Ok(());
+    }
+    let feature = with_managed_builtin(window.label(), &feature, Ok)?;
     let replacement = hotkey
         .as_deref()
         .map(crate::hotkey::command_chord)
@@ -1851,9 +1908,49 @@ pub(crate) fn list_builtin_features(
     window: WebviewWindow,
 ) -> Result<Vec<BuiltinFeatureView>, CommandError> {
     require_main_window(&window)?;
-    let settings = window.app_handle().state::<SettingsStore>();
-    let coordinator = window.app_handle().state::<Arc<LifecycleCoordinator>>();
-    Ok(builtin_views_with_hotkeys(&settings.snapshot(), &coordinator))
+    current_builtin_views(window.app_handle())
+}
+
+fn current_builtin_views(app: &AppHandle) -> Result<Vec<BuiltinFeatureView>, CommandError> {
+    let settings = app.state::<SettingsStore>().snapshot();
+    let coordinator = app.state::<Arc<LifecycleCoordinator>>();
+    let mut views = builtin_views_with_hotkeys(&settings, &coordinator);
+    if let Ok(manager) = app.state::<Arc<PublicPluginService>>().manager() {
+        let mut inventory = manager.builtin_inventory()?;
+        populate_command_hotkey_views(&mut inventory, &settings, &coordinator);
+        append_runtime_builtin_views(&mut views, &inventory);
+    }
+    Ok(views)
+}
+
+fn append_runtime_builtin_views(views: &mut Vec<BuiltinFeatureView>, inventory: &PublicPluginInventory) {
+    for (feature, name, description) in [
+        (BuiltinFeature::Ocr, "文字识别", "识别图片中的文字，可编辑、复制或分享结果。"),
+        (BuiltinFeature::Translate, "翻译", "输入或选取文字，使用有道翻译。"),
+    ] {
+        let Some(plugin) = inventory.items.iter().find(|plugin| {
+            plugin.source == "builtin" && Some(plugin.plugin_id.as_str()) == feature.runtime_plugin_id()
+        }) else { continue };
+        let Some(command) = plugin.commands.iter().find(|command| command.command_id == "default")
+        else { continue };
+        let alias = format!("/{}", command.effective_name);
+        views.push(BuiltinFeatureView {
+            feature,
+            name,
+            name_conflict: (plugin.fault == Some(crate::public_plugins::PublicPluginFault::CommandNameConflict))
+                .then_some(true),
+            command: alias.clone(),
+            default_command: format!("/{}", command.default_name),
+            favorite: command.favorite,
+            hotkey: command.hotkey.clone(),
+            hotkey_status: command.hotkey_status,
+            directory: None,
+            description,
+            examples: vec![alias],
+            version: env!("UIPILOT_HOST_RELEASE"),
+            enabled: plugin.enabled,
+        });
+    }
 }
 
 fn builtin_views_with_hotkeys(
@@ -1908,6 +2005,16 @@ pub(crate) async fn set_builtin_feature_enabled(
     feature: String,
     enabled: bool,
 ) -> Result<Vec<BuiltinFeatureView>, CommandError> {
+    require_main_window(&window)?;
+    if let Some(id) = managed_runtime_owner(window.app_handle(), &feature)? {
+        let app = window.app_handle().clone();
+        set_plugin_enabled(
+            window, app.state(), app.state(), app.state(), app.state(), app.state(), app.state(),
+            id.to_owned(), enabled,
+        ).await?;
+        let _ = app.emit_to("main", "builtin-features://changed", ());
+        return current_builtin_views(&app);
+    }
     let feature = if feature == "kill" {
         require_main_window(&window)?;
         None
@@ -1939,7 +2046,8 @@ pub(crate) async fn set_builtin_feature_enabled(
                 .map_err(|_| CommandError::settings_failed())?;
         }
         let _ = app.emit_to("main", "builtin-features://changed", ());
-        Ok(builtin_views_with_hotkeys(&settings.snapshot(), &coordinator))
+        drop(_operation);
+        current_builtin_views(&app)
     })
     .await
     .map_err(|_| CommandError::settings_failed())?
@@ -1951,10 +2059,19 @@ pub(crate) fn list_public_plugins(
     service: State<'_, Arc<PublicPluginService>>,
 ) -> Result<PublicPluginInventory, CommandError> {
     require_main_window(&window)?;
-    let mut inventory = service.manager()?.inventory()?;
+    let mut inventory = service.manager()?.public_inventory()?;
     let app = window.app_handle();
     let coordinator = app.state::<Arc<LifecycleCoordinator>>();
     let settings = app.state::<SettingsStore>().snapshot();
+    populate_command_hotkey_views(&mut inventory, &settings, &coordinator);
+    Ok(inventory)
+}
+
+fn populate_command_hotkey_views(
+    inventory: &mut PublicPluginInventory,
+    settings: &Settings,
+    coordinator: &LifecycleCoordinator,
+) {
     inventory.hotkey_revision = coordinator.command_hotkeys.revision();
     for plugin in &mut inventory.items {
         for command in &mut plugin.commands {
@@ -1971,7 +2088,6 @@ pub(crate) fn list_public_plugins(
             );
         }
     }
-    Ok(inventory)
 }
 
 #[tauri::command]
@@ -5002,6 +5118,11 @@ pub(crate) async fn search_apps(
                     if let Some(reason) = reason {
                         item.subtitle = Some(reason.into());
                         item.activation = LauncherResultActivation::Informational;
+                        if matches!(item.favorite.as_ref().map(|favorite| &favorite.target),
+                            Some(crate::model::ResultFavoriteTarget::Builtin { .. }))
+                        {
+                            item.favorite = None;
+                        }
                     }
                     Some((item, action))
                 })
@@ -6307,14 +6428,22 @@ fn public_plugin_completion_result(
     argument: Option<&str>,
 ) -> Option<(crate::model::ResultItem, Option<ResultAction>)> {
     let title = format!("/{}", suggestion.effective_name);
-    let identity = format!("{} · {}", suggestion.display_name, suggestion.command_id);
-    let subtitle = Some(
-        suggestion
-            .summary
-            .as_ref()
-            .map(|summary| format!("{identity} · {summary}"))
-            .unwrap_or(identity),
-    );
+    let builtin = if suggestion.builtin {
+        BuiltinFeature::runtime_from_command(&suggestion.plugin_id, &suggestion.command_id)
+    } else {
+        None
+    };
+    let icon_kind = match builtin {
+        Some(BuiltinFeature::Ocr) => Some(ResultIconKind::Ocr),
+        Some(BuiltinFeature::Translate) => Some(ResultIconKind::Translate),
+        _ => None,
+    };
+    let subtitle = if builtin.is_some() {
+        suggestion.summary
+    } else {
+        let identity = format!("{} · {}", suggestion.display_name, suggestion.command_id);
+        Some(suggestion.summary.map(|summary| format!("{identity} · {summary}")).unwrap_or(identity))
+    };
     let activation = match suggestion.output_mode {
         PublicOutputMode::Panel => LauncherResultActivation::panel_activation(
             suggestion.plugin_id.clone(),
@@ -6337,11 +6466,10 @@ fn public_plugin_completion_result(
             suggestion.favorite,
         )?,
     };
-    let favorite = ResultFavorite::public_plugin(
-        suggestion.plugin_id.clone(),
-        suggestion.command_id.clone(),
-        suggestion.favorite,
-    )?;
+    let favorite = match builtin {
+        Some(feature) => ResultFavorite::builtin(feature, suggestion.favorite),
+        None => ResultFavorite::public_plugin(suggestion.plugin_id, suggestion.command_id, suggestion.favorite)?,
+    };
     Some((
         crate::model::ResultItem {
             result_actions: None,
@@ -6350,8 +6478,8 @@ fn public_plugin_completion_result(
             title,
             subtitle,
             icon: None,
-            plugin_icon_url: suggestion.icon_url,
-            icon_kind: None,
+            plugin_icon_url: suggestion.icon_url.filter(|_| icon_kind.is_none()),
+            icon_kind,
             detail: None,
             favorite: Some(favorite),
             has_default_action: false,
@@ -7328,6 +7456,19 @@ pub(crate) async fn set_builtin_feature_favorite(
     let app_for_worker = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let _reservation = reservation;
+        if let Some(id) = input.feature.runtime_plugin_id() {
+            let service = app_for_worker.state::<Arc<PublicPluginService>>();
+            if !service.manager().map_err(|_| ())?.is_builtin(id) {
+                return Err(());
+            }
+            return finish_public_plugin_management(
+                &service,
+                service.set_command_favorite(id, "default", input.favorite),
+                app_for_worker.state::<ResultRegistries>().main(),
+                &app_for_worker.state::<Arc<PluginManager>>(),
+                || {},
+            ).map(|_| ()).map_err(|_| ());
+        }
         app_for_worker
             .state::<SettingsStore>()
             .set_builtin_feature_favorite(input.feature, input.favorite)
@@ -8984,6 +9125,7 @@ mod tests {
             1,
             vec![
                 PublicCommandSuggestion {
+                    builtin: false,
                     command_id: "default".into(),
                     plugin_id: "com.example.alpha-return".into(),
                     effective_name: "alpha-return".into(),
@@ -8998,6 +9140,7 @@ mod tests {
                     output_mode: PublicOutputMode::MainResult,
                 },
                 PublicCommandSuggestion {
+                    builtin: false,
                     command_id: "default".into(),
                     plugin_id: "com.example.alpha-window".into(),
                     effective_name: "alpha-window".into(),
@@ -9311,6 +9454,7 @@ mod tests {
 
     fn command_suggestion(name: &str) -> PublicCommandSuggestion {
         PublicCommandSuggestion {
+            builtin: false,
             command_id: "default".into(),
             plugin_id: format!("com.example.{name}"),
             effective_name: name.into(),
@@ -9510,8 +9654,109 @@ mod tests {
     }
 
     #[test]
+    fn builtin_feature_runtime_rows_preserve_command_authority_and_arguments() {
+        use crate::model::ResultFavorite;
+        for (owner, command, migrated, builtin) in [
+            ("com.uipilot.ocr", "default", true, Some(BuiltinFeature::Ocr)),
+            ("com.uipilot.translate", "default", true, Some(BuiltinFeature::Translate)),
+            ("com.uipilot.ocr", "default", false, None),
+            ("com.uipilot.translate", "default", false, None),
+            ("com.uipilot.translate", "other", true, None),
+            ("com.uipilot.baidu-ocr", "default", false, None),
+        ] {
+            let suggestion = PublicCommandSuggestion {
+                builtin: migrated,
+                plugin_id: owner.into(),
+                command_id: command.into(),
+                output_mode: PublicOutputMode::Panel,
+                favorite: true,
+                ..command_suggestion("custom")
+            };
+            let (row, _) = super::public_plugin_completion_result(suggestion, Some("hello")).unwrap();
+            let expected = match builtin {
+                Some(feature) => Some(ResultFavorite::builtin(feature, true)),
+                None => ResultFavorite::public_plugin(owner.into(), command.into(), true),
+            };
+            assert_eq!(row.favorite, expected);
+            assert_eq!(row.title, "/custom");
+            match builtin {
+                Some(feature) => {
+                    assert_eq!(row.subtitle.as_deref(), Some("Use custom"));
+                    let icon = if feature == BuiltinFeature::Ocr {
+                        crate::model::ResultIconKind::Ocr
+                    } else {
+                        crate::model::ResultIconKind::Translate
+                    };
+                    assert_eq!(row.icon_kind, Some(icon));
+                }
+                None => assert!(row.icon_kind.is_none()),
+            }
+            assert_eq!(row.activation, crate::model::LauncherResultActivation::panel_activation(
+                owner.into(), command.into(), "hello".into(), true
+            ).unwrap());
+        }
+    }
+
+    #[test]
+    fn builtin_feature_explicit_shared_alias_keeps_both_entries_reachable() {
+        let mut settings = Settings::default();
+        for (screenshot, alias) in [(None, "screenshot"), (Some("ocr"), "ocr")] {
+            if let Some(name) = screenshot {
+                settings.builtin_names.insert(ManagedBuiltinFeature::Screenshot, name.into());
+            }
+            let ocr = PublicCommandSuggestion {
+                builtin: true,
+                plugin_id: "com.uipilot.ocr".into(),
+                output_mode: PublicOutputMode::Panel,
+                ..command_suggestion(alias)
+            };
+            let (panels, local) = super::exact_launch_aliases(&settings, alias, vec![ocr]);
+            assert_eq!(local, [ManagedBuiltinFeature::Screenshot]);
+            assert_eq!(panels.len(), 1);
+            let (row, _) = super::public_plugin_completion_result(panels[0].clone(), Some("")).unwrap();
+            assert_eq!(row.favorite.unwrap().target, crate::model::ResultFavoriteTarget::Builtin { feature: BuiltinFeature::Ocr });
+            assert_eq!(super::screenshot_result(false).0.favorite.unwrap().target,
+                crate::model::ResultFavoriteTarget::Builtin { feature: BuiltinFeature::Screenshot });
+        }
+    }
+
+    #[test]
+    fn builtin_feature_views_read_runtime_command_preferences() {
+        use crate::public_plugins::{PublicPluginHost, PublicPluginManager, PublicPlatform};
+        let dir = TestDir::new();
+        let manager = PublicPluginManager::load(
+            dir.path(), PublicPluginHost::current(PublicPlatform::Windows), [],
+            Arc::new(crate::message_center::MessageCenterService::load(dir.path())),
+            &Settings::default(),
+        ).unwrap();
+        manager.set_enabled_with_readiness("com.uipilot.ocr", false, |_| true).unwrap();
+        manager.rename_command("com.uipilot.ocr", "default", Some("read-image")).unwrap();
+        manager.set_favorite("com.uipilot.ocr", true).unwrap();
+        assert!(manager.public_inventory().unwrap().items.is_empty());
+        let mut inventory = manager.builtin_inventory().unwrap();
+        let ocr = inventory.items.iter_mut().find(|row| row.plugin_id == "com.uipilot.ocr").unwrap();
+        ocr.commands[0].hotkey = Some("Alt+O".into());
+        ocr.commands[0].hotkey_status = "suspended";
+        assert!(!ocr.enabled);
+        assert!(manager.route("/read-image").unwrap().is_none());
+        let mut views = builtin_feature_views(&Settings::default());
+        super::append_runtime_builtin_views(&mut views, &inventory);
+        let appended = &views[4..];
+        assert_eq!(appended.iter().map(|r| r.feature).collect::<Vec<_>>(),
+            [BuiltinFeature::Ocr, BuiltinFeature::Translate]);
+        assert_eq!(appended[0].command, "/read-image");
+        assert_eq!(appended[0].default_command, "/ocr");
+        assert!(appended[0].favorite);
+        assert!(!appended[0].enabled);
+        assert_eq!(appended[0].hotkey.as_deref(), Some("Alt+O"));
+        assert_eq!(appended[0].hotkey_status, "suspended");
+        assert_eq!(appended[1].command, "/translate");
+    }
+
+    #[test]
     fn panel_activation_rows_emit_panel_activation_with_initial_argument_rules() {
         let panel = PublicCommandSuggestion {
+            builtin: false,
             command_id: "default".into(),
             plugin_id: "com.example.panel".into(),
             effective_name: "panel".into(),

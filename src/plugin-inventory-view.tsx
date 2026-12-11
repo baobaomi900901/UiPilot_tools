@@ -6,13 +6,13 @@ import { BuiltInResultIcon } from './builtin-result-icon'
 import type { SwitchableBuiltinFeature } from './protocol'
 
 export function BuiltinInventoryRow({ item, toggle, details }: {
-  item: { feature: SwitchableBuiltinFeature; command: string; name: string }
+  item: { feature: SwitchableBuiltinFeature; command: string; name: string; nameConflict?: true }
   toggle: ReactNode
   details?: ReactNode
 }) {
   return <article className="plugin-item public-plugin-item" data-builtin-feature={item.feature} aria-label={`内置功能：${item.name}`}>
     <div className="public-plugin-icon-cell" aria-hidden="true"><BuiltInResultIcon kind={item.feature} /></div>
-    <div className="plugin-title-line public-plugin-name"><h3 title={item.command}>{item.command}</h3></div>
+    <div className="plugin-title-line public-plugin-name"><h3 title={item.command}>{item.command}</h3>{item.nameConflict && <span className="plugin-fault-label">命令名冲突</span>}</div>
     <div className="public-plugin-builtin-description" title={item.name}>{item.name}</div>
     <div className="plugin-actions public-plugin-actions">{toggle}</div>
     {details}

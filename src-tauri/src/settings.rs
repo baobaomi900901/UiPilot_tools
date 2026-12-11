@@ -40,6 +40,10 @@ pub(crate) enum WebSearchEngine {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum BuiltinFeature {
+    #[cfg(windows)]
+    Ocr,
+    #[cfg(windows)]
+    Translate,
     Find,
     Kill,
     Quicklinks,
@@ -48,13 +52,38 @@ pub(crate) enum BuiltinFeature {
 }
 
 impl BuiltinFeature {
+    // These entries share their original command identities and persisted preferences.
+    #[cfg(windows)]
+    const RUNTIME_COMMANDS: [(Self, &'static str, &'static str); 2] = [
+        (Self::Ocr, "ocr", "com.uipilot.ocr"),
+        (Self::Translate, "translate", "com.uipilot.translate"),
+    ];
+
+    #[cfg(windows)]
+    pub(crate) fn runtime_from_name(name: &str) -> Option<Self> {
+        Self::RUNTIME_COMMANDS.iter().find(|(_, wire, _)| *wire == name).map(|entry| entry.0)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn runtime_from_command(plugin_id: &str, command_id: &str) -> Option<Self> {
+        if command_id != "default" {
+            return None;
+        }
+        Self::RUNTIME_COMMANDS.iter().find(|(_, _, id)| *id == plugin_id).map(|entry| entry.0)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn runtime_plugin_id(self) -> Option<&'static str> {
+        Self::RUNTIME_COMMANDS.iter().find(|(feature, _, _)| *feature == self).map(|entry| entry.2)
+    }
+
     #[cfg(windows)]
     pub(crate) fn managed(self) -> Option<ManagedBuiltinFeature> {
         match self {
             Self::Quicklinks => Some(ManagedBuiltinFeature::Quicklinks),
             Self::Screenshot => Some(ManagedBuiltinFeature::Screenshot),
             Self::WebSearch => Some(ManagedBuiltinFeature::WebSearch),
-            Self::Find | Self::Kill => None,
+            Self::Ocr | Self::Translate | Self::Find | Self::Kill => None,
         }
     }
 }

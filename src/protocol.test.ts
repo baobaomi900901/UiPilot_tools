@@ -147,6 +147,12 @@ describe('public plugin timer protocol', () => {
       }],
     }
     expect(parsePublicPluginInventory(inventory)).toEqual(inventory)
+    const builtin = { ...inventory, items: [{ ...inventory.items[0], source: 'builtin' }] }
+    expect(parsePublicPluginInventory(builtin, 'builtin')).toEqual(builtin)
+    const conflicting = { ...builtin, items: [{ ...builtin.items[0], enabled: false, fault: 'commandNameConflict' }] }
+    expect(parsePublicPluginInventory(conflicting, 'builtin')).toEqual(conflicting)
+    expect(parsePublicPluginInventory(builtin)).toBeNull()
+    expect(parsePublicPluginInventory(inventory, 'builtin')).toBeNull()
     const services = ['credentials.youdaoTranslation', 'credentials.baiduOcr', 'credentials.deepseek']
     const withCredentials = { ...inventory, items: [{ ...inventory.items[0], permissions: services.map((permission) => ({ permission, supported: true, granted: false })) }] }
     expect(parsePublicPluginInventory(withCredentials)).toEqual(withCredentials)
@@ -293,6 +299,17 @@ describe('managed builtins protocol', () => {
     feature, name: feature, command: feature === 'kill' ? '/kill' : '/test', defaultCommand: feature === 'kill' ? '/kill' : '/test',
     favorite: false, hotkey: null, hotkeyStatus: 'unset', directory: 'C:/UiPilot', description: 'Description', examples: ['/test'], version: '1.0.0', enabled: true,
   }))
+  it('accepts the Windows OCR and translation inventory together with existing builtins', () => {
+    const rows = [...items, ...['ocr', 'translate'].map(feature => ({
+      ...items[0], feature, name: feature, command: `/${feature}`, defaultCommand: `/${feature}`,
+    }))]
+    expect(parseBuiltinFeatures(rows)).toEqual(rows)
+    for (const remaining of rows.slice(4)) expect(parseBuiltinFeatures([...items, remaining])).toEqual([...items, remaining])
+    const conflict = rows.map(row => row.feature === 'translate' ? { ...row, enabled: false, nameConflict: true } : row)
+    expect(parseBuiltinFeatures(conflict)).toEqual(conflict)
+    expect(parseBuiltinFeatures([{ ...rows[0], nameConflict: true }, ...rows.slice(1)])).toBeNull()
+    expect(parseBuiltinFeatures([...items, rows[5], rows[4]])).toBeNull()
+  })
   it('accepts the complete fixed ordered host metadata', () => {
     expect(parseBuiltinFeatures(items)).toEqual(items)
   })

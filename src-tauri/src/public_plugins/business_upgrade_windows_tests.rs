@@ -38,7 +38,7 @@ pub(super) fn exercise(candidate: &Path, id: &str) {
     };
 
     let app_data = root.0.join("app-data");
-    let manager = PublicPluginManager::load(
+    let manager = PublicPluginManager::load_package_fixture(
         &app_data,
         platform,
         [],

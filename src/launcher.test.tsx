@@ -7166,7 +7166,7 @@ describe('React view and accessibility', () => {
     core.destroy()
   })
 
-  it.each(['quicklinks', 'screenshot', 'kill'] as const)('renders and owns the %s builtin favorite context menu', async (feature) => {
+  it.each(['quicklinks', 'screenshot', 'kill', 'ocr', 'translate'] as const)('renders and owns the %s builtin favorite context menu', async (feature) => {
     installMatchMedia(false)
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
     const fake = fakeClient()
@@ -7177,7 +7177,9 @@ describe('React view and accessibility', () => {
       items: [{
         resultId: 'quicklinks',
         title: `/${feature}`,
-        activation: feature === 'kill' ? { kind: 'openProcessControl', query: '' } : { kind: feature === 'screenshot' ? 'openScreenshot' : 'openQuicklinks' },
+        activation: feature === 'ocr' || feature === 'translate'
+          ? { kind: 'panelActivation', pluginId: `com.uipilot.${feature}`, commandId: 'default', initialArgument: '', favorite: false }
+          : feature === 'kill' ? { kind: 'openProcessControl', query: '' } : { kind: feature === 'screenshot' ? 'openScreenshot' : 'openQuicklinks' },
         iconKind: feature,
         favorite: {
           target: { kind: 'builtin', feature },
@@ -9116,6 +9118,36 @@ describe('React view and accessibility', () => {
     expect(publicPluginPanelSource).not.toContain('@ant-design/icons')
     expect(pluginInventoryViewSource).toContain("from 'lucide-react'")
     expect(pluginInventoryViewSource).not.toContain('@ant-design/icons')
+  })
+
+  it.each([['ocr', 'OCR'], ['translate', '翻译']] as const)('opens Windows %s grants from 权限 and returns to the same tab', async (feature, name) => {
+    installMatchMedia(false)
+    const fake = fakeClient()
+    const item = { feature, name, command: '/' + feature, defaultCommand: '/' + feature, favorite: false,
+      hotkey: null, hotkeyStatus: 'unset' as const, directory: null, description: name, examples: [], version: '1.0.0', enabled: false }
+    vi.mocked(fake.client.loadSettings).mockResolvedValue(settingsFixture)
+    vi.mocked(fake.client.listBuiltinFeatures).mockResolvedValue([item])
+    const pluginId = 'com.uipilot.' + feature
+    const access = vi.fn(async () => ({ revision: '1', hotkeyRevision: '0', items: [{
+      pluginId, name, source: 'builtin' as const, description: name, installationDirectory: null, version: '1.0.0',
+      commands: [], enabled: false, fault: null, generation: 1, iconUrl: null, network: null, settings: [],
+      permissions: [{permission: 'ui.panel' as const, granted: false, supported: true}],
+    }] }))
+    const core = createLauncherCore({ ...fake.client, getBuiltinFeatureAccess: access })
+    await core.start()
+    const mounted = await mountLauncherView(core)
+    try {
+      await act(async () => fake.emit(shown('builtin-access', 'settings')))
+      await activateSettingsTab(mounted.host, '权限')
+      const link = [...mounted.host.querySelectorAll('button')].find(button => button.textContent === name + '详情' || button.textContent === name + ' 详情')
+      expect(link).toBeDefined()
+      await act(async () => link!.click())
+      await vi.waitFor(() => expect(access).toHaveBeenCalledWith(feature))
+      expect(mounted.host.querySelector('.public-plugin-detail-title')?.textContent).toBe(name)
+      expect(mounted.host.querySelector('[aria-label="启动器面板"]')).not.toBeNull()
+      await act(async () => mounted.host.querySelector<HTMLButtonElement>('[aria-label="返回权限"]')!.click())
+      expect(settingsTab(mounted.host, '权限').getAttribute('aria-selected')).toBe('true')
+    } finally { await mounted.unmount(); core.destroy() }
   })
 
   it('renders public plugins as compact rows and opens advanced details on demand', async () => {

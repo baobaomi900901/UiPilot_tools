@@ -554,6 +554,7 @@ pub fn run() {
             commands::set_builtin_feature_enabled,
             commands::set_builtin_feature_name,
             commands::set_builtin_feature_hotkey,
+            commands::get_builtin_feature_access,
             commands::list_public_plugins,
             commands::cancel_translation_selection,
             commands::get_translation_selection_settings,
@@ -992,6 +993,7 @@ mod tests {
             "commands::set_builtin_feature_enabled",
             "commands::set_builtin_feature_name",
             "commands::set_builtin_feature_hotkey",
+            "commands::get_builtin_feature_access",
             "commands::list_public_plugins",
             "commands::cancel_translation_selection",
             "commands::get_translation_selection_settings",
@@ -1283,6 +1285,7 @@ mod tests {
         let panel = include_str!("../capabilities/plugin-panel-content.json");
         let find = include_str!("../capabilities/find.json");
         for command in [
+            "get_builtin_feature_access",
             "list_public_plugins",
             "import_launcher_image",
             "clear_launcher_image",

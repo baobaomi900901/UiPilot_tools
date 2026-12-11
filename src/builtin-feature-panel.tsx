@@ -2,10 +2,12 @@ import { Button, Switch } from 'antd'
 import { StartupCommandEditor } from './plugin-startup-editor'
 import type { HotkeyRecordingPhase } from './launcher-core'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { builtinFeatureOrder } from './protocol'
 import type { BuiltinFeatureView, LauncherClient, ManagedBuiltinFeatureView, SwitchableBuiltinFeature } from './protocol'
+import { PluginPermissionsPanel } from './plugin-permissions-panel'
+import { TranslationSelectionHotkey } from './translation-selection-hotkey'
 import { BuiltinInventoryRow } from './plugin-inventory-view'
 
-const order: readonly SwitchableBuiltinFeature[] = ['screenshot', 'quicklinks', 'webSearch', 'kill']
 export function useBuiltinFeatures(client: LauncherClient) {
   const [items, setItems] = useState<readonly BuiltinFeatureView[]>([])
   const [busy, setBusy] = useState(false)
@@ -20,7 +22,7 @@ export function useBuiltinFeatures(client: LauncherClient) {
     beforePublish: ((items: readonly BuiltinFeatureView[]) => void)[]
   } | null>(null)
   const publish = useCallback((next: readonly BuiltinFeatureView[]) => {
-    setItems(order.flatMap((feature) => next.filter((item) => item.feature === feature)))
+    setItems(builtinFeatureOrder.flatMap((feature) => next.filter((item) => item.feature === feature)))
   }, [])
   const reload = useCallback((throwOnFailure = false, beforePublish?: (items: readonly BuiltinFeatureView[]) => void) => {
     if (pending.current) return Promise.resolve(undefined)
@@ -124,9 +126,15 @@ export function BuiltinFeatureDetail({ client, feature, headerActionsTarget, onR
             favorite: (favorite) => client.setBuiltinFeatureFavorite({ feature: current.feature, favorite }),
           }} />
       </dd>
+      {current.nameConflict && <><dt>命令名冲突</dt><dd>原命令已被占用。请确认新的启动命令，再启用此功能。</dd></>}
       <dt>版本号</dt><dd>{current.version}</dd>
       <dt>插件说明</dt><dd className="public-detail-description">{current.description}</dd>
-      <dt>权限列表</dt><dd>宿主内置功能，由 UiPilot 管理系统能力。</dd>
+      <dt>权限列表</dt><dd>{current.feature === 'ocr' || current.feature === 'translate'
+        ? <PluginPermissionsPanel key={current.feature} builtin={current.feature} active client={client} />
+        : '宿主内置功能，由 UiPilot 管理系统能力。'}</dd>
+      {current.feature === 'translate' && <><dt>划词翻译快捷键</dt><dd>
+        <TranslationSelectionHotkey key={String(current.enabled)} platform="windows" client={client} disabled={state.busy || commandBlocked} onRecordingPhase={onRecordingPhase} />
+      </dd></>}
       <dt>插件所在目录</dt><dd className="public-detail-directory">{current.directory ?? '宿主内置，无独立插件目录'}</dd>
       <dt>使用示例</dt><dd><ul className="public-plugin-detail-items">{current.examples.map((example) => <li key={example}><code>{example}</code></li>)}</ul></dd>
       <dt>启用状态</dt><dd><Switch aria-label={`启用 ${current.name}`} checked={current.enabled} disabled={state.busy || commandBlocked} onChange={(enabled) => void state.toggle(current.feature, enabled)} /> <span>{current.enabled ? '已启用' : '已停用'}</span></dd>

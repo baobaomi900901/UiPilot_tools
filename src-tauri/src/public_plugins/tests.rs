@@ -40,7 +40,7 @@ fn settings_service(root: &TestRoot) -> (Arc<PublicPluginService>, Arc<PublicPlu
     write_package(&source, &value);
     let app_data = root.0.join("app-data");
     let manager = Arc::new(
-        PublicPluginManager::load(
+        PublicPluginManager::load_package_fixture(
             &app_data,
             PublicPluginHost::current(PublicPlatform::Windows),
             [],
@@ -164,7 +164,7 @@ fn image_legacy_service_submission_binds_before_dispatch_and_keeps_copy_result()
     write_package(&source, &value);
     let app_data = root.0.join("app-data");
     let manager = Arc::new(
-        PublicPluginManager::load(
+        PublicPluginManager::load_package_fixture(
             &app_data,
             PublicPluginHost::current(PublicPlatform::Windows),
             [],
@@ -509,7 +509,7 @@ fn multi_service(
     write_package(&source, &value);
     let app_data = root.0.join("app-data");
     let manager = Arc::new(
-        PublicPluginManager::load(
+        PublicPluginManager::load_package_fixture(
             &app_data,
             PublicPluginHost {
                 version: [0, 5, 0],
@@ -1283,7 +1283,7 @@ fn recovery_service(root: &TestRoot) -> (Arc<PublicPluginService>, Arc<PublicPlu
     write_package(&source, &manifest("mainResult"));
     let app_data = root.0.join("app-data");
     let manager = Arc::new(
-        PublicPluginManager::load(
+        PublicPluginManager::load_package_fixture(
             &app_data,
             host(),
             ["find".into(), "math".into()],
@@ -2676,7 +2676,7 @@ fn panel_action_fixture_with_image(name: &str, images: bool) -> (TestRoot, Arc<P
     write_package(&source, &value);
     let app_data = root.0.join("app-data");
     let manager = Arc::new(
-        PublicPluginManager::load(
+        PublicPluginManager::load_package_fixture(
             &app_data,
             PublicPluginHost::current(PublicPlatform::Windows),
             [],
@@ -3366,7 +3366,7 @@ fn window_action_fixture_options(
     write_package(&source, &value);
     let app_data = root.0.join("app-data");
     let manager = Arc::new(
-        PublicPluginManager::load(
+        PublicPluginManager::load_package_fixture(
             &app_data,
             PublicPluginHost::current(PublicPlatform::Windows),
             [],
@@ -3873,7 +3873,7 @@ fn result_action_service(
     write_package(&source, &value);
     let app_data = root.0.join("app-data");
     let manager = Arc::new(
-        PublicPluginManager::load(
+        PublicPluginManager::load_package_fixture(
             &app_data,
             PublicPluginHost::current(PublicPlatform::Windows),
             [],

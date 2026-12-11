@@ -1748,6 +1748,7 @@ impl LifecycleCoordinator {
         }
         let native = app.global_shortcut();
         let mut failed = selection_failed;
+        let mut builtin_shortcut_changed = false;
         for (plugin, command) in targets {
             let eligible = inventory
                 .items
@@ -1806,7 +1807,11 @@ impl LifecycleCoordinator {
                     Ok(())
                 },
             );
+            builtin_shortcut_changed |= manager.is_builtin(&plugin) && command == "default";
             failed |= result.is_err();
+        }
+        if builtin_shortcut_changed {
+            let _ = app.emit_to("main", "builtin-features://changed", ());
         }
         if failed {
             Err(())

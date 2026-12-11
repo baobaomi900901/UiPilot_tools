@@ -64,6 +64,7 @@ export const client: LauncherClient = {
   macosHotkeyStatus: () => invoke('get_launcher_hotkey_status'),
   listenShown: (handler) => listen('launcher://shown', (event) => handler(event.payload)),
   listenHidden: (handler) => listen('launcher://hidden', () => handler()),
+  listenTranslationSelectionChanged: (handler) => listen('translation-selection://changed', () => handler()),
   listenBuiltinFeaturesChanged: (handler) => listen('builtin-features://changed', () => handler()),
   watchMacPluginPresentation: async (handler) => {
     let sequence = 0
@@ -185,6 +186,11 @@ export const client: LauncherClient = {
     const items = parseBuiltinFeatures(await invoke<unknown>('set_builtin_feature_enabled', input))
     if (!items) throw { code: 'builtinFeatureListFailed', message: 'builtin feature list failed' }
     return items
+  },
+  getBuiltinFeatureAccess: async (feature) => {
+    const access = parsePublicPluginInventory(await invoke<unknown>('get_builtin_feature_access', { feature }), 'builtin')
+    if (access?.items.length !== 1 || access.items[0].pluginId !== 'com.uipilot.' + feature) throw new Error('无法读取内置功能权限')
+    return access
   },
   listPublicPlugins: async () => {
     const value = await invoke<unknown>('list_public_plugins')

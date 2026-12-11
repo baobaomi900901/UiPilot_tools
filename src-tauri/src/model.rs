@@ -31,6 +31,10 @@ pub(crate) struct ProcessConfirmation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ResultIconKind {
+    #[cfg(windows)]
+    Ocr,
+    #[cfg(windows)]
+    Translate,
     Find,
     Kill,
     Quicklinks,

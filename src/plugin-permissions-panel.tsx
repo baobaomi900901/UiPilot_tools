@@ -5,8 +5,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { isMacPluginPermission } from './macos-plugin-management-client'
 import { PluginIcon } from './plugin-icon'
 import { compareDecimalRevision, parseU64Decimal } from './protocol'
-import type { LauncherClient, PublicPermission, PublicPluginInventoryItem } from './protocol'
+import type { LauncherClient, ManagedBuiltinFeatureView, PublicPermission, PublicPluginInventoryItem } from './protocol'
 import './plugin-permissions-panel.css'
+import './host-credential-access.css'
 import { HOST_CREDENTIALS, HOST_CREDENTIAL_CONSENT, SELECTION_CONSENT, SPEECH_CONSENT, isHostCredentialPermission, useHostCredentialStatus } from './host-credential-permissions'
 
 const GROUPS = ['进程', '选中文字', '朗读', '网络', '剪贴板', '文件访问', '界面', '通知', '计时器', '后台运行', '主程序密钥'] as const
@@ -81,7 +82,36 @@ function NetworkScope({ plugin }: { plugin: PermissionPlugin }) {
 type Consent = { permission: PublicPermission; plugin: PermissionPlugin; revision: string; origin: HTMLElement }
 type FocusReturn = { origin: HTMLElement; pluginId: string; dialog: Element | null; closed: boolean; moved: boolean }
 
-export function PluginPermissionsPanel({ client, active, mac = false, macWindowsAvailable = false }: { client: LauncherClient; active: boolean; mac?: boolean; macWindowsAvailable?: boolean }) {
+function BuiltinAccessLinks({ client, open }: { client: LauncherClient; open: (item: ManagedBuiltinFeatureView) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const request = useRef(0)
+  useEffect(() => () => { ++request.current }, [client])
+  const show = async (feature: 'ocr' | 'translate') => {
+    const ticket = ++request.current
+    setBusy(true)
+    setError('')
+    try {
+      const items = await client.listBuiltinFeatures()
+      if (request.current !== ticket) return
+      const item = items.find((candidate): candidate is ManagedBuiltinFeatureView => candidate.feature === feature)
+      if (!item) throw new Error('unavailable')
+      open(item)
+    } catch {
+      if (request.current === ticket) setError('无法读取内置功能，请重新打开详情。')
+    } finally {
+      if (request.current === ticket) setBusy(false)
+    }
+  }
+  return <div className="permissions-footer" aria-busy={busy}>
+    <span>内置功能授权</span>
+    <Button type="link" size="small" disabled={busy} onClick={() => void show('ocr')}>OCR 详情</Button>
+    <Button type="link" size="small" disabled={busy} onClick={() => void show('translate')}>翻译详情</Button>
+    {error && <span role="alert" className="permissions-error">{error}</span>}
+  </div>
+}
+
+export function PluginPermissionsPanel({ client, active, builtin, onOpenBuiltinDetails, mac = false, macWindowsAvailable = false }: { client: LauncherClient; active: boolean; builtin?: 'translate' | 'ocr'; onOpenBuiltinDetails?: (item: ManagedBuiltinFeatureView) => void; mac?: boolean; macWindowsAvailable?: boolean }) {
   const [inventory, setInventory] = useState<PermissionInventory | null>(null)
   const credentialStatus = useHostCredentialStatus(client, active, inventory)
   const current = useRef<PermissionInventory | null>(null)
@@ -120,6 +150,9 @@ export function PluginPermissionsPanel({ client, active, mac = false, macWindows
           settings:(p.secretFields??[]).map(f=>({definition:{...f,type:'secret'}})),
           commands:p.commands.map(c=>({commandId:c.id,defaultName:c.defaultName,effectiveName:c.name}))
         }))}
+      } else if (builtin) {
+        if (!client.getBuiltinFeatureAccess) throw new Error('unavailable')
+        next = await client.getBuiltinFeatureAccess(builtin)
       } else next=await client.listPublicPlugins()
       if (!live.current || owner !== epoch.current || request !== readSequence.current) return
       if (current.current && compareDecimalRevision(next.revision, current.current.revision) < 0) throw new Error('stale inventory')
@@ -131,7 +164,7 @@ export function PluginPermissionsPanel({ client, active, mac = false, macWindows
     } finally {
       if (live.current && owner === epoch.current && request === readSequence.current) setLoading(false)
     }
-  }, [client,mac])
+  }, [client,mac,builtin])
 
   useEffect(() => {
     if (!active) return
@@ -152,7 +185,7 @@ export function PluginPermissionsPanel({ client, active, mac = false, macWindows
   useEffect(() => {
     if (!active) return
     const onKey = (event: KeyboardEvent) => {
-      if ((mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' && !consentRef.current && !event.isComposing) {
+      if (!builtin && (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' && !consentRef.current && !event.isComposing) {
         event.preventDefault(); event.stopPropagation(); input.current?.focus()
       }
     }
@@ -162,7 +195,7 @@ export function PluginPermissionsPanel({ client, active, mac = false, macWindows
     }
     document.addEventListener('keydown', onKey); document.addEventListener('focusin', onFocus)
     return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('focusin', onFocus) }
-  }, [active,mac])
+  }, [active,mac,builtin])
 
   useEffect(() => {
     const returning = focusReturn.current
@@ -225,15 +258,29 @@ export function PluginPermissionsPanel({ client, active, mac = false, macWindows
   const filtered = rows.filter((row) => [row.plugin.name, row.plugin.pluginId, ...row.plugin.commands.flatMap((command) => [`/${command.effectiveName}`, command.defaultName, command.commandId]), row.permission, row.label, ENGLISH_LABELS[row.permission], row.group].some((value) => value.toLocaleLowerCase().includes(normalized)))
   const sections = GROUPS.flatMap((group) => [...new Set(rows.filter((row) => row.group === group).map((row) => row.permission))])
   const empty = !inventory?.items.length ? '尚未安装公开插件' : !rows.length ? '已安装插件没有申报权限' : '没有匹配的权限'
-  return <section className="plugin-permissions-panel" aria-labelledby="plugin-permissions-title" aria-busy={loading} onKeyDownCapture={(event) => {
+  return <section className="plugin-permissions-panel" aria-label={builtin ? "功能授权" : undefined} aria-labelledby={builtin ? undefined : "plugin-permissions-title"} aria-busy={loading} onKeyDownCapture={(event) => {
     // Modal portals remain in this React tree. Own Escape before the settings return handler.
     if (event.key === 'Escape' && consent !== null) {
       event.preventDefault(); event.stopPropagation(); closeConsent()
     }
   }}>
-    <header className="plugin-inventory-header permissions-heading"><h2 id="plugin-permissions-title">权限</h2><Button type="text" aria-label="刷新权限" title="刷新权限" disabled={loading} icon={<RefreshCw size={15} />} onClick={() => void reload()} /></header>
+    {builtin ? <div className="host-credential-access">
+      {loading && !inventory && <span role="status">正在读取授权…</span>}
+      {loadError && <Button size="small" onClick={() => void reload()}>刷新授权状态</Button>}
+      {rows.map(({ plugin, permission, label, supported, granted }) => <div className="host-credential-row" key={permission}>
+        <span className="host-credential-label">{label}
+          {isHostCredentialPermission(permission) && <small>{credentialStatus(permission)} · 密钥配置</small>}
+          {permission === 'selection.read' && <small>仅在按下划词翻译快捷键时读取</small>}
+          {permission === 'network.https' && <small>{plugin.network?.httpsHosts.join('、')}</small>}
+        </span>
+        <span className="host-credential-grant">{granted ? '已授权' : '未授权'}</span>
+        <Switch size="small" aria-label={label} checked={granted}
+          disabled={!supported || pendingIds.has(plugin.pluginId) || !!loadError || !!consent || (permission === 'network.https' && !plugin.network)}
+          onChange={(value, event) => toggle(plugin, permission, value, event.currentTarget)} />
+      </div>)}
+      {Object.entries(rowErrors).map(([id, error]) => error && <div key={id} role="alert" className="permissions-error">{error}</div>)}
+    </div> : <><header className="plugin-inventory-header permissions-heading"><h2 id="plugin-permissions-title">权限</h2><Button type="text" aria-label="刷新权限" title="刷新权限" disabled={loading} icon={<RefreshCw size={15} />} onClick={() => void reload()} /></header>
     <div className="public-plugin-filter permissions-search"><Input ref={input} aria-label="搜索插件或权限" placeholder="搜索插件、启动命令或权限" prefix={<Search size={15} />} value={query} onChange={(event) => setQuery(event.target.value)} /></div>
-    {loadError ? <div className="permissions-error" role="alert">{loadError}</div> : null}
     {loading && !inventory ? <div className="permissions-empty" role="status"><Spin size="small" /><span>正在读取权限…</span></div> : !filtered.length ? <div className="permissions-empty"><ShieldCheck size={28} /><strong>{loadError && !inventory ? '无法读取插件权限' : empty}</strong><span>{normalized ? '尝试其他插件名称或权限。' : '可通过插件页面安装或查看公开插件。'}</span></div> : sections.map((capability) => {
       const grouped = filtered.filter((row) => row.permission === capability)
       const { label, description } = PERMISSIONS[capability]
@@ -255,9 +302,13 @@ export function PluginPermissionsPanel({ client, active, mac = false, macWindows
         </li>
       })}</ul></section> : null
     })}
-    <p className="permissions-footer">此页管理公开插件申报的权限；内置功能与旧版兼容插件不在此管理。</p>
+    {!mac && onOpenBuiltinDetails
+      ? <BuiltinAccessLinks client={client} open={onOpenBuiltinDetails} />
+      : <p className="permissions-footer">此页管理公开插件申报的权限；内置功能与旧版兼容插件不在此管理。</p>}
+    </>}
+    {loadError ? <div className="permissions-error" role="alert">{loadError}</div> : null}
     <Modal className="public-plugin-confirmation permission-network-confirmation" destroyOnHidden title={consent ? `开启${PERMISSIONS[consent.permission].label}` : '开启权限'} open={consent !== null} onCancel={closeConsent} focusable={{ focusTriggerAfterClose: false }} afterClose={() => { if (focusReturn.current) focusReturn.current.closed = true; setClosedDialog((version) => version + 1) }} onOk={confirmNetwork} okText="确认开启" cancelText="取消" okButtonProps={{ 'aria-label': consent ? `确认开启${PERMISSIONS[consent.permission].label}` : '确认开启权限' }}>
-      {consent?.permission === 'speech.speak' ? <p>{consent.plugin.name}：{SPEECH_CONSENT}</p> : consent?.permission === 'selection.read' ? <p>{consent.plugin.name}：{SELECTION_CONSENT}</p> : consent && isHostCredentialPermission(consent.permission) ? <p>{consent.plugin.name}：{HOST_CREDENTIALS[consent.permission].label}。{HOST_CREDENTIAL_CONSENT}</p> : <><p>确认允许 UiPilot Host 访问以下 HTTPS 主机和完整凭据绑定：</p>{consent ? <NetworkScope plugin={consent.plugin} /> : null}</>}
+      {consent?.permission === 'speech.speak' ? <p>{consent.plugin.name}：{builtin ? '使用系统本地声音朗读英语或简体中文。关闭面板或撤销授权会停止朗读。' : SPEECH_CONSENT}</p> : consent?.permission === 'selection.read' ? <p>{consent.plugin.name}：{SELECTION_CONSENT}</p> : consent && isHostCredentialPermission(consent.permission) ? <p>{consent.plugin.name}：{HOST_CREDENTIALS[consent.permission].label}。{builtin ? '允许此功能使用已配置的官方服务，可能消耗 API 额度。你可以在「密钥配置」中管理服务。' : HOST_CREDENTIAL_CONSENT}</p> : <><p>确认允许 UiPilot Host 访问以下 HTTPS 主机和完整凭据绑定：</p>{consent ? <NetworkScope plugin={consent.plugin} /> : null}</>}
     </Modal>
   </section>
 }

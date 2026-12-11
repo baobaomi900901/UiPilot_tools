@@ -13,7 +13,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 const PLUGIN: &str = "com.uipilot.translate";
 const COMMAND: &str = "default";
@@ -85,7 +85,7 @@ impl LifecycleCoordinator {
             .unwrap()
             .store(true, Ordering::Release);
     }
-    fn selection_authority(&self, app: &AppHandle) -> Option<u64> {
+    fn selection_authority(&self, app: &AppHandle) -> Option<(u64, u64)> {
         app.state::<Arc<PublicPluginService>>()
             .manager()
             .ok()?
@@ -155,7 +155,7 @@ impl LifecycleCoordinator {
         });
         let enabled = enabled && !conflicts;
         let native = app.global_shortcut();
-        self.selection_hotkeys.edit(
+        let result = self.selection_hotkeys.edit(
             PLUGIN,
             COMMAND,
             replacement,
@@ -163,7 +163,9 @@ impl LifecycleCoordinator {
             &mut |s| native.register(s).map_err(|_| ()),
             &mut |s| native.unregister(s).map_err(|_| ()),
             || Ok(()),
-        )
+        );
+        let _ = app.emit_to("main", "translation-selection://changed", ());
+        result
     }
     pub(crate) fn edit_selection_hotkey(
         self: &Arc<Self>,

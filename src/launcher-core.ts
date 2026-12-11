@@ -525,7 +525,7 @@ export function safeApplicationIcon(value: unknown): string | undefined {
 }
 
 function safeResultIconKind(value: unknown): ResultIconKind | undefined {
-  return value === 'kill' || value === 'find' || value === 'quicklinks' || value === 'screenshot' || value === 'calculator' || value === 'currency' || value === 'date' || value === 'timeZone' || value === 'unit' || value === 'webSearch'
+  return value === 'kill' || value === 'find' || value === 'quicklinks' || value === 'screenshot' || value === 'calculator' || value === 'currency' || value === 'date' || value === 'timeZone' || value === 'unit' || value === 'webSearch' || value === 'ocr' || value === 'translate'
     ? value
     : undefined
 }
@@ -552,7 +552,7 @@ function safeResultFavorite(value: unknown): ResultFavorite | undefined {
   }
   if (target?.kind === 'builtin') {
     const record = exactPlainRecord(target, ['feature', 'kind'])
-    return record && (record.feature === 'kill' || record.feature === 'find' || record.feature === 'quicklinks' || record.feature === 'screenshot' || record.feature === 'webSearch')
+    return record && (record.feature === 'kill' || record.feature === 'find' || record.feature === 'quicklinks' || record.feature === 'screenshot' || record.feature === 'webSearch' || record.feature === 'ocr' || record.feature === 'translate')
       ? { target: { kind: 'builtin', feature: record.feature }, favorite: favorite.favorite }
       : undefined
   }
@@ -742,6 +742,12 @@ function favoriteMatchesResult(
   if (favorite.target.kind === 'publicPlugin') {
     const plugin = pluginFavoriteActivation(activation)
     return plugin?.pluginId === favorite.target.pluginId && (plugin.kind === 'pluginCompletion' ? 'default' : plugin.commandId) === favorite.target.commandId && plugin.favorite === favorite.favorite
+  }
+  if (favorite.target.feature === 'ocr' || favorite.target.feature === 'translate') {
+    return (activation.kind === 'panelActivation' || activation.kind === 'pluginCompletion') &&
+      activation.pluginId === `com.uipilot.${favorite.target.feature}` &&
+      (activation.kind === 'pluginCompletion' || activation.commandId === 'default') &&
+      activation.favorite === favorite.favorite
   }
   if (favorite.target.feature === 'kill') return activation.kind === 'openProcessControl' && iconKind === 'kill'
   if (favorite.target.feature === 'find') {
@@ -2521,7 +2527,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       model.resultActionRerun = false
       model.selectedIndex = model.results.length ? 0 : -1
       if (model.image) model.image = { ...model.image, phase: captured.submit ? 'result' : 'list' }
-      model.status = model.results.length || model.commandHint ? '' : model.image ? (captured.submit ? '未识别到文字' : '没有可用的 OCR 插件') : '未找到应用'
+      model.status = model.results.length || model.commandHint ? '' : model.image ? (captured.submit ? '未识别到文字' : '没有可用的文字识别命令') : '未找到应用'
       scheduleMinuteRefresh(captured, response.refreshAtUtc)
       const autoExecuteIndex = !model.image && captured.submit && typeof response.autoExecuteResultId === 'string'
         ? applications.findIndex((item) =>

@@ -2573,6 +2573,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     />
   )
   const settingsTitlebarDragRegion = core.capabilities.platform === 'macos' ? 'deep' : undefined
+  const detailBackLabel = activeSettingsTab === 'permissions' ? '返回权限' : '返回插件列表'
   const publicPluginDetailView = selectedPublicPlugin || builtinFeatureDetail ? (
     <section
       ref={publicPluginDetailRef}
@@ -2588,9 +2589,9 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       <div className="settings-header-region" data-tauri-drag-region={settingsTitlebarDragRegion}>
         <header className="settings-header">
           <div className="settings-title-group">
-            <Tooltip title="返回插件列表">
+            <Tooltip title={detailBackLabel}>
               <Button
-                aria-label="返回插件列表"
+                aria-label={detailBackLabel}
                 icon={<ArrowLeft aria-hidden size={17} strokeWidth={1.8} />}
                 onClick={closePublicPluginDetail}
                 size="small"
@@ -2724,7 +2725,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               key: 'permissions', label: '权限', children: (
                 <OverlayScrollbarsComponent className="settings-tab-panel" options={launcherScrollbarOptions}>
                   <div className="settings-scroll-content">
-                    <PluginPermissionsPanel mac={core.capabilities.platform === 'macos'} macWindowsAvailable={core.capabilities.macPluginWindows} client={core.client} active={snapshot.view === 'settings' && activeSettingsTab === 'permissions' && !publicPluginDetail && !builtinFeatureDetail} />
+                    <PluginPermissionsPanel onOpenBuiltinDetails={core.capabilities.platform === 'windows' && core.capabilities.builtinFeatures ? setBuiltinFeatureDetail : undefined} mac={core.capabilities.platform === 'macos'} macWindowsAvailable={core.capabilities.macPluginWindows} client={core.client} active={snapshot.view === 'settings' && activeSettingsTab === 'permissions' && !publicPluginDetail && !builtinFeatureDetail} />
                   </div>
                 </OverlayScrollbarsComponent>
               ),

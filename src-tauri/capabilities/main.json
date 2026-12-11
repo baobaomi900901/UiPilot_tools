@@ -21,6 +21,7 @@
     "allow-set-builtin-feature-enabled",
     "allow-set-builtin-feature-name",
     "allow-set-builtin-feature-hotkey",
+    "allow-get-builtin-feature-access",
     "allow-list-public-plugins",
     "allow-cancel-translation-selection",
     "allow-get-translation-selection-settings",

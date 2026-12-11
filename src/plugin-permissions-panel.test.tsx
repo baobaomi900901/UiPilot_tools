@@ -24,17 +24,18 @@ beforeEach(() => {
   vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => computedStyle(element))
 })
 afterEach(async () => { await act(async () => { for (const cleanup of cleanups.splice(0)) cleanup() }); document.body.innerHTML = ''; vi.restoreAllMocks() })
-async function setup(initial: PublicPluginInventory, active = true, parentEscape = () => {}) {
+async function setup(initial: PublicPluginInventory, active = true, parentEscape = () => {}, builtin?: 'translate' | 'ocr') {
   let changed = () => {}
   const unsubscribe = vi.fn()
   const list = vi.fn(async () => initial)
   const write = vi.fn(async (_input: Parameters<LauncherClient['setPublicPluginPermissionAccess']>[0]) => {})
-  const client = { listPublicPlugins: list, setPublicPluginPermissionAccess: write,
+  const getBuiltinFeatureAccess = vi.fn(async () => initial)
+  const client = { getBuiltinFeatureAccess, listPublicPlugins: list, setPublicPluginPermissionAccess: write,
     listenPublicPluginPermissionsChanged: vi.fn(async (handler: () => void) => { changed = handler; return unsubscribe }) } as unknown as LauncherClient
   const host = document.createElement('div'); document.body.append(host); const root = createRoot(host)
-  const render = async (nextActive: boolean) => { await act(async () => root.render(<ConfigProvider theme={{ token: { motion: false } }}><div onKeyDown={(event) => { if (event.key === 'Escape') parentEscape() }}><PluginPermissionsPanel client={client} active={nextActive} /></div></ConfigProvider>)) }
+  const render = async (nextActive: boolean) => { await act(async () => root.render(<ConfigProvider theme={{ token: { motion: false } }}><div onKeyDown={(event) => { if (event.key === 'Escape') parentEscape() }}><PluginPermissionsPanel client={client} active={nextActive} builtin={builtin} /></div></ConfigProvider>)) }
   cleanups.push(() => root.unmount()); await render(active)
-  return { host, client, list, write, unsubscribe, render, change: async () => { await act(async () => changed()) } }
+  return { host, client, getBuiltinFeatureAccess, list, write, unsubscribe, render, change: async () => { await act(async () => changed()) } }
 }
 function switches(host: HTMLElement) { return [...host.querySelectorAll<HTMLButtonElement>('[role="switch"]')] }
 async function click(element: HTMLElement) { await act(async () => element.click()) }
@@ -45,6 +46,33 @@ async function search(host: HTMLElement, value: string) {
 }
 
 describe('PluginPermissionsPanel', () => {
+  it.each([
+    ['translate', 'selection.read', '读取选中文字', '主程序会临时复制'],
+    ['translate', 'credentials.youdaoTranslation', '有道翻译密钥', '可能消耗 API 额度'],
+    ['ocr', 'credentials.baiduOcr', '百度 OCR 密钥', '可能消耗 API 额度'],
+    ['ocr', 'network.https', '网络访问', 'aip.baidubce.com'],
+  ] as const)('reads %s grants from built-ins and confirms %s before enabling', async (feature, permission, label, consent) => {
+    const pluginId = 'com.uipilot.' + feature
+    const network = permission === 'network.https' ? { httpsHosts: ['aip.baidubce.com'], credentials: [] } : null
+    const row = plugin([permission], { pluginId, source: 'builtin', network })
+    const { host, write, list, getBuiltinFeatureAccess } = await setup(snapshot([row], '8'), true, undefined, feature)
+    expect(getBuiltinFeatureAccess).toHaveBeenCalledWith(feature)
+    expect(list).not.toHaveBeenCalled()
+    expect(host.querySelector('input')).toBeNull()
+    await click(host.querySelector<HTMLButtonElement>('[role="switch"]')!)
+    expect(write).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(consent)
+    await click(button('确认开启' + label))
+    expect(write).toHaveBeenCalledExactlyOnceWith({ pluginId, permission, granted: true, expectedInventoryRevision: '8' })
+  })
+  it('revokes the built-in selection grant without changing the shortcut or enabling translation', async () => {
+    const pluginId = 'com.uipilot.translate'
+    const row = plugin([], { pluginId, enabled: false, source: 'builtin', permissions: [{permission: 'selection.read', supported: true, granted: true}] })
+    const { host, write } = await setup(snapshot([row], '9'), true, undefined, 'translate')
+    await click(switches(host)[0])
+    expect(write).toHaveBeenCalledExactlyOnceWith({ pluginId, permission: 'selection.read', granted: false, expectedInventoryRevision: '9' })
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
   it('requires separate confirmation for local speech permission', async () => {
     const { host, write } = await setup(snapshot([plugin(['speech.speak'])]))
     expect(host.textContent).toContain('本地朗读')

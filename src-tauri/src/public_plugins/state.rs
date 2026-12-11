@@ -248,6 +248,14 @@ impl PluginStateStore {
         root: &Path,
         reserved_names: impl IntoIterator<Item = String>,
     ) -> Result<Self, PluginStateError> {
+        Self::load_before_name_migration(root, reserved_names, |_| false)
+    }
+
+    pub(crate) fn load_before_name_migration(
+        root: &Path,
+        reserved_names: impl IntoIterator<Item = String>,
+        migrating_owner: impl Fn(&str) -> bool,
+    ) -> Result<Self, PluginStateError> {
         fs::create_dir_all(root).map_err(|_| PluginStateError::Storage)?;
         if !ordinary_directory(root) {
             return Err(PluginStateError::Storage);
@@ -283,7 +291,7 @@ impl PluginStateStore {
                 by_plugin,
             }),
         };
-        store.validate_loaded_names()?;
+        store.validate_loaded_names(migrating_owner)?;
         Ok(store)
     }
 
@@ -341,6 +349,27 @@ impl PluginStateStore {
         generation: u64,
         package_digest: Option<String>,
     ) -> Result<PreparedStateCommit, PluginStateError> {
+        self.prepare_activation_with_names(manifest, permission_grants, generation, package_digest, false)
+    }
+
+    pub(super) fn prepare_builtin_activation(
+        &self,
+        manifest: &PublicManifestV1,
+        permission_grants: BTreeSet<PublicPermission>,
+        generation: u64,
+        digest: String,
+    ) -> Result<PreparedStateCommit, PluginStateError> {
+        self.prepare_activation_with_names(manifest, permission_grants, generation, Some(digest), true)
+    }
+
+    fn prepare_activation_with_names(
+        &self,
+        manifest: &PublicManifestV1,
+        permission_grants: BTreeSet<PublicPermission>,
+        generation: u64,
+        package_digest: Option<String>,
+        resolve_builtin_conflicts: bool,
+    ) -> Result<PreparedStateCommit, PluginStateError> {
         if generation == 0
             || package_digest.as_deref().is_some_and(|digest| {
                 digest.len() != 64
@@ -378,7 +407,7 @@ impl PluginStateStore {
         if previous.is_some_and(|stored| generation <= stored.document.active_generation) {
             return Err(PluginStateError::InvalidPlugin);
         }
-        let commands = manifest
+        let mut commands = manifest
             .normalized_commands()
             .map(|(id, command)| {
                 let retained = previous.and_then(|stored| stored.document.commands.get(id));
@@ -393,6 +422,8 @@ impl PluginStateStore {
                 )
             })
             .collect::<BTreeMap<_, _>>();
+        let conflict = resolve_builtin_conflicts
+            && self.resolve_builtin_name_conflict(&state, &manifest.plugin_id, &mut commands)?;
         self.ensure_commands_available(&state, &manifest.plugin_id, &commands)?;
         let revision = next_revision(state.revision)?;
         let settings = reconcile_settings(
@@ -410,8 +441,12 @@ impl PluginStateStore {
             version: manifest.version.clone(),
             commands,
             installed: true,
-            enabled,
-            fault,
+            enabled: enabled && !conflict,
+            fault: if conflict {
+                Some(PublicPluginFault::CommandNameConflict)
+            } else {
+                fault
+            },
             permission_grants,
             network_https_hosts_grant,
             network_credentials_grant: if network_granted {
@@ -794,6 +829,13 @@ impl PluginStateStore {
         Ok(self.lock()?.revision)
     }
 
+    /// Keep failed startup migrations off all admission and inventory paths for
+    /// this process. The durable record remains available on the next launch.
+    pub(super) fn defer_builtin_until_restart(&self, plugin_id: &str) -> Result<(), PluginStateError> {
+        self.lock()?.by_plugin.remove(plugin_id);
+        Ok(())
+    }
+
     pub(crate) fn configs(&self) -> Result<Vec<EffectivePluginConfig>, PluginStateError> {
         Ok(self
             .lock()?
@@ -935,14 +977,43 @@ impl PluginStateStore {
         Ok(view)
     }
 
-    fn validate_loaded_names(&self) -> Result<(), PluginStateError> {
+    fn validate_loaded_names(&self, migrating_owner: impl Fn(&str) -> bool) -> Result<(), PluginStateError> {
         let state = self.lock()?;
         for (plugin_id, stored) in &state.by_plugin {
-            if stored.document.installed {
+            if stored.document.installed && !migrating_owner(plugin_id) {
                 self.ensure_commands_available(&state, plugin_id, &stored.document.commands)?;
             }
         }
         Ok(())
+    }
+
+    fn resolve_builtin_name_conflict(
+        &self,
+        state: &StateData,
+        plugin_id: &str,
+        commands: &mut BTreeMap<String, CommandState>,
+    ) -> Result<bool, PluginStateError> {
+        let command = commands.get_mut("default").ok_or(PluginStateError::InvalidPlugin)?;
+        let mut occupied = self.reserved_names.clone();
+        let external = self.external_reserved_names.lock().map_err(|_| PluginStateError::Storage)?;
+        occupied.extend(external.iter().cloned());
+        for (owner, stored) in &state.by_plugin {
+            if owner != plugin_id && stored.document.installed {
+                occupied.extend(stored.document.commands.values()
+                    .map(|command| command.effective_name().to_owned()));
+            }
+        }
+        if !occupied.contains(command.effective_name()) {
+            return Ok(false);
+        }
+        let base = format!("builtin-{}", command.default_name);
+        command.name_override = std::iter::once(base.clone())
+            .chain((2..=u64::MAX).map(|n| format!("{base}-{n}")))
+            .find(|candidate| !occupied.contains(candidate));
+        if command.name_override.is_none() {
+            return Err(PluginStateError::RevisionExhausted);
+        }
+        Ok(true)
     }
 
     fn ensure_commands_available(

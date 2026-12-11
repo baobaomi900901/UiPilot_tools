@@ -26,4 +26,5 @@ pub(crate) enum PublicPluginManagementError {
 pub(crate) enum PublicPluginFault {
     RuntimeUnavailable,
     ConsecutiveFailures,
+    CommandNameConflict,
 }

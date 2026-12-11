@@ -325,6 +325,7 @@ impl PublicPluginService {
             PublicPluginHost::current(PublicPlatform::Windows),
             reserved_names,
             Arc::clone(&message_center),
+            &settings.snapshot(),
         )?);
         let changed_app = app.clone();
         manager.attach_command_hotkeys(
