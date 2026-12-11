@@ -2503,28 +2503,11 @@ fn final_selection(
     }
 }
 
-fn is_window_preview(
-    state: &State,
-    selection: &SelectionState,
-    selected: Option<PhysicalRect>,
-    editing: bool,
-) -> bool {
-    !editing
-        && (selection.mode == ScreenshotMode::Window
-            || (selection.hovering()
-                && (state.fallback.get()
-                    || state
-                        .target
-                        .get()
-                        .is_some_and(|target| Some(target.rect) == selected))))
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SceneStamp {
     selected: Option<PhysicalRect>,
     size_badge: Option<PhysicalRect>,
     text_outline: Option<PhysicalRect>,
-    window_preview: bool,
     masked: bool,
     editor: bool,
     tool: Option<editor::Tool>,
@@ -2551,7 +2534,6 @@ impl SceneStamp {
             selected,
             size_badge: selected.and_then(|rect| size_badge(state, rect, index)),
             text_outline: e.and_then(|editor| text_outline(state, editor)),
-            window_preview: is_window_preview(state, &s, selected, e.is_some()),
             masked: e.is_some() || s.highlight().is_some() || state.locked.get(),
             editor: e.is_some(),
             tool: e.and_then(|e| e.tool),
@@ -3196,14 +3178,11 @@ fn reply_applies(
     cursor: PhysicalPoint,
     scope_current: bool,
 ) -> bool {
-    let Some((latest, _)) = pending else {
-        return false;
-    };
-    sequence > applied
-        && sequence <= latest
+    pending == Some((sequence, point))
+        && sequence > applied
+        && point == cursor
         && (rect.is_none() || scope_current)
-        && (rect.is_some_and(|rect| rect.contains(cursor))
-            || (sequence == latest && point == cursor))
+        && rect.is_none_or(|r| r.contains(cursor))
 }
 fn finish_probe_request(
     pending: &mut Option<(u64, PhysicalPoint)>,
@@ -3394,6 +3373,7 @@ unsafe fn present_cached_scene(
 
 /// The native paint path and controlled synthetic-frame fixture share this
 /// compositor. Editing controls never modify the immutable capture frames.
+#[cfg(test)]
 unsafe fn render_overlay(
     reference_dc: HDC,
     state: &State,
@@ -3491,7 +3471,6 @@ unsafe fn draw_scene(
             )?;
         }
     }
-    let window_preview = is_window_preview(state, &selection, selected, editor.is_some());
     if let Some(selected) = selected.and_then(|selected| selected.intersection(monitor.rect)) {
         let local = RECT {
             left: selected.left - monitor.rect.left,
@@ -3512,7 +3491,7 @@ unsafe fn draw_scene(
             }
         }
         if !state.pin_size.is_some() {
-            draw_selection_outline(dc, local, state.palette, window_preview)?;
+            draw_dashed_outline(dc, local, state.palette.selection_green)?;
         }
     }
     if editor.is_none()
@@ -3683,32 +3662,6 @@ unsafe fn draw_scene(
     }
     Ok(())
 }
-unsafe fn draw_selection_outline(
-    dc: HDC,
-    rect: RECT,
-    palette: OverlayPalette,
-    window_preview: bool,
-) -> Result<(), NativeError> {
-    if window_preview {
-        let border = brush(palette.selection_border)?;
-        if FrameRect(dc, &rect, HBRUSH(border.0 .0)) == 0 {
-            return Err(NativeError::OverlayFailed);
-        }
-        let inner = RECT {
-            left: rect.left + 1,
-            top: rect.top + 1,
-            right: rect.right - 1,
-            bottom: rect.bottom - 1,
-        };
-        if inner.right > inner.left && inner.bottom > inner.top {
-            FrameRect(dc, &inner, HBRUSH(border.0 .0));
-        }
-        return Ok(());
-    }
-
-    draw_dashed_outline(dc, rect, palette.selection_green)
-}
-
 unsafe fn draw_dashed_outline(dc: HDC, rect: RECT, stroke_color: u32) -> Result<(), NativeError> {
     let stroke = LOGBRUSH {
         lbStyle: BS_SOLID,
@@ -4737,7 +4690,7 @@ mod tests {
         assert_eq!(applied, 3);
     }
     #[test]
-    fn overlapping_native_sibling_scope_rejects_historical_hit_but_same_scope_accepts() {
+    fn overlapping_controls_accept_only_a_current_point_and_scope() {
         let queried = PhysicalPoint { x: 20, y: 20 };
         let cursor = PhysicalPoint { x: 40, y: 20 };
         let rect = PhysicalRect {
@@ -4755,7 +4708,7 @@ mod tests {
             cursor,
             false
         ));
-        assert!(reply_applies(
+        assert!(!reply_applies(
             Some((3, cursor)),
             1,
             2,
@@ -4763,6 +4716,9 @@ mod tests {
             Some(rect),
             cursor,
             true
+        ));
+        assert!(reply_applies(
+            Some((3, cursor)), 1, 3, cursor, Some(rect), cursor, true
         ));
         assert!(!reply_applies(
             Some((3, cursor)),
@@ -4775,7 +4731,7 @@ mod tests {
         ));
     }
     #[test]
-    fn moving_within_completed_hit_does_not_wait_for_an_exact_stationary_point() {
+    fn moving_within_an_old_hit_requires_a_fresh_reply() {
         let queried = PhysicalPoint { x: 20, y: 20 };
         let cursor = PhysicalPoint { x: 24, y: 22 };
         let rect = PhysicalRect {
@@ -4784,7 +4740,7 @@ mod tests {
             right: 30,
             bottom: 30,
         };
-        assert!(reply_applies(
+        assert!(!reply_applies(
             Some((3, cursor)),
             1,
             2,
@@ -5260,7 +5216,7 @@ mod native_perf {
         })
     }
     #[test]
-    fn provider_preview_draws_green_dashes_while_window_outline_is_solid() {
+    fn element_and_window_candidates_show_the_same_green_dashes() {
         let state = state(400, 320);
         state.editor.replace(None);
         state.locked.set(false);
@@ -5279,7 +5235,6 @@ mod native_perf {
             );
         }
         unsafe {
-            let before = SceneStamp::read(&state, 0);
             let element = render_overlay(HDC::default(), &state, 0).unwrap();
             let row = |dc| (100..220).map(|x| GetPixel(dc, x, 120)).collect::<Vec<_>>();
             let pixels = row(element.dc);
@@ -5293,12 +5248,11 @@ mod native_perf {
                 pid: 2,
                 rect: state.selection.borrow().highlight().unwrap(),
             }));
-            let after = SceneStamp::read(&state, 0);
-            assert!(!scene_damage(&state, 0, Some(&before), &after).is_empty());
+            let whole_window = render_overlay(HDC::default(), &state, 0).unwrap();
+            assert_eq!(row(whole_window.dc), pixels);
+            state.fallback.set(true);
             let fallback = render_overlay(HDC::default(), &state, 0).unwrap();
-            assert!(row(fallback.dc)
-                .iter()
-                .all(|pixel| *pixel == color(state.palette.selection_border)));
+            assert_eq!(row(fallback.dc), pixels);
         }
     }
 
@@ -5322,7 +5276,7 @@ mod native_perf {
             };
             fill(selection.dc, background, 0).unwrap();
             fill(text.dc, background, 0).unwrap();
-            draw_selection_outline(selection.dc, rect, state.palette, false).unwrap();
+            draw_dashed_outline(selection.dc, rect, state.palette.selection_green).unwrap();
             draw_dashed_outline(text.dc, rect, 0xffffff).unwrap();
             let stroke = |dc, color| {
                 (118..124)
