@@ -411,7 +411,7 @@ export function createFindCore(client: FindClient, maximumQuerySequence = Number
         documentsReadFailed = true
         model.documents = {
           storageError: (error as {code?: unknown} | null)?.code === 'documentsAccessStorageFailed',
-          notice: '无法读取文稿授权，可重试。',
+          notice: '无法读取文件夹授权，可重试。',
         }
         if (control.access?.status === 'granted') {
           searchOwner = ++operationToken
@@ -431,10 +431,10 @@ export function createFindCore(client: FindClient, maximumQuerySequence = Number
       publish()
       const code = (error as { code?: unknown } | null)?.code
       if (code === 'documentsAccessStorageFailed') notice = operation === 'revoke'
-        ? '未能确认已忘记文稿授权，请重试。' : '无法保存文稿授权，请重试。'
-      else if (code === 'documentsRememberedAccessExists') notice = '已保留原文稿授权。如要改为仅本次搜索，请先忘记旧授权。'
+        ? '未能确认已忘记文件夹授权，请重试。' : '无法保存文件夹授权，请重试。'
+      else if (code === 'documentsRememberedAccessExists') notice = '已保留原文件夹授权。如要改为仅本次搜索，请先忘记旧授权。'
       else notice = code === 'documentsAccessDenied'
-        ? '无法授权文稿。请在系统选择框选择当前用户的“文稿”文件夹。' : '未能确认文稿授权，请检查后重试。'
+        ? '无法授权文件夹。请在系统选择框选择本机磁盘上的文件夹。' : '未能确认文件夹授权，请检查后重试。'
       try {
         next = await read('get')
       } catch (readError) {
@@ -454,12 +454,12 @@ export function createFindCore(client: FindClient, maximumQuerySequence = Number
     const changed = control.access && (next.revision !== control.access.revision || next.status !== control.access.status)
     if (!notice && operation === 'grant') {
       if (!changed) notice = '已取消选择，搜索范围未更改。'
-      else if (next.persistence === 'remembered') notice = '已记住文稿授权，下次启动会自动恢复。'
+      else if (next.persistence === 'remembered') notice = '已记住文件夹授权，下次启动会自动恢复。'
       else if (next.status === 'granted') notice = remember
-        ? '文稿仅限本次搜索，下次启动需重新授权。' : '本次搜索已包含文稿。'
+        ? '文件夹仅限本次搜索，下次启动需重新授权。' : '本次搜索已包含文件夹。'
     }
     if (!notice && operation === 'revoke') notice = next.status === 'notGranted'
-      ? '已停止搜索文稿并忘记授权。' : '文稿搜索范围未更改。'
+      ? '已移除额外文件夹授权。' : '文件夹搜索范围未更改。'
     documentsReadFailed = false
     model.documents = { access: next, notice }
     if (refresh || changed) refreshSearchScope()

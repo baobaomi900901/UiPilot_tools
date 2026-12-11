@@ -660,6 +660,7 @@ export type MacFindScope = 'public-preview' | 'indexed-local-qa'
 export type FindDocumentsOperation = 'get' | 'grant' | 'revoke'
 export type FindDocumentsAccess = Readonly<{
   status: 'notGranted' | 'granted' | 'needsReauthorization'
+  scopeName?: string
   revision: U64Decimal
   persistence: 'none' | 'session' | 'remembered'
 }>
@@ -1677,7 +1678,9 @@ export function parseMessageHostCommandError(value: unknown): MessageHostCommand
 
 export function parseFindDocumentsAccess(value: unknown): FindDocumentsAccess | null {
   const record = plainRecord(value)
-  if (!record || !exactKeys(record, ['persistence', 'revision', 'status'])) return null
+  if (!record) return null
+  const hasScopeName = Object.prototype.hasOwnProperty.call(record, 'scopeName')
+  if (!exactKeys(record, hasScopeName ? ['persistence', 'revision', 'scopeName', 'status'] : ['persistence', 'revision', 'status'])) return null
   const revision = parseU64Decimal(record.revision)
   const status = record.status
   if (!revision || (status !== 'granted' && status !== 'notGranted' && status !== 'needsReauthorization')) return null
@@ -1686,7 +1689,9 @@ export function parseFindDocumentsAccess(value: unknown): FindDocumentsAccess | 
   if (status === 'granted' && persistence === 'none') return null
   if (status === 'notGranted' && persistence !== 'none') return null
   if (status === 'needsReauthorization' && persistence === 'session') return null
-  return Object.freeze({ revision, status, persistence })
+  const scopeName = record.scopeName
+  if (hasScopeName && (status !== 'granted' || typeof scopeName !== 'string' || !scopeName || scopeName.length > 255)) return null
+  return Object.freeze({ revision, status, persistence, ...(typeof scopeName === 'string' ? { scopeName } : {}) })
 }
 
 export function parseFindForwardPayload(value: unknown, macos = false): FindForwardPayload | null {

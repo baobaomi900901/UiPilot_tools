@@ -77,8 +77,13 @@ pub(crate) struct DocumentsGrant {
 impl DocumentsGrant {
     /// The caller passes the actual URL from a successful native panel response.
     pub(crate) fn from_selection(selected: &NSURL) -> Result<Arc<Self>, FindError> {
-        let expected = documents_directory_url()?.to_file_path().ok_or(FindError::Denied)?;
-        Self::bind_selected(&expected, selected, true)
+        if cfg!(feature = "macos-find-system-qa") { return Err(FindError::Unavailable); }
+        let expected = selected.to_file_path().ok_or(FindError::Denied)?;
+        Self::bind_selected(&expected, selected, false)
+    }
+
+    pub(crate) fn scope_name(&self) -> Option<&str> {
+        self.root.path.file_name()?.to_str()
     }
 
     #[cfg(test)]
@@ -101,18 +106,27 @@ impl DocumentsGrant {
         if !Mounts::current()?.allows_root(expected) { return Err(FindError::Denied); }
         let lease = PanelAccess::new(selected);
         if require_scoped_lease && !lease.started { return Err(FindError::Denied); }
-        let anchor_path = expected.parent().and_then(Path::parent).ok_or(FindError::Denied)?;
-        let anchor_fd = open_directory(anchor_path)?;
+        let directory = open_directory(expected)?;
+        let device = fstat(&directory).map_err(|_| FindError::Denied)?.st_dev;
+        let parent = expected.parent().ok_or(FindError::Denied)?;
+        let (anchor_path, anchor_fd) = [parent.parent(), Some(parent)].into_iter().flatten()
+            .find_map(|path| {
+                let fd = open_directory(path).ok()?;
+                let stat = fstat(&fd).ok()?;
+                (stat.st_dev == device && (!require_system_location || path != parent))
+                    .then_some((path, fd))
+            }).ok_or(FindError::Denied)?;
         ensure_local_fd(&anchor_fd)?;
         let relative = expected.strip_prefix(anchor_path).map_err(|_| FindError::Denied)?;
         let identity = FindPathIdentity::capture(&anchor_fd, relative).map_err(|_| FindError::Denied)?;
-        if !identity.is_directory() { return Err(FindError::Denied); }
+        if !identity.is_directory() || identity.leaf_inode() != fstat(&directory).map_err(|_| FindError::Denied)?.st_ino { return Err(FindError::Denied); }
         let reference = selected.fileReferenceURL().filter(|url| url.isFileReferenceURL())
             .ok_or(FindError::Denied)?;
         let grant = Arc::new(Self {
             root: Arc::new(Root {
                 path: expected.to_owned(),
-                fd: open_directory(expected)?,
+                fd: directory,
+                home: None,
                 #[cfg(feature = "macos-find-system-qa")]
                 anchor: None,
             }),

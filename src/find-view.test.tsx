@@ -938,7 +938,7 @@ it('exposes Mac scope, Finder actions and selected image preview', async () => {
   const core = createFindCore({ ...fake.client, macos: { scope: 'public-preview', openDocument, cancelQuery } })
   const host = await mount(core)
   await act(async () => fake.emitForward({ invocationId: 'mac-1', forwardSequence: '1', query: '样例' }))
-  expect(host.textContent).toContain('本机公共字体与共享目录（仅限 Spotlight 已索引项目）')
+  expect(host.textContent).toContain('当前用户主目录（Spotlight 索引）')
   expect(host.textContent).toContain('PNG 文件')
   expect(fake.loadThumbnail).toHaveBeenCalledWith({ requestId: 'request-1', resultId: 'secret-result-id' })
   expect(host.querySelector<HTMLImageElement>('.find-preview-thumbnail')?.src).toBe('data:image/png;base64,UE5H')
@@ -960,7 +960,7 @@ it('exposes Mac scope, Finder actions and selected image preview', async () => {
   expect(core.getSnapshot().results).toEqual([])
 })
 
-it('remembers and forgets Documents access from the header and keyboard Actions menu', async () => {
+it('searches on first use and allows forgetting an existing folder from the Actions menu', async () => {
   const fake = fakeClient()
   const get = vi.fn(async () => ({ status: 'notGranted', persistence: 'none', revision: '0' }))
   const grant = vi.fn(async () => ({ status: 'granted', persistence: 'remembered', revision: '1' }))
@@ -970,29 +970,40 @@ it('remembers and forgets Documents access from the header and keyboard Actions 
   } })
   const host = await mount(core)
   await act(async () => fake.emitForward())
-  const header = host.querySelector<HTMLButtonElement>('.find-documents-button')!
-  expect(header.textContent).toBe('授权并记住文稿')
+  const header = host.querySelector('.find-header')!
+  expect(header.textContent).not.toContain('添加搜索文件夹')
+  expect(fake.client.searchFiles).toHaveBeenCalled()
   expect(grant).not.toHaveBeenCalled()
-  await act(async () => header.click())
-  expect(grant).toHaveBeenCalledExactlyOnceWith({ invocationId: 'inv-1', remember: true })
-  expect(header.textContent).toBe('停止并忘记文稿')
-  expect(host.textContent).toContain('共享目录与已记住授权的文稿')
   const input = host.querySelector<HTMLInputElement>('[role=combobox]')!
   input.focus()
   await pressFind(input, 'k', { metaKey: true })
+  const operations = () => document.querySelector('.uipilot-context-actions')?.textContent
+  expect(operations()).not.toContain('添加搜索文件夹')
+  expect(operations()).not.toContain('仅本次搜索文件夹')
+  await pressFind(document.activeElement!, 'Escape')
+  get.mockResolvedValueOnce({ status: 'granted', persistence: 'remembered', revision: '1' })
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  expect(host.textContent).toContain('当前用户主目录（Spotlight 索引） · 额外文件夹')
+  await pressFind(input, 'k', { metaKey: true })
+  expect(document.querySelector('.uipilot-context-actions')?.textContent).toContain('更换额外搜索文件夹')
   const stop = [...document.querySelectorAll<HTMLButtonElement>('.uipilot-context-action')]
-    .find(button => button.textContent === '停止并忘记文稿')!
+    .find(button => button.textContent === '忘记文件夹授权')!
   await pressFind(document.activeElement!, 'ArrowDown')
   expect(document.activeElement).toBe(stop)
   await pressFind(stop, 'Enter')
   expect(revoke).toHaveBeenCalledExactlyOnceWith({ invocationId: 'inv-1' })
-  expect(header.textContent).toBe('授权并记住文稿')
+  expect(host.textContent).toContain('当前用户主目录（Spotlight 索引）')
+  expect(host.querySelector('.find-footer span')?.textContent).not.toContain('额外文件夹')
+  await pressFind(input, 'k', { metaKey: true })
+  expect(operations()).not.toContain('添加搜索文件夹')
+  expect(operations()).not.toContain('仅本次搜索文件夹')
+  await pressFind(document.activeElement!, 'Escape')
   get.mockResolvedValueOnce({ status: 'needsReauthorization', persistence: 'remembered', revision: '3' })
   await act(async () => { window.dispatchEvent(new Event('focus')) })
-  expect(host.textContent).toContain('文稿需重新授权')
+  expect(host.textContent).toContain('文件夹需重新授权')
   await pressFind(input, 'k', { metaKey: true })
-  expect(document.querySelector('.uipilot-context-actions')?.textContent).toContain('忘记文稿授权')
-  expect(grant).toHaveBeenCalledOnce()
+  expect(document.querySelector('.uipilot-context-actions')?.textContent).toContain('忘记文件夹授权')
+  expect(grant).not.toHaveBeenCalled()
 })
 
 

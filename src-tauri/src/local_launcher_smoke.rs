@@ -165,6 +165,53 @@ fn enter(main:&WebviewWindow,prefix:&str)->bool {
     evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true,cancelable:true}}));return true"))
 }
 fn stage(name:&str) {println!("{{\"launcherSmokeStage\":\"{name}\"}}");}
+#[cfg(all(feature = "macos-find-preview", not(feature = "macos-find-system-qa")))]
+fn find_home_drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
+    let home = PathBuf::from(objc2::rc::autoreleasepool(|_| objc2_foundation::NSHomeDirectory().to_string()));
+    let fixture = tempfile::Builder::new().prefix("uipilot-find-home-").tempdir_in(&home)
+        .map_err(|_| "findHomeFixture")?;
+    let name = format!("UiPilotFindHomeScope{}.txt", std::process::id());
+    let path = fixture.path().join(&name);
+    fs::write(&path, "UiPilot Spotlight fixture").map_err(|_| "findHomeFixture")?;
+    let query = format!(r#"kMDItemFSName == "{name}""#);
+    if !wait(|| std::process::Command::new("/usr/bin/mdfind")
+        .arg("-onlyin").arg(fixture.path()).arg(&query).output().ok()
+        .is_some_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).lines()
+            .any(|line| line == path.to_string_lossy()))) {
+        return Err("findHomeSpotlightIndex");
+    }
+    if !show() || !input(main, "launcher-query-", &format!("/find {name}")) {
+        return Err("findHomeEntry");
+    }
+    // The explicit /find query submits directly, without a launcher result row.
+    if !enter(main, "launcher-query-") { return Err("findHomeSubmit"); }
+    if !wait(|| app.get_webview_window("find").is_some_and(|find| find.is_visible().unwrap_or(false) &&
+        evaluate(&find, &format!(r"
+            const result=[...document.querySelectorAll('#find-results .result-title')].some(item=>item.textContent==='{name}');
+            const scope=document.querySelector('.find-footer')?.textContent.includes('当前用户主目录');
+            const header=document.querySelector('.find-header');
+            const field=header?.querySelector('input');
+            return result && scope && header.querySelectorAll('button').length===2 &&
+                field.getBoundingClientRect().width>=header.getBoundingClientRect().width-90;
+        ")))) {
+        return Err("findHomeResult");
+    }
+    stage("findHomeIndexedFileWithoutGrant");
+    let find = app.get_webview_window("find").ok_or("findHomeWindow")?;
+    if !evaluate(&find, r"
+        const input=document.querySelector('.find-header input');
+        input.focus();
+        return !input.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true,cancelable:true}));
+    ") || !wait(|| evaluate(&find, r"
+        const actions=[...document.querySelectorAll('.uipilot-context-action-label')].map(el=>el.textContent);
+        return actions.includes('固定窗口') && !actions.includes('添加搜索文件夹') && !actions.includes('仅本次搜索文件夹');
+    ")) {
+        return Err("findHomeActionsMenu");
+    }
+    stage("findHomeActionsWithoutNewFolder");
+    Ok(())
+}
+
 fn home_browser_drive(main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
     let (_, home) = crate::macos_find_results::account_home().map_err(|_| "homeBrowserAccount")?;
     let fixture = tempfile::Builder::new().prefix(".uipilot-browser-qa-")
@@ -676,6 +723,10 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             main.is_visible().unwrap_or(false) && (main.is_focused().unwrap_or(false) || locked_ipc()) &&
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
+    #[cfg(all(feature = "macos-find-preview", not(feature = "macos-find-system-qa")))]
+    if std::env::var("UIPILOT_FIND_HOME_SMOKE").as_deref() == Ok("1") {
+        return find_home_drive(app, &main, show);
+    }
     #[cfg(feature = "macos-screenshot-elements")]
     if screenshot_selected() { return screenshot_drive(app, &main, show); }
     if std::env::var("UIPILOT_BUILTIN_INVENTORY_SMOKE").as_deref() == Ok("1") {

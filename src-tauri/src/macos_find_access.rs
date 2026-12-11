@@ -6,7 +6,7 @@ use crate::{
     result_registry::{QueryDomain, ResultRegistry},
 };
 use serde_json::{json, Value};
-use std::{cell::RefCell, path::{Path, PathBuf}, sync::{Arc, OnceLock}};
+use std::{cell::RefCell, path::PathBuf, sync::{Arc, OnceLock}};
 
 #[path = "macos_find_bookmark_store.rs"]
 mod bookmark_store;
@@ -30,10 +30,9 @@ fn storage_failed() -> Value { error("documentsAccessStorageFailed") }
 
 
 use block2::RcBlock;
-use objc2::{define_class, msg_send, rc::Retained, runtime::{AnyObject, NSObject, ProtocolObject},
-    DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSOpenSavePanelDelegate, NSWindow};
-use objc2_foundation::{NSDictionary, NSError, NSLocalizedDescriptionKey, NSObjectProtocol, NSString, NSURL};
+use objc2::{rc::Retained, MainThreadMarker};
+use objc2_app_kit::{NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSWindow};
+use objc2_foundation::{NSString, NSURL};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tokio::sync::oneshot;
 
@@ -77,10 +76,14 @@ fn change<T>(host: &Host, operation: impl FnOnce(&mut Retiring) -> T) -> T {
 
 impl Access {
     fn view(&self) -> Value {
-        json!({"revision":self.revision.to_string(),
+        let mut response = json!({"revision":self.revision.to_string(),
             "persistence": if self.remembered { "remembered" } else if self.grant.is_some() { "session" } else { "none" },
             "status": if self.grant.is_some() { "granted" }
-            else if self.lost { "needsReauthorization" } else { "notGranted" }})
+            else if self.lost { "needsReauthorization" } else { "notGranted" }});
+        if let Some(name) = self.grant.as_ref().and_then(|grant| grant.scope_name()) {
+            response["scopeName"] = json!(name);
+        }
+        response
     }
 
     fn reserve(&mut self, invocation: &str) -> Response<Owner> {
@@ -430,45 +433,8 @@ pub(crate) async fn grant_find_documents_access(window: WebviewWindow, invocatio
     result
 }
 
-fn matches_documents(expected: &Path, url: &NSURL) -> bool {
-    url.isFileURL() && url.to_file_path().is_some_and(|path| path.as_os_str() == expected.as_os_str())
-}
-
-define_class!(
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[ivars = PathBuf]
-    struct DocumentsOnly;
-
-    unsafe impl NSObjectProtocol for DocumentsOnly {}
-    unsafe impl NSOpenSavePanelDelegate for DocumentsOnly {
-        #[allow(non_snake_case)]
-        #[unsafe(method(panel:shouldEnableURL:))]
-        fn panel_shouldEnableURL(&self, _: &AnyObject, url: &NSURL) -> bool {
-            matches_documents(self.ivars(), url)
-        }
-    }
-    // Implement Cocoa's NSError** ABI directly for this optional protocol method.
-    impl DocumentsOnly {
-        #[unsafe(method(panel:validateURL:error:))]
-        fn validate(&self, _: &AnyObject, url: &NSURL, out: *mut *mut NSError) -> bool {
-            let matches = matches_documents(self.ivars(), url);
-            if !matches && !out.is_null() {
-                let message = NSString::from_str("请选择当前账户的系统文稿文件夹。");
-                // SAFETY: Cocoa owns a writable autoreleasing NSError slot for this callback.
-                unsafe {
-                    let info = NSDictionary::from_slices(&[NSLocalizedDescriptionKey], &[&*message as &AnyObject]);
-                    let err = NSError::errorWithDomain_code_userInfo(&NSString::from_str("UiPilot.Find"), 1, Some(&info));
-                    *out = Retained::autorelease_ptr(err);
-                }
-            }
-            matches
-        }
-    }
-);
-
-// NSOpenPanel and its delegate never leave AppKit's main thread. A stale
-// completion cannot remove a newer sheet or wake a different invocation.
+// The native panel never leaves AppKit's main thread. Stale completions
+// cannot close a newer panel or wake a different invocation.
 thread_local! { static SHEET: RefCell<Option<(Owner, Retained<NSOpenPanel>)>> = const { RefCell::new(None) }; }
 
 fn cancel_sheet(owner: &Owner) {
@@ -482,10 +448,7 @@ fn cancel_sheet(owner: &Owner) {
 
 fn begin_sheet(window: &WebviewWindow, owner: Owner, remember: bool) -> Response<oneshot::Receiver<Selection>> {
     let mtm = MainThreadMarker::new().ok_or_else(failed)?;
-    let expected = documents_directory_url().map_err(|_| error("documentsAccessDenied"))?;
-    let path = expected.to_file_path().ok_or_else(failed)?;
-    let delegate = mtm.alloc::<DocumentsOnly>().set_ivars(path);
-    let delegate: Retained<DocumentsOnly> = unsafe { msg_send![super(delegate), init] };
+    if cfg!(feature = "macos-find-system-qa") { return Err(error("documentsAccessDenied")); }
     let panel = NSOpenPanel::openPanel(mtm);
     panel.setCanChooseDirectories(true);
     panel.setCanChooseFiles(false);
@@ -493,18 +456,16 @@ fn begin_sheet(window: &WebviewWindow, owner: Owner, remember: bool) -> Response
     panel.setCanCreateDirectories(false);
     panel.setResolvesAliases(false);
     let (prompt, message) = if remember {
-        ("授权并记住文稿", "选择系统文稿文件夹。UiPilot 将尝试保存只读授权，下次打开文件搜索时恢复；如果 macOS 仅允许本次访问，界面会显示“仅本次”。")
+        ("授权并记住文件夹", "选择本地文件夹。UiPilot 将尝试保存只读授权，下次打开文件搜索时恢复。")
     } else {
-        ("仅授权本次", "选择系统文稿文件夹，允许 UiPilot 在本次运行期间搜索其中的文件。")
+        ("仅授权本次", "选择本地文件夹，允许 UiPilot 在本次运行期间搜索其中已被 Spotlight 索引的文件。")
     };
     panel.setTitle(Some(&NSString::from_str(prompt)));
     panel.setPrompt(Some(&NSString::from_str(prompt)));
     panel.setMessage(Some(&NSString::from_str(message)));
-    // Show the parent so Documents itself is a selectable row. Subdirectories
-    // and neighboring folders cannot pass either of the two delegate checks.
-    let parent_url = expected.URLByDeletingLastPathComponent().ok_or_else(failed)?;
-    panel.setDirectoryURL(Some(&parent_url));
-    unsafe { panel.setDelegate(Some(ProtocolObject::from_ref(&*delegate))); }
+    if let Ok(documents) = documents_directory_url() {
+        panel.setDirectoryURL(documents.URLByDeletingLastPathComponent().as_deref());
+    }
     let native = window.ns_window().map_err(|_| failed())?.cast::<NSWindow>();
     // SAFETY: Tauri owns this NSWindow for the duration of this main-thread call.
     let parent = unsafe { native.as_ref() }.ok_or_else(failed)?;
@@ -518,7 +479,7 @@ fn begin_sheet(window: &WebviewWindow, owner: Owner, remember: bool) -> Response
             let (_, panel) = sheet.take().expect("verified sheet");
             if response == NSModalResponseCancel { return Ok(None); }
             if response != NSModalResponseOK { return Err(failed()); }
-            let url = panel.URL().filter(|url| matches_documents(delegate.ivars(), url))
+            let url = panel.URL().filter(|url| url.isFileURL())
                 .ok_or_else(|| error("documentsAccessDenied"))?;
             Ok(Some(url))
         });
@@ -567,12 +528,18 @@ mod tests {
     }
     impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.base); } }
 
+    #[cfg(not(feature = "macos-find-system-qa"))]
     #[test]
-    fn panel_limits_selection_to_exact_directory_without_reading_its_contents() {
+    fn native_selection_preserves_the_selected_folder_and_refuses_symlinks() {
         let fixture = Fixture::new();
-        for path in [&fixture.expected, &fixture.base, &fixture.expected.join("child")] {
-            assert_eq!(matches_documents(&fixture.expected, &NSURL::from_directory_path(path).unwrap()), path == &fixture.expected);
-        }
+        let nested = fixture.expected.join("Project");
+        fs::create_dir(&nested).unwrap();
+        let url = NSURL::from_directory_path(&nested).unwrap();
+        let grant = DocumentsGrant::from_selection(&url).unwrap();
+        assert_eq!(grant.scope_name(), Some("Project"));
+        let alias = fixture.expected.join("alias");
+        std::os::unix::fs::symlink(&nested, &alias).unwrap();
+        assert!(DocumentsGrant::from_selection(&NSURL::from_directory_path(&alias).unwrap()).is_err());
     }
 
     #[test]
@@ -592,7 +559,7 @@ mod tests {
         let owner = reserve();
         assert!(sheet_owns_focus(&service, "A"));
         assert_eq!(finish_selection(&service, registry, &owner, |_| None, || true, || Ok(Some(grant.clone()))).unwrap(),
-            json!({"status":"granted","revision":"1","persistence":"session"}));
+            json!({"status":"granted","revision":"1","persistence":"session","scopeName":"Documents"}));
         assert!(!registry.is_execution_ticket_current(&old));
         let owner = reserve();
         assert_eq!(finish_selection(&service, registry, &owner, |_| None, || true, || Ok(None)).unwrap()["revision"], "1");
@@ -690,7 +657,7 @@ mod tests {
         change(&service, |r| restore(&service, regs.find(), "current", r, || true,
             |record| { assert_eq!(record, &bytes); Ok(fixture.grant()) })).unwrap();
         assert_eq!(service.documents.lock().unwrap().view(),
-            json!({"status":"granted","persistence":"remembered","revision":"1"}));
+            json!({"status":"granted","persistence":"remembered","revision":"1","scopeName":"Documents"}));
         let (token, cancel) = service.files.begin(&service.controller, regs.find(), "current", 1, false).unwrap();
         change(&service, |r| restore(&service, regs.find(), "current", r, || true,
             |_| panic!("second get cannot retire the first query"))).unwrap();
@@ -734,7 +701,7 @@ mod tests {
         let bytes = vec![4; 64];
         let view = finish_selection(&service, regs.find(), &first, |_| Some(bytes.clone()), || true,
             || Ok(Some(fixture.grant()))).unwrap();
-        assert_eq!(view, json!({"status":"granted","revision":"1","persistence":"remembered"}));
+        assert_eq!(view, json!({"status":"granted","revision":"1","persistence":"remembered","scopeName":"Documents"}));
         let store = service.bookmark_store.store().unwrap();
         assert_eq!(store.read().unwrap(), Record::Bookmark(bytes.clone()));
 

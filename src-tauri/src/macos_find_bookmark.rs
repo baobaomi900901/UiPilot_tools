@@ -19,7 +19,7 @@ use std::ptr;
 
 const MAX_RECORD_BYTES: usize = 256 * 1024;
 const MAX_BOOKMARK_BYTES: usize = 160 * 1024;
-const RECORD_VERSION: u8 = 1;
+const RECORD_VERSION: u8 = 2;
 
 #[link(name = "Security", kind = "framework")]
 extern "C" {
@@ -64,6 +64,8 @@ struct Record {
     version: u8,
     volume_uuid: String,
     chain: Vec<NodeIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope_path: Option<PathBuf>,
     bookmark: String,
 }
 
@@ -74,13 +76,17 @@ impl Record {
         #[derive(Deserialize)]
         struct Header { version: u64 }
         let header: Header = serde_json::from_slice(bytes).map_err(|_| FindError::InvalidInput)?;
-        if header.version != u64::from(RECORD_VERSION) { return Err(FindError::Unavailable); }
+        if !matches!(header.version, 1 | 2) { return Err(FindError::Unavailable); }
         let record: Self = serde_json::from_slice(bytes).map_err(|_| FindError::InvalidInput)?;
-        // Documents grants always contain three nodes: the parent of the account's home,
-        // the home, and Documents. No independent scope root is supplied by a stored record.
-        if record.chain.len() != 3 || !valid_uuid(&record.volume_uuid) {
-            return Err(FindError::InvalidInput);
-        }
+        let valid_scope = match (&record.scope_path, record.version) {
+            (None, 1) => record.chain.len() == 3,
+            (Some(path), RECORD_VERSION) => path.is_absolute() && path.file_name().is_some()
+                && (2..=3).contains(&record.chain.len())
+                && !path.components().any(|part| part == Component::ParentDir)
+                && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str(),
+            _ => false,
+        };
+        if !valid_scope || !valid_uuid(&record.volume_uuid) { return Err(FindError::InvalidInput); }
         if record.chain.iter().any(|node| node.inode == 0 || node.device != record.chain[0].device
             || !(0..1_000_000_000).contains(&node.birth_nanos)) {
             return Err(FindError::InvalidInput);
@@ -116,7 +122,7 @@ fn current_chain(grant: &DocumentsGrant) -> Result<Vec<NodeIdentity>, FindError>
             Mode::empty()).map_err(|_| FindError::Denied)?;
         chain.push(fstat(&fd).map_err(|_| FindError::Denied)?.into());
     }
-    if chain.len() != 3 || !chain.iter().enumerate().all(|(depth, node)|
+    if !(2..=3).contains(&chain.len()) || !chain.iter().enumerate().all(|(depth, node)|
         node.device == chain[0].device && Some(node.inode) == grant.identity.inode_at_depth(depth)) {
         return Err(FindError::Stale);
     }
@@ -144,7 +150,7 @@ impl DocumentsGrant {
             options, None, None).map_err(|_| FindError::Unavailable)?;
         if bookmark.is_empty() || bookmark.len() > MAX_BOOKMARK_BYTES { return Err(FindError::Denied); }
         let bytes = serde_json::to_vec(&Record { version: RECORD_VERSION, volume_uuid: volume_uuid(self)?,
-            chain, bookmark: STANDARD.encode(bookmark.to_vec()) }).map_err(|_| FindError::Denied)?;
+            chain, scope_path: Some(self.root.path.clone()), bookmark: STANDARD.encode(bookmark.to_vec()) }).map_err(|_| FindError::Denied)?;
         Self::restore_expected(&bytes, &self.root.path, self.require_system_location)?;
         self.revalidate()?;
         Ok(bytes)
@@ -157,8 +163,12 @@ impl DocumentsGrant {
         // Never look up the user's Documents location for an empty or malformed record.
         let (record, data) = Record::decode(bytes)?;
         if !bookmark_entitled() { return Err(FindError::Unavailable); }
-        let expected = documents_directory_url()?.to_file_path().ok_or(FindError::Denied)?;
-        Self::restore_decoded(record, &data, &expected, true)
+        let legacy = record.version == 1;
+        let expected = match record.scope_path.clone() {
+            Some(path) => path,
+            None => documents_directory_url()?.to_file_path().ok_or(FindError::Denied)?,
+        };
+        Self::restore_decoded(record, &data, &expected, legacy)
     }
 
     fn restore_expected(bytes: &[u8], expected: &Path, system: bool) -> Result<Arc<Self>, FindError> {
@@ -176,8 +186,8 @@ impl DocumentsGrant {
             &NSData::with_bytes(data), options, None, &mut stale,
         ) }.map_err(|_| FindError::Denied)?;
         if stale.as_bool() { return Err(FindError::Stale); }
-        // bind_url checks the exact system directory *before* starting security-scoped access
-        // and requires a successful start, even if POSIX permissions alone would allow reading.
+        // The resolved bookmark must match the original location and filesystem evidence.
+        // Its scoped lease is required even if POSIX permissions would allow access.
         if !resolved.isFileURL() { return Err(FindError::Denied); }
         let resolved_path = resolved.to_file_path().ok_or(FindError::Denied)?;
         if resolved_path.as_os_str() != expected.as_os_str() { return Err(FindError::Stale); }
@@ -205,7 +215,7 @@ mod tests {
             assert_eq!(Record::decode(bytes).err(), Some(FindError::InvalidInput));
         }
         assert_eq!(Record::decode(&vec![0; MAX_RECORD_BYTES + 1]).err(), Some(FindError::InvalidInput));
-        assert_eq!(Record::decode(br#"{"version":2,"differentFormat":"supported by a newer app"}"#).err(),
+        assert_eq!(Record::decode(br#"{"version":3,"differentFormat":"supported by a newer app"}"#).err(),
             Some(FindError::Unavailable));
     }
 

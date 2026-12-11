@@ -121,6 +121,13 @@ impl Mounts {
         self.allows_path(root)
             && !self.0.iter().any(|(mount, _)| mount != root && mount.starts_with(root))
     }
+
+    fn allows_home_candidate(&self, root: &Path, path: &Path) -> bool {
+        self.allows_path(path)
+            && !self.0.iter().any(|(mount, _)| {
+                mount != root && mount.starts_with(root) && path.starts_with(mount)
+            })
+    }
 }
 
 fn local_mount_info(fd: &File) -> Result<libc::statfs, FindError> {
@@ -132,7 +139,7 @@ fn local_mount_info(fd: &File) -> Result<libc::statfs, FindError> {
     Ok(info)
 }
 
-fn ensure_local_fd(fd: &File) -> Result<(), FindError> {
+pub(crate) fn ensure_local_fd(fd: &File) -> Result<(), FindError> {
     local_mount_info(fd).map(|_| ())
 }
 
@@ -140,8 +147,14 @@ struct Root {
     path: PathBuf,
     // Keep the original mount and directory alive until the last result has been retired.
     fd: File,
+    home: Option<HomeRoot>,
     #[cfg(feature = "macos-find-system-qa")]
     anchor: Option<system_qa::MountAnchor>,
+}
+
+struct HomeRoot {
+    uid: libc::uid_t,
+    data_path: Option<PathBuf>,
 }
 
 pub(crate) fn account_home() -> Result<(libc::uid_t, PathBuf), FindError> {
@@ -231,14 +244,18 @@ impl IndexedLocalScope {
             system_qa::isolated_scope()
         }
         #[cfg(not(feature = "macos-find-system-qa"))]
-        Self::bind_with_documents(&[
-            Path::new("/System/Library/Fonts"), Path::new("/Library/Fonts"), Path::new("/Users/Shared"),
-        ], grant)
+        {
+            let mounts = Mounts::current()?;
+            let home = account_home()
+                .and_then(|(uid, path)| Root::bind_home(path, uid, &mounts))
+                .ok().map(Arc::new);
+            Self::from_roots(home.into_iter().collect(), grant)
+        }
     }
 
     fn add_documents(&mut self, grant: Option<Arc<DocumentsGrant>>) {
         if let Some(grant) = grant.filter(|grant| grant.is_active()) {
-            self.roots.push(Arc::clone(&grant.root));
+            self.roots.insert(0, Arc::clone(&grant.root));
             self.documents = Some(grant);
         }
     }
@@ -261,10 +278,14 @@ impl IndexedLocalScope {
             if !mounts.allows_root(path) { continue; }
             let Ok(fd) = open_directory(path) else { continue };
             if ensure_local_fd(&fd).is_ok() && check_url(path).is_ok() {
-                roots.push(Arc::new(Root { path: path.to_owned(), fd,
+                roots.push(Arc::new(Root { path: path.to_owned(), fd, home: None,
                     #[cfg(feature = "macos-find-system-qa")] anchor: None }));
             }
         }
+        Self::from_roots(roots, grant)
+    }
+
+    fn from_roots(roots: Vec<Arc<Root>>, grant: Option<Arc<DocumentsGrant>>) -> Result<Self, FindError> {
         let mut scope = Self { roots, documents: None, #[cfg(feature = "macos-find-system-qa")] qa_home: None, #[cfg(feature = "macos-find-system-qa")] qa_retired: false.into() };
         scope.add_documents(grant);
         if scope.roots.is_empty() { return Err(FindError::Unavailable); }
@@ -286,10 +307,17 @@ impl IndexedLocalScope {
                 if anchor.physical_root != root.path { paths.push(anchor.physical_root.clone()); }
                 continue;
             }
-            if mounts.allows_root(&root.path) && root.current_fd().is_ok() {
-                paths.push(root.path.clone());
+            if !root.allows_scope(&mounts) { continue; }
+            let Ok(current) = root.current_fd() else { continue; };
+            paths.push(root.path.clone());
+            if let Some(path) = root.home.as_ref().and_then(|home| home.data_path.as_ref()) {
+                if mounts.allows_path(path) && same_directory(&current, path) {
+                    paths.push(path.clone());
+                }
             }
         }
+        let mut seen = HashSet::new();
+        paths.retain(|path| seen.insert(path.clone()));
         if paths.is_empty() { return Err(FindError::Unavailable); }
         Ok(paths)
     }
@@ -326,6 +354,12 @@ impl IndexedLocalScope {
             || path.components().any(|c| matches!(c, Component::ParentDir)) {
             return Err(FindError::Denied);
         }
+        let logical = self.roots.iter().find_map(|root| {
+            let data_path = root.home.as_ref()?.data_path.as_ref()?;
+            let suffix = path.strip_prefix(data_path).ok()?;
+            Some(root.path.join(suffix))
+        });
+        let path = logical.as_deref().unwrap_or(path);
         for root in &self.roots {
             if path.starts_with(&root.path) {
                 if self.documents.as_ref().is_some_and(|grant| Arc::ptr_eq(root, &grant.root) && grant.is_revoked()) {
@@ -344,12 +378,44 @@ impl IndexedLocalScope {
     }
 }
 
+fn same_directory(fd: &File, path: &Path) -> bool {
+    open_directory(path).ok().and_then(|alias| fstat(&alias).ok())
+        .zip(fstat(fd).ok())
+        .is_some_and(|(a, b)| (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino))
+}
+
 impl Root {
+    #[cfg(not(feature = "macos-find-system-qa"))]
+    fn bind_home(path: PathBuf, uid: libc::uid_t, mounts: &Mounts) -> Result<Self, FindError> {
+        let normalized: PathBuf = path.components().collect();
+        if !path.is_absolute() || path.parent().is_none()
+            || normalized.as_os_str() != path.as_os_str() || !mounts.allows_path(&path) {
+            return Err(FindError::Denied);
+        }
+        let fd = open_directory(&path)?;
+        ensure_local_fd(&fd)?;
+        check_url(&path)?;
+        if fstat(&fd).map_err(|_| FindError::Denied)?.st_uid != uid {
+            return Err(FindError::Denied);
+        }
+        let data_volume = Path::new("/System/Volumes/Data");
+        let alias = data_volume.join(path.strip_prefix("/").map_err(|_| FindError::Denied)?);
+        let data_path = (!path.starts_with(data_volume) && mounts.allows_path(&alias) && same_directory(&fd, &alias))
+            .then_some(alias);
+        Ok(Self { path, fd, home: Some(HomeRoot { uid, data_path }) })
+    }
+
+    fn allows_scope(&self, mounts: &Mounts) -> bool {
+        if self.home.is_some() { mounts.allows_path(&self.path) }
+        else { mounts.allows_root(&self.path) }
+    }
+
     fn current_fd(&self) -> Result<File, FindError> {
         let current = open_directory(&self.path)?;
         let original = fstat(&self.fd).map_err(|_| FindError::Stale)?;
         let now = fstat(&current).map_err(|_| FindError::Stale)?;
-        if (original.st_dev, original.st_ino) != (now.st_dev, now.st_ino) {
+        if (original.st_dev, original.st_ino) != (now.st_dev, now.st_ino)
+            || self.home.as_ref().is_some_and(|home| now.st_uid != home.uid) {
             return Err(FindError::Stale);
         }
         ensure_local_fd(&current)?;
@@ -369,7 +435,9 @@ impl Root {
         let needs_scoped_check = qa_anchor.is_none();
         #[cfg(not(feature = "macos-find-system-qa"))]
         let needs_scoped_check = true;
-        if needs_scoped_check && !mounts.allows_root(&self.path) { return Err(FindError::Denied); }
+        let allowed = if self.home.is_some() { mounts.allows_home_candidate(&self.path, path) }
+            else { mounts.allows_root(&self.path) };
+        if needs_scoped_check && !allowed { return Err(FindError::Denied); }
         let relative = path.strip_prefix(&self.path).map_err(|_| FindError::Denied)?;
         let current = self.current_fd()?;
         let identity = FindPathIdentity::capture(&current, relative).map_err(|_| FindError::Denied)?;
@@ -398,7 +466,7 @@ impl Root {
     }
 }
 
-fn verify_reference(reference: &NSURL, path: &Path, expected_inode: u64, root_fd: &File) -> Result<(), FindError> {
+pub(crate) fn verify_reference(reference: &NSURL, path: &Path, expected_inode: u64, root_fd: &File) -> Result<(), FindError> {
     // Use a fresh resource cache for the *reference* URL, not a path URL recreated from the
     // display string. A path round trip alone cannot detect a swapped node at that string.
     let reference_string = reference.absoluteString().ok_or(FindError::Stale)?;
@@ -642,6 +710,37 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) { fs::remove_dir_all(&self.path).unwrap(); }
+    }
+
+    #[test]
+    #[cfg(all(feature = "macos-find-preview", not(feature = "macos-find-system-qa")))]
+    fn default_scope_contains_the_account_home_without_a_folder_grant() {
+        let (uid, path) = account_home().unwrap();
+        let scope = IndexedLocalScope::for_host().unwrap();
+        assert!(scope.documents.is_none());
+        assert!(scope.query_paths().unwrap().contains(&path));
+        assert!(matches!(&scope.roots[0].home, Some(home) if home.uid == uid));
+        let candidate = path.join("Projects/uipilot-home-fixture.txt");
+        assert_eq!(scope.routed_path(&candidate).unwrap().1, candidate);
+        if let Some(data_path) = &scope.roots[0].home.as_ref().unwrap().data_path {
+            assert_eq!(scope.routed_path(&data_path.join("Projects/uipilot-home-fixture.txt")).unwrap().1, candidate);
+        }
+        assert!(scope.routed_path(Path::new("/System/Library/Fonts/uipilot-outside.txt")).is_err());
+    }
+
+    #[test]
+    fn nested_mounts_exclude_only_the_candidates_on_that_mount() {
+        let home = Path::new("/Users/fixture");
+        let mounts = Mounts(vec![
+            ("/".into(), true),
+            (home.join("Network"), false),
+            (home.join("Disk"), true),
+        ]);
+        assert!(mounts.allows_path(home));
+        assert!(!mounts.allows_root(home));
+        assert!(mounts.allows_home_candidate(home, &home.join("Projects/file.txt")));
+        assert!(!mounts.allows_home_candidate(home, &home.join("Network/file.txt")));
+        assert!(!mounts.allows_home_candidate(home, &home.join("Disk/file.txt")));
     }
 
     #[test]

@@ -658,7 +658,7 @@ describe('Documents access in the Mac public preview', () => {
       docs.grant.mockResolvedValueOnce({ status: 'granted', persistence: 'session', revision: '1' })
       await core.updateDocuments('grant', remember)
       expect(docs.grant).toHaveBeenCalledExactlyOnceWith({ invocationId: 'find', remember })
-      expect(core.getSnapshot().documents?.notice).toContain(remember ? '下次启动需重新授权' : '本次搜索已包含文稿')
+      expect(core.getSnapshot().documents?.notice).toContain(remember ? '下次启动需重新授权' : '本次搜索已包含文件夹')
       core.destroy()
     }
   })
@@ -671,7 +671,7 @@ describe('Documents access in the Mac public preview', () => {
     await vi.waitFor(() => expect(core.getSnapshot().documents?.storageError).toBe(true))
     await core.updateDocuments('revoke')
     expect(docs.revoke).toHaveBeenCalledExactlyOnceWith({ invocationId: 'find' })
-    expect(core.getSnapshot().documents?.notice).toBe('已停止搜索文稿并忘记授权。')
+    expect(core.getSnapshot().documents?.notice).toBe('已移除额外文件夹授权。')
     core.destroy()
   })
 

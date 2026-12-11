@@ -389,7 +389,7 @@ pub(super) fn isolated_scope() -> Result<IndexedLocalScope, FindError> {
             if anchor.physical_root.starts_with(&old.physical_root)
                 || old.physical_root.starts_with(&anchor.physical_root) { return Err(FindError::Denied); }
         }
-        roots.push(Arc::new(Root { path, fd, anchor: Some(anchor) }));
+        roots.push(Arc::new(Root { path, fd, home: None, anchor: Some(anchor) }));
     }
     Ok(IndexedLocalScope { roots, documents: None, qa_home: Some(home), qa_retired: false.into() })
 }
@@ -495,7 +495,7 @@ mod tests {
         let mounts = Mounts::current().unwrap();
         let anchor = MountAnchor::bind(&root_path, &fd, &mounts).unwrap();
         let physical = anchor.physical_root.clone();
-        let root = Arc::new(Root { path: root_path.clone(), fd, anchor: Some(anchor) });
+        let root = Arc::new(Root { path: root_path.clone(), fd, home: None, anchor: Some(anchor) });
         // No real home lookup, user-directory probe or system-wide Spotlight request.
         let scope = IndexedLocalScope { roots: vec![root], documents: None, qa_home: None, qa_retired: false.into() };
         let doc = root_path.join("test.pdf");

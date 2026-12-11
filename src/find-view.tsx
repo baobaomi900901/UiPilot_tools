@@ -14,10 +14,9 @@ const CATEGORY_LABELS: Record<FileCategory, string> = {
   pdf: 'PDF', image: '图片', video: '视频', audio: '音频', archive: '压缩包',
 }
 
-function documentsButton(access?: FindDocumentsAccess): { action: FindDocumentsOperation; title: string } {
-  if (!access) return { action: 'get', title: '读取文稿授权' }
-  if (access.status === 'granted') return { action: 'revoke', title: access.persistence === 'remembered' ? '停止并忘记文稿' : '停止搜索文稿' }
-  return { action: 'grant', title: '授权并记住文稿' }
+function documentsAction(access?: FindDocumentsAccess): { action: FindDocumentsOperation; title: string } | undefined {
+  if (!access) return { action: 'get', title: '读取文件夹授权' }
+  if (access.status === 'granted') return { action: 'revoke', title: access.persistence === 'remembered' ? '忘记文件夹授权' : '结束临时授权' }
 }
 
 export interface FindViewProps {
@@ -29,14 +28,13 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
   const primary = macos ? '⌘' : 'Ctrl'
   const snapshot = useSyncExternalStore(core.subscribe, core.getSnapshot, core.getSnapshot)
   const documents = snapshot.documents
-  const documentsAction = documentsButton(documents?.access)
-  let scopeText = '预览范围：本机公共字体与共享目录（仅限 Spotlight 已索引项目）'
+  let scopeText = '当前用户主目录（Spotlight 索引）'
   if (core.macosScope === 'indexed-local-qa') scopeText = '本地 Spotlight 索引（隔离验收）'
-  else if (documents?.access?.status === 'granted') scopeText = documents.access.persistence === 'remembered'
-    ? '预览范围：本机公共字体、共享目录与已记住授权的文稿（仅限 Spotlight 已索引项目）'
-    : '预览范围：本机公共字体、共享目录与本次允许的文稿（仅限 Spotlight 已索引项目）'
-  else if (documents?.access?.status === 'needsReauthorization') scopeText = `文稿需重新授权 · ${scopeText}`
-  else if (documents && !documents.access) scopeText = `文稿授权待确认 · ${scopeText}`
+  else if (documents?.access?.status === 'granted') {
+    scopeText += ` · 额外文件夹${documents.access.scopeName ? ` ${documents.access.scopeName}` : ''}`
+  } else if (documents?.access?.status === 'needsReauthorization') {
+    scopeText += ' · 额外文件夹需重新授权'
+  }
   const [media] = useState(() => window.matchMedia('(prefers-color-scheme: dark)'))
   const [systemDark, setSystemDark] = useState(media.matches)
   const [failedThumbnail, setFailedThumbnail] = useState<string>()
@@ -89,6 +87,9 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
         now.results[now.selectedIndex]?.key === item?.key
     }
     const busy = owner.executePending ? '正在打开文件位置' : undefined
+    const access = owner.documents?.access
+    const folderAction = owner.documents && documentsAction(access)
+    const folderBusy = busy ?? (owner.documents?.pending ? '正在确认文件夹授权' : undefined)
     menu.open({
       context: fromInput ? [{
         id: 'find-search', title: '搜索', shortcut: 'Enter', icon: 'search',
@@ -105,19 +106,21 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
         run() { if (current()) core.openDocument() },
       }] : [])],
       global: [
-        ...(owner.documents ? [{
-          id: 'find-documents-access', title: documentsButton(owner.documents.access).title, icon: 'settings' as const,
-          disabledReason: busy ?? (owner.documents.pending ? '正在确认文稿授权' : undefined),
-          run() { if (current()) void core.updateDocuments(documentsButton(owner.documents?.access).action) },
-        }, ...(owner.documents.access && owner.documents.access.status !== 'granted' ? [{
-          id: 'find-session-documents', title: '仅本次搜索文稿', icon: 'search' as const,
-          disabledReason: busy ?? (owner.documents.pending ? '正在确认文稿授权' : undefined),
-          run() { if (current()) void core.updateDocuments('grant', false) },
-        }] : []), ...(owner.documents.access?.status === 'needsReauthorization' || owner.documents.storageError ? [{
-          id: 'find-stop-documents', title: '忘记文稿授权', icon: 'close' as const,
-          disabledReason: busy ?? (owner.documents.pending ? '正在确认文稿授权' : undefined),
+        ...(folderAction ? [{
+          id: 'find-documents-access', title: folderAction.title, icon: 'settings' as const,
+          disabledReason: folderBusy,
+          run() { if (current()) void core.updateDocuments(folderAction.action) },
+        }] : []),
+        ...(access?.status === 'granted' ? [{
+          id: 'find-change-folder', title: '更换额外搜索文件夹', icon: 'search' as const,
+          disabledReason: folderBusy,
+          run() { if (current()) void core.updateDocuments('grant') },
+        }] : []),
+        ...(access?.status === 'needsReauthorization' || owner.documents?.storageError ? [{
+          id: 'find-stop-documents', title: '忘记文件夹授权', icon: 'close' as const,
+          disabledReason: folderBusy,
           run() { if (current()) void core.updateDocuments('revoke') },
-        }] : [])] : []),
+        }] : []),
         { id: 'find-category', title: '下一分类', shortcut: 'Tab', icon: 'arrow-right-to-line',
           disabledReason: busy,
           run() { if (current()) cycleCategory('next') } },
@@ -263,7 +266,7 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
           data-color-scheme={scheme}
         >
           <div className="find-region find-header-region">
-            <header className={documents ? "find-header has-documents" : "find-header"}>
+            <header className="find-header">
             <span className="find-drag-handle" aria-hidden="true" />
             <Input
               ref={(node) => { inputRef.current = node?.input ?? null }}
@@ -282,15 +285,6 @@ export function FindView({ core }: FindViewProps): React.JSX.Element {
               onChange={(event) => core.setQuery(event.currentTarget.value)}
               onKeyDown={onKeyDown}
             />
-            {documents && <Tooltip title={documentsAction.action === 'revoke'
-              ? '将文稿移出搜索范围，并移除已保存的授权。'
-              : '选择本地文稿后，UiPilot 会尝试记住授权，供下次启动时搜索。'}>
-              <Button className="find-documents-button" size="small" aria-busy={Boolean(documents.pending)}
-                disabled={disabled || !snapshot.invocationId || snapshot.hidePending || Boolean(documents.pending)}
-                onClick={() => void core.updateDocuments(documentsAction.action)}>
-                {documentsAction.title}
-              </Button>
-            </Tooltip>}
             <Tooltip title={`${snapshot.pinned ? '取消固定' : '固定窗口'} (${primary}+T)`}>
               <Button
                 className={snapshot.pinned ? 'find-icon-button is-selected' : 'find-icon-button'}
