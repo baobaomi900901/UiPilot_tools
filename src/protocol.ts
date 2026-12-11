@@ -505,6 +505,7 @@ export type ClassifiedTextRecord =
   | { kind: 'compositionBoundary'; control: ControlKey }
 
 export interface LauncherClient {
+  macHomeBrowser?: import('./macos-home-browser-client').MacHomeBrowserClient
   getPluginShareState?(): Promise<PluginShareView | null>
   selectPluginShare?(input: { transferId: string; pluginId: string; receiverId: string }): Promise<void>
   endPluginShare?(input: { transferId: string }): Promise<void>
@@ -922,6 +923,7 @@ export interface LauncherSnapshot {
   panel?: PluginPanelSnapshot
   quicklinks?: QuicklinksSnapshot
   processControl?: ProcessControlSource
+  homeBrowser?: true
 }
 
 const shownKeys = ['invocationId', 'notice', 'target']

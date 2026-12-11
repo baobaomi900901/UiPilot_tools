@@ -165,6 +165,178 @@ fn enter(main:&WebviewWindow,prefix:&str)->bool {
     evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true,cancelable:true}}));return true"))
 }
 fn stage(name:&str) {println!("{{\"launcherSmokeStage\":\"{name}\"}}");}
+fn home_browser_drive(main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
+    let (_, home) = crate::macos_find_results::account_home().map_err(|_| "homeBrowserAccount")?;
+    let fixture = tempfile::Builder::new().prefix(".uipilot-browser-qa-")
+        .tempdir_in(&home).map_err(|_| "homeBrowserFixture")?;
+    let fixture_path = fixture.path().to_str().ok_or("homeBrowserFixture")?;
+    let fixture_js = serde_json::to_string(fixture_path).map_err(|_| "homeBrowserFixture")?;
+    for index in 0..120 {
+        fs::write(fixture.path().join(format!("item-{index:03}.txt")), b"UiPilot")
+            .map_err(|_| "homeBrowserFixture")?;
+    }
+    for directory in ["Desktop", "Documents", "dotnet", "Downloads"] {
+        fs::create_dir(fixture.path().join(directory)).map_err(|_| "homeBrowserFixture")?;
+    }
+    let child = fixture.path().join("Desktop/Child");
+    fs::create_dir(&child).map_err(|_| "homeBrowserFixture")?;
+    fs::write(child.join("entry.txt"), b"UiPilot").map_err(|_| "homeBrowserFixture")?;
+    fs::write(fixture.path().join("样本.png"), include_bytes!("../icons/32x32.png"))
+        .map_err(|_| "homeBrowserFixture")?;
+    if !show() { return Err("homeBrowserLauncherVisible"); }
+    if !evaluate(main, "
+        const field = document.querySelector('input[id^=launcher-query-]');
+        field.focus();field.select();
+        let trusted = false;
+        field.addEventListener('input', event => { trusted = event.isTrusted; }, {once:true});
+        return document.execCommand('insertText', false, '~') && trusted;
+    ") {
+        return Err("homeBrowserTrustedInput");
+    }
+    if !wait(|| evaluate(main, "
+        const field = document.querySelector('#mac-home-query');
+        const tag = document.querySelector('.mac-home-browser .panel-command-tag > span');
+        return field?.value?.startsWith('/') && field?.value?.endsWith('/') &&
+            tag?.textContent === 'open' && !document.querySelector('.launcher-view');
+    ")) {
+        return Err("homeBrowserOpenTagAndEditablePath");
+    }
+    if !evaluate(main, "return document.activeElement?.id === 'mac-home-query';") {
+        return Err("homeBrowserInputFocus");
+    }
+    stage("homeBrowserImmediateEntry");
+
+    if !input(main, "mac-home-query", fixture_path) || !enter(main, "mac-home-query") ||
+        !wait(|| evaluate(main, &format!("
+            return document.querySelector('#mac-home-query')?.value === {fixture_js} + '/' &&
+                document.querySelectorAll('#mac-home-list [role=option]').length === 125;
+        "))) {
+        return Err("homeBrowserAbsoluteDirectory");
+    }
+    if !wait(|| evaluate(main, "
+        const scroll = document.querySelector('.mac-home-scroll');
+        const viewport = scroll?.querySelector('[data-overlayscrollbars-viewport]');
+        if (!viewport || viewport.scrollHeight <= viewport.clientHeight ||
+            !scroll.querySelector('.os-scrollbar-vertical .os-scrollbar-handle')) return false;
+        viewport.scrollTop = viewport.scrollHeight;
+        return viewport.scrollTop > 0;
+    ")) {
+        return Err("homeBrowserScrollbar");
+    }
+    stage("homeBrowserLongListScrollable");
+
+    if !input(main, "mac-home-query", &format!("{fixture_path}/d")) || !wait(|| evaluate(main, "
+        return document.querySelectorAll('#mac-home-list [role=option]').length === 4;
+    ")) {
+        return Err("homeBrowserCompletionCandidates");
+    }
+    for name in ["Desktop", "Documents", "dotnet", "Downloads", "Desktop"] {
+        if !evaluate(main, "
+            const field = document.getElementById('mac-home-query');
+            return !field.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
+        ") || !wait(|| evaluate(main, &format!("
+            const field = document.getElementById('mac-home-query');
+            const row = document.querySelector('#mac-home-list [aria-selected=true]');
+            return field.value === {fixture_js} + '/{name}' && row?.textContent === '{name}';
+        "))) {
+            return Err("homeBrowserTabCycle");
+        }
+    }
+    if !enter(main, "mac-home-query") || !wait(|| evaluate(main, &format!("
+        return document.querySelector('#mac-home-query')?.value === {fixture_js} + '/Desktop/';
+    "))) {
+        return Err("homeBrowserCompletedDirectoryEnter");
+    }
+    stage("homeBrowserTabCycleAndEnter");
+    if !enter(main, "mac-home-query") || !wait(|| evaluate(main, &format!("
+        const input = document.querySelector('#mac-home-query');
+        return input.value === {fixture_js} + '/Desktop/Child/' && document.activeElement === input;
+    "))) {
+        return Err("homeBrowserRepeatedInputEnter");
+    }
+    stage("homeBrowserRepeatedInputEnter");
+
+    if !input(main, "mac-home-query", &format!("{fixture_path}/")) || !wait(|| evaluate(main, "
+        const row = [...document.querySelectorAll('#mac-home-list [role=option]')]
+            .find(row => row.textContent === 'Desktop');
+        if (!row) return false;
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+        return true;
+    ")) || !wait(|| evaluate(main, &format!("
+        return document.querySelector('#mac-home-query').value === {fixture_js} + '/Desktop/' &&
+            document.activeElement?.matches('#mac-home-list [role=option]') &&
+            document.activeElement?.textContent === 'Child';
+    "))) {
+        return Err("homeBrowserRetainsResultFocus");
+    }
+    if !evaluate(main, "
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+        return true;
+    ") || !wait(|| evaluate(main, &format!("
+        return document.querySelector('#mac-home-query').value === {fixture_js} + '/Desktop/Child/' &&
+            document.activeElement?.matches('#mac-home-list [role=option]') &&
+            document.activeElement?.textContent === 'entry.txt';
+    "))) {
+        return Err("homeBrowserRepeatedResultEnter");
+    }
+    stage("homeBrowserRepeatedResultEnter");
+
+    if !input(main, "mac-home-query", &format!("{fixture_path}/样")) || !wait(|| evaluate(main, "
+        const selected = document.querySelector('#mac-home-list [aria-selected=true]');
+        return selected?.textContent === '样本.png' && !!selected.querySelector('img') &&
+            !!document.querySelector('.mac-home-detail .find-preview-thumbnail');
+    ")) {
+        return Err("homeBrowserPreview");
+    }
+    stage("homeBrowserFilteredNativePreview");
+
+    if !evaluate(main, "
+        const field = document.getElementById('mac-home-query');
+        field.setSelectionRange(1, field.value.length);
+        return document.execCommand('delete', false) && field.value === '/';
+    ") || !wait(|| evaluate(main, "
+        const field = document.querySelector('#mac-home-query');
+        const rows = [...document.querySelectorAll('#mac-home-list [role=option]')];
+        return field?.value === '/' && rows.some(row => row.textContent === 'Users');
+    ")) {
+        return Err("homeBrowserRootDirectory");
+    }
+    stage("homeBrowserRootDirectory");
+    let parent = home.parent().and_then(|path| path.to_str()).ok_or("homeBrowserAccount")?;
+    let parent = format!("{}/", parent.trim_end_matches('/'));
+    let account = home.file_name().and_then(|name| name.to_str()).ok_or("homeBrowserAccount")?;
+    let expected_path = serde_json::to_string(&parent).map_err(|_| "homeBrowserAccount")?;
+    let expected_account = serde_json::to_string(account).map_err(|_| "homeBrowserAccount")?;
+    if !input(main, "mac-home-query", &parent) || !wait(|| evaluate(main, &format!("
+        const field = document.querySelector('#mac-home-query');
+        const rows = [...document.querySelectorAll('#mac-home-list [role=option]')];
+        return field?.value === {expected_path} && document.activeElement === field &&
+            rows.some(row => row.textContent === {expected_account});
+    "))) {
+        return Err("homeBrowserTrailingSlash");
+    }
+    stage("homeBrowserTrailingSlash");
+    if !evaluate(main, "
+        const field = document.getElementById('mac-home-query');
+        field.select();
+        return document.execCommand('delete', false) && field.value === '' && document.activeElement === field;
+    ") || !evaluate(main, "
+        const field = document.getElementById('mac-home-query');
+        return field.value === '' && !field.dispatchEvent(new KeyboardEvent('keydown',{
+            key:'Backspace',bubbles:true,cancelable:true
+        }));
+    ") || !wait(|| evaluate(main, "
+        return document.activeElement?.matches('input[id^=launcher-query-]') &&
+            document.activeElement.value === '' &&
+            !document.querySelector('.mac-home-browser');
+    ")) {
+        return Err("homeBrowserEmptyBackspace");
+    }
+    stage("homeBrowserEmptyBackspaceReturnedToLauncher");
+    Ok(())
+}
+
 fn builtin_inventory_drive(main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
     use crate::settings::{BuiltinFeature, SettingsStore};
     let features = [
@@ -511,6 +683,9 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
     }
     if std::env::var("UIPILOT_PROCESS_CONTROL_SMOKE").as_deref() == Ok("1") {
         return process_control_drive(&main, show);
+    }
+    if std::env::var("UIPILOT_HOME_BROWSER_SMOKE").as_deref() == Ok("1") {
+        return home_browser_drive(&main, show);
     }
     if providers::selected() { return providers::drive(app,&main,show); }
     if workbench::selected() { return workbench::drive(app, &main, show); }

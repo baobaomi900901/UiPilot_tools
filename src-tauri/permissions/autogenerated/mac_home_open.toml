@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mac-home-open"
+description = "Enables the mac_home_open command without any pre-configured scope."
+commands.allow = ["mac_home_open"]
+
+[[permission]]
+identifier = "deny-mac-home-open"
+description = "Denies the mac_home_open command without any pre-configured scope."
+commands.deny = ["mac_home_open"]

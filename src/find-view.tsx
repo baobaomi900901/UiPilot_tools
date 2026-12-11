@@ -3,48 +3,15 @@ import { App, Button, ConfigProvider, Input, Spin, Tooltip } from 'antd'
 import { File, FileSearch, Folder, ImageOff, Pin, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
+import { fileSize, fileType, modified } from './file-preview-format'
 import { FIND_CATEGORY_ORDER, type FindCore } from './find-core'
-import type { FileCategory, FileResultKind, FindDocumentsAccess, FindDocumentsOperation } from './protocol'
+import type { FileCategory, FindDocumentsAccess, FindDocumentsOperation } from './protocol'
 import { resolveUiColorScheme, uiThemeConfig } from './ui-theme'
 import { createContextActionsMenu, type ContextActionsMenu } from './context-actions-ui'
 
 const CATEGORY_LABELS: Record<FileCategory, string> = {
   all: '全部', folder: '文件夹', excel: 'Excel', word: 'Word', ppt: 'PPT',
   pdf: 'PDF', image: '图片', video: '视频', audio: '音频', archive: '压缩包',
-}
-
-const FILE_SIZE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
-
-function fileType(kind: FileResultKind, name: string): string {
-  if (kind === 'folder') return '文件夹'
-  const dot = name.lastIndexOf('.')
-  if (dot <= 0 || dot === name.length - 1) return '文件'
-  const extension = name.slice(dot + 1)
-  return extension.length <= 12 ? `${extension.toUpperCase()} 文件` : '文件'
-}
-
-function fileSize(kind: FileResultKind, sizeBytes: string | null): string {
-  if (kind === 'folder') return '--'
-  if (sizeBytes === null || !/^\d+$/.test(sizeBytes)) return '未知'
-
-  const bytes = BigInt(sizeBytes)
-  let unitIndex = 0
-  let divisor = 1n
-  while (bytes >= divisor * 1024n && unitIndex < FILE_SIZE_UNITS.length - 1) {
-    divisor *= 1024n
-    unitIndex += 1
-  }
-  if (unitIndex === 0) return `${bytes} ${FILE_SIZE_UNITS[unitIndex]}`
-
-  const hundredths = (bytes * 100n + divisor / 2n) / divisor
-  const whole = hundredths / 100n
-  const fraction = (hundredths % 100n).toString().padStart(2, '0').replace(/0+$/, '')
-  return `${whole}${fraction ? `.${fraction}` : ''} ${FILE_SIZE_UNITS[unitIndex]}`
-}
-
-function modified(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
 function documentsButton(access?: FindDocumentsAccess): { action: FindDocumentsOperation; title: string } {

@@ -51,6 +51,23 @@ fn decode(bytes: &[u8]) -> Option<String> {
     (url.len() <= 524_320).then_some(url)
 }
 
+#[cfg(not(feature = "macos-g0-validator"))]
+pub(crate) fn browse(root: &std::fs::File, identity: &crate::macos_find_identity::FindPathIdentity, path: &std::path::Path) -> Option<String> {
+    if identity.is_directory() || !(1..=MAX_INPUT).contains(&identity.size.try_into().ok()?)
+        || !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
+            ["png", "jpg", "jpeg"].iter().any(|allowed| allowed.eq_ignore_ascii_case(ext))) {
+        return None;
+    }
+    let _no_hydration = NoHydration::enter().ok()?;
+    let mut file = identity.open_read(root).ok()?;
+    let mut bytes = Vec::new();
+    (&mut file).take(MAX_INPUT + 1).read_to_end(&mut bytes).ok()?;
+    identity.check_open_file(&file).ok()?;
+    let thumbnail = decode(&bytes)?;
+    identity.revalidate(root).ok()?;
+    Some(thumbnail)
+}
+
 pub(crate) fn load(scope: &IndexedLocalScope, target: &AuthorizedFile, current: impl Fn() -> bool)
     -> Result<Option<String>, FindError> {
     let _no_hydration = NoHydration::enter()?;

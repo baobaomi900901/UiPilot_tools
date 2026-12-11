@@ -85,6 +85,7 @@ export interface LauncherCore {
   readonly endShare: () => Promise<void>
   readonly closeQuicklinks: () => void
   readonly closeProcessControl: () => void
+  readonly closeHomeBrowser: () => void
   readonly newQuicklink: () => void
   readonly closeNewQuicklink: () => void
   readonly selectQuicklink: (id: string) => void
@@ -219,6 +220,7 @@ interface Model {
   settingsTab: SettingsTabKey
   messageCenter: MessageCenterStateSnapshot
   launcherMode: 'applications' | 'files' | 'panel' | 'quicklinks'
+  homeBrowser?: true
   viewEpoch: number
   theme: ThemePreference
   invocationId?: string
@@ -964,6 +966,7 @@ function projectSnapshot(model: Model, compositionPreview?: readonly ViewResult[
     ...(panel === undefined ? {} : { panel }),
     ...(quicklinks === undefined ? {} : { quicklinks }),
     ...(model.processControl === undefined ? {} : { processControl: model.processControl }),
+    ...(model.homeBrowser ? { homeBrowser: true as const } : {}),
   })
 }
 
@@ -1315,6 +1318,20 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   function closeProcessControl(): void {
     if (!model.processControl) return
     model.processControl = undefined
+    publish(true)
+  }
+
+  function discardHomeBrowser(): boolean {
+    if (!model.homeBrowser) return false
+    model.homeBrowser = undefined
+    model.query = ''
+    model.queryControlValue = ''
+    return true
+  }
+
+  function closeHomeBrowser(): void {
+    if (!discardHomeBrowser()) return
+    scheduleSearch()
     publish(true)
   }
 
@@ -2268,6 +2285,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function beginSearch(submit = false, showPending = true, quietRefresh = false): void {
+    if (model.homeBrowser) return
     if (stableCommandTarget && (stableCommandOutputMode === 'panel' || (capabilities.platform === 'macos' && stableCommandOutputMode === 'window' && !submit))) { model.searchPending = false; return }
     retireResultActionSource()
     if (!quietRefresh) cancelMinuteRefresh()
@@ -2666,6 +2684,14 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     model.searchPending = false
     model.status = ''
     clearResults()
+    if (value === '~' && capabilities.platform === 'macos' && client.macHomeBrowser &&
+      model.invocationId && model.view === 'launcher' && model.launcherMode === 'applications' &&
+      !model.image && !model.mainResultCommand && !model.hidePending && !model.executePending) {
+      cancelSlashSearch()
+      model.homeBrowser = true
+      publish(true)
+      return
+    }
     if (value !== '/find' && fileCommand(value) !== null) model.commandHint = '请输入信息回车'
     scheduleSearch()
     publish(true)
@@ -2826,6 +2852,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     source: 'native' | 'local',
   ): void {
     discardImage()
+    discardHomeBrowser()
     commandEntryToken++
     stableCommandTarget = undefined
     stableBuiltinTarget = undefined
@@ -3082,6 +3109,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     if (shareLocked()) return
     if (destroyed) return
     const queryControl = record.control === model.queryControl
+    if (queryControl && model.homeBrowser) return
     const mainResultControl = record.control === model.mainResultCommand?.suffix.key
     const panelControl = record.control === model.panel?.suffix.key
     const settingsControl = findTextControl(record.control) !== undefined
@@ -3578,11 +3606,12 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     const discardedPanel = discardPanelUi()
     const discardedQuicklinks = discardQuicklinksUi()
     const discardedProcesses = model.processControl !== undefined
+    const discardedHomeBrowser = discardHomeBrowser()
     model.processControl = undefined
     const wasHiding = model.hidePending
     model.hidePending = false
     const resetView = resetHiddenNonLauncherView()
-    publish(discardedImage || retiredActions || discardedPanel || discardedQuicklinks || discardedProcesses || wasHiding || resetView)
+    publish(discardedImage || retiredActions || discardedPanel || discardedQuicklinks || discardedProcesses || discardedHomeBrowser || wasHiding || resetView)
   }
 
   let recordingQueue: Promise<void> = Promise.resolve()
@@ -4547,6 +4576,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       if (destroyed || captured.token !== hideToken || captured.epoch !== model.viewEpoch) return
       model.hidePending = false
       discardPanelUi()
+      discardHomeBrowser()
       resetHiddenNonLauncherView()
       publish(true)
     } catch (error) {
@@ -4626,6 +4656,10 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   function keyDown(key: 'ArrowUp' | 'ArrowDown' | 'Enter' | 'Escape', isComposing: boolean, repeat = false): void {
     if (shareLocked()) { if (key === 'Escape' && !isComposing && !repeat) void endShare(); return }
     if (destroyed || isComposing || composition?.preview) return
+    if (model.homeBrowser) {
+      if (key === 'Escape') closeHomeBrowser()
+      return
+    }
     if (model.processControl) {
       if (key === 'Escape') closeProcessControl()
       return
@@ -5024,6 +5058,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     closePanel,
     closeQuicklinks,
     closeProcessControl,
+    closeHomeBrowser,
     newQuicklink,
     closeNewQuicklink,
     selectQuicklink,

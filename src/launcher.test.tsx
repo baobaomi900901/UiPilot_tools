@@ -27,6 +27,7 @@ import * as nativeInput from './native-input'
 // @ts-expect-error Vite supplies the raw source module in Vitest.
 import nativeInputSource from './native-input.ts?raw'
 import { LauncherView } from './launcher-view'
+import type { MacHomeBrowserClient } from './macos-home-browser-client'
 import { HotkeyRecorderInput } from './hotkey-recorder-input'
 // @ts-expect-error Vite supplies the raw source module in Vitest.
 import launcherViewSource from './launcher-view.tsx?raw'
@@ -13858,4 +13859,209 @@ it('refreshes the current Mac query when authenticated presentation roles arrive
     core.destroy()
     expect(stop).toHaveBeenCalledOnce()
   }
+})
+
+describe('macOS home browser', () => {
+  const entry = (name: string, directory = false) => ({
+    name, id: name, directory, sizeBytes: directory ? null : '74', createdAt: null, modifiedAt: null,
+  })
+  const home = {
+    path: '/Users/test',
+    entries: [
+      entry('Downloads', true), entry('Documents', true), entry('dotnet', true),
+      entry('Desktop', true), entry('说明.txt'),
+    ],
+    partial: false,
+  }
+  const fileField = (host: HTMLElement) => host.querySelector<HTMLInputElement>('#mac-home-query')!
+
+  function change(input: HTMLInputElement, value: string) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }))
+  }
+
+  function press(input: Element, key: string, options?: KeyboardEventInit): boolean {
+    return input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }))
+  }
+
+  function enterHome(core: ReturnType<typeof createLauncherCore>) {
+    core.text({ control: core.getSnapshot().queryControl, kind: 'ordinaryInput', inputType: 'insertText', value: '~' })
+  }
+
+  it('cycles the original Tab candidates, commits editable directories and opens a pasted absolute file path', async () => {
+    installMatchMedia(false)
+    const fake = fakeClient()
+    const browser: MacHomeBrowserClient = {
+      list: vi.fn(async (_id, path) => {
+        if (path === '/Users/test/Desktop') return { path, entries: [entry('预算.txt')], partial: false }
+        if (path === '/') return { path, entries: [entry('Users', true), entry('System', true)], partial: false }
+        if (path === '/Users') return { path, entries: [entry('test', true), entry('Shared', true)], partial: false }
+        if (path === '/Users/test') return home
+        if (path === '/private/tmp/report.txt') throw 'notDirectory'
+        return home
+      }),
+      artwork: vi.fn(async () => []),
+      open: vi.fn(async () => {}),
+    }
+    fake.client.macHomeBrowser = browser
+    const core = createLauncherCore(fake.client, undefined, { ...previewCapabilities, platform: 'macos' })
+    await core.start()
+    const view = await mountLauncherView(core)
+    try {
+      await act(async () => fake.emit(shown('1')))
+      vi.mocked(fake.client.searchApps).mockClear()
+      await act(async () => enterHome(core))
+      const field = fileField(view.host)
+      expect(field.value).toBe('/Users/test/')
+      expect(document.activeElement).toBe(field)
+      expect(view.host.querySelector('.panel-command-tag > span')?.textContent).toBe('open')
+      expect(fake.client.searchApps).not.toHaveBeenCalled()
+
+      await act(async () => change(field, '/Users/test/d'))
+      expect(view.host.querySelectorAll('.mac-home-list [role="option"]')).toHaveLength(4)
+      for (const name of ['Desktop', 'Documents', 'dotnet', 'Downloads', 'Desktop']) {
+        await act(async () => expect(press(field, 'Tab')).toBe(false))
+        expect(field.value).toBe('/Users/test/' + name)
+        expect(view.host.querySelector('.mac-home-detail h2')?.textContent).toBe(name)
+        expect(view.host.querySelectorAll('.mac-home-list [role="option"]')).toHaveLength(4)
+      }
+      expect(browser.list).toHaveBeenCalledTimes(1)
+      await act(async () => press(field, 'Enter'))
+      expect(field.value).toBe('/Users/test/Desktop/')
+      expect(browser.list).toHaveBeenCalledWith('1', '/Users/test/Desktop', 'Desktop')
+      const result = view.host.querySelector('#mac-home-list [role="option"]')!
+      await act(async () => press(result, 'Enter'))
+      expect(browser.open).toHaveBeenCalledWith('1', '/Users/test/Desktop', entry('预算.txt'))
+
+      await act(async () => expect(press(field, 'Backspace')).toBe(true))
+      await act(async () => change(field, '/'))
+      await act(async () => expect(press(field, 'Tab')).toBe(true))
+      const names = () => [...view.host.querySelectorAll('.mac-home-list [role="option"]')].map(row => row.textContent)
+      await act(async () => vi.waitFor(() => expect(browser.list).toHaveBeenCalledWith('1', '/', undefined)))
+      expect(field.value).toBe('/')
+      expect(names()).toEqual(['System', 'Users'])
+
+      const users = [...view.host.querySelectorAll<HTMLButtonElement>('#mac-home-list [role="option"]')].find(row => row.textContent === 'Users')!
+      await act(async () => { users.focus(); press(users, 'Enter') })
+      expect(field.value).toBe('/Users/')
+      expect(names()).toEqual(['Shared', 'test'])
+      expect(document.activeElement?.textContent).toBe('Shared')
+      await act(async () => press(document.activeElement!, 'ArrowDown'))
+      expect(document.activeElement?.textContent).toBe('test')
+      await act(async () => press(document.activeElement!, 'Enter'))
+      expect(field.value).toBe('/Users/test/')
+      expect(document.activeElement?.textContent).toBe('Desktop')
+
+      await act(async () => { field.focus(); change(field, '/Users/t') })
+      expect(browser.list).toHaveBeenCalledWith('1', '/Users', undefined)
+      expect(names()).toEqual(['test'])
+      await act(async () => press(field, 'Tab'))
+      await act(async () => press(field, 'Enter'))
+      expect(field.value).toBe('/Users/test/')
+      expect(document.activeElement).toBe(field)
+      expect(view.host.querySelector('#mac-home-list [aria-selected="true"]')?.textContent).toBe('Desktop')
+      await act(async () => press(field, 'Enter'))
+      expect(field.value).toBe('/Users/test/Desktop/')
+      expect(browser.open).toHaveBeenCalledTimes(1)
+
+      await act(async () => change(field, '/private/tmp/report.txt'))
+      await act(async () => press(field, 'Enter'))
+      expect(browser.open).toHaveBeenCalledWith('1', '/private/tmp', { name: 'report.txt' })
+
+      await act(async () => change(field, ''))
+      expect(view.host.querySelector('.mac-home-browser')).not.toBeNull()
+      await act(async () => press(field, 'Backspace', { repeat: true }))
+      expect(view.host.querySelector('.mac-home-browser')).not.toBeNull()
+      await act(async () => press(field, 'Backspace', { isComposing: true }))
+      expect(view.host.querySelector('.mac-home-browser')).not.toBeNull()
+      await act(async () => expect(press(field, 'Backspace')).toBe(false))
+      expect(view.host.querySelector('.mac-home-browser')).toBeNull()
+      expect(document.activeElement).toBe(view.host.querySelector('input[id^="launcher-query"]'))
+      expect(fake.client.hideLauncher).not.toHaveBeenCalled()
+    } finally {
+      await view.unmount()
+      core.destroy()
+    }
+  })
+
+  it('starts directory lookups as paths change and skips late listings from an older path', async () => {
+    installMatchMedia(false)
+    const fake = fakeClient()
+    let resolveUsers!: (result: typeof home) => void
+    const browser: MacHomeBrowserClient = {
+      list: vi.fn<MacHomeBrowserClient['list']>(async (_id, path) => {
+        if (path === '/Users') return new Promise<typeof home>(resolve => { resolveUsers = resolve })
+        if (path === '/private/tmp') return { path, entries: [entry('result.txt'), entry('other.txt')], partial: false }
+        return home
+      }),
+      artwork: vi.fn(async () => []),
+      open: vi.fn(async () => {}),
+    }
+    fake.client.macHomeBrowser = browser
+    const core = createLauncherCore(fake.client, undefined, { ...previewCapabilities, platform: 'macos' })
+    await core.start()
+    const view = await mountLauncherView(core)
+    try {
+      await act(async () => fake.emit(shown('1')))
+      await act(async () => enterHome(core))
+      const field = fileField(view.host)
+      await act(async () => change(field, '/Users/t'))
+      expect(browser.list).toHaveBeenCalledWith('1', '/Users', undefined)
+      await act(async () => change(field, '/Users/te'))
+      expect(browser.list).toHaveBeenCalledTimes(2)
+      await act(async () => change(field, '/private/tmp/res'))
+      expect(browser.list).toHaveBeenCalledWith('1', '/private/tmp', undefined)
+      expect(view.host.querySelector('#mac-home-list [aria-selected="true"]')?.textContent).toBe('result.txt')
+      await act(async () => resolveUsers({ ...home, path: '/Users', entries: [entry('test', true)] }))
+      expect(field.value).toBe('/private/tmp/res')
+      expect(view.host.querySelector('#mac-home-list [aria-selected="true"]')?.textContent).toBe('result.txt')
+    } finally {
+      await view.unmount()
+      core.destroy()
+    }
+  })
+
+  it('ignores a prior listing after closing and reopening the browser', async () => {
+    installMatchMedia(false)
+    const fake = fakeClient()
+    let resolvePrior!: (result: typeof home) => void
+    fake.client.macHomeBrowser = {
+      list: vi.fn<MacHomeBrowserClient['list']>()
+        .mockImplementationOnce(() => new Promise(resolve => { resolvePrior = resolve }))
+        .mockResolvedValue(home),
+      artwork: vi.fn(async () => []),
+      open: vi.fn(async () => {}),
+    }
+    const core = createLauncherCore(fake.client, undefined, { ...previewCapabilities, platform: 'macos' })
+    await core.start()
+    const view = await mountLauncherView(core)
+    try {
+      await act(async () => fake.emit(shown('1')))
+      await act(async () => enterHome(core))
+      await act(async () => press(fileField(view.host), 'Escape'))
+      await act(async () => enterHome(core))
+      expect(fileField(view.host).value).toBe('/Users/test/')
+      await act(async () => resolvePrior({ ...home, path: '/stale' }))
+      expect(fileField(view.host).value).toBe('/Users/test/')
+      await act(async () => fake.emitHidden())
+      expect(view.host.querySelector('.mac-home-browser')).toBeNull()
+    } finally {
+      await view.unmount()
+      core.destroy()
+    }
+  })
+
+  it('keeps the tilde in the regular Windows query', async () => {
+    const fake = fakeClient()
+    fake.client.macHomeBrowser = { list: vi.fn(), artwork: vi.fn(), open: vi.fn() }
+    const core = createLauncherCore(fake.client)
+    await core.start()
+    try {
+      fake.emit(shown('1'))
+      core.text({ control: core.getSnapshot().queryControl, kind: 'ordinaryInput', inputType: 'insertText', value: '~' })
+      expect(core.getSnapshot().query).toBe('~')
+      expect(core.getSnapshot().homeBrowser).toBeUndefined()
+      expect(fake.client.macHomeBrowser.list).not.toHaveBeenCalled()
+    } finally { core.destroy() }
+  })
 })

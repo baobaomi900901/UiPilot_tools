@@ -48,6 +48,7 @@ import { AppVersion } from './app-version'
 import { createContextActionsMenu, type ContextActionsMenu, type ContextAction } from './context-actions-ui.js'
 import { OverlayScrollbarsComponent } from 'overlayscrollbars-react'
 import { launcherScrollbarOptions } from './launcher-scrollbar'
+import { MacHomeBrowser, type MacHomeBrowserHandle } from './macos-home-browser'
 
 import { launcherResultGroup, sameFavoriteTarget, type HotkeyRecordingPhase, type LauncherCore } from './launcher-core'
 import { CredentialSettings, type CredentialSettingsHandle, type CredentialSettingsStatus } from './credential-settings'
@@ -198,6 +199,7 @@ function BoundInput({ core, control, imagePaste = false, consumeText, macResultN
 
 function CommandTag({
   commandLabel,
+  prefix = '/',
   glyph,
   tabIndex = -1,
   className = '',
@@ -207,6 +209,7 @@ function CommandTag({
   onClose,
 }: {
   commandLabel: string
+  prefix?: string
   glyph?: ReactNode
   tabIndex?: number
   className?: string
@@ -221,7 +224,7 @@ function CommandTag({
       role="group"
       aria-label={`command ${commandLabel}`}
     >
-      <span>{glyph}/{commandLabel}</span>
+      <span>{glyph}{prefix}{commandLabel}</span>
       <Tooltip title={exitTitle}>
         <Button
           aria-label={exitLabel}
@@ -381,7 +384,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     operationsMenu.current?.close(false)
     panelMenuTicket.current = null
     setOperationsError('')
-  }, [snapshot.invocationId, snapshot.viewEpoch, snapshot.querySequence, snapshot.results[snapshot.selectedIndex]?.key, snapshot.panel?.sessionEpoch, snapshot.panel?.suffix])
+  }, [snapshot.invocationId, snapshot.viewEpoch, snapshot.querySequence, snapshot.results[snapshot.selectedIndex]?.key, snapshot.panel?.sessionEpoch, snapshot.panel?.suffix, snapshot.homeBrowser])
   const quicklinksInputRef = useRef<HTMLInputElement | null>(null)
   const quicklinkItemRefs = useRef(new Map<string, HTMLButtonElement>())
   const quicklinksEditorRef = useRef<HTMLElement | null>(null)
@@ -565,7 +568,10 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const processControl = snapshot.view === 'launcher' ? snapshot.processControl : undefined
   const processPage = useRef<ProcessControlPageHandle>(null)
   const [processStatus, setProcessStatus] = useState<ProcessStatus>()
-  const panelActive = Boolean(panel || quicklinks || processControl)
+  const homeBrowser = snapshot.view === 'launcher' && snapshot.homeBrowser && core.client.macHomeBrowser
+  const homePage = useRef<MacHomeBrowserHandle>(null)
+  const [homeStatus, setHomeStatus] = useState('')
+  const panelActive = Boolean(panel || quicklinks || processControl || homeBrowser)
   const clearQuicklinksStatus = useCallback(() => {
     if (quicklinksStatusTimer.current !== undefined) {
       window.clearTimeout(quicklinksStatusTimer.current)
@@ -975,6 +981,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const status =
     operationsError ||
     (processControl && processStatus?.message) ||
+    (homeBrowser && homeStatus) ||
     macPluginFeedback?.message ||
     macQuicklinksFeedback?.message ||
     (snapshot.view === 'settings' && activeSettingsTab === 'credentials'
@@ -1045,6 +1052,17 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       context.push(...actions.context.map(fromPage))
       global.push(...actions.global.map(fromPage))
     }
+    if (homeBrowser && homePage.current) {
+      const actions = homePage.current.actions()
+      const fromHome = (action: ContextAction): ContextAction => ({
+        ...action, run: () => {
+          const current = core.getSnapshot()
+          if (current.homeBrowser && current.invocationId === snapshot.invocationId) return action.run()
+        },
+      })
+      context.push(...(actions.context ?? []).map(fromHome))
+      global.push(...(actions.global ?? []).map(fromHome))
+    }
     if (quicklinks) {
       global.push({ id: 'new-link', title: '新建快捷链接', shortcut: primaryShortcutLabel(core.capabilities.platform, 'N'), icon: 'plus', run: core.newQuicklink })
       if (quicklinksDraftActive) context.push({ id: 'save-link', title: '保存快捷链接', icon: 'save', run: () => core.saveQuicklink() })
@@ -1054,7 +1072,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     if (launcherResultsActive && statusResult && canOpenPluginDetails(statusResult)) {
       global.push({ id: 'plugin-settings', title: '查看所选插件详情', icon: 'eye', run: owned(() => openPluginDetails(statusResult)) })
     }
-    global.push({ id: 'hide', title: '隐藏窗口', shortcut: processControl ? undefined : 'Esc', icon: 'close', run: () => { if (snapshot.view === 'settings' && activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(core.requestHide); else core.requestHide() } })
+    global.push({ id: 'hide', title: '隐藏窗口', shortcut: processControl || homeBrowser ? undefined : 'Esc', icon: 'close', run: () => { if (snapshot.view === 'settings' && activeSettingsTab === 'plugins' && macPluginManagementRef.current) macPluginManagementRef.current.requestLeave(core.requestHide); else core.requestHide() } })
     setOperationsOpen(true)
     menu.open({ context, global }, { primaryModifier: core.capabilities.platform === 'macos' ? 'meta' : 'control', bottom: 44, onClose: () => setOperationsOpen(false) })
   }
@@ -1151,10 +1169,11 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       }
       return
     }
-    if (processControl && event.key === 'Escape' && !composing(event)) {
+    if ((processControl || homeBrowser) && event.key === 'Escape' && !composing(event)) {
       event.preventDefault()
       event.stopPropagation()
-      processPage.current?.back()
+      if (homeBrowser) { if (!event.repeat) core.closeHomeBrowser() }
+      else processPage.current?.back()
       return
     }
     if (!launcherResultsActive) return
@@ -2744,6 +2763,11 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               commandTag={<CommandTag commandLabel="kill" className="process-command-tag"
                 glyph={<SquareActivity aria-hidden size={16} />} tabIndex={0}
                 exitLabel="退出 /kill" exitTitle="返回启动器" onClose={() => processPage.current?.back()} />} />
+              : homeBrowser && snapshot.invocationId ? <MacHomeBrowser
+                key={snapshot.invocationId} ref={homePage} invocationId={snapshot.invocationId}
+                client={homeBrowser} close={core.closeHomeBrowser} onStatus={setHomeStatus}
+                commandTag={<CommandTag commandLabel="open" prefix="" tabIndex={0}
+                  exitLabel="退出文件浏览" exitTitle="返回启动器" onClose={core.closeHomeBrowser} />} />
               : snapshot.view === 'launcher' ? (quicklinksPanel ?? panelLauncher ?? filePanel ?? launcher)
               : (publicPluginDetailView ?? settingsView)}
           </div>

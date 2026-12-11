@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mac-home-list"
+description = "Enables the mac_home_list command without any pre-configured scope."
+commands.allow = ["mac_home_list"]
+
+[[permission]]
+identifier = "deny-mac-home-list"
+description = "Denies the mac_home_list command without any pre-configured scope."
+commands.deny = ["mac_home_list"]

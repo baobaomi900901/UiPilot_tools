@@ -10,6 +10,8 @@ mod documents;
 #[path = "macos_find_thumbnail.rs"]
 mod thumbnail;
 pub(crate) use thumbnail::load as load_thumbnail;
+#[cfg(not(feature = "macos-g0-validator"))]
+pub(crate) use thumbnail::browse as browse_thumbnail;
 pub(crate) use documents::DocumentsGrant;
 #[cfg(all(feature = "macos-find-preview", not(feature = "macos-find-system-qa")))]
 pub(crate) use documents::documents_directory_url;
@@ -142,7 +144,27 @@ struct Root {
     anchor: Option<system_qa::MountAnchor>,
 }
 
-fn open_directory(path: &Path) -> Result<File, FindError> {
+pub(crate) fn account_home() -> Result<(libc::uid_t, PathBuf), FindError> {
+    use std::{ffi::CStr, mem::MaybeUninit, ptr};
+
+    // Use the account record of the GUI process, independent of HOME overrides.
+    let (uid, effective) = unsafe { (libc::getuid(), libc::geteuid()) };
+    if uid == 0 || uid != effective { return Err(FindError::Denied); }
+    let mut entry = MaybeUninit::<libc::passwd>::uninit();
+    let mut buffer = vec![0; 16 * 1024];
+    let mut found = ptr::null_mut();
+    // SAFETY: libc writes the record and its strings into these live buffers.
+    let status = unsafe {
+        libc::getpwuid_r(uid, entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &mut found)
+    };
+    if status != 0 || found.is_null() { return Err(FindError::Unavailable); }
+    let record = unsafe { &*found };
+    if record.pw_uid != uid || record.pw_dir.is_null() { return Err(FindError::Denied); }
+    let path = unsafe { CStr::from_ptr(record.pw_dir) };
+    Ok((uid, PathBuf::from(OsString::from_vec(path.to_bytes().to_vec()))))
+}
+
+pub(crate) fn open_directory(path: &Path) -> Result<File, FindError> {
     if !path.is_absolute() { return Err(FindError::Denied); }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut fd = open("/", flags, Mode::empty()).map_err(|_| FindError::Denied)?;

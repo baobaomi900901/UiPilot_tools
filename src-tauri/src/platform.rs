@@ -70,6 +70,8 @@ mod macos_panel_sharing;
 mod macos_command_tap;
 #[cfg(target_os = "macos")]
 mod macos_host;
+#[cfg(all(target_os = "macos", not(feature = "macos-g0-validator")))]
+mod macos_home_browser;
 #[cfg(target_os = "macos")]
 mod macos_plugin_management;
 #[cfg(target_os = "macos")]

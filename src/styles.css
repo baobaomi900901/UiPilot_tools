@@ -3320,3 +3320,110 @@ label,
 
 .process-stop-path { color: var(--uipilot-ui-muted-foreground); overflow-wrap: anywhere; }
 .process-control-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+.mac-home-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  app-region: no-drag;
+}
+
+.mac-home-scroll,
+.mac-home-detail-scroll {
+  min-width: 0;
+  min-height: 0;
+  --result-scrollbar-thumb: var(--uipilot-ui-scrollbar);
+}
+
+.mac-home-detail-scroll {
+  border-inline-start: 1px solid var(--uipilot-ui-border);
+}
+
+.mac-home-list {
+  padding: 6px 14px 6px 8px;
+}
+
+.mac-home-list [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--uipilot-ui-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.mac-home-list [role="option"]:not([aria-selected="true"]):hover {
+  background: var(--uipilot-ui-muted);
+}
+
+.mac-home-list [aria-selected="true"] {
+  background: var(--uipilot-ui-selection);
+  box-shadow: inset 0 0 0 1px var(--uipilot-ui-selection-border);
+}
+
+.mac-home-list [role="option"]:focus-visible {
+  outline: 2px solid var(--uipilot-ui-ring);
+  outline-offset: -2px;
+}
+
+.mac-home-list bdi,
+.mac-home-detail h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mac-home-entry-art {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--uipilot-ui-muted-foreground);
+}
+
+.mac-home-entry-art img,
+.mac-home-entry-art svg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.mac-home-detail {
+  display: block;
+  padding: 12px 14px;
+  overflow: visible;
+  background: transparent;
+  border: 0;
+}
+
+.mac-home-detail h2 {
+  margin: 0 0 8px;
+}
+
+.mac-home-detail .find-preview-media {
+  max-height: 148px;
+}
+
+.mac-home-detail .mac-home-entry-art {
+  width: 64px;
+  height: 64px;
+}
+
+.mac-home-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 20px 14px;
+  color: var(--uipilot-ui-muted-foreground);
+  text-align: center;
+}

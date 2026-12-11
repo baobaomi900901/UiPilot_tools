@@ -1,5 +1,6 @@
 import { createMacPluginManagementClient } from './macos-plugin-management-client'
 import { createMacLoginItemClient } from './macos-login-item'
+import { createMacHomeBrowserClient } from './macos-home-browser-client'
 import { parsePublicPluginDiagnostics } from './protocol'
 import { createCredentialClient } from './credential-client'
 import { invoke } from '@tauri-apps/api/core'
@@ -51,6 +52,7 @@ const trayRecovery = new URLSearchParams(window.location.search).get('uipilotTra
 const startupArgs: [] | [{ trayRecovery: string }] = trayRecovery ? [{ trayRecovery }] : []
 
 export const client: LauncherClient = {
+  macHomeBrowser: createMacHomeBrowserClient(invoke),
   macLauncherImage: {
     commands: (invocationId, sequence) => invoke('list_macos_launcher_image_commands', { invocationId, sequence }),
     import: (invocationId, sequence, source, displayedImageId, panelEpoch) => invoke('import_macos_launcher_image', { invocationId, sequence, source, displayedImageId, ...(panelEpoch ? {panelEpoch} : {}) }),

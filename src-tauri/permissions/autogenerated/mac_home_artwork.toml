@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mac-home-artwork"
+description = "Enables the mac_home_artwork command without any pre-configured scope."
+commands.allow = ["mac_home_artwork"]
+
+[[permission]]
+identifier = "deny-mac-home-artwork"
+description = "Denies the mac_home_artwork command without any pre-configured scope."
+commands.deny = ["mac_home_artwork"]

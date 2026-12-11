@@ -114,6 +114,11 @@ pub(crate) fn process_icon(bundle: &Path) -> Option<String> {
     bundle_icon(bundle, &info)
 }
 
+#[cfg(not(feature = "macos-g0-validator"))]
+pub(crate) fn file_icon(path: &Path) -> Option<String> {
+    icon::asset(path)
+}
+
 pub(crate) fn process_chinese_name(executable: &Path) -> Option<String> {
     let bin = executable.parent()?;
     let contents = bin.parent()?;

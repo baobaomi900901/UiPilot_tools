@@ -708,6 +708,9 @@ pub fn run() {
         .manage(crate::macos_launcher_image_session::Images::default())
         .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::native()))
         .invoke_handler(tauri::generate_handler![
+            #[cfg(not(feature = "macos-g0-validator"))] crate::macos_home_browser::mac_home_list,
+            #[cfg(not(feature = "macos-g0-validator"))] crate::macos_home_browser::mac_home_artwork,
+            #[cfg(not(feature = "macos-g0-validator"))] crate::macos_home_browser::mac_home_open,
             crate::macos_builtin_management::list_macos_builtin_features,
             crate::macos_builtin_management::set_macos_builtin_enabled,
             #[cfg(feature="macos-plugin-runtime-acceptance")]
