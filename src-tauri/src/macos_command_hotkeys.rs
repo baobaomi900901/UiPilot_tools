@@ -476,7 +476,7 @@ mod tests {
         let mut presentation = super::super::Presentation::default();
         presentation.ready = true;
         let id = presentation.request_show().unwrap();
-        assert!(presentation.begin_present(id));
+        assert!(presentation.begin_present(id, false));
         let epoch = presentation.recording_epoch;
         assert!(super::can_deliver(&presentation, epoch));
         assert!(presentation.set_recording(id, true));

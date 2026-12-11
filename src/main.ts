@@ -8,6 +8,7 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
 import { createElement } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 
 import { createFindCore } from './find-core'
@@ -322,28 +323,37 @@ export function currentWindowLabel(): string {
 const host = document.querySelector<HTMLElement>('#app')
 if (!host) throw new Error('Missing application root')
 
-const listenWindowsShown: LauncherClient['listenShown'] = async (handler) => {
-  const unlistenShown = await client.listenShown(handler)
-  try {
-    const unlistenPrepare = await listen('launcher://prepare', event => {
-      const payload = parseLauncherShown(event.payload)
-      if (!payload) return
-      handler(payload)
-      // React commits the new view and its layout effects before the native
-      // host reveals the surface for this invocation.
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        void invoke('launcher_hidden_painted', { invocationId: payload.invocationId }).catch(() => {})
-      }))
-    })
-    return () => { unlistenPrepare(); unlistenShown() }
-  } catch (error) {
-    unlistenShown()
-    throw error
+function listenPreparedShown(platform: HostCapabilities['platform']): LauncherClient['listenShown'] {
+  return async (handler) => {
+    const unlistenShown = await client.listenShown(handler)
+    try {
+      const unlistenPrepare = await listen('launcher://prepare', event => {
+        const payload = parseLauncherShown(event.payload)
+        if (!payload) return
+        if (platform === 'macos') {
+          // Hidden WKWebViews may suspend rAF. Commit React now, then let the
+          // native WebKit snapshot completion gate the first visible frame.
+          flushSync(() => handler(payload))
+          void invoke('launcher_hidden_painted', { invocationId: payload.invocationId }).catch(() => {})
+          return
+        }
+        handler(payload)
+        // React commits the new view and its layout effects before the native
+        // host reveals the surface for this invocation.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          void invoke('launcher_hidden_painted', { invocationId: payload.invocationId }).catch(() => {})
+        }))
+      })
+      return () => { unlistenPrepare(); unlistenShown() }
+    } catch (error) {
+      unlistenShown()
+      throw error
+    }
   }
 }
 
 function mountMain(host: HTMLElement, capabilities: HostCapabilities) {
-  const launcherClient = capabilities.platform === 'windows' ? { ...client, listenShown: listenWindowsShown } : client
+  const launcherClient = { ...client, listenShown: listenPreparedShown(capabilities.platform) }
   const core = createLauncherCore(launcherClient, undefined, capabilities)
   const panelFocusListenerReady = core.preparePanelHostInputFocusListener()
   let settleReady!: (result: 'ready' | 'failed') => void

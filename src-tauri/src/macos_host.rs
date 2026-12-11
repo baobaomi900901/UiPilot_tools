@@ -36,6 +36,7 @@ struct Presentation {
     quitting: bool,
     invocation: u64,
     visible: Option<u64>,
+    preparing: Option<u64>,
     focused: Option<u64>,
     recording: Option<u64>,
     recording_epoch: u64,
@@ -59,10 +60,11 @@ impl Presentation {
         self.ready = true;
         if self.pending { self.request_show() } else { None }
     }
-    fn begin_present(&mut self, id: u64) -> bool {
+    fn begin_present(&mut self, id: u64, wait_for_paint: bool) -> bool {
         if self.quitting || self.invocation != id { return false; }
         self.settings_pin = None;
-        self.visible = Some(id);
+        self.visible = (!wait_for_paint).then_some(id);
+        self.preparing = wait_for_paint.then_some(id);
         self.focused = None;
         self.recording = None;
         true
@@ -70,6 +72,17 @@ impl Presentation {
 
     fn owns(&self, id: u64) -> bool {
         !self.quitting && self.visible == Some(id) && self.invocation == id
+    }
+
+    fn awaiting_paint(&self, id: u64) -> bool {
+        !self.quitting && self.invocation == id && self.preparing == Some(id)
+    }
+
+    fn finish_paint(&mut self, id: u64) -> bool {
+        if !self.awaiting_paint(id) { return false; }
+        self.preparing = None;
+        self.visible = Some(id);
+        true
     }
 
     fn set_recording(&mut self, id: u64, armed: bool) -> bool {
@@ -100,14 +113,15 @@ impl Presentation {
     }
 
     fn just_dismissed(&self, id: u64) -> bool {
-        !self.quitting && self.invocation == id && self.visible.is_none()
+        !self.quitting && self.invocation == id && self.visible.is_none() && self.preparing.is_none()
     }
 
     fn retire(&mut self, id: u64) {
-        if self.visible == Some(id) {
+        if self.visible == Some(id) || self.preparing == Some(id) {
             self.return_application = None;
             self.settings_pin = None;
             self.visible = None;
+            self.preparing = None;
             self.focused = None;
             self.recording = None;
         }
@@ -181,10 +195,14 @@ pub(crate) fn main_invocation_current(app: &AppHandle, id: u64) -> bool {
 // A queued blur or application completion can only hide its own presentation.
 pub(crate) fn hide_if_current(app: &AppHandle, id: u64) -> Result<(), ()> {
     let state = app.state::<Mutex<Presentation>>();
-    if !state.lock().expect("presentation state").owns(id) { return Ok(()); }
+    let preparing = {
+        let p = state.lock().expect("presentation state");
+        if !p.owns(id) && !p.awaiting_paint(id) { return Ok(()); }
+        p.awaiting_paint(id)
+    };
     let window = app.get_webview_window("main").ok_or(())?;
     crate::macos_plugin_management::hide_page(app);
-    window.hide().map_err(|_| ())?;
+    if !preparing { window.hide().map_err(|_| ())?; }
     finish_hidden(app, id, &window)
 }
 
@@ -307,11 +325,19 @@ fn configure_launcher_spaces(window: &WebviewWindow) -> tauri::Result<()> {
 fn present(app: &AppHandle, id: u64) {
     let Some(window) = app.get_webview_window("main") else { return; };
     let state = app.state::<Mutex<Presentation>>();
+    let mut event = serde_json::json!({
+        "invocationId": id.to_string(), "target": "launcher", "notice": null
+    });
+    if let Some(entry) = command_hotkeys::entry_for(app, id) { event["commandEntry"] = serde_json::json!(entry); }
+    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
+    if let Some(label) = selection_hotkey::label_for(app,id) { event["macSelectionCommand"] = label.into(); }
+    let prepare = event.get("commandEntry").is_none() && event.get("macSelectionCommand").is_none()
+        && !window.is_visible().unwrap_or(true);
     let front = NSWorkspace::sharedWorkspace().frontmostApplication();
     let host = NSRunningApplication::currentApplication();
     {
         let mut presentation = state.lock().expect("presentation state");
-        if !presentation.begin_present(id) { return; }
+        if !presentation.begin_present(id, prepare) { return; }
         // A repeated invocation while we own focus keeps the external app from the first show.
         if front.as_deref() != Some(&*host) {
             presentation.return_application = front;
@@ -321,17 +347,72 @@ fn present(app: &AppHandle, id: u64) {
     if let Err(error) = position_on_active_display(&window) {
         eprintln!("UiPilot: could not position launcher: {error}");
     }
-    // Window level alone cannot cross into another application's full-screen
-    // Space. Configure participation before show/focus so activation stays there.
-    let result = configure_launcher_spaces(&window).and_then(|_| window.set_always_on_top(true)).and_then(|_| window.unminimize()).and_then(|_| window.show()).and_then(|_| window.set_focus()).and_then(|_| {
+    if prepare {
         crate::macos_apps::begin_invocation(app, id);
-        let mut event = serde_json::json!({
-            "invocationId": id.to_string(), "target": "launcher", "notice": null
+        if window.emit("launcher://prepare", event).is_err() {
+            let _ = hide_if_current(app, id);
+            return;
+        }
+        // A dead or reloading web process must not leave a pending reveal armed.
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if app.state::<Mutex<Presentation>>().lock().expect("presentation state").awaiting_paint(id) {
+                    let _ = hide_if_current(&app, id);
+                }
+            });
         });
-        if let Some(entry) = command_hotkeys::entry_for(app, id) { event["commandEntry"] = serde_json::json!(entry); }
-        #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
-        if let Some(label) = selection_hotkey::label_for(app,id) { event["macSelectionCommand"] = label.into(); }
-        window.emit("launcher://shown", event)
+    } else {
+        reveal(&window, id, Some(event));
+    }
+}
+
+// Only a prepared invocation can consume the WebKit completion. A superseding
+// activation, cancellation or close may have retired it while WebKit painted.
+#[tauri::command]
+fn launcher_hidden_painted(window: WebviewWindow, invocation_id: String) -> Result<(), &'static str> {
+    require_main(&window)?;
+    let id = invocation_id.parse::<u64>().map_err(|_| "staleRequest")?;
+    if id.to_string() != invocation_id { return Err("staleRequest"); }
+    let main = window.clone();
+    window.with_webview(move |native| {
+        let state = main.state::<Mutex<Presentation>>();
+        if !state.lock().expect("presentation state").awaiting_paint(id) { return; }
+        // Wry supplies the main thread's WKWebView. Its snapshot includes pending
+        // screen updates even when animation frames are suspended in a hidden window.
+        let mtm = MainThreadMarker::new().expect("WKWebView main thread");
+        let view = unsafe { &*native.inner().cast::<objc2_web_kit::WKWebView>() };
+        let config = unsafe { objc2_web_kit::WKSnapshotConfiguration::new(mtm) };
+        unsafe { config.setSnapshotWidth(Some(&objc2_foundation::NSNumber::numberWithInt(1))) };
+        let done = block2::RcBlock::new(move |image: *mut objc2_app_kit::NSImage, error: *mut objc2_foundation::NSError| {
+            let app = main.app_handle();
+            if !app.state::<Mutex<Presentation>>().lock().expect("presentation state").finish_paint(id) { return; }
+            if image.is_null() || !error.is_null() {
+                let _ = hide_if_current(app, id);
+                return;
+            }
+            #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+            if crate::macos_screenshot::busy(app) {
+                let _ = hide_if_current(app, id);
+                return;
+            }
+            reveal(&main, id, None);
+        });
+        unsafe { view.takeSnapshotWithConfiguration_completionHandler(Some(&config), &done) };
+    }).map_err(|_| "windowFailed")
+}
+
+fn reveal(window: &WebviewWindow, id: u64, shown: Option<serde_json::Value>) {
+    let app = window.app_handle();
+    // Window level alone cannot cross into another application's full-screen Space.
+    let result = configure_launcher_spaces(window).and_then(|_| window.set_always_on_top(true)).and_then(|_| window.unminimize()).and_then(|_| window.show()).and_then(|_| window.set_focus()).and_then(|_| {
+        if let Some(event) = shown {
+            crate::macos_apps::begin_invocation(app, id);
+            window.emit("launcher://shown", event)?;
+        }
+        Ok(())
     });
     if let Err(error) = result {
         eprintln!("UiPilot: could not show launcher: {error}");
@@ -339,7 +420,7 @@ fn present(app: &AppHandle, id: u64) {
         return;
     }
     if window.is_focused().unwrap_or(false) {
-        state.lock().expect("presentation state").observe_focus();
+        app.state::<Mutex<Presentation>>().lock().expect("presentation state").observe_focus();
     }
     // set_focus can accept a request before AppKit reports the key window.
     recheck_focus(app, id, Duration::from_millis(600));
@@ -751,7 +832,7 @@ pub fn run() {
             crate::macos_plugin_management::save_macos_plugin_command,
             crate::macos_plugin_management::set_plugin_favorite,
             crate::macos_plugin_management::remove_macos_plugin,
-            crate::host_capabilities::get_host_capabilities, load_settings, set_theme_preference,
+            crate::host_capabilities::get_host_capabilities, load_settings, launcher_hidden_painted, set_theme_preference,
             command_hotkeys::resolve_public_plugin_command_entry,
             hide_launcher, set_settings_pinned, set_web_search_engine, hotkey::save_hotkey, hotkey::set_hotkey_recording, hotkey::get_launcher_hotkey_status, hotkey::get_translation_selection_settings, hotkey::set_translation_selection_hotkey,
             get_macos_login_item, set_macos_login_item, open_macos_login_item_settings,
@@ -825,7 +906,7 @@ pub fn run() {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     let guard = state.lock().expect("presentation state");
                     if guard.quitting { drop(guard); crate::macos_plugin_management::reset(window.app_handle()); return; }
-                    let visible = guard.visible;
+                    let visible = guard.visible.or(guard.preparing);
                     drop(guard);
                     api.prevent_close();
                     if let Some(id) = visible { let _ = hide_if_current(window.app_handle(), id); }
@@ -949,10 +1030,33 @@ mod platform_bootstrap {
 mod lifecycle_tests {
     use super::*;
     #[test]
+    fn hidden_reveal_only_accepts_the_latest_active_paint_once() {
+        let mut state = Presentation { ready: true, ..Presentation::default() };
+        let first = state.request_show().unwrap();
+        assert!(state.begin_present(first, true));
+        assert!(!state.owns(first));
+        let second = state.request_show().unwrap();
+        assert!(!state.finish_paint(first));
+        assert!(state.begin_present(second, true));
+        assert!(!state.finish_paint(first));
+        assert!(state.finish_paint(second));
+        assert!(state.owns(second));
+        assert!(!state.finish_paint(second));
+        let cancelled = state.request_show().unwrap();
+        assert!(state.begin_present(cancelled, true));
+        state.retire(cancelled);
+        assert!(!state.finish_paint(cancelled));
+        let last = state.request_show().unwrap();
+        assert!(state.begin_present(last, true));
+        state.quitting = true;
+        assert!(!state.finish_paint(last));
+    }
+
+    #[test]
     fn settings_pin_blocks_blur_until_unpinned_or_leaving_settings() {
         let mut state = Presentation { ready: true, ..Presentation::default() };
         let id = state.request_show().unwrap();
-        assert!(state.begin_present(id));
+        assert!(state.begin_present(id, false));
         state.observe_focus();
         assert!(state.should_hide_on_blur(id));
         assert!(state.set_settings_pin(id, true, true));
@@ -969,19 +1073,19 @@ mod lifecycle_tests {
     fn settings_pin_is_retired_and_old_updates_cannot_change_a_new_presentation() {
         let mut state = Presentation { ready: true, ..Presentation::default() };
         let old = state.request_show().unwrap();
-        assert!(state.begin_present(old));
+        assert!(state.begin_present(old, false));
         assert!(state.set_settings_pin(old, true, true));
         state.retire(old);
         assert_eq!(state.settings_pin, None);
         let new = state.request_show().unwrap();
-        assert!(state.begin_present(new));
+        assert!(state.begin_present(new, false));
         assert!(!state.set_settings_pin(old, true, true));
         assert!(state.should_hide_on_blur(new));
         assert!(state.set_settings_pin(new, true, true));
         assert!(!state.set_settings_pin(old, false, false));
         assert!(!state.should_hide_on_blur(new));
         let next = state.request_show().unwrap();
-        assert!(state.begin_present(next));
+        assert!(state.begin_present(next, false));
         assert_eq!(state.settings_pin, None);
         assert!(state.should_hide_on_blur(next));
         state.quitting = true;
@@ -993,18 +1097,18 @@ mod lifecycle_tests {
     fn older_blur_and_completion_cannot_hide_new_or_pending_invocation() {
         let mut state = Presentation { ready: true, ..Presentation::default() };
         let first = state.request_show().unwrap();
-        assert!(state.begin_present(first));
+        assert!(state.begin_present(first, false));
         state.observe_focus();
         let blur = state.focused.unwrap();
         let second = state.request_show().unwrap();
         assert!(!state.owns(blur));
-        assert!(!state.begin_present(first));
-        assert!(state.begin_present(second));
+        assert!(!state.begin_present(first, false));
+        assert!(state.begin_present(second, false));
         state.retire(first);
         assert!(state.owns(second));
         state.retire(second);
         let retry = state.request_show().unwrap();
-        assert!(state.begin_present(retry));
+        assert!(state.begin_present(retry, false));
         state.quitting = true;
         assert!(!state.owns(retry));
         assert_eq!(state.request_show(), None);
@@ -1013,13 +1117,13 @@ mod lifecycle_tests {
     fn focus_return_is_limited_to_the_invocation_that_just_closed() {
         let mut state = Presentation { ready: true, ..Presentation::default() };
         let first = state.request_show().unwrap();
-        assert!(state.begin_present(first));
+        assert!(state.begin_present(first, false));
         assert!(!state.just_dismissed(first));
         state.retire(first);
         assert!(state.just_dismissed(first));
         let second = state.request_show().unwrap();
         assert!(!state.just_dismissed(first));
-        assert!(state.begin_present(second));
+        assert!(state.begin_present(second, false));
         state.retire(first);
         assert!(!state.just_dismissed(second));
         state.retire(second);
@@ -1030,12 +1134,12 @@ mod lifecycle_tests {
     fn old_recording_arm_and_release_cannot_modify_a_later_session() {
         let mut state = Presentation { ready: true, ..Presentation::default() };
         let a = state.request_show().unwrap();
-        assert!(state.begin_present(a));
+        assert!(state.begin_present(a, false));
         assert!(state.set_recording(a, true));
         state.retire(a);
         assert!(!state.set_recording(a, true));
         let b = state.request_show().unwrap();
-        assert!(state.begin_present(b));
+        assert!(state.begin_present(b, false));
         assert!(!state.set_recording(a, true));
         assert_eq!(state.recording_owner(), None);
         assert!(state.set_recording(b, true));

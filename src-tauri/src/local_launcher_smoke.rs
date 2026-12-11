@@ -165,6 +165,46 @@ fn enter(main:&WebviewWindow,prefix:&str)->bool {
     evaluate(main,&format!("const e=document.querySelector('input[id^={prefix}]');if(!e||e.disabled)return false;e.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true,cancelable:true}}));return true"))
 }
 fn stage(name:&str) {println!("{{\"launcherSmokeStage\":\"{name}\"}}");}
+
+fn launcher_reveal_drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
+    if !show() || !evaluate(main, r#"
+        const settings = document.querySelector('button[aria-label="打开设置"]');
+        if (!settings) return false;
+        settings.click();
+        return true;
+    "#) || !wait(|| evaluate(main, "return !!document.querySelector('.settings-view')")) {
+        return Err("revealOpenSettings");
+    }
+    let old = crate::macos_host::visible_invocation(app).ok_or("revealSettingsOwner")?;
+    if !evaluate(main, &format!(r"
+        document.addEventListener('visibilitychange', function firstVisible() {{
+            if (document.hidden) return;
+            document.removeEventListener('visibilitychange', firstVisible);
+            document.body.dataset.reopenedView = document.querySelector('.settings-view') ? 'settings'
+                : document.querySelector('input[id^=launcher-query-]:enabled') ? 'launcher' : 'empty';
+        }});
+        window.__TAURI_INTERNALS__.invoke('hide_launcher', {{invocationId: '{old}'}});
+        return true;
+    ")) || !wait(|| !main.is_visible().unwrap_or(true) && evaluate(main, "return document.hidden")) {
+        return Err("revealHideSettings");
+    }
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        crate::macos_host::show(&handle);
+        crate::macos_host::show(&handle);
+    }).map_err(|_| "revealQueue")?;
+    if !wait(|| crate::macos_host::visible_invocation(app) == Some(old + 2)
+        && main.is_visible().unwrap_or(false) && main.is_focused().unwrap_or(false)
+        && evaluate(main, r"
+            return document.body.dataset.reopenedView === 'launcher'
+                && document.activeElement?.matches('input[id^=launcher-query-]:enabled');
+        ")) {
+        return Err("revealFirstVisibleView");
+    }
+    stage("reopenedFromSettingsWithLatestLauncherFocused");
+    Ok(())
+}
+
 #[cfg(all(feature = "macos-find-preview", not(feature = "macos-find-system-qa")))]
 fn find_home_drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
     let home = PathBuf::from(objc2::rc::autoreleasepool(|_| objc2_foundation::NSHomeDirectory().to_string()));
@@ -771,6 +811,9 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             main.is_visible().unwrap_or(false) && (main.is_focused().unwrap_or(false) || locked_ipc()) &&
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
+    if std::env::var("UIPILOT_LAUNCHER_REVEAL_SMOKE").as_deref() == Ok("1") {
+        return launcher_reveal_drive(app, &main, show);
+    }
     #[cfg(all(feature = "macos-find-preview", not(feature = "macos-find-system-qa")))]
     if std::env::var("UIPILOT_FIND_HOME_SMOKE").as_deref() == Ok("1") {
         return find_home_drive(app, &main, show);

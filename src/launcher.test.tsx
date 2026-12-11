@@ -9775,7 +9775,7 @@ describe('real adapter and startup', () => {
     const subscriptions = new Map<string, { handler: (event: {payload: unknown}) => void; stop: ReturnType<typeof vi.fn> }>()
     tauriCapture.listen.mockImplementation(async (name: string, handler) => {
       expect(tauriCapture.capabilities).toHaveBeenCalledOnce()
-      if (!['launcher://shown', 'launcher://hidden', 'hotkey-recording://current'].includes(name)) throw new Error(name)
+      if (!['launcher://shown', 'launcher://prepare', 'launcher://hidden', 'hotkey-recording://current'].includes(name)) throw new Error(name)
       const stop = vi.fn()
       subscriptions.set(name, { handler, stop })
       return stop
@@ -9812,7 +9812,17 @@ describe('real adapter and startup', () => {
       await act(async () => pin.click())
       expect(tauriCapture.invoke).toHaveBeenLastCalledWith('set_settings_pinned', { active: true, pinned: true, invocationId: 'mac-settings' })
       await vi.waitFor(() => expect(document.querySelector('.settings-header button[aria-pressed]')?.getAttribute('aria-pressed')).toBe('true'))
-      expect(tauriCapture.listen.mock.calls).toHaveLength(3)
+      expect(tauriCapture.listen.mock.calls).toHaveLength(4)
+      let readyAtAck = false
+      const invokeBeforePrepare = tauriCapture.invoke.getMockImplementation()!
+      tauriCapture.invoke.mockImplementation(async (name, args) => {
+        if (name !== 'launcher_hidden_painted') return invokeBeforePrepare(name, args)
+        readyAtAck = !document.querySelector('.settings-view') &&
+          document.activeElement?.matches('input[id^="launcher-query-"]') === true
+      })
+      await act(async () => subscriptions.get('launcher://prepare')!.handler({payload: shown('mac-reopen')}))
+      expect(tauriCapture.invoke).toHaveBeenCalledWith('launcher_hidden_painted', { invocationId: 'mac-reopen' })
+      expect(readyAtAck).toBe(true)
     } finally { await pagehide() }
     for (const { stop } of subscriptions.values()) expect(stop).toHaveBeenCalledOnce()
   })

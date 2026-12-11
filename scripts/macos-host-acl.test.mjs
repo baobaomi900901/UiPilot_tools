@@ -12,8 +12,10 @@ test('Mac production enables only a local main capability and its core commands'
   assert.equal(acl.remote, undefined);
   assert.deepEqual(acl.permissions.toSorted(), [
     'allow-plugin-share-state', 'allow-plugin-share-select', 'allow-plugin-share-end',
+    'allow-mac-home-list', 'allow-mac-home-artwork', 'allow-mac-home-open',
+    'allow-list-launcher-processes', 'allow-list-launcher-process-icons', 'allow-stop-launcher-process',
     'allow-list-quicklinks', 'allow-save-quicklink', 'allow-delete-quicklink', 'allow-choose-quicklink-icon',
-    'allow-get-host-capabilities', 'allow-hide-launcher', 'allow-set-settings-pinned', 'allow-load-settings', 'allow-set-theme-preference',
+    'allow-get-host-capabilities', 'allow-hide-launcher', 'allow-launcher-hidden-painted', 'allow-set-settings-pinned', 'allow-load-settings', 'allow-set-theme-preference',
     'allow-search-apps', 'allow-open-plugin-panel', 'allow-plugin-panel-focus-host-input-ack', 'allow-plugin-panel-host-key-enqueue', 'allow-set-plugin-panel-bounds', 'allow-commit-plugin-window-transfer', 'allow-open-plugin-panel-actions', 'allow-submit-plugin-panel', 'allow-close-plugin-panel', 'allow-execute-result', 'allow-execute-result-action', 'allow-retire-result-actions', 'allow-set-web-search-engine', 'allow-save-hotkey', 'allow-set-hotkey-recording',
     'allow-get-macos-login-item', 'allow-set-macos-login-item', 'allow-open-macos-login-item-settings',
     'allow-list-macos-builtin-features', 'allow-set-macos-builtin-enabled',
@@ -141,7 +143,7 @@ test('Mac screenshot preview limits capture to the launcher and output to the ov
   const main = read('capabilities/macos-screenshot-main.json');
   const overlay = read('capabilities/macos-screenshot-overlay.json');
   assert.deepEqual(main.webviews, ['main']);
-  assert.deepEqual(main.permissions, ['allow-start-screenshot', 'allow-select-screenshot-save-directory', 'allow-set-screenshot-save-directory']);
+  assert.deepEqual(main.permissions, ['allow-start-screenshot', 'allow-set-screenshot-hotkey', 'allow-select-screenshot-save-directory', 'allow-set-screenshot-save-directory']);
   assert.deepEqual(overlay.webviews, ['mac-shot-*']);
   const editor = read('capabilities/macos-screenshot-pin-editor.json');
   assert.deepEqual(editor.webviews, ['mac-pin-editor-*']);
@@ -152,7 +154,7 @@ test('Mac screenshot preview limits capture to the launcher and output to the ov
     assert.ok(!read('tauri.macos.conf.json').app.security.capabilities.includes(acl.identifier));
   }
   assert.deepEqual(overlay.permissions.filter(p => !p.startsWith('core:')).sort(),
-    ['allow-mac-shot-cancel', 'allow-mac-shot-frame', 'allow-mac-shot-info', 'allow-mac-shot-output', 'allow-mac-shot-output-edited', 'allow-mac-shot-preview-painted', 'allow-mac-shot-probe', 'allow-mac-shot-ready', 'allow-mac-shot-select', 'allow-mac-shot-typing']);
+    ['allow-mac-shot-cancel', 'allow-mac-shot-frame', 'allow-mac-shot-info', 'allow-mac-shot-output', 'allow-mac-shot-output-edited', 'allow-mac-shot-preview-painted', 'allow-mac-shot-probe', 'allow-mac-shot-ready', 'allow-mac-shot-select', 'allow-mac-shot-span', 'allow-mac-shot-typing', 'allow-mac-shot-window']);
   assert.ok(!read('capabilities/macos-main.json').permissions.includes('allow-mac-shot-probe'));
   const editorPermissions = editor.permissions.filter(p => !p.startsWith('core:')).sort();
   assert.deepEqual(editorPermissions, ['allow-mac-pin-edit-cancel', 'allow-mac-pin-edit-chrome', 'allow-mac-pin-edit-frame',

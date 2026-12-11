@@ -119,6 +119,7 @@ base64 = "=0.22.1"
 core-foundation = "=0.10.1"
 security-framework-sys = { version = "=2.17.0", features = ["OSX_10_15"] }
 libc = "=0.2.186"
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "WKWebView", "WKSnapshotConfiguration", "block2", "objc2-app-kit"] }
 block2 = "=0.6.2"
 objc2 = { version = "=0.6.4", features = ["exception"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSPropertyList", "NSString", "NSURL", "NSDate", "NSMetadata", "NSMetadataAttributes", "NSNotification", "NSOperation", "NSPredicate", "NSRunLoop", "NSSortDescriptor", "NSThread", "NSValue", "NSFileManager", "NSObjCRuntime", "NSPathUtilities", "block2"] }
