@@ -64,9 +64,9 @@ def manifest(source):
     return value
 
 
-def new_run(root, mode, source=None, *, app_version=None):
+def new_run(root, mode, source=None, *, app_version=None, edition=None, display_version=None):
     root = Path(root).absolute()
-    if mode not in ("setup", "plugin"):
+    if mode not in ("setup", "portable", "plugin"):
         raise ValueError("Invalid package mode")
     output = ordinary_directory(root / "artifacts/packages/.runs")
     if mode == "plugin":
@@ -78,13 +78,23 @@ def new_run(root, mode, source=None, *, app_version=None):
     version = config["version"] if app_version is None else app_version
     if not re.fullmatch(VERSION, version) or not re.fullmatch(r"[A-Za-z0-9_-]+", config["productName"]):
         raise ValueError("Invalid product filename")
+    if display_version is None:
+        display_version = version
+    if mode != "plugin":
+        if edition is None:
+            edition = "setup" if mode == "setup" else "release"
+        if edition not in ({"setup"} if mode == "setup" else {"test", "release"}):
+            raise ValueError("Invalid package edition")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", display_version):
+            raise ValueError("Invalid display version")
     run_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex
     directory = output / f"{mode}-{run_id}"
     directory.mkdir(parents=True)
     ordinary_directory(directory)
     return {"schemaVersion": 1, "runId": run_id, "mode": mode, "root": str(root),
             "source": str(source) if source else None, "runDirectory": str(directory),
-            "version": version, "productName": config["productName"]}
+            "version": version, "productName": config["productName"],
+            "edition": edition, "displayVersion": display_version}
 
 
 def cancelled(req):
@@ -114,9 +124,9 @@ def tools_for(req):
     npm_cli = Path(npm).parent / "node_modules/npm/bin/npm-cli.js"
     if not npm_cli.is_file():
         raise ValueError("npm-cli.js 缺失，请修复 Node.js/npm 安装")
-    if req["mode"] == "setup":
+    if req["mode"] in ("setup", "portable"):
         if os.environ.get("PROCESSOR_ARCHITECTURE", "").upper() != "AMD64":
-            raise ValueError("Setup 需要 Windows x64 环境")
+            raise ValueError("主程序打包需要 Windows x64 环境")
         if not shutil.which("cargo.exe") or not shutil.which("rustc.exe"):
             raise ValueError("请安装仓库要求的 Rust/MSVC 和 C++ 构建工具")
         rust = subprocess.run(["rustc.exe", "-vV"], cwd=root, env=build_environment(),
@@ -146,6 +156,27 @@ def evidence(path):
 
 
 def build(req, tools, command=run_command):
+    if req["mode"] in ("setup", "portable"):
+        log(req, edition_summary(req))
+    if req["mode"] == "portable":
+        import package_portable
+
+        artifact = package_portable.build(req, tools, command, sys.modules[__name__])
+    else:
+        artifact = build_setup_or_plugin(req, tools, command)
+    if not artifact.is_file() or is_reparse(artifact) or not artifact.stat().st_size:
+        raise ValueError("Missing or empty artifact")
+    digest = hash_file(artifact)
+    log(req, f"SHA256 {digest}  {artifact}")
+    return {"schemaVersion": 1, "runId": req["runId"], "state": "Success",
+            "artifact": str(artifact), "sha256": digest}
+
+
+def edition_summary(req):
+    return f"构建类型：{req.get('edition', 'setup')} · 展示版本：{req.get('displayVersion', req['version'])} · 内部版本：{req['version']}"
+
+
+def build_setup_or_plugin(req, tools, command):
     node, npm_cli = tools
     root, directory = Path(req["root"]), Path(req["runDirectory"])
     started = time.time()
@@ -184,12 +215,7 @@ def build(req, tools, command=run_command):
         if not candidate.is_file() or is_reparse(candidate) or candidate.stat().st_mtime < started - 2 or evidence(candidate) == before:
             raise ValueError("No fresh current-version Setup generated")
         shutil.copyfile(candidate, artifact)
-    if not artifact.is_file() or is_reparse(artifact) or not artifact.stat().st_size:
-        raise ValueError("Missing or empty artifact")
-    digest = hash_file(artifact)
-    log(req, f"SHA256 {digest}  {artifact}")
-    return {"schemaVersion": 1, "runId": req["runId"], "state": "Success",
-            "artifact": str(artifact), "sha256": digest}
+    return artifact
 
 
 def verify_result(req, result):
@@ -199,14 +225,19 @@ def verify_result(req, result):
     artifact = Path(result["artifact"])
     if artifact.parent != Path(req["runDirectory"]) or not artifact.is_file() or is_reparse(artifact):
         raise ValueError("Unexpected artifact path")
+    if req["mode"] == "portable":
+        from package_portable import archive_name
+
+        if artifact.name != archive_name(req):
+            raise ValueError("Unexpected artifact path")
     if hash_file(artifact) != result["sha256"]:
         raise ValueError("Artifact hash mismatch")
     return artifact
 
 
-def publish(req, result):
+def publish(req, result, *, publication=None):
     source = verify_result(req, result)
-    folder = "setup" if req["mode"] == "setup" else "plugins"
+    folder = {"setup": "setup", "portable": "windows", "plugin": "plugins"}[req["mode"]]
     output = ordinary_directory(Path(req["root"]) / "artifacts/packages" / folder)
     output.mkdir(parents=True, exist_ok=True)
     ordinary_directory(output)
@@ -220,10 +251,17 @@ def publish(req, result):
         if hash_file(temporary) != result["sha256"]:
             raise ValueError("Published artifact hash mismatch")
         cancelled(req)
+        if publication is not None:
+            publication["destination"] = destination
         os.replace(temporary, destination)
         return destination
     finally:
-        temporary.unlink(missing_ok=True)
+        # A successful rename consumes this run's unique temporary file.
+        # Keep the destination recorded even if Ctrl+C interrupts the return.
+        if temporary.exists():
+            if publication is not None:
+                publication.pop("destination", None)
+            temporary.unlink(missing_ok=True)
 
 
 def plugins(root):
@@ -290,6 +328,7 @@ def execute(req, verbose=False):
     logfile.touch()
     print(f"\n开始打包（Ctrl+C 可取消）。同名产物成功后自动覆盖。\n日志：{logfile}")
     progress = Progress(req['mode'], verbose=verbose)
+    publication = {}
     try:
         with OwnedWorker([sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(request_path)], req["root"]) as job:
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -304,11 +343,16 @@ def execute(req, verbose=False):
         result = read_json(directory / "result.json")
         if code:
             raise RuntimeError(result.get("message", f"Worker failed (exit {code})"))
-        artifact = publish(req, result)
+        artifact = publish(req, result, publication=publication)
         progress.finish(True)
+        if req["mode"] in ("setup", "portable"):
+            print(edition_summary(req))
         print(f"\n打包成功：{artifact}\n大小：{artifact.stat().st_size / 1024 / 1024:.2f} MiB\nSHA256：{result['sha256']}")
         return 0
     except KeyboardInterrupt:
+        if "destination" in publication:
+            print(f"\n产物已发布：{publication['destination']}\nSHA256：{result['sha256']}")
+            return 0
         (directory / "cancel.flag").touch()
         write_json(directory / "result.json", {"runId": req["runId"], "state": "Cancelled"})
         print("\n已取消，原有产物保留。")

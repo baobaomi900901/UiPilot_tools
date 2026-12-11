@@ -3,6 +3,8 @@ from collections import deque
 import re
 import time
 
+from mac_app_receipt import APP_SUMMARY_PREFIX
+
 
 class Progress:
     def __init__(self, mode, verbose=False, emit=print, clock=time.monotonic):
@@ -44,28 +46,33 @@ class Progress:
             self.activity = line[:200]
             if not self.verbose:
                 self.emit('  等待 Cargo 构建目录锁：其他构建任务仍占用此目录。')
-        if self.verbose:
+        if line.startswith(APP_SUMMARY_PREFIX):
+            self.emit(line.removeprefix(APP_SUMMARY_PREFIX))
+        elif self.verbose:
             self.emit(raw)
         if line.startswith('UIPILOT_PROVIDER_BUILD'):
             self.set_stage('构建截图 Provider')
         elif line.startswith('UIPILOT_PROVIDER_READY'):
             self.set_stage('校验截图 Provider 与构建前端')
         elif line.startswith('UIPILOT_PROVIDER_VALIDATED'):
-            self.set_stage('校验 Provider 并准备安装资源')
-        elif self.mode == 'setup' and re.match(r'> \S+@\S+ build$', line):
+            self.set_stage('校验 Provider 并准备安装资源' if self.mode == 'setup'
+                           else '校验免安装包生产资源')
+        elif self.mode in ('setup', 'portable') and re.match(r'> \S+@\S+ build$', line):
             self.set_stage('构建前端（类型检查与资源生成）')
         elif re.match(r'> \S+@\S+ build:managed-everything$', line):
             self.set_stage('构建 Everything 安装助手')
         elif line.startswith('MANAGED_EVERYTHING_HELPER_BUILD_PASS'):
             self.set_stage('编译主程序（Rust Release）')
-        elif 'Built application at:' in line:
+        elif self.mode == 'setup' and 'Built application at:' in line:
             self.set_stage('生成 NSIS 安装包')
         elif line.startswith('SHA256 '):
             self.set_stage('校验产物并发布')
         elif line.startswith('UIPILOT_UNCHANGED_ASSETS '):
             self.emit(f'  {line.split()[-1]} 个前端文件内容未变，保留编译缓存')
         else:
-            for marker in ('构建插件 CLI', '校验插件源码', '生成插件包', '校验插件归档'):
+            for marker in ('构建插件 CLI', '校验插件源码', '生成插件包', '校验插件归档',
+                           '编译免安装主程序', '校验免安装包生产资源',
+                           '校验 Everything 生产安装助手', '组装并校验免安装 ZIP'):
                 if re.match(r'\[\d\d:\d\d:\d\d\] ' + marker, line):
                     self.set_stage(marker)
                     break

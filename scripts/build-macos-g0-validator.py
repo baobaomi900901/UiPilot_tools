@@ -73,7 +73,7 @@ def validate_package(root: Path, *, manifest_pins=None, helper_sha=CANDIDATE2_HE
     if diagnostics_schema and manifest['files'].get('directory-diagnostics.schema.json') != diagnostics_schema:
         raise ValueError('Unexpected diagnostics schema for Provider version')
     expected = set(manifest['files']) | {'manifest.json', 'SHA256SUMS'}
-    actual = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file() or p.is_symlink()}
+    actual = {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file() or p.is_symlink()}
     if actual != expected:
         raise ValueError('Unexpected or missing package file')
     for name, digest in manifest['files'].items():
@@ -102,7 +102,7 @@ def validate_comparison_package(root: Path) -> dict:
         or set(manifest['files']) != set(manifest['file_sizes'])):
         raise ValueError('Unexpected comparison metadata')
     expected = set(manifest['files']) | {'manifest.json', 'SHA256SUMS'}
-    actual = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file() or p.is_symlink()}
+    actual = {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file() or p.is_symlink()}
     if expected != actual:
         raise ValueError('Unexpected comparison inventory')
     for name, digest in manifest['files'].items():

@@ -47,22 +47,31 @@ npm run tauri -- build # 原生应用构建
 
 在仓库根目录使用 Python 3.10+、Node.js 22+，首次构建或更新依赖锁文件后先运行 `npm ci --include=dev`。以下命令在 macOS 用 `python3`，Windows 用 `python`。
 
-在终端运行 `uv run scripts/build-desktop.py` 进入菜单。Mac 上显示 Mac 主程序和插件，Windows 上显示 Windows 主程序和插件。用 ↑ / ↓ 切换目标，回车确认。选择主程序后，默认的「测试版」直接构建（例如 `0.22.1-dev`）；「正式版」显示仓库当前版本，回车沿用，或输入新的三段版本号后回车构建。输入的版本仅用于本次产物，源码基准版本继续由仓库版本文件管理。两种模式均沿用已有签名流程。选择「打包插件」后，回车勾选或取消一个插件，可连续选择多个；最后移到「打包所选插件」并回车。列表标出每个插件支持的平台，脚本按声明校验同一份归档。Esc 退出菜单。以下显式命令可用于自动化。
+在终端运行 `uv run scripts/build-desktop.py` 进入菜单，Windows 也可运行或双击 `Pack.cmd`。用 ↑ / ↓ 切换目标，回车确认，Esc 退出。主程序菜单默认选择「测试版」：自动使用当前版本和构建当天日期，例如 `0.22.1_test_26.12.10`，不询问版本号。「正式版」和 Windows 专有的「正式版 Setup 包」显示当前版本，回车沿用，或输入新的三段版本号。版本覆盖仅作用于本次产物，不改写仓库版本文件。测试版与正式版均使用 Release 编译，沿用已有平台签名流程；Windows 测试版和正式版交付可解压运行的程序 ZIP，Setup 交付安装器。随后选择复用截图组件或从本机源码重编。插件菜单支持回车多选，最后选择「打包所选插件」；每份归档按插件声明的平台校验。
+
+测试版展示日期使用两位数字，内部版本使用合法 SemVer，例如 `0.22.1-test.26.12.10`；1 月 2 日展示为 `26.01.02`，内部为 `26.1.2`。构建中跨午夜仍使用任务开始时的本地日期。
 
 | 目标 | 命令 | 产物 |
 | --- | --- | --- |
-| Windows x64 主程序 | `python scripts/build-desktop.py windows --screenshot-components reuse` | `artifacts/packages/setup/` 下的 NSIS Setup，沿用现有 rust_uia 与 Everything 构建校验 |
-| Apple Silicon Mac 主程序 | `python3 scripts/build-desktop.py macos` | 本机签名的 `UiPilot_tools.app`，含自由框选截图和 Find。构建结束会显示实际路径 |
+| Windows 测试版 | `uv run scripts/build-desktop.py windows --edition test --screenshot-components reuse` | `artifacts/packages/windows/UiPilot_tools_<当前版本>_test_<日期>_x64.zip` |
+| Windows 正式版 | `uv run scripts/build-desktop.py windows --edition release --version 0.22.2` | `artifacts/packages/windows/UiPilot_tools_0.22.2_x64.zip` |
+| Windows 正式版 Setup | `uv run scripts/build-desktop.py windows --edition setup --version 0.22.2` | `artifacts/packages/setup/UiPilot_tools_0.22.2_x64-setup.exe` |
+| Apple Silicon Mac 正式版 | `python3 scripts/build-desktop.py macos --edition release` | 本机签名的 `UiPilot_tools.app`，含自由框选截图和 Find。构建结束会显示实际路径 |
+| Apple Silicon Mac 测试版 | `python3 scripts/build-desktop.py macos --edition test --screenshot-components reuse` | 含既有本机测试 Runtime/CEF 组件的 App，需准备下述本机依赖 |
 | 两端共用的五个业务插件 | `python3 scripts/build-desktop.py plugins` | `artifacts/packages/desktop-plugins/` 下本次构建目录，包含五个插件包及 SHA256SUMS |
-| 单个双端插件 | `python3 scripts/build-desktop.py plugins --source examples/public-plugins/com.uipilot.notes/package` | 同一归档依次通过 Windows 与 macOS 签名宿主配置的静态校验 |
+| 单个插件 | `python3 scripts/build-desktop.py plugins --source examples/public-plugins/com.uipilot.notes/package` | 按 supportedPlatforms 校验；双平台插件在 Windows 与 macOS 签名宿主配置下校验同一归档 |
+
+显式指定目标后不会询问版本：`--version` 仅用于正式版或 Setup，省略时沿用当前版本。为兼容旧命令，不写 `--edition` 的 `windows` 仍生成正式 Setup，`macos` 仍生成正式 App；无参数菜单默认测试版。`--verbose` 显示完整构建输出。
+
+Windows ZIP 应整体解压后启动目录中的 `UiPilot_tools.exe`，保留相邻的 `resources/`，不能单独移动 EXE。运行需要 WebView2；文件搜索沿用受管的 `Everything (UiPilot)` 服务要求，干净机器可先用正式 Setup 准备运行环境。打包器不会自动安装服务。设置与插件库存继续使用宿主原有数据目录，免安装包不表示数据随 ZIP 携带。ZIP 内容校验与原生启动验收分别进行。
 
 Windows 构建需要 x64 MSVC Rust 工具链和 C++ 构建工具。Mac 构建需要 Apple Silicon 原生 Node、仓库指定的 Rust 和 macOS SDK。脚本优先使用当前终端的原生 Rust，其次检查 Cargo 的 bin 目录和已有的 `~/Library/Caches/UiPilotBuild/toolchain/bin`。Mac 测试版默认包含元素探测，需要 Python 3.11+。可在本机的 `.uipilot-local.json` 中设置 `macos_screenshot_packages`，指向包含已审核 `provider/` 和 `hover-preview/` 的持久目录；每次打包都会校验清单和二进制哈希。也可以将已审核组合包的 App 路径保存在本机的 `.uipilot-local.json`（字段 `macos_reviewed_g0_app`），或设置环境变量 `UIPILOT_REVIEWED_G0_APP`。本机测试版同时组装插件 XPC 服务、执行引擎和 CEF 呈现器。将固定版本 CEF arm64 minimal 归档路径写入同一配置的 `macos_cef_archive`，并将 CMake 可执行文件路径写入 `macos_cmake`（已在 PATH 上时可省略）。也可分别使用 `UIPILOT_CEF_ARCHIVE`、`UIPILOT_CMAKE`。归档校验值见 [CEF 组件清单](src-tauri/macos-plugin-renderer/layout.json)。可将 App 拖入「应用程序」后启动。插件服务从当前 App 校验宿主及嵌套组件；开发版使用独立的插件库存和设置。普通正式版默认支持自由框选。需要构建带控件吸附的内部正式版时，用 Python 3.11+ 在干净的提交上运行 `python3 scripts/build-desktop.py macos --reviewed-g0-app "/绝对路径/UiPilot_tools.app"`，传入包含两个已审核 helper 的旧组合包。脚本会校验组件并给出新 App 的独立位置；该组合包仅供内部使用。
 
 **复用截图组件。** 仓库随附 macOS arm64 和 Windows x64 的组件 ZIP。运行主程序打包菜单，选择「复用仓库内的截图组件」即可。打包器校验当前平台归档、清单和二进制的 SHA-256 后嵌入主程序。成员只需克隆 UiPilot_tools 并准备宿主构建工具。Windows Setup 打包默认复用仓库内的 Provider。[组件目录](third-party/screenshot-components/) · [版本和 SHA-256](third-party/screenshot-components.lock.json)
 
 ```sh
-uv run scripts/build-desktop.py macos --screenshot-components reuse
-uv run scripts/build-desktop.py windows --screenshot-components reuse
+uv run scripts/build-desktop.py macos --edition release --screenshot-components reuse
+uv run scripts/build-desktop.py windows --edition setup --screenshot-components reuse
 ```
 
 **更新组件。** 打包菜单在找到当前平台的源码入口后显示「从本机源码重新编译并嵌入」。Mac 支持同级 `mac_acc`、环境变量 `UIPILOT_MAC_ACC_ROOT` 或本机配置；Windows 支持同级 `rust_uia`、`UIPILOT_RUST_UIA_ROOT`、本机配置或原有的 `D:/code/rust_uia`。选择此项或传入 `--screenshot-components rebuild` 可为当次构建使用本机源码。升级团队共用的版本时，请一起提交审核过的 ZIP（含上游清单及许可）和锁文件中的版本及哈希。
@@ -71,7 +80,7 @@ uv run scripts/build-desktop.py windows --screenshot-components reuse
 
 ## 终端交互打包
 
-Windows 下安装 Python 3.10+ 后，在终端运行 **.\Pack.cmd**（也可双击），或直接执行 `python -X utf8 scripts/package.py`：输入 `1` 打包主程序 Setup，输入 `2` 后从列表选择一个插件打包。打包器仅使用 Python 标准库。产物固定在 `artifacts/packages/setup` 和 `artifacts/packages/plugins`，同名文件在新包成功后自动覆盖。准备条件和使用方法见[打包工具说明](docs/packaging-tool.md)。
+Windows 下运行 **.\Pack.cmd**（也可双击）进入同一打包菜单，优先使用 uv，兼容 py / python，并在结束时暂停。直接执行 `uv run scripts/build-desktop.py` 不会结束暂停，适合终端和自动化。旧 `python -X utf8 scripts/package.py` 仍保留原来的数字菜单。准备条件、产物位置及日志说明见[打包工具说明](docs/packaging-tool.md)。
 
 ## 原生 CI 验证
 

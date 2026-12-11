@@ -61,6 +61,40 @@ class PackagingTests(unittest.TestCase):
             pack.publish(req, result)
         self.assertEqual(dest.read_bytes(), b"keep")
 
+    def test_execute_interrupts_before_and_after_publication(self):
+        for interrupt, expected_code in (("before replace", 130), ("after replace", 0), ("success output", 0)):
+            with self.subTest(interrupt=interrupt):
+                req = pack.new_run(self.root, "plugin", self.source)
+                result = pack.build(req, self.tools, self.command)
+                directory = Path(req["runDirectory"])
+                result_path = directory / "result.json"
+                pack.write_json(result_path, result)
+                destination = self.root / "artifacts/packages/plugins/a-1.0.0.uipilot-plugin"
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(b"previous")
+                replace = os.replace
+                messages = []
+
+                def atomic_replace(source, target):
+                    if interrupt == "before replace":
+                        raise KeyboardInterrupt
+                    replace(source, target)
+                    if interrupt == "after replace":
+                        raise KeyboardInterrupt
+
+                def emit(message):
+                    messages.append(message)
+                    if interrupt == "success output" and "MiB" in message:
+                        raise KeyboardInterrupt
+
+                with patch("package_job.OwnedWorker") as worker, patch("os.replace", atomic_replace), patch("builtins.print", emit):
+                    worker.return_value.__enter__.return_value.poll.return_value = 0
+                    self.assertEqual(pack.execute(req), expected_code)
+                self.assertEqual(destination.read_bytes(), b"previous" if expected_code else b"new-package")
+                self.assertEqual(pack.read_json(result_path)["state"], "Cancelled" if expected_code else "Success")
+                self.assertEqual((directory / "cancel.flag").exists(), bool(expected_code))
+                self.assertEqual(any("原有产物保留" in message for message in messages), bool(expected_code))
+
     def test_failures_stop_each_stage(self):
         for stage in range(1, 5):
             with self.subTest(stage=stage):

@@ -6,7 +6,7 @@
 
 | 产物 | 入口 | 验证 |
 | --- | --- | --- |
-| Windows x64 安装包 | Windows 上运行 `.\Pack.cmd` 选择主程序，或运行 `npm run tauri -- build -- --locked` | 使用 MSVC 和该版本的 Provider 构建输入，核对 NSIS 安装包 SHA-256 |
+| Windows x64 程序 ZIP / 安装包 | Windows 上运行 `.\Pack.cmd`，选择主程序，再选测试版、正式版或正式版 Setup 包 | 使用 MSVC 和该版本的 Provider 构建输入，核对产物清单与 SHA-256 |
 | Mac arm64 普通内部包 | Mac 上运行 `npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos-internal.conf.json -- --locked` | `node scripts/verify-macos-bundle.mjs` 核对签名、架构和包内容 |
 | Mac 插件运行验收包 | 启用 `macos-plugin-local-qa`，使用固定路径组装宿主、XPC 和 CEF | 分别跑身份预检和启动器验收。[操作说明](testing/macos-local-plugin-qa.md) |
 | 五个业务插件 | `node scripts/desktop-business-archives.mjs pack <新目录>` 从业务源码打包，使用已构建的插件 CLI | 两端核对五份归档的 SHA-256，再按清单声明的平台运行 CLI 校验 |
@@ -50,43 +50,52 @@ python3 scripts/package-macos-plugin-dmg.py UiPilot-Combined.app UiPilot-0.22.0-
 
 ## Windows 终端打包
 
-在项目根目录运行 `.\Pack.cmd`，也可以双击该文件。仅使用终端菜单，不启动桌面打包窗口。
+在项目根目录运行 `uv run scripts/build-desktop.py`，也可以运行或双击 `.\Pack.cmd`。两者进入相同的方向键菜单。Pack.cmd 优先使用 uv，兼容 py / python，并在结束后暂停；直接 Python/uv 入口没有结束暂停。
 
 ```text
-UiPilot 打包工具
-1. 主程序 Setup 包
-2. 插件
-0. 退出
-请输入编号:
+选择目标：Windows 程序主体 / 插件
+    ↓
+主程序：测试版 / 正式版 / 正式版 Setup 包
+    ↓
+测试版：自动生成版本标识
+正式版 / Setup：显示当前版本，回车沿用或输入版本
+    ↓
+选择截图组件：复用固定组件 / 本机源码重编（有源码时）
 ```
 
-- 输入 `1`：直接打包生产 Release / Windows x64 / NSIS Setup。
-- 输入 `2`：显示 `examples/public-plugins/*/package` 下插件的名称、ID、版本，再输入编号，只打包选中的插件；输入 `0` 取消。
-- 默认显示当前阶段、阶段耗时及去重后的简短警告；长步骤每 15 秒提示仍在执行。Rust 长步骤还显示最近的编译目标和无新输出时长；等待 Cargo 目录锁时会单独提示。Ctrl+C 取消。结束后显示总耗时、产物路径、大小和 SHA256，通过 `Pack.cmd` 启动时按任意键关闭。
-- 原始构建输出始终完整保存在 `run.log`。失败时额外展示最后 18 行输出；需要实时查看全部细节时加 `--verbose`，例如 `uv run scripts/package.py --verbose` 或 `.\Pack.cmd --verbose`。
+- 主程序默认选择测试版，使用 `<当前版本>_test_<yy.mm.dd>` 标识，例如 `0.22.1_test_26.12.10`，无需输入版本。内部版本使用 SemVer，例如 `0.22.1-test.26.12.10`；日期数字不保留前导零，避免无效 SemVer。日期在任务开始时取本地时间一次。
+- 正式版和正式版 Setup 允许输入三段版本号，回车使用显示的当前版本。覆盖只用于本次产物，不修改仓库版本文件。三种类型均使用 Release 编译。测试版和正式版生成程序 ZIP，Setup 生成 NSIS 安装器。
+- 插件列表显示名称、版本和支持平台，回车勾选或取消，最后选择「打包所选插件」。按清单声明的平台校验；单平台插件不强制通过另一平台。Esc/Ctrl+C 取消菜单。
+- Windows 构建默认显示阶段和耗时；原始输出保存在 `run.log`，失败时显示末尾输出。`--verbose` 显示完整输出，例如 `.\Pack.cmd --verbose`。成功摘要包含类型、版本、产物路径、大小和 SHA256；取消不发布产物。
 
 固定产物位置（相对于项目根目录）：
 
 | 类型 | 位置 |
 | --- | --- |
-| 主程序 | `artifacts/packages/setup/UiPilot_tools_<版本>_x64-setup.exe` |
-| 插件 | `artifacts/packages/plugins/<pluginId>-<版本>.uipilot-plugin` |
+| 主程序测试版 | `artifacts/packages/windows/UiPilot_tools_<当前版本>_test_<日期>_x64.zip` |
+| 主程序正式版 | `artifacts/packages/windows/UiPilot_tools_<版本>_x64.zip` |
+| 正式版 Setup | `artifacts/packages/setup/UiPilot_tools_<版本>_x64-setup.exe` |
+| 插件 | `artifacts/packages/desktop-plugins/<本次任务>/` 内的插件归档及 SHA256SUMS |
 | 每次运行日志 | `artifacts/packages/.runs/<本次任务>/run.log` |
 
 同名文件自动覆盖，无需确认。先在内部任务目录生成并校验新包，再替换固定位置的旧包；构建或校验失败时保留旧包。不同版本文件名不同，不自动删除旧版本。内部任务目录保留构建产物和诊断文件。
 
 ## 环境与流程
 
-打包器需要 Python 3.10+，仅使用标准库，无需安装 Python 第三方包。`Pack.cmd` 优先使用 `py -3`，否则使用 PATH 中的 `python`。还需要 Node.js/npm，以及在项目运行过 `npm ci`。Setup 还需要 Windows x64、Windows PowerShell 5.1（现有构建钩子使用）、仓库指定的 Rust/MSVC 工具链、C++ 构建工具及 Everything 资源。首次 Setup 构建可能下载工具链依赖。
+打包器需要 Python 3.10+，仅使用标准库，无需安装 Python 第三方包。还需要 Node.js 22+/npm，以及在项目运行过 `npm ci --include=dev`。Windows 主程序构建需要 Windows x64、Windows PowerShell 5.1（现有构建钩子使用）、仓库指定的 Rust/MSVC 工具链、C++ 构建工具及 Everything 资源。首次构建可能下载工具链依赖。
 
-Setup 复用 `npm run tauri -- build --bundles nsis` 和既有生产 Everything Helper 钩子；只生成安装包，不运行安装器。插件依次执行当前 CLI 构建、源码校验、pack 和归档校验，不执行插件 Runtime。worker 仅清除自身的构建环境覆盖，不修改全局环境。取消或关闭终端会通过 Job Object 清理本次 worker 及后代，不按进程名结束其他任务。
+Setup 复用已有 NSIS 流程和生产 Everything Helper 钩子；只生成安装包，不运行安装器。程序 ZIP 使用受管的 `--no-bundle` 构建，并显式执行所需 Provider 与生产 Helper 校验，保留 `resources/...` 路径；归档含逐文件清单，不直接复制整个 Cargo release 目录。worker 仅清除自身的构建环境覆盖，不修改全局环境。Windows 取消会通过 Job Object 清理本次 worker 及后代，不按进程名结束其他任务。
+
+ZIP 应整体解压，在目录内启动 `UiPilot_tools.exe`；不要单独移动 EXE。运行依赖 WebView2，文件搜索需要原有受管 `Everything (UiPilot)` 服务。干净机器可先使用正式 Setup 准备运行环境；程序 ZIP 本身不自动安装服务。设置和插件库存沿用原有数据目录。构建、归档校验、仓库外含中文空格目录的真实启动，以及干净环境验收必须分别记录，不能以单元测试替代真实运行。
 
 直接运行脚本（无结尾按键暂停）：
 
 ```powershell
-uv run scripts/package.py
-# 或使用已安装的 Python
-python -X utf8 scripts/package.py
+uv run scripts/build-desktop.py
+# 自动化不进入菜单；--version 可省略以沿用当前版本
+uv run scripts/build-desktop.py windows --edition test --screenshot-components reuse
+uv run scripts/build-desktop.py windows --edition release --version 0.22.2
+uv run scripts/build-desktop.py windows --edition setup --version 0.22.2
 ```
 
 聚焦检查：
@@ -96,15 +105,17 @@ python -X utf8 -m unittest discover -s scripts -p 'test_package*.py' -v
 node --test scripts/test-preserve-build-output.mjs
 ```
 
-维护入口：`scripts/package.py` 包含菜单、插件发现、构建与产物发布；`scripts/package_job.py` 仅封装 Windows Job Object 进程生命周期；`scripts/package_progress.py` 处理终端摘要。`Pack.cmd` 只负责启动 Python 和结束后的按键暂停。原有项目构建钩子继续复用。
+显式 `windows` 省略 `--edition` 时为兼容旧脚本继续生成正式 Setup，显式 `macos` 默认正式 App；无参数菜单默认测试版。测试版不接受 `--version`，Mac 不支持 setup，插件不接受主程序类型/版本参数。
+
+维护入口：`scripts/build-desktop.py` 管理统一菜单和调度；`scripts/package.py` 保留 Windows worker、旧数字菜单和原子发布；`scripts/package_portable.py` 负责程序包组装；`scripts/package_job.py` 封装 Windows Job Object 生命周期；`scripts/package_progress.py` 处理终端摘要。旧 `python -X utf8 scripts/package.py` 仍可使用，其单插件产物保留在 `artifacts/packages/plugins/`。原有项目构建钩子继续复用。
 
 重复打包加速：Vite 仍执行类型检查和完整前端构建、正常清理旧资源。`scripts/preserve-build-output.mjs` 作为 Vite 插件，在构建前后比较文件内容，仅为同路径且字节完全相同的文件保留旧修改时间，避免 Cargo 因重写相同资源而重复编译嵌入前端的 Rust 主程序。内容变化、新增文件、Rust 源码或工具链变更仍由正常构建流程处理；首次构建不保证加速。Everything 助手身份检查、生产与测试产物隔离、NSIS 构建和最终哈希校验均保留。
 
 2026-10-27 本机重复 Setup 打包对照：未改业务源码，优化前约 175.6 秒，优化后约 89.5 秒（减少约 49%）；主程序 Cargo 阶段由 2 分 04 秒降到 0.91 秒。两次均生成并发布完整 Setup，未运行安装器。这是单机单次对照，工具启动、磁盘、杀毒扫描和 NSIS 压缩开销会使总耗时波动。原始记录位于本机忽略目录 `.runs/setup-20261027-231450-0fd07a40ebd54f19be2eeaaa9c93e698` 和 `.runs/setup-20261027-232132-b4878ebe39674f85b6c533731c77df10`（完整前缀为 `artifacts/packages/`）。
 
-人工验收：选一个插件打包两次，确认固定目录中的同名文件更新；选择 `1` 确认生成 Setup。真实 Setup 生成与安装验收分开执行。
+人工验收：依次选择测试版、正式版和 Setup，核对对应版本与产物；插件多选时核对声明平台校验和 SHA256SUMS。Windows 程序 ZIP 解压后在仓库外含中文空格目录启动；真实 Setup 生成与安装验收分开执行。Mac App 原生签名和启动需在 Mac 上独立验收。
 
-此交互以用户 2026-10-27 的终端菜单及同名覆盖要求为准，替代此前桌面 GUI 和每次独立对外交付目录的方案。旧设计文档仅保留作为历史记录。
+主程序三种类型及版本规则见 [2026-12-10 设计](superpowers/specs/2026-12-10-desktop-packaging-editions-design.md)。旧设计文档保留为历史记录。
 
 ## Everything 助手构建边界
 
