@@ -8154,6 +8154,18 @@ pub(crate) fn hide_launcher(
     )
 }
 
+#[tauri::command]
+pub(crate) fn launcher_hidden_painted(
+    webview: tauri::Webview,
+    invocation_id: String,
+    coordinator: State<'_, Arc<LifecycleCoordinator>>,
+) -> Result<(), CommandError> {
+    require_main_label(webview.label())?;
+    coordinator
+        .reveal_prepared_main_show(webview.app_handle(), invocation_id)
+        .map_err(|_| CommandError::window_failed())
+}
+
 pub(crate) fn clear_and_hide(
     registry: &ResultRegistry,
     window: &WebviewWindow,
@@ -8207,6 +8219,9 @@ pub(crate) fn clear_and_hide_window(
             }
         },
         || {
+            if window.label() == "main" {
+                lifecycle.cancel_prepared_main_show();
+            }
             window.hide().map_err(|error| {
                 eprintln!(
                     "[launcher-hide] window.hide failed label={} error={error}",

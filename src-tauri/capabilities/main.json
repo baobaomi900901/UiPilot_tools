@@ -83,6 +83,7 @@
     "allow-set-web-search-engine",
     "allow-set-builtin-feature-favorite",
     "allow-hide-launcher",
+    "allow-launcher-hidden-painted",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

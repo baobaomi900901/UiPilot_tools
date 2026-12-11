@@ -2898,7 +2898,8 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     model.executePending = false
     model.hidePending = false
     model.status = ''
-    if (!preserveDefaultLauncherResults) clearResults()
+    if (preserveDefaultLauncherResults) model.selectedIndex = 0
+    else clearResults()
     model.shownNotice = notice === null ? undefined : NOTICE_TEXT[notice]
     if (nextView === 'launcher') pendingSettingsLoadEpoch = undefined
     else queueSettingsLoad()

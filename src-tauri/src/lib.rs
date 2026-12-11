@@ -668,6 +668,7 @@ pub fn run() {
             commands::set_web_search_engine,
             commands::set_builtin_feature_favorite,
             commands::hide_launcher,
+            commands::launcher_hidden_painted,
         ]);
 
     #[cfg(all(not(test), feature = "test-instrumentation"))]
@@ -1103,6 +1104,7 @@ mod tests {
             "commands::set_web_search_engine",
             "commands::set_builtin_feature_favorite",
             "commands::hide_launcher",
+            "commands::launcher_hidden_painted",
             "commands::select_screenshot_save_directory",
             "commands::set_screenshot_save_directory",
             "screenshot::commands::start_screenshot",

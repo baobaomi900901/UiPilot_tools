@@ -286,6 +286,7 @@ fn main() {
             "open_macos_login_item_settings",
             "set_builtin_feature_favorite",
             "hide_launcher",
+            "launcher_hidden_painted",
         ]),
     ))
     .expect("failed to build Tauri application");

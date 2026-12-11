@@ -19,6 +19,7 @@ import { createPluginWindowCore } from './plugin-window-core'
 import { PluginWindowView } from './plugin-window-view'
 import {
   parseFileSearchResponse,
+  parseLauncherShown,
   parseCommandEntryResolution,
   parseMessageCenterSnapshot,
   parseMessageSummary,
@@ -321,8 +322,29 @@ export function currentWindowLabel(): string {
 const host = document.querySelector<HTMLElement>('#app')
 if (!host) throw new Error('Missing application root')
 
+const listenWindowsShown: LauncherClient['listenShown'] = async (handler) => {
+  const unlistenShown = await client.listenShown(handler)
+  try {
+    const unlistenPrepare = await listen('launcher://prepare', event => {
+      const payload = parseLauncherShown(event.payload)
+      if (!payload) return
+      handler(payload)
+      // React commits the new view and its layout effects before the native
+      // host reveals the surface for this invocation.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        void invoke('launcher_hidden_painted', { invocationId: payload.invocationId }).catch(() => {})
+      }))
+    })
+    return () => { unlistenPrepare(); unlistenShown() }
+  } catch (error) {
+    unlistenShown()
+    throw error
+  }
+}
+
 function mountMain(host: HTMLElement, capabilities: HostCapabilities) {
-  const core = createLauncherCore(client, undefined, capabilities)
+  const launcherClient = capabilities.platform === 'windows' ? { ...client, listenShown: listenWindowsShown } : client
+  const core = createLauncherCore(launcherClient, undefined, capabilities)
   const panelFocusListenerReady = core.preparePanelHostInputFocusListener()
   let settleReady!: (result: 'ready' | 'failed') => void
   const viewReady = new Promise<'ready' | 'failed'>((resolve) => {

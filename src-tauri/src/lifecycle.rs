@@ -95,6 +95,28 @@ struct LauncherShown {
     builtin_entry: Option<crate::settings::ManagedBuiltinFeature>,
 }
 
+#[cfg(windows)]
+fn take_prepared_show(slot: &mut Option<LauncherShown>, invocation_id: &str) -> Option<LauncherShown> {
+    if slot.as_ref().is_some_and(|payload| payload.invocation_id == invocation_id) {
+        slot.take()
+    } else {
+        None
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn only_the_latest_prepared_view_can_reveal_the_native_window() {
+    let lifecycle = LifecycleCoordinator::default();
+    let launcher = lifecycle.next_launcher_shown(ShowTarget::Launcher).unwrap();
+    let settings = lifecycle.next_launcher_shown(ShowTarget::Settings).unwrap();
+    let mut pending = Some(launcher.clone());
+    pending.replace(settings.clone());
+    assert!(take_prepared_show(&mut pending, &launcher.invocation_id).is_none());
+    assert_eq!(take_prepared_show(&mut pending, &settings.invocation_id), Some(settings));
+    assert!(pending.is_none());
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ForegroundCapture {
     show_generation: u64,
@@ -177,6 +199,7 @@ pub(crate) enum LifecycleError {
 pub(crate) enum ShowOutcome {
     Shown,
     Ignored,
+    Deferred,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -552,6 +575,8 @@ pub(crate) struct LifecycleCoordinator {
     settings_pinned: AtomicBool,
     transient_focus_suppressions: AtomicUsize,
     main_activation_focus: launcher_readiness::MainActivationFocus,
+    #[cfg(windows)]
+    prepared_main_show: Mutex<Option<LauncherShown>>,
     readiness: Mutex<Readiness>,
     exit_gate: Mutex<ExitGate>,
     critical_changed: Condvar,
@@ -581,6 +606,8 @@ impl Default for LifecycleCoordinator {
             settings_pinned: AtomicBool::new(false),
             transient_focus_suppressions: AtomicUsize::new(0),
             main_activation_focus: Default::default(),
+            #[cfg(windows)]
+            prepared_main_show: Mutex::default(),
             readiness: Mutex::new(Readiness::default()),
             exit_gate: Mutex::new(ExitGate::default()),
             critical_changed: Condvar::new(),
@@ -2146,6 +2173,21 @@ impl LifecycleCoordinator {
             crate::screenshot::hotkey::Binding,
         )>,
     ) -> Result<ShowOutcome, LifecycleError> {
+        self.show_main_activation(app, target, command_entry, selection_translation, builtin_entry, None)
+    }
+
+    fn show_main_activation(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        target: ShowTarget,
+        command_entry: Option<CommandEntry>,
+        selection_translation: Option<crate::selection_translation::SelectionTranslation>,
+        builtin_entry: Option<(
+            crate::settings::ManagedBuiltinFeature,
+            crate::screenshot::hotkey::Binding,
+        )>,
+        prepared: Option<LauncherShown>,
+    ) -> Result<ShowOutcome, LifecycleError> {
         if builtin_entry
             .is_some_and(|(feature, binding)| !self.builtin_entry_current(app, feature, binding))
         {
@@ -2167,6 +2209,31 @@ impl LifecycleCoordinator {
         else {
             return Ok(ShowOutcome::Ignored);
         };
+
+        let mut registry_on_show = |invocation_id| {
+            registry.on_show(invocation_id);
+            if let Some(public) = app.try_state::<Arc<crate::public_plugins::PublicPluginService>>() {
+                public.cleanup_retired_result_actions(&registry);
+            }
+        };
+        if prepared.is_none() {
+            self.cancel_prepared_main_show();
+            if command_entry.is_none()
+                && selection_translation.is_none()
+                && builtin_entry.is_none()
+                && !window.is_visible().unwrap_or(true)
+            {
+                let payload = self.next_launcher_shown(target)?;
+                *self.prepared_main_show.lock().unwrap() = Some(payload.clone());
+                registry_on_show(payload.invocation_id.clone());
+                if window.emit("launcher://prepare", payload).is_err() {
+                    self.cancel_prepared_main_show();
+                    let _ = clear_and_hide(&registry, &window);
+                    return Err(LifecycleError::WindowFailed);
+                }
+                return Ok(ShowOutcome::Deferred);
+            }
+        }
 
         // Ignore reentrant focus loss from the native show/resize sequence. The
         // following Focused event can finish activation if Windows defers it.
@@ -2219,13 +2286,6 @@ impl LifecycleCoordinator {
             );
             Ok(())
         };
-        let mut registry_on_show = |invocation_id| {
-            registry.on_show(invocation_id);
-            if let Some(public) = app.try_state::<Arc<crate::public_plugins::PublicPluginService>>()
-            {
-                public.cleanup_retired_result_actions(&registry);
-            }
-        };
         let mut emit = |payload: &LauncherShown| {
             let mut payload = payload.clone();
             payload.command_entry = command_entry.clone();
@@ -2245,7 +2305,14 @@ impl LifecycleCoordinator {
             emit: &mut emit,
             clear_and_hide: &mut clear_window,
         };
-        let outcome = self.show_main_core(target, &mut operations);
+        let outcome = if let Some(payload) = prepared {
+            Self::reveal_main_window(&mut operations).map(|()| {
+                self.consume_notice(payload.notice);
+                ShowOutcome::Shown
+            })
+        } else {
+            self.show_main_core(target, &mut operations)
+        };
         if outcome == Ok(ShowOutcome::Shown) {
             self.main_activation_focus
                 .finish(main_window_owns_native_foreground(app));
@@ -2256,6 +2323,31 @@ impl LifecycleCoordinator {
             });
         }
         outcome
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn cancel_prepared_main_show(&self) {
+        self.prepared_main_show.lock().unwrap().take();
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn reveal_prepared_main_show(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        invocation_id: String,
+    ) -> tauri::Result<()> {
+        let owner = Arc::clone(self);
+        let main_app = app.clone();
+        app.run_on_main_thread(move || {
+            let Some(payload) = take_prepared_show(&mut owner.prepared_main_show.lock().unwrap(), &invocation_id) else {
+                return;
+            };
+            if let Err(error) = owner.show_main_activation(
+                &main_app, payload.target, None, None, None, Some(payload),
+            ) {
+                crate::dev_startup::note(&format!("launcher: prepared activation failed: {error:?}"));
+            }
+        })
     }
 
     fn show_main_with_resolver<T, O, R>(
@@ -2278,14 +2370,36 @@ impl LifecycleCoordinator {
         target: ShowTarget,
         operations: &mut ShowMainClosures<'_>,
     ) -> Result<ShowOutcome, LifecycleError> {
+        let payload = self.next_launcher_shown(target)?;
+        Self::reveal_main_window(operations)?;
+        (operations.registry_on_show)(payload.invocation_id.clone());
+        if (operations.emit)(&payload).is_err() {
+            crate::dev_startup::note("launcher: shown event delivery failed");
+            (operations.clear_and_hide)();
+            return Err(LifecycleError::WindowFailed);
+        }
+        self.consume_notice(payload.notice);
+        Ok(ShowOutcome::Shown)
+    }
+
+    fn next_launcher_shown(&self, target: ShowTarget) -> Result<LauncherShown, LifecycleError> {
         let previous = self
             .next_invocation
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(1)
             })
             .map_err(|_| LifecycleError::InvocationExhausted)?;
-        let invocation_id = format!("invocation-{}", previous + 1);
+        Ok(LauncherShown {
+            invocation_id: format!("invocation-{}", previous + 1),
+            target,
+            notice: *self.pending_notice.lock().expect("pending notice lock poisoned"),
+            selection_translation: None,
+            command_entry: None,
+            builtin_entry: None,
+        })
+    }
 
+    fn reveal_main_window(operations: &mut ShowMainClosures<'_>) -> Result<(), LifecycleError> {
         let _ = (operations.place_window)();
         for (stage, operation) in [
             ("always-on-top", &mut operations.always_on_top),
@@ -2299,27 +2413,7 @@ impl LifecycleCoordinator {
             }
         }
 
-        (operations.registry_on_show)(invocation_id.clone());
-        let notice = *self
-            .pending_notice
-            .lock()
-            .expect("pending notice lock poisoned");
-        let payload = LauncherShown {
-            invocation_id,
-            target,
-            notice,
-            selection_translation: None,
-            command_entry: None,
-            builtin_entry: None,
-        };
-        if (operations.emit)(&payload).is_err() {
-            crate::dev_startup::note("launcher: shown event delivery failed");
-            (operations.clear_and_hide)();
-            return Err(LifecycleError::WindowFailed);
-        }
-        self.consume_notice(notice);
-
-        Ok(ShowOutcome::Shown)
+        Ok(())
     }
 
     fn set_notice_once(&self, notice: LifecycleNotice) {

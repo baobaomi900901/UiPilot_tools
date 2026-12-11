@@ -622,6 +622,38 @@ describe('main result actions', () => {
     } finally { await mounted.unmount(); core.destroy() }
   })
 
+  it('returns cached default results to the top without coloring the count as an action error', async () => {
+    installMatchMedia(false)
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    const fake = fakeClient()
+    const refreshed = deferred<SearchResponse | null>()
+    const saved = { ...response(), mainResultCommand: undefined }
+    vi.mocked(fake.client.searchApps).mockResolvedValueOnce(saved).mockReturnValueOnce(refreshed.promise)
+    const core = createLauncherCore(fake.client)
+    await core.start()
+    fake.emit(shown('first-default'))
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(2))
+    const mounted = await mountLauncherView(core)
+    try {
+      const list = mounted.host.querySelector<HTMLElement>('#launcher-results')!
+      list.scrollTop = 300
+      await act(async () => {
+        core.selectResult(1)
+        fake.emitHidden()
+        fake.emit(shown('next-default'))
+      })
+
+      const status = mounted.host.querySelector('#launcher-status-message')!
+      expect(core.getSnapshot().selectedIndex).toBe(0)
+      expect(list.scrollTop).toBe(0)
+      expect(status.textContent).toBe('2 个结果')
+      expect(status.classList.contains('is-action-error')).toBe(false)
+    } finally {
+      await mounted.unmount()
+      core.destroy()
+    }
+  })
+
   it.each([true, false])('separates legacy main-result status and executable hints: %s', async (executable) => {
     installMatchMedia(false)
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
@@ -10145,12 +10177,13 @@ describe('real adapter and startup', () => {
     registration.resolve(unlisten)
     await vi.waitFor(() => expect(tauriCapture.listen).toHaveBeenCalledWith('launcher://hidden', expect.any(Function)))
     await vi.waitFor(() => expect(tauriCapture.invoke).toHaveBeenCalledWith('load_settings'))
-    expect(order.slice(0, 12)).toEqual([
+    expect(order.slice(0, 13)).toEqual([
       'uipilot-plugin-panel-focus-host-input',
       'hotkey-recording://current',
       'command-hotkey://entry',
       'plugin_share_state',
       'launcher://shown',
+      'launcher://prepare',
       'launcher://hidden',
       'builtin-features://changed',
       'uipilot-plugin-panel-error',
@@ -10159,7 +10192,7 @@ describe('real adapter and startup', () => {
       'screenshot://error',
       'message-center://state-changed',
     ])
-    expect(order.slice(12, 14).sort()).toEqual(['get_message_summary', 'load_settings'])
+    expect(order.slice(13, 15).sort()).toEqual(['get_message_summary', 'load_settings'])
 
     await act(async () => shownHandler?.({ payload: shown('during-adapter-load', 'settings') }))
     expect(document.querySelector('.settings-view h1')?.textContent).toBe('设置')
@@ -10375,6 +10408,7 @@ describe('real adapter and startup', () => {
         shownHandler = handler as (event: { payload: unknown }) => void
         return shownUnlisten
       }
+      if (event === 'launcher://prepare') return vi.fn()
       if (event === 'launcher://hidden') return hiddenUnlisten
       if (event === 'builtin-features://changed') return builtinFeaturesChangedUnlisten
       if (event === 'uipilot-plugin-panel-status') return () => undefined

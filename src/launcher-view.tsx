@@ -351,6 +351,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const imagePaste = useMacLauncherImage(core.capabilities.platform === 'macos' ? core.client.macLauncherImage : undefined,
     snapshot.view === 'launcher' && !snapshot.mainResultCommand && !snapshot.file && !snapshot.panel ? snapshot.invocationId : undefined, core.submitMacImage, core.resetMacImageSearch, snapshot.queryControlValue)
   const queryRef = useRef<HTMLInputElement | null>(null)
+  const resultsViewport = useRef<HTMLDivElement>(null)
   const mainResultInputRef = useRef<HTMLInputElement | null>(null)
   const panelInputRef = useRef<HTMLInputElement | null>(null)
   const operationsMenu = useRef<ContextActionsMenu | null>(null)
@@ -813,6 +814,10 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         ?.focus()
     }
   }, [snapshot.invocationId, snapshot.view, snapshot.viewEpoch])
+
+  useLayoutEffect(() => {
+    if (resultsViewport.current) resultsViewport.current.scrollTop = 0
+  }, [snapshot.invocationId])
 
   useLayoutEffect(() => {
     const selected = snapshot.results[snapshot.selectedIndex]
@@ -1732,6 +1737,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
           {!imageMode && snapshot.commandHint ? <div className="command-hint">{snapshot.commandHint}</div> : null}
           <div
             id="launcher-results"
+            ref={resultsViewport}
             className="result-list"
             role="listbox"
             aria-label={imageMode ? '图片插件命令' : '搜索结果'}
@@ -2783,7 +2789,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 ? credentialStatus.tone === 'error' ? ' is-action-error' : credentialStatus.tone === 'success' ? ' is-action-success' : ''
                 : snapshot.view === 'launcher' && !snapshot.shownNotice && !snapshot.status && panel?.feedback?.status.message
                 ? panel.feedback.status.tone === 'error' ? ' is-action-error' : panel.feedback.status.tone === 'success' ? ' is-action-success' : ''
-                : launcherResultsActive && snapshot.resultActionRerun
+                : launcherResultsActive && snapshot.resultActionRerun && snapshot.status && status === snapshot.status
                 ? snapshot.status === '已复制' || snapshot.status === '进程已终止' ? ' is-action-success' : ' is-action-error'
                 : launcherResultsActive && snapshot.executePending && statusResult?.actions ? ' is-action-pending' : ''}`}
                 id="launcher-status-message" data-tauri-drag-region={core.capabilities.platform === 'macos' ? true : undefined} role="status" aria-live="polite" aria-atomic="true" title={status || undefined}>
