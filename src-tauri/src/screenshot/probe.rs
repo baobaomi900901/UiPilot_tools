@@ -1,4 +1,8 @@
 //! A dedicated, bounded Provider client. No pipe or UIA work runs on the overlay thread.
+#[path = "uia_point.rs"]
+mod uia_point;
+#[path = "window_point.rs"]
+mod window_point;
 use super::model::{PhysicalPoint, PhysicalRect};
 use serde_json::json;
 use serde_json::Value;
@@ -21,12 +25,9 @@ use tokio::{
 };
 
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
-const MAX_NODES: usize = 2048;
 const MAX_DEPTH: usize = 64;
-const MAX_CACHED_WINDOWS: usize = 8;
 const HARD_TIMEOUT: Duration = Duration::from_secs(3);
 const MIN_INTERVAL: Duration = Duration::from_millis(50);
-const CHROMIUM_RETRY_DELAY: Duration = Duration::from_millis(350);
 
 pub(crate) fn trace(message: impl AsRef<str>) {
     #[cfg(debug_assertions)]
@@ -159,6 +160,10 @@ struct Shared {
     notify: Option<Box<dyn Fn() + Send + Sync>>,
 }
 impl Shared {
+    fn current(&self, sequence: u64) -> bool {
+        !self.cancelled.load(Ordering::Acquire)
+            && self.mailbox.lock().is_ok_and(|m| m.sequence == sequence)
+    }
     fn notify_reply(&self) {
         if !self.cancelled.load(Ordering::Acquire) {
             if let Some(notify) = &self.notify {
@@ -171,10 +176,19 @@ impl Shared {
 pub(crate) struct ProbeWorker {
     shared: Arc<Shared>,
 }
+type WindowHit = fn(ProbeScope, PhysicalPoint, &[ProbeTarget]) -> Option<PhysicalRect>;
 impl ProbeWorker {
     pub fn start(
         exe: PathBuf,
         excluded: Vec<isize>,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::start_with(exe, excluded, window_point::hit, notify)
+    }
+    fn start_with(
+        exe: PathBuf,
+        excluded: Vec<isize>,
+        window_hit: WindowHit,
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -186,7 +200,7 @@ impl ProbeWorker {
             .name("screenshot-probe".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_worker(exe, excluded, &worker)
+                    run_worker(exe, excluded, &worker, window_hit)
                 }));
                 if !worker.cancelled.load(Ordering::Acquire) && !matches!(result, Ok(Ok(()))) {
                     trace("provider transport/startup failed; window selection remains available");
@@ -358,6 +372,15 @@ pub(crate) fn scope_is_current(
 }
 
 fn scope_at(point: PhysicalPoint, excluded: &[isize], provider_pid: u32) -> Option<ProbeScope> {
+    scope_with_roots(point, excluded, provider_pid, |_| {})
+}
+
+fn scope_with_roots(
+    point: PhysicalPoint,
+    excluded: &[isize],
+    provider_pid: u32,
+    mut add_root: impl FnMut(ProbeTarget),
+) -> Option<ProbeScope> {
     use windows::Win32::{
         Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND, POINT, RECT},
         Graphics::Gdi::MapWindowPoints,
@@ -367,6 +390,7 @@ fn scope_at(point: PhysicalPoint, excluded: &[isize], provider_pid: u32) -> Opti
         },
     };
     let top = target_at(point, excluded, provider_pid)?;
+    add_root(top);
     let mut seed = top;
     for _ in 0..MAX_DEPTH {
         let hwnd = HWND(seed.hwnd as *mut _);
@@ -391,110 +415,36 @@ fn scope_at(point: PhysicalPoint, excluded: &[isize], provider_pid: u32) -> Opti
                 || local.y < client.top
                 || local.y >= client.bottom
             {
-                return Some(ProbeScope {
-                    top,
-                    seed,
-                    provider_pid,
-                });
+                break;
             }
             let child = ChildWindowFromPointEx(hwnd, local, CWP_SKIPINVISIBLE);
-            if child == hwnd {
-                return Some(ProbeScope {
-                    top,
-                    seed,
-                    provider_pid,
-                });
+            if child == hwnd || child.0.is_null() {
+                break;
             }
-            if child.0.is_null()
-                || GetAncestor(child, GA_PARENT) != hwnd
+            if GetAncestor(child, GA_PARENT) != hwnd
                 || GetAncestor(child, GA_ROOT).0 as isize != top.hwnd
+                || excluded.contains(&(child.0 as isize))
             {
                 return None;
             }
-            let next = snapshot_target(child.0 as isize)?;
-            if next.pid == std::process::id()
-                || next.pid == provider_pid
-                || excluded.contains(&next.hwnd)
-                || !next.rect.contains(point)
-            {
+            let Some(next) = snapshot_target(child.0 as isize) else {
+                break;
+            };
+            if next.pid == std::process::id() || next.pid == provider_pid {
                 return None;
             }
+            if !next.rect.contains(point) {
+                break;
+            }
+            add_root(next);
             seed = next;
         }
     }
-    None
-}
-
-struct GeometryCache {
-    scope: ProbeScope,
-    chromium: bool,
-    seed_rectangles: Vec<PhysicalRect>,
-    frame_rectangles: Option<Vec<PhysicalRect>>,
-    retry_after: Option<Instant>,
-}
-
-impl GeometryCache {
-    fn bounds(&self) -> Option<PhysicalRect> {
-        self.scope.seed.rect.intersection(self.scope.top.rect)
-    }
-
-    fn detail_in_scope(&self, rect: PhysicalRect, bounds: PhysicalRect) -> bool {
-        rect.intersection(bounds) == Some(rect) && (!self.chromium || rect != bounds)
-    }
-
-    fn seed_covers(&self, point: PhysicalPoint) -> bool {
-        self.bounds().is_some_and(|bounds| {
-            self.seed_rectangles
-                .iter()
-                .any(|&rect| self.detail_in_scope(rect, bounds) && rect.contains(point))
-        })
-    }
-
-    fn candidate(&self, point: PhysicalPoint) -> Option<PhysicalRect> {
-        let bounds = self.bounds()?;
-        let rectangles = if self.chromium && !self.seed_covers(point) {
-            self.frame_rectangles.as_deref().unwrap_or_default()
-        } else {
-            &self.seed_rectangles
-        };
-        smallest_at(
-            rectangles
-                .iter()
-                .copied()
-                .filter(|&rect| self.detail_in_scope(rect, bounds)),
-            point,
-            bounds,
-        )
-    }
-
-    fn take_retry(&mut self, point: PhysicalPoint, now: Instant) -> bool {
-        if self.retry_after.is_some_and(|deadline| now >= deadline)
-            && self.candidate(point).is_none()
-            && (self.scope.seed == self.scope.top || self.frame_rectangles.is_some())
-        {
-            self.retry_after = None;
-            return true;
-        }
-        false
-    }
-
-    fn needs_frame(&self, point: PhysicalPoint) -> bool {
-        self.chromium
-            && self.scope.seed != self.scope.top
-            && self.frame_rectangles.is_none()
-            && !self.seed_covers(point)
-    }
-}
-
-fn chromium_frame(hwnd: isize) -> bool {
-    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetClassNameW};
-    let mut class = [0; 64];
-    let n = unsafe { GetClassNameW(HWND(hwnd as *mut _), &mut class) } as usize;
-    String::from_utf16_lossy(&class[..n])
-        .strip_prefix("Chrome_WidgetWin_")
-        .is_some_and(|suffix| {
-            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-        })
+    Some(ProbeScope {
+        top,
+        seed,
+        provider_pid,
+    })
 }
 
 async fn tree_rpc(pipe: &mut NamedPipeClient, id: &mut u64, params: Value) -> Result<Value, ()> {
@@ -513,70 +463,12 @@ async fn tree_rpc(pipe: &mut NamedPipeClient, id: &mut u64, params: Value) -> Re
     response.get("result").cloned().ok_or(())
 }
 
-async fn collect_geometry(
-    pipe: &mut NamedPipeClient,
-    id: &mut u64,
-    target: ProbeTarget,
-) -> Result<Vec<PhysicalRect>, ()> {
-    let opened = tree_rpc(pipe, id, json!({"operation":"open_session","backend":"uia",
-        "interactive":false,"public_observation":true,"native_handle":target.hwnd,"collection_budget_ms":2500})).await?;
-    if opened["error"] != 0 {
-        trace(format!("provider open rejected error={}", opened["error"]));
-        return Ok(vec![]);
-    }
-    let session = opened["session_id"]
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .ok_or(())?;
-    let snapshot = opened["snapshot_id"]
-        .as_i64()
-        .filter(|s| *s > 0)
-        .ok_or(())?;
-    let root = decode_root_geometry(&opened, target);
-    let rectangles = if let Ok(root) = root {
-        if opened["has_children"] == false {
-            root.into_iter().collect()
-        } else {
-            let tree = tree_rpc(
-                pipe,
-                id,
-                json!({"operation":"get_subtree","session_id":session,
-            "snapshot_id":snapshot,"path_from_root":[],"public_observation":true,
-            "max_nodes":MAX_NODES,"max_depth":MAX_DEPTH,"collection_budget_ms":2500}),
-            )
-            .await?;
-            let decoded = decode_tree(&tree, snapshot);
-            trace(format!(
-            "provider tree response error={} nodes={} parents={} truncated={} budget_exhausted={} accepted={}",
-            tree["error"], tree["count"], tree["parent_count"], tree["truncated"], tree["budget_exhausted"], decoded.is_ok()
-        ));
-            decoded
-                .map(|mut rectangles| {
-                    if let Some(root) = root.filter(|root| !rectangles.contains(root)) {
-                        rectangles.push(root);
-                    }
-                    rectangles
-                })
-                .unwrap_or_default()
-        }
-    } else {
-        trace("provider open root identity rejected");
-        vec![]
-    };
-    // No live session or element metadata survives the one-time collection.
-    let closed = tree_rpc(
-        pipe,
-        id,
-        json!({"operation":"close_session","session_id":session}),
-    )
-    .await?;
-    if closed["error"] != 0 || closed["closed"] != true {
-        return Err(());
-    }
-    Ok(rectangles)
-}
-
-fn run_worker(exe: PathBuf, excluded: Vec<isize>, shared: &Shared) -> Result<(), ()> {
+fn run_worker(
+    exe: PathBuf,
+    excluded: Vec<isize>,
+    shared: &Shared,
+    window_hit: WindowHit,
+) -> Result<(), ()> {
     // Native target snapshots and Provider geometry use physical desktop pixels.
     unsafe {
         windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(
@@ -658,7 +550,8 @@ fn run_worker(exe: PathBuf, excluded: Vec<isize>, shared: &Shared) -> Result<(),
         .checked_sub(MIN_INTERVAL)
         .unwrap_or_else(Instant::now);
     let mut rpc_id = 0;
-    let mut cache: Vec<GeometryCache> = Vec::new();
+    let mut uia_available = true;
+
     loop {
         let request = {
             let mut mailbox = shared.mailbox.lock().map_err(|_| ())?;
@@ -683,75 +576,38 @@ fn run_worker(exe: PathBuf, excluded: Vec<isize>, shared: &Shared) -> Result<(),
             }
         };
         last = Instant::now();
-        let scope = scope_at(request.point, &excluded, child.0.id());
+        let mut roots = Vec::new();
+        let scope = scope_with_roots(request.point, &excluded, child.0.id(), |root| {
+            roots.push(root)
+        });
+        roots.reverse(); // Try the deepest native client before its host windows.
+        let mut rect = None;
         if let Some(scope) = scope {
-            if !cache.iter().any(|entry| entry.scope == scope) {
-                cache.retain(|entry| entry.scope.seed.hwnd != scope.seed.hwnd);
-                if cache.len() >= MAX_CACHED_WINDOWS {
-                    cache.remove(0);
+            rect = window_hit(scope, request.point, &roots);
+            if rect.is_none() && uia_available && shared.current(request.sequence) {
+                match runtime.block_on(bounded(
+                    shared,
+                    uia_point::hit(&mut pipe, &mut rpc_id, scope, &roots, request, shared),
+                )) {
+                    Ok(candidate) => rect = candidate,
+                    Err(()) => {
+                        // A timed-out RPC cannot be safely reused. Native hits
+                        // can still serve the rest of this screenshot session.
+                        uia_available = false;
+                        trace("UIA fallback unavailable for this screenshot session");
+                    }
                 }
-                trace(format!(
-                    "provider scope top={} seed={} native_child={} seed_rect={:?}",
-                    scope.top.hwnd,
-                    scope.seed.hwnd,
-                    scope.top.hwnd != scope.seed.hwnd,
-                    scope.seed.rect
-                ));
-                let seed_rectangles = runtime.block_on(bounded(
-                    shared,
-                    collect_geometry(&mut pipe, &mut rpc_id, scope.seed),
-                ))?;
-                trace(format!(
-                    "provider tree collected rectangles={}",
-                    seed_rectangles.len()
-                ));
-                let chromium = chromium_frame(scope.top.hwnd);
-                cache.push(GeometryCache {
-                    scope,
-                    chromium,
-                    seed_rectangles,
-                    frame_rectangles: None,
-                    retry_after: chromium.then(|| Instant::now() + CHROMIUM_RETRY_DELAY),
-                });
-            }
-            let entry = cache.iter_mut().find(|entry| entry.scope == scope).unwrap();
-            if entry.take_retry(request.point, Instant::now()) {
-                // Chromium exposes accessibility lazily. Try a cold/empty
-                // viewport once more without rewalking it on every hover.
-                entry.seed_rectangles = runtime.block_on(bounded(
-                    shared,
-                    collect_geometry(&mut pipe, &mut rpc_id, scope.seed),
-                ))?;
-                entry.frame_rectangles = None;
-                trace(format!(
-                    "chromium retry rectangles={}",
-                    entry.seed_rectangles.len()
-                ));
-            }
-            if entry.needs_frame(request.point) {
-                // The frame can expose the document even when the renderer
-                // has only returned a proxy element for its native child.
-                let rectangles = runtime.block_on(bounded(
-                    shared,
-                    collect_geometry(&mut pipe, &mut rpc_id, scope.top),
-                ))?;
-                trace(format!(
-                    "chromium frame fallback rectangles={}",
-                    rectangles.len()
-                ));
-                entry.frame_rectangles = Some(rectangles);
             }
         }
-        // A window can move/close/change stacking while the Provider is collecting.
-        let scope =
-            scope.filter(|scope| scope_at(request.point, &excluded, child.0.id()) == Some(*scope));
-        let rect = scope
-            .and_then(|scope| cache.iter().find(|entry| entry.scope == scope))
-            .and_then(|entry| entry.candidate(request.point));
+        let scope = scope.filter(|scope| scope_is_current(*scope, request.point, &excluded));
+        let rect = scope.and(rect);
         let target = scope.map(|scope| scope.top);
         let mut mailbox = shared.mailbox.lock().map_err(|_| ())?;
         if shared.cancelled.load(Ordering::Acquire) {
             return Ok(());
+        }
+        if mailbox.sequence != request.sequence {
+            continue;
         }
         mailbox.reply = Some(ProbeReply {
             sequence: request.sequence,
@@ -861,103 +717,6 @@ fn decode_root_geometry(opened: &Value, target: ProbeTarget) -> Result<Option<Ph
     Ok(geometry())
 }
 
-// Consume the original flat parent-batch format. Reject incomplete trees rather
-// than advertising the smallest rectangle from only a prefix of the UIA tree.
-fn decode_tree(value: &Value, snapshot: i64) -> Result<Vec<PhysicalRect>, ()> {
-    use std::collections::{BTreeMap, BTreeSet};
-    if value["error"] != 0
-        || value["snapshot_id"].as_i64() != Some(snapshot)
-        || value["truncated"] != false
-        || value["budget_exhausted"] != false
-        || value["root_path_from_root"] != json!([])
-    {
-        return Err(());
-    }
-    let parents = value["parents"].as_array().ok_or(())?;
-    if parents.is_empty()
-        || parents.len() > MAX_NODES + 1
-        || value["parent_count"].as_u64() != Some(parents.len() as u64)
-    {
-        return Err(());
-    }
-    let mut expected = BTreeSet::from([Vec::<usize>::new()]);
-    let mut seen = BTreeSet::new();
-    let mut nodes = 0usize;
-    let mut rectangles = BTreeMap::new();
-    for parent in parents {
-        let path = parent["path_from_root"]
-            .as_array()
-            .ok_or(())?
-            .iter()
-            .map(|v| {
-                v.as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .filter(|n| *n < MAX_NODES)
-                    .ok_or(())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if path.len() >= MAX_DEPTH
-            || !expected.remove(&path)
-            || !seen.insert(path.clone())
-            || parent["truncated"] != false
-        {
-            return Err(());
-        }
-        let children = parent["children"].as_array().ok_or(())?;
-        if parent["count"].as_u64() != Some(children.len() as u64) {
-            return Err(());
-        }
-        nodes = nodes.checked_add(children.len()).ok_or(())?;
-        if nodes > MAX_NODES {
-            return Err(());
-        }
-        for (index, child) in children.iter().enumerate() {
-            if child["ref"]["snapshot_id"].as_i64() != Some(snapshot)
-                || child["ref"]["platform"] != "win32"
-                || child["ref"]["automation_type"] != "UIA"
-            {
-                return Err(());
-            }
-            if child["has_children"].as_bool().ok_or(())? {
-                let mut child_path = path.clone();
-                child_path.push(index);
-                expected.insert(child_path);
-            }
-            let display = &child["display"];
-            // Never prune by parent geometry: TreeItem and logical containers can
-            // expose children whose screen bounds lie outside the parent's bounds.
-            if display["is_offscreen"].as_bool().ok_or(())? {
-                continue;
-            }
-            let geometry = &display["position_and_shape"];
-            if geometry.is_null() {
-                continue;
-            }
-            let number = |key: &str| {
-                geometry[key]
-                    .as_i64()
-                    .and_then(|n| i32::try_from(n).ok())
-                    .ok_or(())
-            };
-            let (x, y, w, h) = (number("x")?, number("y")?, number("w")?, number("h")?);
-            if w <= 0 || h <= 0 {
-                continue;
-            }
-            let rect = PhysicalRect {
-                left: x,
-                top: y,
-                right: x.checked_add(w).ok_or(())?,
-                bottom: y.checked_add(h).ok_or(())?,
-            };
-            rectangles.insert((rect.left, rect.top, rect.right, rect.bottom), rect);
-        }
-    }
-    if !expected.is_empty() || value["count"].as_u64() != Some(nodes as u64) {
-        return Err(());
-    }
-    Ok(rectangles.into_values().collect())
-}
-
 fn smallest_at(
     rectangles: impl IntoIterator<Item = PhysicalRect>,
     point: PhysicalPoint,
@@ -990,87 +749,54 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn chromium_geometry_fixture() -> GeometryCache {
-        let rect = |left, top, right, bottom| PhysicalRect {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        let scope = ProbeScope {
-            top: ProbeTarget {
-                hwnd: 1,
-                pid: 42,
-                rect: rect(0, 0, 200, 200),
+    #[test]
+    #[ignore = "requires a controlled Chrome window, covering overlay and staged Provider"]
+    fn chrome_points_behind_frozen_overlay() {
+        let fixture: Value =
+            serde_json::from_str(&std::env::var("UIPILOT_CHROME_POINT_FIXTURE").unwrap()).unwrap();
+        let overlay = fixture["overlay"].as_i64().unwrap() as isize;
+        let root = fixture["root"].as_i64().unwrap() as isize;
+        let (wake, replies) = std::sync::mpsc::channel();
+        let worker = ProbeWorker::start(
+            PathBuf::from(std::env::var_os("UIPILOT_SCREENSHOT_PROVIDER_EXE").unwrap()),
+            vec![overlay],
+            move || {
+                let _ = wake.send(());
             },
-            seed: ProbeTarget {
-                hwnd: 2,
-                pid: 42,
-                rect: rect(0, 50, 200, 200),
-            },
-            provider_pid: 55,
-        };
-        GeometryCache {
-            scope,
-            chromium: true,
-            seed_rectangles: vec![scope.seed.rect],
-            frame_rectangles: None,
-            retry_after: None,
+        );
+        for item in fixture["targets"].as_array().unwrap() {
+            let number = |index: usize| item["bounds"][index].as_i64().unwrap() as i32;
+            let point = PhysicalPoint {
+                x: item["point"][0]
+                    .as_i64()
+                    .map_or(number(0) + number(2) / 2, |x| x as i32),
+                y: item["point"][1]
+                    .as_i64()
+                    .map_or(number(1) + number(3) / 2, |y| y as i32),
+            };
+            let expected = PhysicalRect {
+                left: number(0),
+                top: number(1),
+                right: number(0) + number(2),
+                bottom: number(1) + number(3),
+            };
+            let start = Instant::now();
+            let seq = worker.request(point);
+            replies.recv_timeout(Duration::from_secs(6)).unwrap();
+            let reply = worker.poll().unwrap();
+            assert_eq!(reply.sequence, seq);
+            assert_eq!(reply.target.map(|t| t.hwnd), Some(root));
+            eprintln!(
+                "chrome fixture {} expected={:?} actual={:?} elapsed_ms={}",
+                item["role"],
+                expected,
+                reply.rect,
+                start.elapsed().as_millis()
+            );
+            assert_eq!(reply.rect, Some(expected), "{}", item["role"]);
         }
     }
 
-    #[test]
-    fn chromium_uses_complete_frame_geometry_inside_a_proxy_viewport() {
-        let mut cache = chromium_geometry_fixture();
-        let center = PhysicalPoint { x: 50, y: 90 };
-        let button = PhysicalRect {
-            left: 25,
-            top: 75,
-            right: 110,
-            bottom: 110,
-        };
-        let crosses_toolbar = PhysicalRect {
-            left: 49,
-            top: 49,
-            right: 51,
-            bottom: 91,
-        };
-        assert_eq!(cache.candidate(center), None);
-        assert!(cache.needs_frame(center));
-        cache.frame_rectangles = Some(vec![cache.scope.top.rect, crosses_toolbar, button]);
-        assert!(!cache.needs_frame(center));
-        assert_eq!(cache.candidate(center), Some(button));
-        assert_eq!(cache.candidate(PhysicalPoint { x: 50, y: 40 }), None);
-
-        let another = PhysicalRect {
-            left: 35,
-            right: 120,
-            ..button
-        };
-        cache.seed_rectangles.extend([another, button]);
-        assert_eq!(
-            cache.candidate(center),
-            None,
-            "frame cannot override an ambiguous seed"
-        );
-    }
-
-    #[test]
-    fn chromium_retries_a_cold_viewport_only_once_after_trying_the_frame() {
-        let mut cache = chromium_geometry_fixture();
-        let point = PhysicalPoint { x: 50, y: 90 };
-        let start = Instant::now();
-        let deadline = start + CHROMIUM_RETRY_DELAY;
-        cache.retry_after = Some(deadline);
-        assert!(!cache.take_retry(point, deadline));
-        cache.frame_rectangles = Some(vec![]);
-        assert!(!cache.take_retry(point, start));
-        assert!(cache.take_retry(point, deadline));
-        assert!(!cache.take_retry(point, deadline + CHROMIUM_RETRY_DELAY));
-
-        cache.chromium = false;
-        assert_eq!(cache.candidate(point), Some(cache.scope.seed.rect));
-    }
     #[test]
     fn seed_root_geometry_requires_exact_identity_and_valid_contained_bounds() {
         let target = ProbeTarget {
@@ -1111,72 +837,7 @@ mod tests {
             parent["has_children"] = json!(true);
             parent["display"]["position_and_shape"] = geometry;
             assert_eq!(decode_root_geometry(&parent, target), Ok(None));
-            assert!(
-                !decode_tree(&original_tree(), 1).unwrap().is_empty(),
-                "missing parent bounds must not discard valid descendants"
-            );
         }
-    }
-    fn original_tree() -> Value {
-        let item = |x, y, w, h, children| {
-            json!({
-                "ref":{"snapshot_id":1,"platform":"win32","automation_type":"UIA"},
-                "display":{"position_and_shape":{"x":x,"y":y,"w":w,"h":h},"is_offscreen":false},
-                "has_children":children
-            })
-        };
-        json!({"error":0,"snapshot_id":1,"root_path_from_root":[],"count":3,
-        "parent_count":2,"truncated":false,"budget_exhausted":false,"parents":[
-            {"path_from_root":[],"count":1,"truncated":false,"children":[item(0,0,10,10,true)]},
-            {"path_from_root":[0],"count":2,"truncated":false,"children":[item(50,50,20,20,false),item(50,50,20,20,false)]}
-        ]})
-    }
-    #[test]
-    fn original_tree_geometry_includes_descendants_outside_parent_and_deduplicates() {
-        let geometry = decode_tree(&original_tree(), 1).unwrap();
-        assert_eq!(geometry.len(), 2);
-        assert_eq!(
-            smallest_at(
-                geometry,
-                PhysicalPoint { x: 55, y: 55 },
-                PhysicalRect {
-                    left: 0,
-                    top: 0,
-                    right: 100,
-                    bottom: 100
-                }
-            ),
-            Some(PhysicalRect {
-                left: 50,
-                top: 50,
-                right: 70,
-                bottom: 70
-            })
-        );
-    }
-    #[test]
-    fn incomplete_or_stale_original_tree_cannot_claim_smallest_element() {
-        for key in ["truncated", "budget_exhausted"] {
-            let mut tree = original_tree();
-            tree[key] = json!(true);
-            assert!(decode_tree(&tree, 1).is_err());
-        }
-        let mut tree = original_tree();
-        tree["parents"][1]["truncated"] = json!(true);
-        assert!(decode_tree(&tree, 1).is_err());
-        assert!(decode_tree(&original_tree(), 2).is_err());
-        let mut tree = original_tree();
-        tree["parents"].as_array_mut().unwrap().pop();
-        assert!(decode_tree(&tree, 1).is_err());
-    }
-    #[test]
-    fn original_tree_skips_empty_and_offscreen_geometry_but_rejects_overflow() {
-        let mut tree = original_tree();
-        tree["parents"][1]["children"][0]["display"]["position_and_shape"]["w"] = json!(0);
-        tree["parents"][1]["children"][1]["display"]["is_offscreen"] = json!(true);
-        assert_eq!(decode_tree(&tree, 1).unwrap().len(), 1);
-        tree["parents"][0]["children"][0]["display"]["position_and_shape"]["x"] = json!(i32::MAX);
-        assert!(decode_tree(&tree, 1).is_err());
     }
     #[test]
     fn original_tree_capabilities_do_not_require_a_custom_point_api() {
@@ -1562,9 +1223,16 @@ mod tests {
         };
         let excluded = vec![fixture["overlay"].as_str().unwrap().parse().unwrap()];
         let (notifier, notified) = std::sync::mpsc::channel();
-        let worker = ProbeWorker::start(exe, excluded.clone(), move || {
-            let _ = notifier.send(());
-        });
+        // Exercise the bundled UIA protocol even on machines where MSAA
+        // can already identify every native fixture control.
+        let worker = ProbeWorker::start_with(
+            exe,
+            excluded.clone(),
+            |_, _, _| None,
+            move || {
+                let _ = notifier.send(());
+            },
+        );
         let first_started = Instant::now();
         let sequence = worker.request(point);
         notified
