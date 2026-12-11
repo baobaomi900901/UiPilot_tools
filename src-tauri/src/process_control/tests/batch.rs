@@ -3132,6 +3132,9 @@ mod windows_batch {
     const CONTROL: &str = "UIPILOT_BATCH_FIXTURE_CONTROL";
     const TREE_KIND: &str = "UIPILOT_BATCH_FIXTURE_TREE_KIND";
     const WAIT_MS: u32 = 5_000;
+    // The controller owns and cleans up its children. This backstop covers a
+    // crashed test runner and allows concurrent executable copies and scans.
+    const FIXTURE_WATCHDOG: Duration = Duration::from_secs(120);
     static UNIQUE: AtomicU64 = AtomicU64::new(0);
     static IGNORE_CLOSE: AtomicBool = AtomicBool::new(false);
 
@@ -3227,15 +3230,13 @@ mod windows_batch {
             self.spawn_exe(&exe, mode, None, true)
         }
 
-        fn spawn_alternate_path(&mut self, mode: &str) -> usize {
+        fn copy_alternate_exe(&self) -> PathBuf {
             let primary = self.copied_exe.as_ref().unwrap();
             let alternate_dir = self.dir.join("alternate");
             fs::create_dir(&alternate_dir).unwrap();
             let alternate = alternate_dir.join(primary.file_name().unwrap());
-            if !alternate.exists() {
-                fs::copy(std::env::current_exe().unwrap(), &alternate).unwrap();
-            }
-            self.spawn_exe(&alternate, mode, None, true)
+            fs::copy(primary, &alternate).unwrap();
+            alternate
         }
 
         fn spawn_pending_select_window(&self) -> PendingChild {
@@ -3602,8 +3603,9 @@ mod windows_batch {
 
     fn same_name_newcomer(operation: ProcessBatchOperation, modes: [&str; 2]) {
         let mut fixture = FixtureController::new(true);
+        let alternate = fixture.copy_alternate_exe();
         let first = fixture.spawn(modes[0]);
-        let second = fixture.spawn_alternate_path(modes[1]);
+        let second = fixture.spawn_exe(&alternate, modes[1], None, true);
         fixture.assert_all_name_matches_owned(first);
         let plan = fixture
             .authority
@@ -3849,13 +3851,13 @@ mod windows_batch {
     fn windows_batch_fixture() {
         assert_eq!(std::env::var(MARKER).as_deref(), Ok("1"));
         thread::spawn(|| {
-            thread::sleep(Duration::from_secs(20));
+            thread::sleep(FIXTURE_WATCHDOG);
             std::process::exit(0x56);
         });
         match std::env::var(MODE).as_deref() {
             Ok("sleep") => {
                 publish_ready();
-                thread::sleep(Duration::from_secs(20));
+                thread::sleep(FIXTURE_WATCHDOG);
             }
             Ok("graceful-window") => run_window(false),
             Ok("ignore-close-window") => run_window(true),
@@ -3947,7 +3949,7 @@ mod windows_batch {
         match std::env::var(TREE_KIND).as_deref() {
             Ok("sleep") => {
                 publish_ready();
-                thread::sleep(Duration::from_secs(20));
+                thread::sleep(FIXTURE_WATCHDOG);
             }
             Ok("graceful-window") => run_window(false),
             mode => panic!("unsupported tree fixture kind {mode:?}"),
