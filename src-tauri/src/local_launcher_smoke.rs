@@ -166,6 +166,19 @@ fn enter(main:&WebviewWindow,prefix:&str)->bool {
 }
 fn stage(name:&str) {println!("{{\"launcherSmokeStage\":\"{name}\"}}");}
 
+fn hide_and_observe_reopen(main: &WebviewWindow, old: u64) -> bool {
+    evaluate(main, &format!(r"
+        document.addEventListener('visibilitychange', function firstVisible() {{
+            if (document.hidden) return;
+            document.removeEventListener('visibilitychange', firstVisible);
+            document.body.dataset.reopenedView = document.querySelector('.settings-view') ? 'settings'
+                : document.querySelector('input[id^=launcher-query-]:enabled') ? 'launcher' : 'empty';
+        }});
+        window.__TAURI_INTERNALS__.invoke('hide_launcher', {{invocationId: '{old}'}});
+        return true;
+    ")) && wait(|| !main.is_visible().unwrap_or(true) && evaluate(main, "return document.hidden"))
+}
+
 fn launcher_reveal_drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
     if !show() || !evaluate(main, r#"
         const settings = document.querySelector('button[aria-label="打开设置"]');
@@ -176,18 +189,7 @@ fn launcher_reveal_drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() 
         return Err("revealOpenSettings");
     }
     let old = crate::macos_host::visible_invocation(app).ok_or("revealSettingsOwner")?;
-    if !evaluate(main, &format!(r"
-        document.addEventListener('visibilitychange', function firstVisible() {{
-            if (document.hidden) return;
-            document.removeEventListener('visibilitychange', firstVisible);
-            document.body.dataset.reopenedView = document.querySelector('.settings-view') ? 'settings'
-                : document.querySelector('input[id^=launcher-query-]:enabled') ? 'launcher' : 'empty';
-        }});
-        window.__TAURI_INTERNALS__.invoke('hide_launcher', {{invocationId: '{old}'}});
-        return true;
-    ")) || !wait(|| !main.is_visible().unwrap_or(true) && evaluate(main, "return document.hidden")) {
-        return Err("revealHideSettings");
-    }
+    if !hide_and_observe_reopen(main, old) { return Err("revealHideSettings"); }
     let handle = app.clone();
     app.run_on_main_thread(move || {
         crate::macos_host::show(&handle);
@@ -202,6 +204,36 @@ fn launcher_reveal_drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() 
         return Err("revealFirstVisibleView");
     }
     stage("reopenedFromSettingsWithLatestLauncherFocused");
+
+    let menu = crate::macos_host::tray_menu(app).map_err(|_| "trayMenu")?;
+    let items = menu.items().map_err(|_| "trayItems")?;
+    let expected = [("show", "打开主界面"), ("settings", "打开设置"), ("quit", "退出")];
+    if items.len() != expected.len() || !items.iter().zip(expected).all(|(item, (id, title))| {
+        item.id().as_ref() == id && item.as_menuitem().and_then(|entry| entry.text().ok()).as_deref() == Some(title)
+    }) { return Err("trayMenuOrder"); }
+    let owner = crate::macos_host::visible_invocation(app).ok_or("trayLauncherOwner")?;
+    if !hide_and_observe_reopen(main, owner) { return Err("trayHideLauncher"); }
+    crate::macos_host::tray_menu_action(app, items[1].id().as_ref());
+    if !wait(|| main.is_visible().unwrap_or(false) && main.is_focused().unwrap_or(false) && evaluate(main, r#"
+        return document.body.dataset.reopenedView === 'settings'
+            && !!document.querySelector('[role="tab"][aria-selected="true"][aria-controls$="-panel-general"]')
+            && !!document.querySelector('button[aria-label="置顶设置窗口"]:not(:disabled)');
+    "#)) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let _ = main.eval_with_callback(r#"JSON.stringify({
+          first: document.body.dataset.reopenedView, hidden: document.hidden,
+          settings: !!document.querySelector('.settings-view'), tab: document.querySelector('[role=tab][aria-selected=true]')?.textContent,
+          pin: document.querySelector('.settings-header button[aria-pressed]')?.getAttribute('aria-label')
+        })"#, move |v| { let _ = tx.try_send(v); });
+        println!("tray settings verification: visible={:?} focused={:?} owner={:?} page={:?}",
+            main.is_visible(), main.is_focused(), crate::macos_host::visible_invocation(app), rx.recv_timeout(Duration::from_secs(2)));
+        return Err("trayGeneralSettings");
+    }
+    crate::macos_host::tray_menu_action(app, items[0].id().as_ref());
+    if !wait(|| evaluate(main, "return document.activeElement?.matches('input[id^=launcher-query-]:enabled')")) {
+        return Err("trayLauncherFocus");
+    }
+    stage("traySettingsFirstVisibleAndLauncherFocused");
     Ok(())
 }
 

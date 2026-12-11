@@ -307,9 +307,9 @@ pub(super) fn initialize(app: &AppHandle) {
     let mut port = Native { app, request_permission: false };
     if bindings.initialize(&text, &mut port).is_err() {
         let fallback = text == DOUBLE_COMMAND && bindings.initialize("Alt+Space", &mut port).is_ok();
-        let hint = if fallback { "显示 UiPilot（双击 ⌘ 不可用，暂用 Option + 空格）" }
-            else { "显示 UiPilot（快捷键不可用，请在设置中重新录制）" };
-        let _ = app.state::<ShowMenu>().0.set_text(hint);
+        let hint = if fallback { "双击 ⌘ 不可用，暂用 Option + 空格" }
+            else { "快捷键不可用，请在设置中重新录制" };
+        let _ = app.state::<ShowMenu>().0.set_text(format!("{}（{hint}）", super::OPEN_LAUNCHER_TITLE));
     }
     state.publish_binding(bindings.active);
 }
@@ -408,7 +408,7 @@ pub(super) async fn save_hotkey(window: WebviewWindow, hotkey: HotkeyValue) -> R
             let previous = settings.hotkey;
             let result = bindings.rebind(&hotkey.hotkey, &previous, &mut Native { app: &app, request_permission: true });
             state.publish_binding(bindings.active);
-            if result.is_ok() { let _ = app.state::<ShowMenu>().0.set_text("显示 UiPilot"); }
+            if result.is_ok() { let _ = app.state::<ShowMenu>().0.set_text(super::OPEN_LAUNCHER_TITLE); }
             result.map(|_| HotkeyValue{hotkey:hotkey.hotkey.clone()})
         });
         let _ = send.send(result);
