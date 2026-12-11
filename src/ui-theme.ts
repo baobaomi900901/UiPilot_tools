@@ -74,6 +74,10 @@ export function resolveUiColorScheme(
 
 export function uiThemeConfig(scheme: UiColorScheme): ThemeConfig {
   const tokens = uiSemanticTokens[scheme]
+  const enabledColors = {
+    colorPrimary: scheme === 'dark' ? '#59d499' : '#168c59',
+    colorPrimaryHover: scheme === 'dark' ? '#59d499' : '#168c59',
+  }
   return {
     algorithm: scheme === 'dark' ? theme.darkAlgorithm : theme.defaultAlgorithm,
     token: {
@@ -132,10 +136,8 @@ export function uiThemeConfig(scheme: UiColorScheme): ThemeConfig {
         optionSelectedBg: tokens.accent,
         selectorBg: tokens.secondary,
       },
-      Switch: {
-        colorPrimary: scheme === 'dark' ? '#59d499' : '#168c59',
-        colorPrimaryHover: scheme === 'dark' ? '#59d499' : '#168c59',
-      },
+      Checkbox: scheme === 'dark' ? { ...enabledColors, colorWhite: tokens.primaryForeground } : {},
+      Switch: enabledColors,
       Tabs: {
         itemColor: tokens.mutedForeground,
         itemHoverColor: tokens.foreground,

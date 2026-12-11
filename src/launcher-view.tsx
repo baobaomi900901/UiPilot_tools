@@ -2757,6 +2757,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       <App>
         <main
           className={panelActive ? 'launcher-surface is-panel-active' : 'launcher-surface'}
+          data-platform={core.capabilities.platform}
           data-color-scheme={colorScheme}
           onKeyDownCapture={(event) => { preventBrowserFind(event); if (!shareLocked && !snapshot.processConfirmation) launcherTabKeyDown(event) }}
         >

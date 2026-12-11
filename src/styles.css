@@ -66,6 +66,18 @@ label,
   app-region: no-drag;
 }
 
+/* WebView2 tracks native hit-test rectangles as controls scroll. Keep the
+   Windows settings titlebar draggable without registering its scrolling controls. */
+.launcher-surface[data-platform='windows'] .settings-view,
+.launcher-surface[data-platform='windows'] :is(.settings-tabs, .settings-detail-panel),
+.launcher-surface[data-platform='windows'] :is(.settings-tabs, .settings-detail-panel) * {
+  app-region: initial;
+}
+
+.launcher-surface[data-platform='windows'] .settings-header-region {
+  app-region: drag;
+}
+
 .find-surface,
 .find-header,
 .find-drag-handle {

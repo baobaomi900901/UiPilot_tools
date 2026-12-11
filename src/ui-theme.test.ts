@@ -96,6 +96,11 @@ describe('shared UiPilot visual theme', () => {
       colorPrimary: '#59d499',
       colorPrimaryHover: '#59d499',
     })
+    expect(dark.components?.Checkbox).toMatchObject({
+      colorPrimary: '#59d499',
+      colorPrimaryHover: '#59d499',
+      colorWhite: uiSemanticTokens.dark.primaryForeground,
+    })
     expect(light.algorithm).not.toBe(dark.algorithm)
   })
 

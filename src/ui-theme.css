@@ -35,6 +35,10 @@
   --uipilot-ui-icon-yellow-soft: rgba(185, 128, 0, 0.14);
 }
 
+:root[data-color-scheme='dark'] input[type='checkbox'] {
+  accent-color: var(--uipilot-ui-icon-green);
+}
+
 :root[data-color-scheme='dark'],
 [data-color-scheme='dark'] {
   color-scheme: dark;
