@@ -11,6 +11,36 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ listen: vi.fn() }) }))
 vi.mock('@tauri-apps/api/webviewWindow', () => ({ getCurrentWebviewWindow: () => ({ listen: vi.fn() }) }))
 
+it('shades only the outside of a visible hover or selection on the frozen frame', () => {
+  const markup = readFileSync('macos-screenshot.html', 'utf8')
+  document.body.innerHTML = new DOMParser().parseFromString(markup, 'text/html').body.innerHTML
+  const style = document.createElement('style')
+  style.textContent = readFileSync('src/macos-screenshot.css', 'utf8')
+  document.head.append(style)
+  const capture = document.getElementById('capture')!
+  const shade = document.getElementById('shade')!
+  const selection = document.getElementById('selection')!
+  try {
+    expect(getComputedStyle(shade).visibility).toBe('hidden')
+    expect(getComputedStyle(selection).display).toBe('none')
+    selection.hidden = false
+    for (const state of ['data-hover', 'data-selected']) {
+      capture.setAttribute(state, '')
+      expect(getComputedStyle(shade).visibility).toBe('hidden')
+      expect(getComputedStyle(selection).boxShadow).toContain('150vmax')
+      expect(getComputedStyle(selection).backgroundColor).toBe('rgba(0, 0, 0, 0)')
+      capture.removeAttribute(state)
+    }
+    selection.hidden = true
+    expect(getComputedStyle(selection).display).toBe('none')
+    expect(getComputedStyle(shade).visibility).toBe('hidden')
+    capture.setAttribute('data-selected-elsewhere', '')
+    expect(getComputedStyle(shade).visibility).toBe('visible')
+  } finally {
+    style.remove()
+  }
+})
+
 it('edits on the image, dismisses typing with ⌘Enter, and separates dragging the border from editing the content', async () => {
   const markup = readFileSync('macos-screenshot.html', 'utf8')
   document.body.innerHTML = new DOMParser().parseFromString(markup, 'text/html').body.innerHTML
