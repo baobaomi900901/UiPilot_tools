@@ -13,6 +13,8 @@ from uuid import uuid4
 import package
 
 MANIFEST_LIMIT = 1024 * 1024
+MAC_FEEDS = {"latest.json": "latest-darwin-aarch64.json", "plugins.json": "plugins-macos.json"}
+LEDGER = "heads/uipilot-release-ledger"
 LATEST_DELAYS = (5, 10, 20, 30, 30, 30, 30, 30)
 
 
@@ -98,6 +100,34 @@ class GitHub:
             raise ValueError("发现已有的非预期 tag，请人工核对")
         return ref["object"]["sha"]
 
+    def reserve(self, batch):
+        """Claim one parent via fast-forward, including across two publishing machines."""
+        ref = self.request("/git/ref/" + LEDGER, allow_missing=True)
+        payload = json.dumps(batch["assets"], sort_keys=True, separators=(",", ":")).encode()
+        owner = {"base": (batch["baseline"] or {}).get("id"), "release": batch["releaseId"],
+                 "tag": batch["tag"], "assets": hashlib.sha256(payload).hexdigest()}
+        parent = batch["target"]
+        if ref is not None:
+            if ref["ref"] != "refs/" + LEDGER or ref["object"]["type"] != "commit":
+                raise ValueError("发布记录分支异常")
+            parent = ref["object"]["sha"]
+        commit = self.request("/git/commits/" + parent)
+        if ref is not None:
+            prior = json.loads(commit["message"])
+            if prior == owner:
+                return
+            if not isinstance(prior, dict) or not owner["base"] or prior.get("release") != owner["base"]:
+                raise ValueError("另一批次已占用发布基线，请先恢复原批次并重新准备")
+        claim = self.request("/git/commits", method="POST", body={
+            "message": json.dumps(owner, sort_keys=True), "tree": commit["tree"]["sha"], "parents": [parent],
+        })["sha"]
+        if ref is None:
+            self.request("/git/refs", method="POST", body={"ref": "refs/" + LEDGER, "sha": claim})
+        else:
+            self.request("/git/refs/" + LEDGER, method="PATCH", body={"sha": claim, "force": False})
+        if self.request("/git/ref/" + LEDGER)["object"]["sha"] != claim:
+            raise ValueError("未获发布权，请核对 Latest 和发布记录")
+
     def create(self, batch):
         return self.request("/releases", method="POST", body={
             "tag_name": batch["tag"], "target_commitish": batch["target"],
@@ -152,11 +182,32 @@ def baseline(hub, name, initialize, *, own=None):
     return {"id": record["id"], "tag": record["tag_name"], "sha256": hashlib.sha256(data).hexdigest()}, data
 
 
-def confirm_latest(hub, batch):
+def paired_baseline(hub, name, initialize, *, own=None):
+    """Use the Windows feed as the compatibility anchor. A missing peer is only valid before launch."""
+    base, raw = baseline(hub, name, initialize, own=own)
+    if not base:
+        return None, None, None
+    peer = MAC_FEEDS[name]
+    record = hub.get(base["id"])
+    def carries(item):
+        return any(asset["name"] == peer for asset in item["assets"])
+    if not carries(record):
+        if any(not r["draft"] and not r["prerelease"] and r["id"] != own and carries(r)
+               for r in hub.releases()):
+            raise ValueError("已发布的 Mac 清单在 Latest 中丢失，请先核对发布记录")
+        return base, raw, None
+    other = hub.read(record, peer, MANIFEST_LIMIT, public=True)
+    if not other or other != hub.read(record, peer, MANIFEST_LIMIT, public=True, latest=True):
+        raise ValueError("Mac 清单与固定附件不一致")
+    base["macSha256"] = hashlib.sha256(other).hexdigest()
+    return base, raw, other
+
+
+def confirm_latest(hub, batch, *, peer=False):
     """Wait only for known stale CDN bytes. Never retry the promotion itself."""
-    name = batch["manifest"]
+    name = MAC_FEEDS[batch["manifest"]] if peer else batch["manifest"]
     expected = batch["assets"][name]["sha256"]
-    previous = (batch["baseline"] or {}).get("sha256")
+    previous = (batch["baseline"] or {}).get("macSha256" if peer else "sha256")
     for delay in (*LATEST_DELAYS, None):
         record = hub.latest()
         if (not record or record["id"] != batch["releaseId"] or record["tag_name"] != batch["tag"]
@@ -249,7 +300,8 @@ def advance(hub, directory, batch, confirm=False):
         save(directory, batch)
 
     def unchanged(own=None):
-        current, _ = baseline(hub, batch["manifest"], batch["baseline"] is None, own=own)
+        read = paired_baseline if batch.get("protocol") == 2 else baseline
+        current = read(hub, batch["manifest"], batch["baseline"] is None, own=own)[0]
         if current != batch["baseline"]:
             raise ValueError("发布基线已改变，请基于最新清单重新准备批次")
 
@@ -287,6 +339,9 @@ def advance(hub, directory, batch, confirm=False):
         if hub.tag_target(batch["tag"]) not in (None, batch["target"]):
             raise ValueError("同名 tag 已指向不同提交，已停止公开")
         unchanged()
+        if batch.get("protocol") == 2:
+            hub.reserve(batch)
+            unchanged()
         stage("publishing")
         hub.change(rid, latest=False)
         record = hub.get(rid)
@@ -305,8 +360,13 @@ def advance(hub, directory, batch, confirm=False):
         if previous == "latest":
             raise ValueError("Latest 已改变，不能回退旧批次")
         unchanged(rid)
+        if batch.get("protocol") == 2:
+            hub.reserve(batch)
+            unchanged(rid)
         stage("switching")
         hub.change(rid, latest=True)
     confirm_latest(hub, batch)
+    if MAC_FEEDS.get(batch["manifest"]) in batch["assets"]:
+        confirm_latest(hub, batch, peer=True)
     stage("latest", link=record["html_url"])
     return "latest"

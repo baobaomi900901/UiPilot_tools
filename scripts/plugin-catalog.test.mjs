@@ -62,3 +62,18 @@ test('reject tampering, wrong key, duplicate fields, signed URL substitution and
       signature: sign(null, payload, keys.privateKey).toString('base64') }), options));
   }
 });
+
+test('Mac names its target inside signed bytes, supports dedicated packages and rejects cross replay', () => {
+  const mac = { ...options, platform: 'macos' };
+  const baseline = createCatalog({ ...options, changes });
+  const first = createCatalog({ ...mac, seed: baseline, batchId: 'plugins-20261212-02',
+    changes: [{ ...changes[0], supportedPlatforms: ['macos'] }] });
+  const parsed = verifyCatalog(first, mac);
+  assert.equal(parsed.platform, 'darwin-aarch64');
+  assert.equal(parsed.schemaVersion, 2);
+  assert.equal(parsed.plugins.length, 3);
+  assert.throws(() => verifyCatalog(first, options));
+  assert.throws(() => verifyCatalog(baseline, mac));
+  assert.throws(() => createCatalog({ ...mac, changes: [{ ...changes[0], supportedPlatforms: ['windows'] }] }));
+  assert.throws(() => createCatalog({ ...mac, changes, baseline: first }));
+});

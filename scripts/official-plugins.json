@@ -1,5 +1,5 @@
 [
-  {"pluginId":"com.uipilot.notes","source":"examples/public-plugins/com.uipilot.notes/package","platforms":["windows"]},
-  {"pluginId":"com.uipilot.pomodoro","source":"examples/public-plugins/com.uipilot.pomodoro/package","platforms":["windows"]},
-  {"pluginId":"com.uipilot.clipboard-history","source":"examples/public-plugins/com.uipilot.clipboard-history/package","platforms":["windows"]}
+  {"pluginId":"com.uipilot.notes","source":"examples/public-plugins/com.uipilot.notes/package","platforms":["windows","macos"]},
+  {"pluginId":"com.uipilot.pomodoro","source":"examples/public-plugins/com.uipilot.pomodoro/package","platforms":["windows","macos"]},
+  {"pluginId":"com.uipilot.clipboard-history","source":"examples/public-plugins/com.uipilot.clipboard-history/package","platforms":["windows","macos"]}
 ]

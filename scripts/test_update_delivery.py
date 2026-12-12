@@ -21,7 +21,7 @@ class DeliveryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()  # Darwin temporary directories often start at /var (a system symlink).
         self.app = LocalHub("test/app")
         self.plugins = LocalHub("test/plugins")
         self.store = self.root / "store"
