@@ -1,5 +1,12 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
+  },
   "build": {
     "features": ["schema-generator"],
     "beforeBuildCommand": "python scripts/provider_build.py prepare && npm run build && npm run build:managed-everything",

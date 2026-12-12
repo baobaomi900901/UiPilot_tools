@@ -73,6 +73,7 @@ sha2 = "=0.10.9"
 serde_json = "1.0"
 
 [dependencies]
+base64 = "=0.22.1"
 ring = "=0.17.14"
 bytes = "=1.12.1"
 chrono = "0.4.45"
@@ -115,7 +116,6 @@ objc2-core-graphics = { version = "=0.3.2", optional = true, default-features = 
 objc2-quartz-core = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-screen-capture-kit = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCScreenshotManager", "block2", "objc2-core-graphics", "objc2-core-foundation", "libc"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
-base64 = "=0.22.1"
 core-foundation = "=0.10.1"
 security-framework-sys = { version = "=2.17.0", features = ["OSX_10_15"] }
 libc = "=0.2.186"
@@ -127,9 +127,10 @@ plist = { version = "=1.10.0", features = ["enable_unstable_features_that_may_br
 rustix = { version = "=1.1.4", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls"] }
 everything-ipc = { package = "everything-ipc-spike", path = "../spikes/everything-ipc" }
-webview2-com = "=0.38.2"
-windows = { version = "0.61.3", features = [
+webview2-com = "=0.39.1"
+windows = { version = "0.62.2", features = [
   "ApplicationModel_DataTransfer",
   "Data_Xml_Dom",
   "Foundation",
