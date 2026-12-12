@@ -557,6 +557,7 @@ struct RuntimeState {
     query_gate: Option<Arc<RuntimeQueryGate>>,
     restart_requested: Option<u64>,
     shutdown: bool,
+    paused_for_update: bool,
 }
 
 struct RuntimeInner {
@@ -609,6 +610,7 @@ impl EverythingRuntimeSupervisor {
                     query_gate: None,
                     restart_requested: None,
                     shutdown: false,
+                    paused_for_update: false,
                 }),
                 changed: Condvar::new(),
             }),
@@ -660,8 +662,32 @@ impl EverythingRuntimeSupervisor {
     }
 
     pub(crate) fn shutdown(&self) {
+        self.stop(false);
+    }
+
+    pub(crate) fn pause_for_update(&self) {
+        self.stop(true);
+    }
+
+    pub(crate) fn resume_after_update(&self) {
+        {
+            let mut state = self.inner.state.lock().expect("runtime state poisoned");
+            if !state.paused_for_update {
+                return;
+            }
+            state.paused_for_update = false;
+            state.shutdown = false;
+            state.status = EverythingRuntimeStatus::Starting;
+        }
+        // Preserve the generation counter so old leases cannot target the new process.
+        self.start_async();
+    }
+
+    fn stop(&self, for_update: bool) {
         let (gate, client) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
+            // Session end is terminal even if the installer is still awaiting UAC.
+            state.paused_for_update = for_update && (!state.shutdown || state.paused_for_update);
             state.shutdown = true;
             state.status = EverythingRuntimeStatus::Stopping;
             state.reason = None;
@@ -2551,6 +2577,30 @@ mod tests {
         assert!(replacement_is_starting);
         wait_until(|| runtime.ready_client().map(|lease| lease.generation()).ok() == Some(3));
         runtime.shutdown();
+    }
+
+    #[test]
+    fn update_install_restores_a_new_query_generation_but_not_after_terminal_shutdown() {
+        let (first, old) = ready_plan(1);
+        let (second, new) = ready_plan(2);
+        let runtime = supervisor(FakeBackend::new(vec![first, second]) as Arc<dyn RuntimeBackend>);
+        runtime.start_async();
+        wait_until(|| runtime.snapshot().status == EverythingRuntimeStatus::Ready);
+        let lease = runtime.ready_client().unwrap();
+        runtime.pause_for_update();
+        assert_eq!(old.shutdowns.load(Ordering::Acquire), 1);
+        runtime.resume_after_update();
+        wait_until(|| runtime.snapshot().status == EverythingRuntimeStatus::Ready);
+        assert!(runtime.ready_client().unwrap().generation() > lease.generation());
+        assert!(matches!(
+            lease.query(probe_spec()),
+            Err(EverythingClientError::ClientClosed)
+        ));
+        runtime.pause_for_update();
+        runtime.shutdown();
+        runtime.resume_after_update();
+        assert_eq!(new.shutdowns.load(Ordering::Acquire), 1);
+        assert_eq!(runtime.snapshot().status, EverythingRuntimeStatus::Stopping);
     }
 
     #[test]

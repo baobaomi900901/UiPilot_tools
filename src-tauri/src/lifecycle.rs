@@ -481,6 +481,7 @@ pub(crate) enum FileIndexPhase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CleanOwner {
     Tray,
+    Update,
     System,
 }
 
@@ -2463,6 +2464,14 @@ impl LifecycleCoordinator {
     }
 
     fn begin_tray_clean_start(&self, deadline: Instant) -> TrayCleanStart {
+        self.begin_user_clean(CleanOwner::Tray, deadline)
+    }
+
+    fn begin_update_clean(&self) -> TrayCleanStart {
+        self.begin_user_clean(CleanOwner::Update, Instant::now() + Duration::from_secs(5))
+    }
+
+    fn begin_user_clean(&self, owner: CleanOwner, deadline: Instant) -> TrayCleanStart {
         let mut gate = self.exit_gate.lock().expect("exit gate lock poisoned");
         if gate.state != ExitState::Running || !matches!(gate.clean_attempt, CleanAttempt::Idle) {
             return TrayCleanStart {
@@ -2483,7 +2492,7 @@ impl LifecycleCoordinator {
         gate.state = ExitState::Cleaning;
         self.store_file_index_phase(FileIndexPhase::Cleaning);
         TrayCleanStart {
-            decision: Self::start_waiting(&mut gate, CleanOwner::Tray, deadline),
+            decision: Self::start_waiting(&mut gate, owner, deadline),
             attempt_epoch: attempt,
             attempt_overflowed,
             deadline,
@@ -2522,7 +2531,7 @@ impl LifecycleCoordinator {
         let mut gate = self.exit_gate.lock().expect("exit gate lock poisoned");
         match gate.clean_attempt {
             CleanAttempt::Waiting { owner, deadline } if now >= deadline => {
-                let decision = if owner == CleanOwner::Tray && gate.state == ExitState::Cleaning {
+                let decision = if owner != CleanOwner::System && gate.state == ExitState::Cleaning {
                     gate.state = ExitState::Running;
                     gate.clean_attempt = CleanAttempt::Idle;
                     self.store_file_index_phase(FileIndexPhase::Running);
@@ -2558,7 +2567,7 @@ impl LifecycleCoordinator {
         let decision = if gate.state == ExitState::SystemEnding {
             gate.clean_attempt = CleanAttempt::Finished(result);
             CleanDecision::ObserveOnly
-        } else if gate.state == ExitState::Cleaning && owner == CleanOwner::Tray {
+        } else if gate.state == ExitState::Cleaning && owner != CleanOwner::System {
             match result {
                 CleanResult::Succeeded => {
                     gate.state = ExitState::Clean;
@@ -2602,6 +2611,56 @@ impl LifecycleCoordinator {
                 decision => return decision,
             };
         }
+    }
+
+    fn run_update_with(
+        &self,
+        mut decision: CleanDecision,
+        save: impl FnOnce() -> bool,
+        launch: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        while let CleanDecision::Wait { deadline } = decision {
+            decision = self.advance_clean(self.wait_for_clean_change(deadline));
+        }
+        if decision != CleanDecision::CallMarker {
+            return Err("程序正在退出或保存超时，请稍后重试".into());
+        }
+        // Keep the attempt in Calling until the installer takes ownership.
+        // The Windows updater exits directly on success. Any return (including
+        // a UAC cancellation) must leave the old process able to serve again.
+        let result = if !save() {
+            Err("保存程序状态失败，未启动更新".into())
+        } else if self.observe_exit() != ExitState::Cleaning {
+            Err("系统正在退出，未启动更新".into())
+        } else {
+            launch()
+        };
+        self.complete_clean(CleanResult::Failed);
+        result
+    }
+
+    pub(crate) fn install_update(
+        &self,
+        app: &AppHandle,
+        launch: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let start = self.begin_update_clean();
+        if start.decision == CleanDecision::ObserveOnly {
+            return Err("程序正在退出，无法安装更新".into());
+        }
+        let index = app.state::<Arc<FileIndex>>();
+        let paused = !start.attempt_overflowed
+            && index.start_cleaning_until(start.attempt_epoch, start.deadline);
+        let result = self.run_update_with(
+            start.decision,
+            || paused && index.mark_clean_close(start.attempt_epoch),
+            launch,
+        );
+        if self.observe_exit() == ExitState::Running {
+            let _ = index.return_running(start.attempt_epoch);
+            app.state::<Arc<EverythingRuntimeSupervisor>>().resume_after_update();
+        }
+        result
     }
 
     fn run_tray_quit_with<W, M, E, S>(
@@ -4674,6 +4733,72 @@ mod tests {
             .lock()
             .expect("exit gate lock poisoned");
         (gate.state, gate.in_flight_critical, gate.clean_attempt)
+    }
+
+    #[test]
+    fn update_install_rejection_restores_running_and_allows_retry() {
+        let coordinator = Arc::new(LifecycleCoordinator::default());
+        for reason in ["取消授权", "安装器启动失败"] {
+            let start = coordinator.begin_update_clean();
+            let result = coordinator.run_update_with(
+                start.decision,
+                || true,
+                || {
+                    assert!(coordinator.reserve_critical().is_err());
+                    assert_eq!(
+                        coordinator.begin_update_clean().decision,
+                        CleanDecision::ObserveOnly
+                    );
+                    assert_eq!(
+                        coordinator.begin_tray_clean(Instant::now()),
+                        CleanDecision::ObserveOnly
+                    );
+                    Err(reason.to_owned())
+                },
+            );
+            assert_eq!(result.unwrap_err(), reason);
+            assert!(coordinator.reserve_critical().is_ok());
+            assert_eq!(coordinator.file_index_phase(), FileIndexPhase::Running);
+        }
+    }
+
+    #[test]
+    fn update_install_does_not_launch_if_saving_fails_or_system_end_wins() {
+        for system_end in [false, true] {
+            let coordinator = LifecycleCoordinator::default();
+            let start = coordinator.begin_update_clean();
+            let result = coordinator.run_update_with(
+                start.decision,
+                || {
+                    if system_end {
+                        coordinator.begin_system_end_nonblocking(Instant::now());
+                    }
+                    system_end
+                },
+                || panic!("installation must not run"),
+            );
+            assert!(result.is_err());
+            let expected = if system_end {
+                ExitState::SystemEnding
+            } else {
+                ExitState::Running
+            };
+            assert_eq!(coordinator.observe_exit(), expected);
+        }
+    }
+
+    #[test]
+    fn update_install_wait_expiration_returns_running_without_touching_installer() {
+        let coordinator = Arc::new(LifecycleCoordinator::default());
+        let _in_flight = coordinator.reserve_critical().unwrap();
+        let start = coordinator.begin_user_clean(CleanOwner::Update, Instant::now());
+        let result = coordinator.run_update_with(
+            start.decision,
+            || panic!("cannot save before critical work drains"),
+            || panic!("cannot launch before critical work drains"),
+        );
+        assert!(result.is_err());
+        assert_eq!(coordinator.observe_exit(), ExitState::Running);
     }
 
     fn complete_requested_clean<F>(
