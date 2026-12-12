@@ -456,6 +456,111 @@ fn home_browser_drive(main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(
     Ok(())
 }
 
+// Uses the temporary QA profile without provider credentials or official language plugins.
+fn language_drive(app: &AppHandle, main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
+    if !show() || !wait(|| evaluate(main, "return !!document.querySelector('#launcher-results [data-result-icon-kind=ocr]') && !!document.querySelector('#launcher-results [data-result-icon-kind=translate]')")) {
+        return Err("languageLauncherEntries");
+    }
+    let paste_image = |width: u32| evaluate(main, &format!(r#"
+        const input = document.querySelector('input[aria-label=待识别图片]') ?? document.querySelector('input[role=combobox]');
+        const canvas = document.createElement('canvas');
+        canvas.width = {width};
+        canvas.height = 48;
+        canvas.getContext('2d').fillRect(0, 0, canvas.width, canvas.height);
+        const bytes = Uint8Array.from(atob(canvas.toDataURL().split(',')[1]), ch => ch.charCodeAt(0));
+        const data = new DataTransfer();
+        data.items.add(new File([bytes], 'fixture.png', {{type:'image/png'}}));
+        const event = new Event('paste', {{bubbles:true, cancelable:true}});
+        Object.defineProperty(event, 'clipboardData', {{value:data}});
+        input.dispatchEvent(event); return event.defaultPrevented;
+    "#));
+    let previews_ready = |width: u32| wait(|| evaluate(main, &format!(r#"
+        const thumb = document.querySelector('.panel-input-row img');
+        const preview = document.querySelector('.mac-language-preview img');
+        const header = document.querySelector('input[aria-label=待识别图片]');
+        return header?.value === '' && header === document.activeElement
+            && thumb?.naturalWidth === {width} && preview?.naturalWidth === {width} && thumb.src === preview.src
+            && document.querySelector('textarea[aria-label=编辑识别结果]')?.readOnly === false;
+    "#)));
+    if !paste_image(64) || !wait(|| evaluate(main, "return [...document.querySelectorAll('.launcher-image-command .result-title')].some(row=>row.textContent==='/ocr')")) {
+        return Err("languagePasteEntry");
+    }
+    if !enter(main, "launcher-query-") || !previews_ready(64) {
+        return Err("languageOcrImage");
+    }
+    if !evaluate(main, "document.execCommand('insertText',false,'ignored'); return document.activeElement.value === ''")
+        || !paste_image(96) || !previews_ready(96) {
+        return Err("languageOcrReplace");
+    }
+    if !evaluate(main, r#"
+        return !document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Backspace',bubbles:true,cancelable:true}));
+    "#) || !wait(|| evaluate(main, "return !!document.querySelector('.mac-language-choose') && !document.querySelector('.panel-input-row img, .mac-language-preview img')"))
+        || !paste_image(64) || !previews_ready(64) {
+        return Err("languageOcrClear");
+    }
+    stage("builtinLanguageOcrPreviewReplaceClear");
+    let chooser = || evaluate(main, r#"
+        const picker = document.querySelector('.plugin-share-surface');
+        const search = picker?.querySelector('input');
+        return !!search && search === document.activeElement && !!picker.querySelector('[role=option]')
+            && !picker.textContent.includes('QaShareEdited');
+    "#);
+    if !evaluate(main, r#"
+        const result = document.querySelector('textarea[aria-label=编辑识别结果]');
+        result.focus(); return document.execCommand('insertText',false,'QaShareEdited');
+    "#) || !wait(|| evaluate(main, r#"
+        const button = document.querySelector('button[aria-label=分享识别结果]');
+        if (!button || button.disabled) return false;
+        const field = document.querySelector('textarea[aria-label=编辑识别结果]');
+        field.focus(); field.setSelectionRange(1,3);
+        field.dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true,cancelable:true}));
+        const share = [...document.querySelectorAll('.uipilot-context-action')].find(b=>b.textContent==='分享');
+        if (!share) return false;
+        share.click(); return true;
+    "#)) || !wait(chooser) {
+        return Err("languageShareMenu");
+    }
+    if !evaluate(main, r#"
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+        return true;
+    "#) || !wait(|| evaluate(main, r#"
+        const field = document.querySelector('textarea[aria-label=编辑识别结果]');
+        return !document.querySelector('.plugin-share-surface') && field===document.activeElement
+            && field.value==='QaShareEdited' && field.selectionStart===1 && field.selectionEnd===3;
+    "#)) {
+        return Err("languageShareRestore");
+    }
+    stage("builtinLanguageShareCancelAndRestore");
+    if !evaluate(main, "document.querySelector('button[aria-label=分享识别结果]').click();return true")
+        || !wait(chooser) {
+        return Err("languageShareRetry");
+    }
+    if share::selected() {
+        return share::select_plugin_receiver(app, main);
+    }
+    if !evaluate(main, r#"
+        const search = document.activeElement;
+        return document.execCommand('insertText',false,'翻译') && search.value === '翻译';
+    "#) || !wait(|| evaluate(main, r#"
+        const row = document.querySelector('.plugin-share-receivers [role=option]');
+        if (!row?.querySelector('[data-result-icon-kind=translate]') ||
+            row.querySelector('.result-title')?.textContent!=='/translate' ||
+            row.querySelector('.result-subtitle')?.textContent!=='翻译文字' ||
+            row.textContent.includes('字节')) return false;
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+        return true;
+    "#)) || !wait(|| evaluate(main, r#"
+        const item = document.activeElement;
+        if (!item.matches('[role=option][aria-selected=true]')) return false;
+        item.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+        return true;
+    "#)) || !share::translation_open(main) {
+        return Err("languageEditedOcrToTranslation");
+    }
+    stage("builtinLanguagePasteAndEditedTranslation");
+    Ok(())
+}
+
 fn builtin_inventory_drive(main: &WebviewWindow, show: impl Fn() -> bool) -> Result<(), &'static str> {
     use crate::settings::{BuiltinFeature, SettingsStore};
     let features = [
@@ -463,6 +568,8 @@ fn builtin_inventory_drive(main: &WebviewWindow, show: impl Fn() -> bool) -> Res
         (BuiltinFeature::Quicklinks, "quicklinks", "/quicklinks", "快速链接"),
         (BuiltinFeature::Screenshot, "screenshot", "/screenshot", "区域截图"),
         (BuiltinFeature::Kill, "kill", "/kill", "终止进程"),
+        (BuiltinFeature::Ocr, "ocr", "/ocr", "文字识别"),
+        (BuiltinFeature::Translate, "translate", "/translate", "翻译"),
     ];
     let launcher_shows = |kind: &str, visible: bool| evaluate(main, &format!(r"
         return Boolean(document.querySelector('#launcher-results [data-result-icon-kind={kind}]'))==={visible};
@@ -499,7 +606,7 @@ fn builtin_inventory_drive(main: &WebviewWindow, show: impl Fn() -> bool) -> Res
             return Err("builtinInventoryRow");
         }
     }
-    stage("builtinInventoryFourRows");
+    stage("builtinInventorySixRows");
     let change_switches = |enabled| {
         features.iter().all(|(_, kind, _, _)| {
             let selector = format!("[data-builtin-feature={kind}] [role=\"switch\"]");
@@ -843,6 +950,9 @@ fn drive(app:&AppHandle)->Result<(),&'static str>{
             main.is_visible().unwrap_or(false) && (main.is_focused().unwrap_or(false) || locked_ipc()) &&
             evaluate(&main,"return !!document.querySelector('input[id^=launcher-query-]:enabled')"))
     };
+    if std::env::var("UIPILOT_BUILTIN_LANGUAGE_SMOKE").as_deref() == Ok("1") {
+        return language_drive(app, &main, show);
+    }
     if std::env::var("UIPILOT_LAUNCHER_REVEAL_SMOKE").as_deref() == Ok("1") {
         return launcher_reveal_drive(app, &main, show);
     }

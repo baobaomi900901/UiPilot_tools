@@ -3,10 +3,10 @@ import { FolderOpen, RefreshCw, Upload } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { PluginIcon } from './plugin-icon'
 import { BuiltInResultIcon } from './builtin-result-icon'
-import type { SwitchableBuiltinFeature } from './protocol'
+import type { MacLanguageFeature, SwitchableBuiltinFeature } from './protocol'
 
 export function BuiltinInventoryRow({ item, toggle, details }: {
-  item: { feature: SwitchableBuiltinFeature; command: string; name: string }
+  item: { feature: SwitchableBuiltinFeature | MacLanguageFeature; command: string; name: string }
   toggle: ReactNode
   details?: ReactNode
 }) {

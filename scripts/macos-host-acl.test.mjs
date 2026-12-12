@@ -12,6 +12,7 @@ test('Mac production enables only a local main capability and its core commands'
   assert.equal(acl.remote, undefined);
   assert.deepEqual(acl.permissions.toSorted(), [
     'allow-plugin-share-state', 'allow-plugin-share-select', 'allow-plugin-share-end',
+    'allow-mac-builtin-share-begin', 'allow-mac-builtin-share-take-translation', 'allow-mac-builtin-take-selection', 'allow-mac-builtin-language-copy', 'allow-mac-builtin-ocr', 'allow-mac-builtin-translate',
     'allow-mac-home-list', 'allow-mac-home-artwork', 'allow-mac-home-open',
     'allow-list-launcher-processes', 'allow-list-launcher-process-icons', 'allow-stop-launcher-process',
     'allow-list-quicklinks', 'allow-save-quicklink', 'allow-delete-quicklink', 'allow-choose-quicklink-icon',
@@ -32,6 +33,15 @@ test('Mac production enables only a local main capability and its core commands'
     'core:app:allow-version', 'core:event:allow-listen', 'core:event:allow-unlisten',
   ].toSorted());
   assert.ok(read('capabilities/main.json').permissions.includes('allow-get-host-capabilities'));
+});
+
+test('only the Mac main webview may use the two built-in provider services', () => {
+  for (const name of ['main', 'find', 'plugin-runtime', 'plugin-panel-content', 'plugin-window-content', 'plugin-window-shell', 'macos-g0', 'macos-g0-overlay', 'macos-screenshot-overlay', 'macos-screenshot-pin-editor']) {
+    const { permissions } = read('capabilities/' + name + '.json');
+    for (const permission of ['allow-mac-builtin-share-begin', 'allow-mac-builtin-share-take-translation', 'allow-mac-builtin-take-selection', 'allow-mac-builtin-language-copy', 'allow-mac-builtin-ocr', 'allow-mac-builtin-translate']) {
+      assert.ok(!permissions.includes(permission), name);
+    }
+  }
 });
 
 test('Panel menu submission is private to the active Panel and its outstanding ticket', () => {

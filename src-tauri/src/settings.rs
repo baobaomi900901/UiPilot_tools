@@ -40,6 +40,10 @@ pub(crate) enum WebSearchEngine {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum BuiltinFeature {
+    #[cfg(target_os = "macos")]
+    Ocr,
+    #[cfg(target_os = "macos")]
+    Translate,
     Find,
     Kill,
     Quicklinks,
@@ -62,15 +66,35 @@ impl BuiltinFeature {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ManagedBuiltinFeature {
+    #[cfg(target_os = "macos")]
+    Ocr,
+    #[cfg(target_os = "macos")]
+    Translate,
     Screenshot,
     Quicklinks,
     WebSearch,
 }
 
 impl ManagedBuiltinFeature {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn from_legacy_language_plugin(plugin_id: &str) -> Option<Self> {
+        match plugin_id {
+            "com.uipilot.ocr" => Some(Self::Ocr),
+            "com.uipilot.translate" => Some(Self::Translate),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) const ALL: [Self; 5] = [Self::Screenshot, Self::Quicklinks, Self::WebSearch, Self::Ocr, Self::Translate];
+    #[cfg(not(target_os = "macos"))]
     pub(crate) const ALL: [Self; 3] = [Self::Screenshot, Self::Quicklinks, Self::WebSearch];
     pub(crate) fn default_name(self) -> &'static str {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Ocr => "ocr",
+            #[cfg(target_os = "macos")]
+            Self::Translate => "translate",
             Self::Screenshot => "screenshot",
             Self::Quicklinks => "quicklinks",
             Self::WebSearch => "web-search",
@@ -79,6 +103,10 @@ impl ManagedBuiltinFeature {
 
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
+            #[cfg(target_os = "macos")]
+            "ocr" => Some(Self::Ocr),
+            #[cfg(target_os = "macos")]
+            "translate" => Some(Self::Translate),
             "screenshot" => Some(Self::Screenshot),
             "quicklinks" => Some(Self::Quicklinks),
             "webSearch" => Some(Self::WebSearch),
@@ -88,6 +116,10 @@ impl ManagedBuiltinFeature {
 
     pub(crate) fn favorite_feature(self) -> BuiltinFeature {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Ocr => BuiltinFeature::Ocr,
+            #[cfg(target_os = "macos")]
+            Self::Translate => BuiltinFeature::Translate,
             Self::Screenshot => BuiltinFeature::Screenshot,
             Self::Quicklinks => BuiltinFeature::Quicklinks,
             Self::WebSearch => BuiltinFeature::WebSearch,
@@ -107,6 +139,9 @@ pub(crate) struct Settings {
     #[cfg(target_os = "macos")]
     #[serde(flatten)]
     additional: BTreeMap<String, serde_json::Value>,
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) language_builtins_migrated: bool,
     pub(crate) hotkey: String,
     #[serde(default)]
     pub(crate) screenshot_hotkey: Option<String>,
@@ -183,6 +218,8 @@ impl Default for Settings {
         Self {
             #[cfg(target_os = "macos")]
             additional: BTreeMap::new(),
+            #[cfg(target_os = "macos")]
+            language_builtins_migrated: false,
             hotkey: if cfg!(target_os = "macos") { "Alt+Space" } else { "Shift+Space" }.into(),
             screenshot_hotkey: None,
             translation_selection_hotkey: default_translation_selection_hotkey(),
@@ -355,14 +392,41 @@ impl SettingsStore {
         Ok(action(&state.value))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn migrate_language_builtins(
+        &self,
+        preferences: Vec<(ManagedBuiltinFeature, bool, crate::public_plugins::management_macos::CommandPreference)>,
+    ) -> Result<(), SettingsError> {
+        let mut state = self.state.lock().expect("settings lock poisoned");
+        if state.value.language_builtins_migrated { return Ok(()); }
+        let mut candidate = state.value.clone();
+        for (feature, enabled, preference) in preferences {
+            if !enabled { candidate.disabled_builtin_features.insert(feature.into()); }
+            if preference.favorite { candidate.favorite_builtin_features.insert(feature.into()); }
+            if let Some(name) = preference.name_override { candidate.builtin_names.entry(feature).or_insert(name); }
+            if let Some(chord) = preference.hotkey { candidate.builtin_hotkeys.entry(feature).or_insert(chord); }
+        }
+        candidate.language_builtins_migrated = true;
+        self.persist(&mut state, candidate)
+    }
+
     pub(crate) fn set_builtin_feature_enabled(
         &self,
         feature: impl Into<BuiltinFeature>,
         enabled: bool,
     ) -> Result<(), SettingsError> {
+        self.set_builtin_feature_enabled_then(feature.into(), enabled, || {})
+    }
+
+    // Keep service cancellation ordered with settings commits and new request admission.
+    pub(crate) fn set_builtin_feature_enabled_then(
+        &self,
+        feature: BuiltinFeature,
+        enabled: bool,
+        after_change: impl FnOnce(),
+    ) -> Result<(), SettingsError> {
         let mut state = self.state.lock().expect("settings lock poisoned");
         let mut candidate = state.value.clone();
-        let feature = feature.into();
         if enabled {
             candidate.disabled_builtin_features.remove(&feature);
         } else {
@@ -371,7 +435,9 @@ impl SettingsStore {
         if candidate == state.value {
             return Ok(());
         }
-        self.persist(&mut state, candidate)
+        self.persist(&mut state, candidate)?;
+        after_change();
+        Ok(())
     }
 
     pub(crate) fn set_builtin_feature_name(
@@ -870,7 +936,7 @@ mod tests {
                 .with_enabled_builtin(feature, || admitted.set(admitted.get() + 100))
                 .is_err());
         }
-        assert_eq!(admitted.get(), 3);
+        assert_eq!(admitted.get(), ManagedBuiltinFeature::ALL.len());
     }
 
     #[test]
@@ -1808,6 +1874,8 @@ mod tests {
         let persisted = Settings {
             #[cfg(target_os = "macos")]
             additional: BTreeMap::new(),
+            #[cfg(target_os = "macos")]
+            language_builtins_migrated: false,
             screenshot_hotkey: None,
             translation_selection_hotkey: default_translation_selection_hotkey(),
             builtin_hotkeys: BTreeMap::new(),

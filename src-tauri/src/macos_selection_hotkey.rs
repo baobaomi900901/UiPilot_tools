@@ -1,8 +1,7 @@
-//! Native selection gestures. Text stays in the host until the installed
-//! translation document has mounted under the same inventory authority.
+//! Capture one foreground selection for the host-owned translation page.
 use super::{hotkey, Presentation};
 use crate::public_plugins::launcher_runtime_macos::selection;
-use crate::settings::SettingsStore;
+use crate::settings::{BuiltinFeature, SettingsStore};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Mutex,
@@ -11,22 +10,17 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcut, Shortcut, ShortcutState};
 
-use crate::public_plugins::management_macos::ManagementEpoch;
 
 struct Pending {
-    epoch: ManagementEpoch,
     invocation: u64,
-    revision: u64,
     generation: u64,
     gesture: u64,
     expires: Instant,
-    label: String,
     text: String,
 }
 impl Pending {
-    fn matches(&self, invocation: u64, revision: u64, generation: u64, now: Instant) -> bool {
+    fn matches(&self, invocation: u64, generation: u64, now: Instant) -> bool {
         self.invocation == invocation
-            && self.revision == revision
             && self.generation == generation
             && now < self.expires
     }
@@ -34,7 +28,6 @@ impl Pending {
 #[derive(Default)]
 struct State {
     chord: Option<Shortcut>,
-    revision: Option<u64>,
     unavailable: bool,
     held: bool,
     pending: Option<Pending>,
@@ -52,7 +45,7 @@ pub(super) fn status(app: &AppHandle, hotkey: Option<String>) -> hotkey::Selecti
     let s = binding.state.lock().unwrap();
     let status = match hotkey.as_deref().and_then(hotkey::chord) {
         None => "unset",
-        Some(k) if s.chord == Some(k) && s.revision.is_some() && selection::ax_trusted() => {
+        Some(k) if s.chord == Some(k) && selection::ax_trusted() => {
             "active"
         }
         Some(_) if s.unavailable => "unavailable",
@@ -78,18 +71,9 @@ pub(super) fn reconcile(app: &AppHandle) -> Option<tokio::sync::oneshot::Receive
     let sequence = binding.reconcile_sequence.fetch_add(1, Ordering::AcqRel) + 1;
     let host = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let desired = host
-            .state::<SettingsStore>()
-            .snapshot()
-            .translation_selection_hotkey
-            .as_deref()
-            .and_then(hotkey::chord);
-        let authorized = desired.and_then(|key| {
-            if !selection::ax_trusted() {
-                return None;
-            }
-            crate::macos_apps::selection_permission(&host).map(|(revision, _, _)| (key, revision))
-        });
+        let settings = host.state::<SettingsStore>().snapshot();
+        let wanted = settings.translation_selection_hotkey.as_deref().and_then(hotkey::chord)
+            .filter(|_| settings.builtin_feature_enabled(BuiltinFeature::Translate) && selection::ax_trusted());
         let app = host.clone();
         let _ = host.run_on_main_thread(move || {
             let binding = app.state::<Binding>();
@@ -97,16 +81,13 @@ pub(super) fn reconcile(app: &AppHandle) -> Option<tokio::sync::oneshot::Receive
                 return;
             }
             let mut s = binding.state.lock().unwrap();
-            let wanted = authorized.map(|(key, _)| key);
-            let revision = authorized.map(|(_, rev)| rev);
             let old = s.chord;
             // Reading settings is not a new gesture. Preserve the outstanding
-            // handoff when the effective binding and inventory grant are unchanged.
-            if old != wanted || s.revision != revision {
+            // handoff when the effective binding are unchanged.
+            if old != wanted {
                 binding.generation.fetch_add(1, Ordering::AcqRel);
                 s.pending = None;
             }
-            s.revision = None;
             s.unavailable = false;
             if old != wanted {
                 s.chord = None;
@@ -123,9 +104,6 @@ pub(super) fn reconcile(app: &AppHandle) -> Option<tokio::sync::oneshot::Receive
                 s.chord = installed;
                 s.unavailable = wanted != installed;
             }
-            if s.chord == wanted {
-                s.revision = authorized.map(|(_, rev)| rev);
-            }
             let _ = done.send(());
         });
     });
@@ -137,7 +115,7 @@ pub(super) fn pressed(app: &AppHandle, key: &Shortcut, event: ShortcutState) -> 
         return false;
     };
     let generation = binding.generation.load(Ordering::Acquire);
-    let revision = {
+    {
         let mut s = binding.state.lock().unwrap();
         if s.chord.as_ref() != Some(key) {
             return false;
@@ -150,9 +128,7 @@ pub(super) fn pressed(app: &AppHandle, key: &Shortcut, event: ShortcutState) -> 
             return true;
         }
         s.held = true;
-        let Some(rev) = s.revision else { return true };
-        rev
-    };
+    }
     let presentation = app.state::<Mutex<Presentation>>();
     let p = presentation.lock().unwrap();
     if !p.ready || p.quitting || p.recording_owner().is_some() {
@@ -170,15 +146,10 @@ pub(super) fn pressed(app: &AppHandle, key: &Shortcut, event: ShortcutState) -> 
     let app = app.clone();
     let key = *key;
     tauri::async_runtime::spawn_blocking(move || {
-        let valid = || binding_current(&app, key, generation, revision);
-        let Some((epoch, _)) = valid() else { return };
+        let valid = || binding_current(&app, key, generation);
+        if !valid() { return; }
         let Some(text) = target.read() else { return };
-        let Some((current, label)) = valid() else {
-            return;
-        };
-        if !epoch.matches(&current) || Instant::now() >= expires || !target.current() {
-            return;
-        }
+        if !valid() || Instant::now() >= expires || !target.current() { return; }
         let binding = app.state::<Binding>();
         let presentation = app.state::<Mutex<Presentation>>();
         let mut p = presentation.lock().unwrap();
@@ -193,12 +164,9 @@ pub(super) fn pressed(app: &AppHandle, key: &Shortcut, event: ShortcutState) -> 
             return;
         };
         binding.state.lock().unwrap().pending = Some(Pending {
-            epoch,
             invocation,
-            revision,
             generation,
             gesture,
-            label,
             text,
             expires,
         });
@@ -213,89 +181,43 @@ pub(super) fn pressed(app: &AppHandle, key: &Shortcut, event: ShortcutState) -> 
     true
 }
 
-fn binding_current(
-    app: &AppHandle,
-    key: Shortcut,
-    generation: u64,
-    revision: u64,
-) -> Option<(ManagementEpoch, String)> {
-    if !selection::ax_trusted()
-        || app
-            .state::<SettingsStore>()
-            .snapshot()
-            .translation_selection_hotkey
-            .as_deref()
-            .and_then(hotkey::chord)
-            != Some(key)
-    {
-        return None;
-    }
+fn binding_current(app: &AppHandle, key: Shortcut, generation: u64) -> bool {
+    let settings = app.state::<SettingsStore>().snapshot();
     let binding = app.state::<Binding>();
-    if binding.generation.load(Ordering::Acquire) != generation {
-        return None;
-    }
-    let s = binding.state.lock().ok()?;
-    if s.chord != Some(key) || s.revision != Some(revision) {
-        return None;
-    }
-    drop(s);
-    let (current, label, epoch) = crate::macos_apps::selection_permission(app)?;
-    (revision == current).then_some((epoch, label))
+    settings.builtin_feature_enabled(BuiltinFeature::Translate) && selection::ax_trusted()
+        && settings.translation_selection_hotkey.as_deref().and_then(hotkey::chord) == Some(key)
+        && binding.generation.load(Ordering::Acquire) == generation
+        && binding.state.lock().is_ok_and(|s| s.chord == Some(key))
 }
 
-pub(crate) fn label_for(app: &AppHandle, invocation: u64) -> Option<String> {
-    let binding = app.try_state::<Binding>()?;
-    let s = binding.state.lock().ok()?;
-    let p = s.pending.as_ref()?;
-    if p.gesture != binding.gesture.load(Ordering::Acquire) {
-        return None;
-    }
-    p.matches(
-        invocation,
-        s.revision?,
-        binding.generation.load(Ordering::Acquire),
-        Instant::now(),
-    )
-    .then(|| p.label.clone())
+pub(super) fn pending_for(app: &AppHandle, invocation: u64) -> bool {
+    app.try_state::<Binding>().is_some_and(|binding| binding.state.lock().is_ok_and(|state| {
+        state.pending.as_ref().is_some_and(|pending| pending.matches(invocation,
+            binding.generation.load(Ordering::Acquire), Instant::now()))
+    }))
 }
 
-pub(crate) fn claim(
-    app: &AppHandle,
-    invocation: u64,
-    revision: u64,
-) -> Option<impl FnOnce(&AppHandle) -> Option<String>> {
+// Tauri events can have global listeners. Only the trusted main document may consume the text.
+#[tauri::command]
+pub(crate) fn mac_builtin_take_selection(window: tauri::WebviewWindow, invocation_id: String) -> Result<String, &'static str> {
+    crate::host_capabilities::require_main(&window)?;
+    let app = window.app_handle();
+    let id = invocation_id.parse::<u64>().map_err(|_| "expiredRequest")?;
+    if super::visible_invocation(app) != Some(id) { return Err("expiredRequest"); }
+    take_for(app, id).ok_or("expiredRequest")
+}
+
+fn take_for(app: &AppHandle, invocation: u64) -> Option<String> {
     let binding = app.try_state::<Binding>()?;
     let key = binding.state.lock().ok()?.chord?;
     let generation = binding.generation.load(Ordering::Acquire);
-    let (epoch, _) = binding_current(app, key, generation, revision)?;
-    if super::visible_invocation(app) != Some(invocation) {
-        return None;
-    }
-    let mut s = binding.state.lock().ok()?;
-    let gesture = binding.gesture.load(Ordering::Acquire);
-    let pending = s.pending.as_ref()?;
-    if pending.gesture != gesture {
-        return None;
-    }
-    let expires = pending.expires;
-    let text = s.consume(
-        &epoch,
-        invocation,
-        revision,
-        binding.generation.load(Ordering::Acquire),
-        Instant::now(),
-    )?;
-    Some(move |app: &AppHandle| {
-        let (current, _) = binding_current(app, key, generation, revision)?;
-        let binding = app.try_state::<Binding>()?;
-        (epoch.matches(&current)
-            && expires > Instant::now()
-            && binding.gesture.load(Ordering::Acquire) == gesture
-            && binding.generation.load(Ordering::Acquire) == generation
-            && super::visible_invocation(app) == Some(invocation))
-        .then_some(text)
-    })
+    if !binding_current(app, key, generation) { return None; }
+    let mut state = binding.state.lock().ok()?;
+    let pending = state.pending.as_ref()?;
+    if pending.gesture != binding.gesture.load(Ordering::Acquire) { return None; }
+    state.consume(invocation, binding.generation.load(Ordering::Acquire), Instant::now())
 }
+
 pub(super) fn discard(app: &AppHandle, id: u64) {
     if let Some(binding) = app.try_state::<Binding>() {
         let mut s = binding.state.lock().unwrap();
@@ -306,19 +228,8 @@ pub(super) fn discard(app: &AppHandle, id: u64) {
 }
 
 impl State {
-    fn consume(
-        &mut self,
-        epoch: &ManagementEpoch,
-        invocation: u64,
-        revision: u64,
-        generation: u64,
-        now: Instant,
-    ) -> Option<String> {
-        let pending = self.pending.as_ref()?;
-        if !pending.epoch.matches(epoch) || !pending.matches(invocation, revision, generation, now)
-        {
-            return None;
-        }
+    fn consume(&mut self, invocation: u64, generation: u64, now: Instant) -> Option<String> {
+        if !self.pending.as_ref()?.matches(invocation, generation, now) { return None; }
         Some(self.pending.take()?.text)
     }
 }
@@ -326,35 +237,27 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::public_plugins::management_macos::ManagementState;
     #[test]
     fn selection_handoff_is_one_use_scoped_and_expires() {
-        let epoch = ManagementState::default().epoch().unwrap();
-        let other_epoch = ManagementState::default().epoch().unwrap();
         let expires = Instant::now() + Duration::from_secs(1);
         let mut state = State {
             pending: Some(Pending {
-                epoch: epoch.clone(),
                 invocation: 7,
-                revision: 19,
                 generation: 4,
                 gesture: 1,
                 expires,
-                label: "tr".into(),
                 text: "选择 🙂".into(),
             }),
             ..Default::default()
         };
         let now = Instant::now();
-        assert_eq!(state.consume(&other_epoch, 7, 19, 4, now), None);
-        assert_eq!(state.consume(&epoch, 8, 19, 4, now), None);
-        assert_eq!(state.consume(&epoch, 7, 20, 4, now), None);
-        assert_eq!(state.consume(&epoch, 7, 19, 5, now), None);
-        assert_eq!(state.consume(&epoch, 7, 19, 4, expires), None);
+        assert_eq!(state.consume(8, 4, now), None);
+        assert_eq!(state.consume(7, 5, now), None);
+        assert_eq!(state.consume(7, 4, expires), None);
         assert_eq!(
-            state.consume(&epoch, 7, 19, 4, now).as_deref(),
+            state.consume(7, 4, now).as_deref(),
             Some("选择 🙂")
         );
-        assert_eq!(state.consume(&epoch, 7, 19, 4, now), None);
+        assert_eq!(state.consume(7, 4, now), None);
     }
 }

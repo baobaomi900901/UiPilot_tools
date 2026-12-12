@@ -1,4 +1,5 @@
-import { parsePluginPanelStatusEvent } from './protocol'
+import { parsePluginPanelStatusEvent, shareTextDisabledReason } from './protocol'
+import { prepareMacShare, type MacShare } from './macos-language-share'
 import {
   parseResultActionMetadata,
   parseResultActionOutcome,
@@ -25,6 +26,7 @@ import {
   type LauncherClient,
   type LauncherResultActivation,
   type LauncherSnapshot,
+  type MacLanguageSource,
   type MainResultCommandContext,
   type MessageCenterStateSnapshot,
   type PluginInventoryView,
@@ -85,6 +87,9 @@ export interface LauncherCore {
   readonly endShare: () => Promise<void>
   readonly closeQuicklinks: () => void
   readonly closeProcessControl: () => void
+  readonly beginMacShare: (text: string, dark: boolean) => Promise<void>
+  readonly openMacLanguage: (source: MacLanguageSource) => void
+  readonly closeMacLanguage: () => void
   readonly closeHomeBrowser: () => void
   readonly newQuicklink: () => void
   readonly closeNewQuicklink: () => void
@@ -220,6 +225,7 @@ interface Model {
   settingsTab: SettingsTabKey
   messageCenter: MessageCenterStateSnapshot
   launcherMode: 'applications' | 'files' | 'panel' | 'quicklinks'
+  macLanguage?: MacLanguageSource
   homeBrowser?: true
   viewEpoch: number
   theme: ThemePreference
@@ -525,7 +531,7 @@ export function safeApplicationIcon(value: unknown): string | undefined {
 }
 
 function safeResultIconKind(value: unknown): ResultIconKind | undefined {
-  return value === 'kill' || value === 'find' || value === 'quicklinks' || value === 'screenshot' || value === 'calculator' || value === 'currency' || value === 'date' || value === 'timeZone' || value === 'unit' || value === 'webSearch'
+  return value === 'ocr' || value === 'translate' || value === 'kill' || value === 'find' || value === 'quicklinks' || value === 'screenshot' || value === 'calculator' || value === 'currency' || value === 'date' || value === 'timeZone' || value === 'unit' || value === 'webSearch'
     ? value
     : undefined
 }
@@ -552,7 +558,7 @@ function safeResultFavorite(value: unknown): ResultFavorite | undefined {
   }
   if (target?.kind === 'builtin') {
     const record = exactPlainRecord(target, ['feature', 'kind'])
-    return record && (record.feature === 'kill' || record.feature === 'find' || record.feature === 'quicklinks' || record.feature === 'screenshot' || record.feature === 'webSearch')
+    return record && (record.feature === 'ocr' || record.feature === 'translate' || record.feature === 'kill' || record.feature === 'find' || record.feature === 'quicklinks' || record.feature === 'screenshot' || record.feature === 'webSearch')
       ? { target: { kind: 'builtin', feature: record.feature }, favorite: favorite.favorite }
       : undefined
   }
@@ -594,6 +600,12 @@ export function safeLauncherActivation(value: unknown): LauncherResultActivation
   if (candidate?.kind === 'openFind') {
     const record = exactPlainRecord(value, ['kind', 'query'])
     return record && typeof record.query === 'string' ? { kind: 'openFind', query: record.query } : undefined
+  }
+  if (candidate?.kind === 'openMacLanguage') {
+    const record = exactPlainRecord(value, ['kind', 'feature', 'query'])
+    return record && (record.feature === 'ocr' || record.feature === 'translate') &&
+      typeof record.query === 'string' && !record.query.includes('\0') && record.query.length <= 65536
+      ? { kind: 'openMacLanguage', feature: record.feature, query: record.query } : undefined
   }
   if (candidate?.kind === 'openProcessControl') {
     const record = exactPlainRecord(value, ['kind', 'query'])
@@ -743,6 +755,8 @@ function favoriteMatchesResult(
     const plugin = pluginFavoriteActivation(activation)
     return plugin?.pluginId === favorite.target.pluginId && (plugin.kind === 'pluginCompletion' ? 'default' : plugin.commandId) === favorite.target.commandId && plugin.favorite === favorite.favorite
   }
+  if (favorite.target.feature === 'ocr' || favorite.target.feature === 'translate')
+    return activation.kind === 'openMacLanguage' && activation.feature === favorite.target.feature && iconKind === activation.feature
   if (favorite.target.feature === 'kill') return activation.kind === 'openProcessControl' && iconKind === 'kill'
   if (favorite.target.feature === 'find') {
     return activation.kind === 'openFind' && iconKind === 'find'
@@ -966,6 +980,7 @@ function projectSnapshot(model: Model, compositionPreview?: readonly ViewResult[
     ...(panel === undefined ? {} : { panel }),
     ...(quicklinks === undefined ? {} : { quicklinks }),
     ...(model.processControl === undefined ? {} : { processControl: model.processControl }),
+    ...(model.macLanguage ? { macLanguage: model.macLanguage } : {}),
     ...(model.homeBrowser ? { homeBrowser: true as const } : {}),
   })
 }
@@ -1007,20 +1022,77 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   let started = false
   let shareTimer: ReturnType<typeof setTimeout> | undefined
   let shareOwner = 0
-  let shareSelecting = false
+  let shareSelecting: number | undefined
+  let preparingMacShare: Promise<MacShare> | undefined
+  let macShare: MacShare | undefined
   let shareEnding: string | undefined
   let sharePollInFlight = false
   const shareLocked = () => !!model.share && model.share.phase !== 'accepted'
+  function releaseMacShare() {
+    if (macShare && !macShare.takeLocal && shareEnding !== macShare.view.transferId) {
+      void client.endPluginShare?.({ transferId: macShare.view.transferId }).catch(() => {})
+    }
+    macShare = undefined
+  }
+
+  function shareFailed(message: string) {
+    if (!model.share) return
+    model.share = { ...model.share, phase: 'error', receivers: [], error: message }
+    publish(true)
+  }
+
+  async function beginMacShare(text: string, dark: boolean) {
+    const { invocationId, macLanguage } = model
+    if (destroyed || capabilities.platform !== 'macos' || model.hidePending || model.view !== 'launcher' ||
+        !macLanguage || !invocationId || model.share || shareTextDisabledReason(text)) return
+    const owner = ++shareOwner
+    model.share = { transferId: 'pending', sourceEpoch: invocationId, phase: 'opening', receivers: [],
+      target: null, targetLabel: null, error: null }
+    publish(true)
+    try {
+      // A cancelled IPC may still be running. The native host owns a single
+      // chooser slot, so a retry must not overtake its predecessor.
+      while (preparingMacShare) {
+        await preparingMacShare.catch(() => {})
+        if (destroyed || owner !== shareOwner) return
+      }
+      preparingMacShare = prepareMacShare(client, !!capabilities.macPluginShare, invocationId, macLanguage.feature, text, dark)
+      const session = await preparingMacShare.finally(() => { preparingMacShare = undefined })
+      if (destroyed || owner !== shareOwner || model.macLanguage !== macLanguage || invocationId !== model.invocationId) {
+        if (!session.takeLocal) void client.endPluginShare?.({ transferId: session.view.transferId }).catch(() => {})
+        return
+      }
+      macShare = session
+      model.share = session.view
+      publish(true)
+    } catch {
+      if (!destroyed && owner === shareOwner) shareFailed('无法加载分享接收者，请重试。')
+    }
+  }
+
+  // Built-in pages have no native panel session. Poll only after the user
+  // selected a plugin, and adopt its session only after its receipt.
+  const awaitingPlugin = () => !!macShare && !macShare.takeLocal &&
+    (model.share?.phase === 'opening' || model.share?.phase === 'delivering')
   async function pollShare(): Promise<void> {
     shareTimer = undefined
     if (destroyed || sharePollInFlight || !client.getPluginShareState) return
-    if (capabilities.platform === 'macos' && (!model.panel || !capabilities.macPluginShare)) return
+    if (capabilities.platform === 'macos' && !awaitingPlugin() && (!model.panel || !capabilities.macPluginShare)) return
     sharePollInFlight = true
     const owner = shareOwner, viewEpoch = model.viewEpoch
     try {
       const next = await client.getPluginShareState()
-      if (destroyed || owner !== shareOwner || viewEpoch !== model.viewEpoch || model.view !== 'launcher' || !model.panel) return
-      if (next && next.sourceEpoch !== model.panel.sessionEpoch && next.target?.sessionEpoch !== model.panel.sessionEpoch && next.transferId !== model.share?.transferId) return
+      if (destroyed || owner !== shareOwner || viewEpoch !== model.viewEpoch || model.view !== 'launcher' ||
+          shareEnding || shareSelecting === owner) return
+      if (macShare) {
+        if (!awaitingPlugin()) return
+        if (!next || next.transferId !== macShare.view.transferId || next.sourceEpoch !== macShare.view.sourceEpoch ||
+            next.phase === 'choosing' || (next.phase === 'accepted' && !next.target)) {
+          shareFailed('分享中断，请重试。')
+          return
+        }
+      } else if (!model.panel) return
+      if (model.panel && next && next.sourceEpoch !== model.panel.sessionEpoch && next.target?.sessionEpoch !== model.panel.sessionEpoch && next.transferId !== model.share?.transferId) return
       if (!next && capabilities.platform === 'macos' && model.share &&
           shareEnding !== model.share.transferId &&
           (model.share.phase === 'opening' || model.share.phase === 'delivering')) {
@@ -1032,8 +1104,11 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       if (next) {
         panelSubmissionToken++; panelActionToken++; panelBoundsToken++
         imageImportSequence++; imageImportPending = false
-        pendingPanelFocusRequest = undefined
-        if (next.target && next.target.sessionEpoch !== model.panel.sessionEpoch) {
+        const source = macShare
+        if (!source) pendingPanelFocusRequest = undefined
+        if (next.target && (!macShare || next.phase === 'accepted') && next.target.sessionEpoch !== model.panel?.sessionEpoch) {
+          macShare = undefined
+          model.macLanguage = undefined
           const identity = next.target
           discardImage(); model.query = ''; model.queryControlValue = ''; clearResults()
           model.panel = { ...identity, hostKeys: Object.freeze([...identity.hostKeys]), suffix: newTextControl(''), submitPending: false, closePending: false }
@@ -1041,44 +1116,87 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
           panelHostKeyEpoch = identity.sessionEpoch
           nextPanelHostKeyClientSequence = 1n; panelHostKeyEnqueueTail = Promise.resolve()
         }
-        if (next.phase !== 'choosing') {
+        if (model.panel && next.phase !== 'choosing') {
           model.panel.suffix = model.panel.suffix.value === '' ? model.panel.suffix : newTextControl('')
           model.panel.submitPending = false
           model.panel.focusRequestId = undefined
+          // A receiver may publish its first status or focus request from
+          // onReceive, before the launcher observes the receipt.
+          if (source && next.phase === 'accepted') {
+            if (source.feedback?.sessionEpoch === model.panel.sessionEpoch) model.panel.feedback = source.feedback
+            if (source.focus) applyPanelFocusRequest(source.focus)
+          }
         }
       }
       publish(true)
-    } catch { /* No payload or catalog goes through the general event bus. */ }
+    } catch {
+      if (!destroyed && owner === shareOwner && awaitingPlugin()) shareFailed('无法读取分享状态，请重试。')
+    }
     finally {
       sharePollInFlight = false
-      if (!destroyed && (capabilities.platform === 'windows' || model.panel)) {
+      if (!destroyed && (capabilities.platform === 'windows' || model.panel || awaitingPlugin())) {
         shareTimer = setTimeout(() => { void pollShare() }, 150)
       }
     }
   }
   async function selectShareReceiver(pluginId: string, receiverId: string): Promise<void> {
     const share = model.share
-    if (destroyed || shareSelecting || share?.phase !== 'choosing' || !client.selectPluginShare) return
-    shareSelecting = true
-    model.share = { ...share, phase: 'opening', targetLabel: share.receivers.find(r => r.pluginId === pluginId && r.receiverId === receiverId)?.pluginName ?? null, receivers: [] }
+    if (destroyed || shareSelecting === shareOwner || shareEnding || share?.phase !== 'choosing') return
+    const row = share.receivers.find(r => r.pluginId === pluginId && r.receiverId === receiverId)
+    if (!row || row.disabledReason) return
+    const owner = ++shareOwner
+    shareSelecting = owner
+    model.share = { ...share, phase: 'opening', targetLabel: row.pluginName, receivers: [] }
     publish(true)
-    try { await client.selectPluginShare({ transferId: share.transferId, pluginId, receiverId }) }
-    catch { /* Native state owns the target error. */ }
-    finally { shareSelecting = false }
+    try {
+      const transferId = share.transferId
+      if (capabilities.platform === 'macos' && pluginId === '@builtin' && receiverId === 'translate') {
+        const invocationId = model.invocationId
+        if (!invocationId) throw new Error('expired')
+        const text = macShare?.takeLocal ? await macShare.takeLocal()
+          : await client.takeMacShareTranslation?.({ invocationId, transferId })
+        if (destroyed || owner !== shareOwner || model.invocationId !== invocationId) return
+        if (!text || shareTextDisabledReason(text) || new TextEncoder().encode(text).length > row.maxBytes) throw new Error('invalid')
+        macShare = undefined
+        model.share = undefined
+        discardPanelUi()
+        openMacLanguage({ feature: 'translate', initialText: text, autoTranslate: true })
+        return
+      }
+      if (!client.selectPluginShare) throw new Error('unavailable')
+      await client.selectPluginShare({ transferId, pluginId, receiverId })
+    } catch {
+      if (!destroyed && owner === shareOwner && capabilities.platform === 'macos') shareFailed('分享未完成，请重试。')
+    } finally {
+      if (shareSelecting === owner) shareSelecting = undefined
+      if (!destroyed && owner === shareOwner && awaitingPlugin() && !shareTimer && !sharePollInFlight) void pollShare()
+    }
   }
   async function endShare(): Promise<void> {
     const share = model.share
-    if (!share || shareEnding === share.transferId || !client.endPluginShare) return
+    if (!share || shareEnding === share.transferId) return
     const owner = ++shareOwner
     shareEnding = share.transferId
     try {
-      await client.endPluginShare({ transferId: share.transferId })
+      if (!model.macLanguage || (macShare && !macShare.takeLocal)) {
+        await client.endPluginShare?.({ transferId: share.transferId })
+      }
       if (destroyed || owner !== shareOwner) return
+      macShare = undefined
       model.share = undefined
-      if (share.phase !== 'choosing') resetPanelUi('')
+      if (!model.macLanguage && share.phase !== 'choosing') resetPanelUi('')
       publish(true)
-    } catch { if (!destroyed) { model.status = '分享未能关闭，请重试'; publish(true) } }
-    finally { if (shareEnding === share.transferId) shareEnding = undefined }
+    } catch (error) {
+      if (destroyed || owner !== shareOwner) return
+      if (model.macLanguage && error === 'expiredRequest') {
+        macShare = undefined
+        model.share = undefined
+      } else if (model.macLanguage) {
+        shareFailed('分享未能关闭，请重试。')
+        return
+      } else model.status = '分享未能关闭，请重试'
+      publish(true)
+    } finally { if (shareEnding === share.transferId) shareEnding = undefined }
   }
 
   let unlisten: (() => void) | undefined
@@ -1318,6 +1436,27 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   function closeProcessControl(): void {
     if (!model.processControl) return
     model.processControl = undefined
+    publish(true)
+  }
+
+  function openMacLanguage(source: MacLanguageSource): void {
+    if (destroyed || capabilities.platform !== 'macos' || model.view !== 'launcher' || !model.invocationId || model.hidePending) return
+    cancelSlashSearch()
+    cancelMinuteRefresh()
+    invalidateFavoriteInteraction()
+    searchToken = ++token
+    model.searchPending = false
+    model.macLanguage = source
+    publish(true)
+  }
+
+  function closeMacLanguage(): void {
+    if (!model.macLanguage) return
+    if (shareLocked()) { void endShare(); return }
+    model.macLanguage = undefined
+    model.query = model.queryControlValue = ''
+    clearResults()
+    if (advanceApplicationSequence()) beginSearch()
     publish(true)
   }
 
@@ -2285,7 +2424,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function beginSearch(submit = false, showPending = true, quietRefresh = false): void {
-    if (model.homeBrowser) return
+    if (model.homeBrowser || model.macLanguage) return
     if (stableCommandTarget && (stableCommandOutputMode === 'panel' || (capabilities.platform === 'macos' && stableCommandOutputMode === 'window' && !submit))) { model.searchPending = false; return }
     retireResultActionSource()
     if (!quietRefresh) cancelMinuteRefresh()
@@ -2852,6 +2991,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     source: 'native' | 'local',
   ): void {
     discardImage()
+    model.macLanguage = undefined
     discardHomeBrowser()
     commandEntryToken++
     stableCommandTarget = undefined
@@ -3019,10 +3159,11 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function shown(payload: unknown): void {
+    releaseMacShare()
     shareOwner++; model.share = undefined
     if (destroyed) return
     const event = parseLauncherShown(payload)
-    if (!event || (event.target === 'messages' && !capabilities.messages) ||
+    if (!event || (event.macLanguageEntry && capabilities.platform !== 'macos') || (event.target === 'messages' && !capabilities.messages) ||
         (event.commandEntry && !(capabilities.commandHotkeys && capabilities.plugins) && !(capabilities.platform === 'macos' && capabilities.macPluginMainResults && capabilities.macPluginCommandShortcutSettings && !event.selectionTranslation)) ||
         (event.builtinEntry && (!capabilities.commandHotkeys || !capabilities.builtinFeatures))) return
     if (event.selectionTranslation && consumedSelectionIds.has(event.selectionTranslation.id)) return
@@ -3040,9 +3181,27 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     if (panelSessionEpoch) {
       void client.closePluginPanel({ sessionEpoch: panelSessionEpoch }).catch(() => undefined)
     }
-    transitionView(event.target, event.invocationId, event.notice, 'native')
-    if (event.macSelectionCommand && capabilities.platform === 'macos' && capabilities.macPluginPanels) {
-      void openMacCatalogPanel(event.macSelectionCommand, '')
+    const preparedSelection = event.macSelectionGesture && model.invocationId === event.invocationId && model.macLanguage?.feature === 'translate'
+    if (!preparedSelection) transitionView(event.target, event.invocationId, event.notice, 'native')
+    if (event.macLanguageEntry) {
+      if (event.macSelectionGesture) {
+        const shell = model.macLanguage ?? { feature: 'translate' as const, initialText: '' }
+        if (!preparedSelection) openMacLanguage(shell)
+        const generation = ++commandEntryToken
+        const sequence = model.querySequence
+        const current = () => !destroyed && !model.hidePending && model.view === 'launcher' && model.macLanguage === shell &&
+          event.invocationId === model.invocationId && generation === commandEntryToken && sequence === model.querySequence
+        void client.takeMacSelection?.(event.invocationId).then(text => {
+          if (current() && typeof text === 'string' && text.trim() && !text.includes('\0') && UTF8_ENCODER.encode(text).length <= 8192)
+            openMacLanguage({ feature: 'translate', initialText: text, autoTranslate: true })
+        }).catch(() => {
+          if (current()) {
+            closeMacLanguage()
+            model.status = '本次选区已失效，请重新划词。'
+            publish(true)
+          }
+        })
+      } else openMacLanguage({ feature: event.macLanguageEntry, initialText: '' })
       return
     }
     if (event.selectionTranslation) {
@@ -3110,7 +3269,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     if (shareLocked()) return
     if (destroyed) return
     const queryControl = record.control === model.queryControl
-    if (queryControl && model.homeBrowser) return
+    if (queryControl && (model.homeBrowser || model.macLanguage)) return
     const mainResultControl = record.control === model.mainResultCommand?.suffix.key
     const panelControl = record.control === model.panel?.suffix.key
     const settingsControl = findTextControl(record.control) !== undefined
@@ -3596,6 +3755,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   }
 
   function hidden(): void {
+    releaseMacShare()
     shareOwner++; model.share = undefined
     if (destroyed) return
     const discardedImage = discardImage()
@@ -3607,12 +3767,14 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     const discardedPanel = discardPanelUi()
     const discardedQuicklinks = discardQuicklinksUi()
     const discardedProcesses = model.processControl !== undefined
+    const discardedLanguage = Boolean(model.macLanguage)
+    model.macLanguage = undefined
     const discardedHomeBrowser = discardHomeBrowser()
     model.processControl = undefined
     const wasHiding = model.hidePending
     model.hidePending = false
     const resetView = resetHiddenNonLauncherView()
-    publish(discardedImage || retiredActions || discardedPanel || discardedQuicklinks || discardedProcesses || discardedHomeBrowser || wasHiding || resetView)
+    publish(discardedLanguage || discardedImage || retiredActions || discardedPanel || discardedQuicklinks || discardedProcesses || discardedHomeBrowser || wasHiding || resetView)
   }
 
   let recordingQueue: Promise<void> = Promise.resolve()
@@ -3683,13 +3845,17 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       publish(applyPanelFocusRequest(event))
       return
     }
-    const pending = pendingPanelFocusRequest
+    const handoff = awaitingPlugin() ? macShare : undefined
+    const pending = handoff ? handoff.focus : pendingPanelFocusRequest
     if (
       !pending ||
       compareDecimalRevision(event.sessionEpoch, pending.sessionEpoch) > 0 ||
       (event.sessionEpoch === pending.sessionEpoch &&
         compareDecimalRevision(event.focusRequestId, pending.focusRequestId) > 0)
-    ) pendingPanelFocusRequest = event
+    ) {
+      if (handoff) handoff.focus = event
+      else pendingPanelFocusRequest = event
+    }
   }
 
   function settlePanelHostInputFocus(
@@ -3800,7 +3966,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     )
   }
 
-  async function openMacCatalogPanel(label: string, argument: string, binding?: CommandHotkeyEntry): Promise<void> {
+  async function openMacCatalogPanel(label: string, argument: string, binding: CommandHotkeyEntry): Promise<void> {
     if (!model.invocationId || !advanceApplicationSequence()) return
     const owner: ApplicationSearchOwner = { token: ++token, epoch: model.viewEpoch, invocationId: model.invocationId,
       sequence: model.querySequence, query: model.query, submit: false }
@@ -3809,17 +3975,17 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       const response = await client.searchApps({ invocationId: owner.invocationId, query: argument ? `/${label} ${argument}` : `/${label}`, querySequence: owner.sequence })
       if (!ownsSearch(owner)) return
       const row = response?.items.find(item => item.activation.kind === 'panelActivation' &&
-        item.activation.pluginId === (binding?.pluginId ?? 'com.uipilot.translate') && item.activation.commandId === (binding?.commandId ?? 'default') && item.activation.initialArgument === argument)
+        item.activation.pluginId === binding.pluginId && item.activation.commandId === binding.commandId && item.activation.initialArgument === argument)
       if (!response || !row) throw new Error()
       finishSearch(owner, { ...response, items: [row] })
       const accepted = model.results[0]
-      if (accepted?.activation.kind === 'panelActivation') openPanel(accepted, undefined, !binding)
+      if (accepted?.activation.kind === 'panelActivation') openPanel(accepted)
     } catch {
-      if (ownsSearch(owner)) { model.status = binding ? '插件命令快捷键不可用。' : '无法打开划词翻译，请检查插件和权限。'; publish(true) }
+      if (ownsSearch(owner)) { model.status = '插件命令快捷键不可用。'; publish(true) }
     }
   }
 
-  function openPanel(result: PrivateApplicationResult, pasted?: { id: string; current: () => boolean }, selectionGesture = false): void {
+  function openPanel(result: PrivateApplicationResult, pasted?: { id: string; current: () => boolean }): void {
     if (
       destroyed ||
       model.view !== 'launcher' ||
@@ -3854,7 +4020,6 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     try {
       pending = client.openPluginPanel({
         pluginId: owner.pluginId, commandId: owner.commandId, argument: owner.argument,
-        ...(selectionGesture ? { selectionGesture: true as const } : {}),
         ...(owner.imageId === undefined ? {} : { imageId: owner.imageId }),
         ...(capabilities.platform === 'macos' ? {
           invocationId: owner.invocationId, querySequence: owner.querySequence,
@@ -3894,7 +4059,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
           void client.closePluginPanel({ sessionEpoch: identity.sessionEpoch }).catch(() => undefined)
           return
         }
-        if (identity.pluginId !== owner.pluginId || (selectionGesture && !identity.selectionText)) {
+        if (identity.pluginId !== owner.pluginId) {
           releaseFailedHotkeyOpen()
           model.executePending = false
           model.status = FALLBACK_ERROR
@@ -3917,7 +4082,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         model.query = ''
         model.queryControlValue = ''
         clearResults()
-        const initialArgument = selectionGesture ? identity.selectionText! : owner.argument
+        const initialArgument = owner.argument
         model.panel = {
           commandHotkeyTarget: owner.commandHotkeyTarget,
           pluginId: identity.pluginId,
@@ -4009,8 +4174,16 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   function handlePanelStatus(payload: unknown): void {
     const event = parsePluginPanelStatusEvent(payload)
     const panel = model.panel
-    if (destroyed || model.view !== 'launcher' || !event || !panel || panel.closePending ||
-        event.sessionEpoch !== panel.sessionEpoch ||
+    if (destroyed || model.view !== 'launcher' || !event) return
+    if (macShare && awaitingPlugin()) {
+      const pending = macShare.feedback
+      if (!pending || compareDecimalRevision(event.sessionEpoch, pending.sessionEpoch) > 0 ||
+          (event.sessionEpoch === pending.sessionEpoch && compareDecimalRevision(event.sequence, pending.sequence) > 0)) {
+        macShare.feedback = event
+      }
+      return
+    }
+    if (!panel || panel.closePending || event.sessionEpoch !== panel.sessionEpoch ||
         (panel.feedback && compareDecimalRevision(event.sequence, panel.feedback.sequence) <= 0)) return
     panel.feedback = event
     publish(true)
@@ -4368,6 +4541,11 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
         submitFind(selected.activation.query)
         return
       }
+      if (selected.activation.kind === 'openMacLanguage') {
+        if (!model.searchPending) openMacLanguage({ feature: selected.activation.feature, initialText: selected.activation.query,
+          autoTranslate: selected.activation.feature === 'translate' && Boolean(selected.activation.query.trim()) })
+        return
+      }
       if (selected.activation.kind === 'openProcessControl') {
         if (!model.searchPending && model.requestId && selected.resultId && client.listLauncherProcesses && client.stopLauncherProcess) {
           model.processControl = Object.freeze({
@@ -4578,6 +4756,8 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
       model.hidePending = false
       discardPanelUi()
       discardHomeBrowser()
+      if (model.macLanguage) { releaseMacShare(); shareOwner++; model.share = undefined }
+      model.macLanguage = undefined
       resetHiddenNonLauncherView()
       publish(true)
     } catch (error) {
@@ -4657,6 +4837,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
   function keyDown(key: 'ArrowUp' | 'ArrowDown' | 'Enter' | 'Escape', isComposing: boolean, repeat = false): void {
     if (shareLocked()) { if (key === 'Escape' && !isComposing && !repeat) void endShare(); return }
     if (destroyed || isComposing || composition?.preview) return
+    if (model.macLanguage) return
     if (model.homeBrowser) {
       if (key === 'Escape') closeHomeBrowser()
       return
@@ -4909,7 +5090,8 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     destroyed = true
     shareOwner++
     if (shareTimer !== undefined) clearTimeout(shareTimer)
-    if (shareLocked() && model.share) void client.endPluginShare?.({ transferId: model.share.transferId }).catch(() => {})
+    if (model.macLanguage) releaseMacShare()
+    else if (shareLocked() && model.share) void client.endPluginShare?.({ transferId: model.share.transferId }).catch(() => {})
     model.share = undefined
     cancelSlashSearch()
     searchToken = ++token
@@ -5059,7 +5241,7 @@ export function createLauncherCore(client: LauncherClient, maximumQuerySequence 
     closePanel,
     closeQuicklinks,
     closeProcessControl,
-    closeHomeBrowser,
+    beginMacShare, openMacLanguage, closeMacLanguage, closeHomeBrowser,
     newQuicklink,
     closeNewQuicklink,
     selectQuicklink,

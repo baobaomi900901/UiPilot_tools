@@ -1,0 +1,66 @@
+.mac-translation-picker {
+  width: min(360px, calc(100vw - 24px));
+  padding: 12px;
+  border: 1px solid var(--uipilot-ui-border);
+  border-radius: 10px;
+  color: var(--uipilot-ui-foreground);
+  background: var(--uipilot-ui-surface);
+}
+.mac-translation-picker::backdrop { background: transparent; }
+.mac-translation-picker header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.mac-translation-picker h2 { margin: 0; font-size: 14px; font-weight: 500; }
+.mac-translation-picker input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--uipilot-ui-border);
+  border-radius: 8px;
+  outline: none;
+  font-size: 14px;
+  color: inherit;
+  background: var(--uipilot-ui-surface-elevated);
+}
+.mac-translation-picker input:focus { border-color: var(--uipilot-ui-hairline-strong); }
+.mac-translation-picker input::placeholder { color: var(--uipilot-ui-muted-foreground); }
+.mac-translation-choices {
+  --result-scrollbar-thumb: var(--uipilot-ui-scrollbar);
+  margin-top: 8px;
+  height: min(180px, calc(100vh - 130px));
+  min-height: 36px;
+  font-size: 13px;
+}
+.mac-translation-picker[data-kind=provider] .mac-translation-choices { height: 36px; }
+.mac-translation-choices [role=listbox] { padding-right: 14px; }
+.mac-translation-choices [role=option] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  gap: 8px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.mac-translation-choices [role=option] span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mac-translation-choices [role=option] svg { flex: none; }
+.mac-translation-choices [role=option]:hover { background: var(--uipilot-ui-surface-elevated); }
+.mac-translation-choices [role=option][data-active=true] {
+  background: var(--uipilot-ui-selection);
+  border-color: var(--uipilot-ui-selection-border);
+}
+.mac-translation-choices [aria-selected=true] { font-weight: 500; }
+.mac-translation-choices p { margin: 0; padding: 8px 4px; color: var(--uipilot-ui-muted-foreground); }
+@media (forced-colors: active) {
+  .mac-translation-choices [role=option][data-active=true] { border-color: Highlight; }
+  .mac-translation-choices [aria-selected=true] { text-decoration: underline; }
+}

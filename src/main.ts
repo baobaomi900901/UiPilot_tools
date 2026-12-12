@@ -55,6 +55,7 @@ const startupArgs: [] | [{ trayRecovery: string }] = trayRecovery ? [{ trayRecov
 
 export const client: LauncherClient = {
   macHomeBrowser: createMacHomeBrowserClient(invoke),
+  takeMacSelection: invocationId => invoke('mac_builtin_take_selection', { invocationId }),
   macLauncherImage: {
     commands: (invocationId, sequence) => invoke('list_macos_launcher_image_commands', { invocationId, sequence }),
     import: (invocationId, sequence, source, displayedImageId, panelEpoch) => invoke('import_macos_launcher_image', { invocationId, sequence, source, displayedImageId, ...(panelEpoch ? {panelEpoch} : {}) }),
@@ -145,6 +146,8 @@ export const client: LauncherClient = {
     if (!result) throw { code: 'windowFailed', message: 'panel open failed' }
     return result
   },
+  beginMacShare: input => invoke('mac_builtin_share_begin', input),
+  takeMacShareTranslation: input => invoke('mac_builtin_share_take_translation', input),
   getPluginShareState: () => invoke('plugin_share_state'),
   selectPluginShare: (input) => invoke('plugin_share_select', input),
   endPluginShare: (input) => invoke('plugin_share_end', input),

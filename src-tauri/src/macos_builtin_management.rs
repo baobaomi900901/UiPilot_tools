@@ -6,6 +6,8 @@ use tauri::{Manager, WebviewWindow};
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Feature {
+    Ocr,
+    Translate,
     WebSearch,
     Quicklinks,
     Kill,
@@ -15,6 +17,8 @@ pub(crate) enum Feature {
 impl Feature {
     fn builtin(self) -> BuiltinFeature {
         match self {
+            Self::Ocr => BuiltinFeature::Ocr,
+            Self::Translate => BuiltinFeature::Translate,
             Self::WebSearch => BuiltinFeature::WebSearch,
             Self::Quicklinks => BuiltinFeature::Quicklinks,
             Self::Kill => BuiltinFeature::Kill,
@@ -33,11 +37,15 @@ fn inventory(settings: &SettingsStore) -> Vec<Row> {
     [(Feature::WebSearch, "网页搜索", "/web-search"), (Feature::Quicklinks, "快速链接", "/quicklinks"),
      #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
      (Feature::Screenshot, "区域截图", "/screenshot"),
-     (Feature::Kill, "终止进程", "/kill")]
+     (Feature::Kill, "终止进程", "/kill"),
+     (Feature::Ocr, "文字识别", "/ocr"), (Feature::Translate, "翻译", "/translate")]
         .into_iter().map(|(feature, name, command)| Row { feature, name, command, enabled: settings.builtin_feature_enabled(feature.builtin()) }).collect()
 }
 fn update(settings: &SettingsStore, input: Update) -> Result<Vec<Row>, &'static str> {
-    settings.set_builtin_feature_enabled(input.feature.builtin(), input.enabled).map_err(|_| "builtinManagementUnavailable")?;
+    let feature = input.feature.builtin();
+    settings.set_builtin_feature_enabled_then(feature, input.enabled, || {
+        if !input.enabled { crate::macos_builtin_language_services::retire(feature); }
+    }).map_err(|_| "builtinManagementUnavailable")?;
     Ok(inventory(settings))
 }
 #[tauri::command]
@@ -51,6 +59,7 @@ pub(crate) async fn set_macos_builtin_enabled(window: WebviewWindow, input: Upda
     let app = window.app_handle().clone();
     #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
     let screenshot = matches!(input.feature, Feature::Screenshot);
+    let language = matches!(input.feature, Feature::Ocr | Feature::Translate);
     let worker = app.clone();
     let rows = tauri::async_runtime::spawn_blocking(move || update(worker.state::<SettingsStore>().inner(), input))
         .await.map_err(|_| "builtinManagementUnavailable")??;
@@ -64,6 +73,7 @@ pub(crate) async fn set_macos_builtin_enabled(window: WebviewWindow, input: Upda
         }).map_err(|_| "builtinManagementUnavailable")?;
         wait.await.map_err(|_| "builtinManagementUnavailable")?;
     }
+    if language { crate::macos_host::command_hotkeys::refresh(app); }
     Ok(rows)
 }
 

@@ -1,5 +1,6 @@
-//! Host-owned delivery state for one ordinary plugin Panel. Callers supply identities
-//! obtained from the native document controller, never from a deserialized plugin claim.
+//! Host-owned delivery state. Only the host can construct a source. Plugin requests
+//! supply a payload and request ID, never a document or builtin identity.
+use crate::settings::BuiltinFeature;
 use super::lifecycle_macos::InstalledView;
 use super::manifest::{PublicOutputMode, PublicPermission};
 use serde::{Deserialize, Serialize};
@@ -29,11 +30,78 @@ impl Document {
     }
 }
 
+const BUILTIN: &str = "@builtin";
+const TRANSLATE: &str = "translate";
+const TRANSLATE_BYTES: usize = 8192;
+
+#[derive(Clone)]
+pub(crate) enum Source {
+    Panel {
+        doc: Document,
+        request: String,
+    },
+    Builtin {
+        feature: BuiltinFeature,
+        invocation: u64,
+        dark: bool,
+    },
+}
+impl Source {
+    // The launcher checks builtin invocation and settings at its own boundary.
+    pub(super) fn panel_current(
+        &self,
+        panels: &super::panel_document_macos::PanelDocuments,
+    ) -> bool {
+        match self {
+            Self::Panel { doc, request } => panels.share_request(doc) == Some(request.as_str()),
+            Self::Builtin { .. } => true,
+        }
+    }
+    pub(super) fn epoch(&self) -> u64 {
+        match self {
+            Self::Panel { doc, .. } => doc.epoch,
+            Self::Builtin { invocation, .. } => *invocation,
+        }
+    }
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Panel { doc, request },
+                Self::Panel {
+                    doc: other,
+                    request: id,
+                },
+            ) => doc.same(other) && request == id,
+            (
+                Self::Builtin {
+                    feature,
+                    invocation,
+                    ..
+                },
+                Self::Builtin {
+                    feature: other,
+                    invocation: id,
+                    ..
+                },
+            ) => feature == other && invocation == id,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Payload {
     r#type: String,
     text: String,
+}
+impl Payload {
+    pub(super) fn plain(text: String) -> Self {
+        Self {
+            r#type: "text/plain".into(),
+            text,
+        }
+    }
 }
 fn fits(value: &impl Serialize) -> bool {
     serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= 65536)
@@ -46,6 +114,10 @@ pub(crate) struct Receiver {
     receiver_id: String,
     title: String,
     command_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon_url: Option<String>,
     max_bytes: usize,
     disabled_reason: Option<&'static str>,
 }
@@ -111,7 +183,7 @@ enum Phase {
 struct Transfer {
     id: u64,
     revision: u64,
-    source: Document,
+    source: Source,
     phase: Phase,
     payload: Option<Payload>,
     deadline: Option<Instant>,
@@ -122,14 +194,14 @@ pub(crate) struct Shares {
     active: Option<Transfer>,
 }
 impl Shares {
-    pub(super) fn abandon_chooser(&mut self, id: u64, source: &Document) {
+    pub(super) fn abandon_chooser(&mut self, id: u64, source: &Source) {
         if self.active.as_ref().is_some_and(|s| s.id == id && s.source.same(source) && matches!(s.phase,Phase::Choosing(_))) {
             self.reset();
         }
     }
     pub(super) fn document_closed(&mut self, doc: &Document) {
         if self.active.as_ref().is_some_and(|s| match &s.phase {
-            Phase::Choosing(_) => s.source.same(doc),
+            Phase::Choosing(_) => matches!(&s.source, Source::Panel { doc: source, .. } if source.same(doc)),
             Phase::Delivering {target,..} => target.same(doc),
             Phase::Opening(_,_) => false,
         }) { self.reset(); }
@@ -164,10 +236,11 @@ impl Shares {
     }
     pub(crate) fn begin(
         &mut self,
-        source: &Document,
+        source: &Source,
         revision: u64,
         rows: &[InstalledView],
         payload: Payload,
+        translation_enabled: bool,
     ) -> Option<Choice> {
         self.inventory_changed(revision);
         self.expire(Instant::now());
@@ -176,27 +249,58 @@ impl Shares {
             || payload.text.trim().is_empty()
             || payload.text.contains('\0')
             || payload.text.len() > 16384
-            || !fits(&(source.epoch.to_string(), &payload))
+            || !fits(&(source.epoch().to_string(), &payload))
         {
             return None;
         }
         let eligible = rows.iter().filter(|row| panel(row));
-        if !eligible.clone().any(|row| {
-            row.manifest.plugin_id == source.plugin
-                && row
-                    .manifest
-                    .share
-                    .as_ref()
-                    .is_some_and(|s| s.source == Some(true))
-                && row
-                    .manifest
-                    .normalized_commands()
-                    .any(|(id, c)| id == source.command && c.output_mode == PublicOutputMode::Panel)
-        }) {
-            return None;
-        }
+        let exclude = match source {
+            Source::Panel { doc, .. } => {
+                if !eligible.clone().any(|row| {
+                    row.manifest.plugin_id == doc.plugin
+                        && row
+                            .manifest
+                            .share
+                            .as_ref()
+                            .is_some_and(|s| s.source == Some(true))
+                        && row.manifest.normalized_commands().any(|(id, c)| {
+                            id == doc.command && c.output_mode == PublicOutputMode::Panel
+                        })
+                }) {
+                    return None;
+                }
+                Some(doc.plugin.as_str())
+            }
+            Source::Builtin {
+                feature: BuiltinFeature::Ocr | BuiltinFeature::Translate,
+                ..
+            } => None,
+            _ => return None,
+        };
         let mut receivers = vec![];
-        for row in eligible.filter(|row| row.manifest.plugin_id != source.plugin) {
+        if translation_enabled
+            && !matches!(
+                source,
+                Source::Builtin {
+                    feature: BuiltinFeature::Translate,
+                    ..
+                }
+            )
+        {
+            receivers.push(Receiver {
+                plugin_id: BUILTIN.into(),
+                plugin_name: "内置翻译".into(),
+                receiver_id: TRANSLATE.into(),
+                title: "翻译".into(),
+                command_id: TRANSLATE.into(),
+                command_name: Some(TRANSLATE.into()),
+                icon_url: None,
+                max_bytes: TRANSLATE_BYTES,
+                disabled_reason: (payload.text.len() > TRANSLATE_BYTES)
+                    .then_some("文字超过此接收者上限"),
+            });
+        }
+        for row in eligible.filter(|row| Some(row.manifest.plugin_id.as_str()) != exclude) {
             for r in row
                 .manifest
                 .share
@@ -205,12 +309,21 @@ impl Shares {
                 .into_iter()
                 .flatten()
             {
+                let command_name = row.manifest.normalized_commands()
+                    .find(|(id, _)| *id == r.command_id)
+                    .map(|(id, command)| {
+                        row.commands.get(id)
+                            .map_or(command.default_name.as_str(), |p| p.name(&command.default_name))
+                            .to_owned()
+                    });
                 receivers.push(Receiver {
                     plugin_id: row.manifest.plugin_id.clone(),
                     plugin_name: row.manifest.name.clone(),
                     receiver_id: r.id.clone(),
                     title: r.title.clone(),
                     command_id: r.command_id.clone(),
+                    command_name,
+                    icon_url: row.icon_url.clone(),
                     max_bytes: r.max_bytes as usize,
                     disabled_reason: (payload.text.len() > r.max_bytes as usize)
                         .then_some("文字超过此接收者上限"),
@@ -226,13 +339,24 @@ impl Shares {
             ))
         });
         let id = self.next.checked_add(1)?;
-        let choice = Choice {
+        let mut choice = Choice {
             transfer_id: id.to_string(),
-            source_epoch: source.epoch.to_string(),
+            source_epoch: source.epoch().to_string(),
             receivers,
         };
+        // Presentation details must not displace receivers from the 64 KiB chooser.
         if !fits(&choice) {
-            return None;
+            for row in &mut choice.receivers {
+                row.icon_url = None;
+            }
+            if !fits(&choice) {
+                for row in &mut choice.receivers {
+                    row.command_name = None;
+                }
+                if !fits(&choice) {
+                    return None;
+                }
+            }
         }
         self.next = id;
         self.active = Some(Transfer {
@@ -250,7 +374,7 @@ impl Shares {
         &mut self,
         id: u64,
         revision: u64,
-        source: &Document,
+        source: &Source,
         now: Instant,
     ) -> bool {
         let Some(s) = self.live(id, revision, now) else {
@@ -262,17 +386,39 @@ impl Shares {
         self.reset();
         true
     }
+    pub(super) fn take_translation(
+        &mut self,
+        id: u64,
+        revision: u64,
+        source: &Source,
+        now: Instant,
+    ) -> Option<String> {
+        let s = self.live(id, revision, now)?;
+        let Phase::Choosing(rows) = &s.phase else {
+            return None;
+        };
+        if !s.source.same(source)
+            || !rows.iter().any(|r| {
+                r.plugin_id == BUILTIN && r.receiver_id == TRANSLATE && r.disabled_reason.is_none()
+            })
+        {
+            return None;
+        }
+        let text = s.payload.take()?.text;
+        self.reset();
+        Some(text)
+    }
     pub(crate) fn select(
         &mut self,
         id: u64,
         revision: u64,
-        source: &Document,
+        source: &Source,
         plugin: &str,
         receiver: &str,
         now: Instant,
     ) -> Option<Opening> {
         let s = self.live(id, revision, now)?;
-        if !s.source.same(source) {
+        if plugin == BUILTIN || !s.source.same(source) {
             return None;
         }
         let Phase::Choosing(rows) = &s.phase else {
@@ -295,7 +441,7 @@ impl Shares {
         s.phase = Phase::Opening(row, authority);
         Some(command)
     }
-    pub(super) fn source_current(&mut self, ticket:&Opening, revision:u64, current:impl FnOnce(&Document)->bool) -> bool {
+    pub(super) fn source_current(&mut self, ticket:&Opening, revision:u64, current:impl FnOnce(&Source)->bool) -> bool {
         self.opening_deadline(ticket, revision, Instant::now()).is_some()
             && self.active.as_ref().is_some_and(|s|current(&s.source))
     }

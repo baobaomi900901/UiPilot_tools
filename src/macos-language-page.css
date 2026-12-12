@@ -1,0 +1,154 @@
+.mac-language-page {
+  --result-scrollbar-thumb: var(--uipilot-ui-scrollbar);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) 36px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  color: var(--uipilot-ui-foreground);
+  background: var(--uipilot-ui-background);
+}
+.mac-language-page .panel-input-row { height: auto; min-height: 44px; }
+.mac-ocr-command { display: flex; align-items: center; min-width: 0; flex: 1; cursor: text; }
+.mac-language-page textarea, .mac-language-result {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mac-language-page textarea { resize: none; overflow: hidden; }
+.mac-language-page textarea::placeholder { color: var(--uipilot-ui-muted-foreground); }
+.mac-language-body { min-height: 0; border-top: 1px solid var(--uipilot-ui-border); }
+.mac-language-ocr, .mac-language-translate {
+  height: 100%;
+  display: grid;
+  min-height: 0;
+  min-width: 0;
+}
+.mac-language-ocr { grid-template-columns: minmax(0, 40%) minmax(0, 1fr); }
+
+.mac-language-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.mac-language-ocr > .mac-language-pane + .mac-language-pane { border-left: 1px solid var(--uipilot-ui-border); }
+.mac-language-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  min-height: 36px;
+  box-sizing: border-box;
+  font-size: 13px;
+}
+.mac-language-toolbar > span:first-child { flex: 1; color: var(--uipilot-ui-muted-foreground); }
+.mac-language-tool, .mac-language-choose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--uipilot-ui-foreground);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+}
+.mac-language-tool { width: 28px; height: 28px; padding: 5px; }
+.mac-language-tool svg { width: 16px; height: 16px; }
+.mac-language-page :is(button, select, .mac-language-result):focus-visible { outline: 2px solid var(--uipilot-ui-hairline-strong); outline-offset: -2px; }
+.mac-language-tool:disabled { opacity: .4; cursor: default; }
+.mac-language-tool:enabled:hover, .mac-language-choose:hover { background: var(--uipilot-ui-selection); }
+.mac-language-preview { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; flex: 1; min-height: 0; padding: 8px 12px 12px; }
+.mac-language-preview img { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; }
+.mac-language-choose { gap: 6px; padding: 8px; color: var(--uipilot-ui-muted-foreground); }
+.mac-language-scroll { flex: 1; min-height: 0; }
+.mac-language-scroll textarea, .mac-language-result { min-height: 72px; padding: 4px 16px 12px 12px; line-height: 1.6; }
+.mac-language-ocr .mac-language-scroll:focus-within { box-shadow: inset 0 0 0 1px var(--uipilot-ui-hairline-strong); }
+.mac-language-page .launcher-status-region { padding-inline: 10px; border-top: 1px solid var(--uipilot-ui-border); background: var(--uipilot-ui-surface); }
+
+.mac-ocr-command input, .mac-translation-command {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 6px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+}
+.mac-ocr-command input::placeholder, .mac-translation-command::placeholder { color: var(--uipilot-ui-muted-foreground); }
+.mac-language-translate {
+  grid-template-columns: minmax(0, 1fr) 32px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px;
+  box-sizing: border-box;
+}
+.mac-language-translate > .mac-language-tool { place-self: center; }
+.mac-translation-column {
+  display: grid;
+  grid-template-rows: 36px minmax(0, 1fr) 36px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--uipilot-ui-surface);
+  border-radius: 8px;
+}
+.mac-translation-column .mac-language-scroll textarea,
+.mac-translation-column .mac-language-result,
+.mac-translation-status {
+  font-size: 14px;
+  line-height: 1.6;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  min-height: 0;
+}
+.mac-translation-column .mac-language-scroll textarea { min-height: 100%; }
+.mac-translation-column .mac-language-result:empty { height: 0; padding: 0; }
+.mac-translation-status { margin: 0; color: var(--uipilot-ui-muted-foreground); }
+.mac-translation-status[data-error=true] { color: var(--uipilot-ui-destructive); }
+.mac-translation-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px 4px;
+  min-width: 0;
+}
+.mac-translation-tools > .mac-language-tool { flex: none; }
+.mac-translation-language,
+.mac-translation-detected,
+.mac-translation-provider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  height: 28px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+.mac-translation-column button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mac-translation-column button > svg { flex-shrink: 0; }
+.mac-translation-column button:enabled:hover,
+.mac-translation-column button[aria-expanded=true] { background: var(--uipilot-ui-selection); }
+.mac-translation-language { height: 36px; border-bottom: 1px solid var(--uipilot-ui-border); border-radius: 0; }
+.mac-translation-detected { color: var(--uipilot-ui-muted-foreground); font-size: 12px; }
+.mac-translation-provider { margin-left: auto; padding-inline: 4px; }
+
+.mac-language-page[inert] { visibility: hidden; }
+.mac-language-page + .plugin-share-surface { position: absolute; inset: 0; }

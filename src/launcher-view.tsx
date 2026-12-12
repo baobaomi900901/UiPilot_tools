@@ -30,7 +30,7 @@ import {
   type InputProps,
   type InputRef,
 } from 'antd'
-import { ArrowLeft, ImageIcon, Link2, Pin, PinOff, Plus, Save, ScanLine, Search, Settings, SquareActivity, Star, Trash2, X } from 'lucide-react'
+import { ArrowLeft, ImageIcon, Link2, Pin, PinOff, Plus, Save, ScanLine, Search, Settings, SquareActivity, Trash2, X } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -48,13 +48,14 @@ import { AppVersion } from './app-version'
 import { createContextActionsMenu, type ContextActionsMenu, type ContextAction } from './context-actions-ui.js'
 import { OverlayScrollbarsComponent } from 'overlayscrollbars-react'
 import { launcherScrollbarOptions } from './launcher-scrollbar'
+import { MacLanguagePage } from './macos-language-page'
 import { MacHomeBrowser, type MacHomeBrowserHandle } from './macos-home-browser'
 
 import { launcherResultGroup, sameFavoriteTarget, type HotkeyRecordingPhase, type LauncherCore } from './launcher-core'
 import { CredentialSettings, type CredentialSettingsHandle, type CredentialSettingsStatus } from './credential-settings'
 import { MessageCenterPanel } from './message-center-panel'
 import { bindNativeImagePaste, bindNativeTextInput } from './native-input'
-import { PluginIcon } from './plugin-icon'
+import { LauncherResultContent } from './launcher-result-content'
 import { PublicPluginDetail, PublicPluginPanel, type PublicPluginRemovalOutcome } from './public-plugin-panel'
 import { PluginPermissionsPanel } from './plugin-permissions-panel'
 import type {
@@ -348,8 +349,19 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const selectedPublicPlugin = publicPluginDetail?.plugin ?? null
   const [quicklinksStatus, setQuicklinksStatus] = useState<QuicklinksUiStatus | null>(null)
   const colorScheme = resolveUiColorScheme(snapshot.theme, systemDark)
+  const [enabledLanguage, setEnabledLanguage] = useState<readonly string[]>([])
+  useEffect(() => {
+    if (core.capabilities.platform !== 'macos' || !core.capabilities.pluginManagement || snapshot.view !== 'launcher' || !snapshot.invocationId) return
+    let current = true
+    setEnabledLanguage([])
+    void core.client.macPluginManagement?.listBuiltins?.().then(rows => {
+      if (current) setEnabledLanguage(rows.filter(row => row.enabled).map(row => row.feature))
+    }).catch(() => {})
+    return () => { current = false }
+  }, [core, snapshot.view, snapshot.invocationId])
   const imagePaste = useMacLauncherImage(core.capabilities.platform === 'macos' ? core.client.macLauncherImage : undefined,
-    snapshot.view === 'launcher' && !snapshot.mainResultCommand && !snapshot.file && !snapshot.panel ? snapshot.invocationId : undefined, core.submitMacImage, core.resetMacImageSearch, snapshot.queryControlValue)
+    snapshot.view === 'launcher' && !snapshot.mainResultCommand && !snapshot.file && !snapshot.panel && !snapshot.macLanguage ? snapshot.invocationId : undefined, core.submitMacImage, core.resetMacImageSearch, snapshot.queryControlValue,
+    enabledLanguage.includes('ocr') ? file => core.openMacLanguage({ feature: 'ocr', initialText: '', initialImage: file }) : undefined)
   const queryRef = useRef<HTMLInputElement | null>(null)
   const resultsViewport = useRef<HTMLDivElement>(null)
   const mainResultInputRef = useRef<HTMLInputElement | null>(null)
@@ -385,7 +397,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     operationsMenu.current?.close(false)
     panelMenuTicket.current = null
     setOperationsError('')
-  }, [snapshot.invocationId, snapshot.viewEpoch, snapshot.querySequence, snapshot.results[snapshot.selectedIndex]?.key, snapshot.panel?.sessionEpoch, snapshot.panel?.suffix, snapshot.homeBrowser])
+  }, [snapshot.invocationId, snapshot.viewEpoch, snapshot.querySequence, snapshot.results[snapshot.selectedIndex]?.key, snapshot.panel?.sessionEpoch, snapshot.panel?.suffix, snapshot.homeBrowser, snapshot.macLanguage])
   const quicklinksInputRef = useRef<HTMLInputElement | null>(null)
   const quicklinkItemRefs = useRef(new Map<string, HTMLButtonElement>())
   const quicklinksEditorRef = useRef<HTMLElement | null>(null)
@@ -572,7 +584,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const homeBrowser = snapshot.view === 'launcher' && snapshot.homeBrowser && core.client.macHomeBrowser
   const homePage = useRef<MacHomeBrowserHandle>(null)
   const [homeStatus, setHomeStatus] = useState('')
-  const panelActive = Boolean(panel || quicklinks || processControl || homeBrowser)
+  const panelActive = Boolean(panel || quicklinks || processControl || homeBrowser || snapshot.macLanguage)
   const clearQuicklinksStatus = useCallback(() => {
     if (quicklinksStatusTimer.current !== undefined) {
       window.clearTimeout(quicklinksStatusTimer.current)
@@ -1501,47 +1513,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
           else optionRefs.current.delete(item.key)
         }}
       >
-        <span className="result-icon" aria-hidden="true">
-          {item.iconKind ? (
-            <BuiltInResultIcon kind={item.iconKind} />
-          ) : item.pluginIconUrl ? (
-            <PluginIcon iconUrl={item.pluginIconUrl} size={28} />
-          ) : (
-            <>
-              <span className="app-mark" hidden={item.icon !== undefined} />
-              {item.icon ? (
-                <img
-                  className="result-icon-image"
-                  src={item.icon}
-                  alt=""
-                  aria-hidden="true"
-                  draggable={false}
-                  onError={(event) => {
-                    event.currentTarget.hidden = true
-                    const fallback = event.currentTarget.previousElementSibling
-                    if (fallback instanceof HTMLElement) fallback.hidden = false
-                  }}
-                />
-              ) : null}
-            </>
-          )}
-        </span>
-        <span className="result-copy">
-          <span className="result-title-line">
-            <span className="result-title">{item.title}</span>
-            {resultFavorite?.favorite ? (
-              <Star
-                aria-label="常用"
-                className="result-favorite-star"
-                fill="currentColor"
-                size={14}
-                strokeWidth={1.8}
-              />
-            ) : null}
-          </span>
-          {item.subtitle ? <span className="result-subtitle" title={item.subtitle}>{item.subtitle}</span> : null}
-          {item.detail && !snapshot.image ? <span className="result-detail">{item.detail}</span> : null}
-        </span>
+        <LauncherResultContent item={item} showDetail={!snapshot.image} />
       </div>
     )
     if (previewingResults || (!resultFavorite && !hasActions && !hasPluginDetails)) return row
@@ -1746,7 +1718,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
           >
             {imageMode ? imagePaste.commands.map((command, index) => {
               const selected = index === selectedImageIndex
-              const disabled = !canRunImageCommand(command) || imagePaste.busy
+              const disabled = !canRunImageCommand(command) || imagePaste.capturing || imagePaste.busy
               const subtitle = command.disabledReason || (command.runnable ? command.displayName : '当前 Mac 版本暂不可运行')
               return (
                 <div key={JSON.stringify([command.pluginId, command.commandId])}
@@ -1759,7 +1731,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => { if (!disabled) void imagePaste.run(command) }}
                 >
-                  <span className="result-icon" aria-hidden="true"><ScanLine size={20} /></span>
+                  <span className="result-icon" aria-hidden="true">{command.pluginId ? <ScanLine size={20} /> : <BuiltInResultIcon kind="ocr" />}</span>
                   <span className="result-copy">
                     <span className="result-title">/{command.name}</span>
                     {subtitle && <span className="result-subtitle">{subtitle}</span>}
@@ -1958,7 +1930,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       </div>
       <div className="panel-content-divider" aria-hidden="true" />
       <div ref={panelHostRef} className="panel-host-region" aria-label="插件面板内容">
-        {shareLocked && snapshot.share && <ShareSurface share={snapshot.share} select={(plugin, receiver) => { void core.selectShareReceiver(plugin, receiver) }} close={() => { void core.endShare() }} />}
+        {shareLocked && snapshot.share && <ShareSurface macos={core.capabilities.platform === 'macos'} share={snapshot.share} select={(plugin, receiver) => { void core.selectShareReceiver(plugin, receiver) }} close={() => { void core.endShare() }} />}
       </div>
     </section>
   ) : null
@@ -2757,13 +2729,18 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
         <main
           className={panelActive ? 'launcher-surface is-panel-active' : 'launcher-surface'}
           data-color-scheme={colorScheme}
-          onKeyDownCapture={(event) => { preventBrowserFind(event); if (!shareLocked && !snapshot.processConfirmation) launcherTabKeyDown(event) }}
+          onKeyDownCapture={(event) => { preventBrowserFind(event); if (!shareLocked && !snapshot.processConfirmation && !snapshot.macLanguage) launcherTabKeyDown(event) }}
         >
           {core.capabilities.platform === 'macos' && snapshot.view === 'launcher' && <div className="launcher-drag-region" data-tauri-drag-region title="拖动窗口" />}
           {snapshot.processConfirmation && <PluginProcessConfirmation target={snapshot.processConfirmation}
             pluginId={snapshot.mainResultCommand?.pluginId} decide={core.confirmProcessAction} />}
           <div className="launcher-region launcher-section-region">
-            {processControl ? <ProcessControlPage
+            {snapshot.macLanguage && snapshot.invocationId ? <MacLanguagePage
+              key={`${snapshot.invocationId}:${snapshot.macLanguage.feature}`} {...snapshot.macLanguage}
+              invocationId={snapshot.invocationId} share={snapshot.share} onClose={core.closeMacLanguage}
+              onShare={text => { void core.beginMacShare(text, colorScheme === 'dark') }}
+              selectShareReceiver={core.selectShareReceiver} endShare={core.endShare} />
+              : processControl ? <ProcessControlPage
               key={`${processControl.requestId}:${processControl.resultId}`}
               client={core.client} source={processControl} platform={core.capabilities.platform}
               ref={processPage} close={core.closeProcessControl} onStatus={setProcessStatus}
@@ -2778,7 +2755,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               : snapshot.view === 'launcher' ? (quicklinksPanel ?? panelLauncher ?? filePanel ?? launcher)
               : (publicPluginDetailView ?? settingsView)}
           </div>
-            <div className={`launcher-region launcher-status-region${snapshot.view === 'settings' ? ' settings-status-region' : ''}`}>
+            {!snapshot.macLanguage && <div className={`launcher-region launcher-status-region${snapshot.view === 'settings' ? ' settings-status-region' : ''}`}>
               <div className={`status-region${processControl && processStatus?.tone && !operationsError
                 ? processStatus.tone === 'error' ? ' is-action-error' : ' is-action-success'
                 : macPluginFeedback?.message && !operationsError
@@ -2802,7 +2779,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 操作 <kbd>{primaryShortcutLabel(core.capabilities.platform, 'K')}</kbd>
               </button>
               </div>
-            </div>
+            </div>}
         </main>
       </App>
     </ConfigProvider>

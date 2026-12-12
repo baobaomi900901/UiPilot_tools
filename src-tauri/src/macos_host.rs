@@ -7,7 +7,6 @@ pub(crate) mod command_hotkeys;
 #[path = "macos_hotkey.rs"]
 pub(crate) mod hotkey;
 
-#[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
 #[path = "macos_selection_hotkey.rs"]
 pub(crate) mod selection_hotkey;
 
@@ -286,7 +285,6 @@ fn history_paste_hide_runs_native_effect_under_grant_then_retires_without_reente
 
 fn finish_hidden(app: &AppHandle, id: u64, window: &tauri::WebviewWindow) -> Result<(), ()> {
     app.state::<Mutex<Presentation>>().lock().expect("presentation state").retire(id);
-    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     selection_hotkey::discard(app,id);
     crate::macos_apps::end_invocation(app);
     window.emit("launcher://hidden", ()).map_err(|_| ())
@@ -353,10 +351,15 @@ fn present(app: &AppHandle, id: u64) {
     let mut event = serde_json::json!({
         "invocationId": id.to_string(), "target": target, "notice": null
     });
-    if let Some(entry) = command_hotkeys::entry_for(app, id) { event["commandEntry"] = serde_json::json!(entry); }
-    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
-    if let Some(label) = selection_hotkey::label_for(app,id) { event["macSelectionCommand"] = label.into(); }
-    let prepare = event.get("commandEntry").is_none() && event.get("macSelectionCommand").is_none()
+    if let Some(feature) = command_hotkeys::language_entry_for(app, id) {
+        event["macLanguageEntry"] = feature.into();
+    } else if let Some(entry) = command_hotkeys::entry_for(app, id) {
+        event["commandEntry"] = serde_json::json!(entry);
+    } else if selection_hotkey::pending_for(app, id) {
+        event["macLanguageEntry"] = "translate".into();
+        event["macSelectionGesture"] = true.into();
+    }
+    let prepare = event.get("commandEntry").is_none()
         && !window.is_visible().unwrap_or(true);
     let front = NSWorkspace::sharedWorkspace().frontmostApplication();
     let host = NSRunningApplication::currentApplication();
@@ -373,6 +376,9 @@ fn present(app: &AppHandle, id: u64) {
         eprintln!("UiPilot: could not position launcher: {error}");
     }
     if prepare {
+        // Paint the translation page before revealing it. The AX capture can only
+        // be claimed by a visible invocation, so announce its availability in reveal.
+        if let Some(fields) = event.as_object_mut() { fields.remove("macSelectionGesture"); }
         crate::macos_apps::begin_invocation(app, id);
         if window.emit("launcher://prepare", event).is_err() {
             let _ = hide_if_current(app, id);
@@ -436,7 +442,12 @@ fn reveal(window: &WebviewWindow, id: u64, shown: Option<serde_json::Value>) {
     let result = configure_launcher_spaces(window).and_then(|_| window.set_always_on_top(on_top)).and_then(|_| window.unminimize()).and_then(|_| window.show()).and_then(|_| window.set_focus()).and_then(|_| {
         if let Some(event) = shown {
             crate::macos_apps::begin_invocation(app, id);
-            window.emit("launcher://shown", event)?;
+            window.emit_to(tauri::EventTarget::webview_window("main"), "launcher://shown", event)?;
+        } else if selection_hotkey::pending_for(app, id) {
+            window.emit_to(tauri::EventTarget::webview_window("main"), "launcher://shown", serde_json::json!({
+                "invocationId": id.to_string(), "target": "launcher", "notice": null,
+                "macLanguageEntry": "translate", "macSelectionGesture": true
+            }))?;
         }
         Ok(())
     });
@@ -638,7 +649,7 @@ fn set_builtin_feature_favorite(window: WebviewWindow, input: FavoriteInput) -> 
 
 fn favorite_feature_available(feature: crate::settings::BuiltinFeature) -> bool {
     use crate::settings::BuiltinFeature;
-    matches!(feature, BuiltinFeature::Kill | BuiltinFeature::WebSearch | BuiltinFeature::Quicklinks)
+    matches!(feature, BuiltinFeature::Kill | BuiltinFeature::WebSearch | BuiltinFeature::Quicklinks | BuiltinFeature::Ocr | BuiltinFeature::Translate)
         || (feature == BuiltinFeature::Find && crate::host_capabilities::mac_find_enabled())
         || (feature == BuiltinFeature::Screenshot && crate::host_capabilities::mac_screenshot_enabled())
 }
@@ -716,7 +727,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             return Err("Panel status receiver already registered".into());
         }
     }
-    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     app.manage(selection_hotkey::Binding::default());
     crate::macos_apps::setup(app);
     let app_handle=app.handle().clone();
@@ -842,6 +852,10 @@ pub fn run() {
         .manage(crate::macos_launcher_image_session::Images::default())
         .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::native()))
         .invoke_handler(tauri::generate_handler![
+            selection_hotkey::mac_builtin_take_selection,
+            #[cfg(not(feature = "macos-g0-validator"))] crate::macos_builtin_language_services::mac_builtin_language_copy,
+            #[cfg(not(feature = "macos-g0-validator"))] crate::macos_builtin_language_services::mac_builtin_ocr,
+            #[cfg(not(feature = "macos-g0-validator"))] crate::macos_builtin_language_services::mac_builtin_translate,
             #[cfg(not(feature = "macos-g0-validator"))] crate::macos_home_browser::mac_home_list,
             #[cfg(not(feature = "macos-g0-validator"))] crate::macos_home_browser::mac_home_artwork,
             #[cfg(not(feature = "macos-g0-validator"))] crate::macos_home_browser::mac_home_open,
@@ -881,6 +895,8 @@ pub fn run() {
             hide_launcher, set_settings_pinned, set_web_search_engine, hotkey::save_hotkey, hotkey::set_hotkey_recording, hotkey::get_launcher_hotkey_status, hotkey::get_translation_selection_settings, hotkey::set_translation_selection_hotkey,
             get_macos_login_item, set_macos_login_item, open_macos_login_item_settings,
             #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::commit_plugin_window_transfer,
+            #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))] crate::macos_panel_sharing::mac_builtin_share_begin,
+            #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))] crate::macos_panel_sharing::mac_builtin_share_take_translation,
             #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))] crate::macos_panel_sharing::plugin_share_state,
             #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))] crate::macos_panel_sharing::plugin_share_select,
             #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))] crate::macos_panel_sharing::plugin_share_end,

@@ -2,8 +2,10 @@ import type { MacLoginItemClient } from './macos-login-item'
 import { safePublicPluginIconUrl } from './plugin-icon-url'
 import type { CredentialClient } from './credential-protocol'
 
-export type ResultIconKind = 'kill' | 'find' | 'quicklinks' | 'screenshot' | 'calculator' | 'currency' | 'date' | 'timeZone' | 'unit' | 'webSearch'
-export type BuiltinFeature = 'kill' | 'find' | 'quicklinks' | 'screenshot' | 'webSearch'
+export type MacLanguageFeature = 'ocr' | 'translate'
+export type MacLanguageSource = { feature: MacLanguageFeature; initialText: string; initialImage?: File; autoTranslate?: boolean }
+export type ResultIconKind = MacLanguageFeature | 'kill' | 'find' | 'quicklinks' | 'screenshot' | 'calculator' | 'currency' | 'date' | 'timeZone' | 'unit' | 'webSearch'
+export type BuiltinFeature = MacLanguageFeature | 'kill' | 'find' | 'quicklinks' | 'screenshot' | 'webSearch'
 export type ManagedBuiltinFeature = 'screenshot' | 'quicklinks' | 'webSearch'
 export type SwitchableBuiltinFeature = ManagedBuiltinFeature | 'kill'
 interface BuiltinFeatureFields {
@@ -67,6 +69,7 @@ export type LauncherResultActivation =
     }
   | { kind: 'panelActivation'; commandId: string; pluginId: string; initialArgument: string; favorite: boolean }
   | { kind: 'openFind'; query: string }
+  | { kind: 'openMacLanguage'; feature: MacLanguageFeature; query: string }
   | { kind: 'openProcessControl'; query: string }
   | { kind: 'openQuicklinks' }
   | { kind: 'openScreenshot' }
@@ -464,7 +467,8 @@ export interface LauncherShown {
   target: ShowTarget
   notice: LifecycleNotice | null
   commandEntry?: CommandHotkeyEntry
-  macSelectionCommand?: string
+  macLanguageEntry?: MacLanguageFeature
+  macSelectionGesture?: true
   selectionTranslation?: SelectionTranslation
   builtinEntry?: 'quicklinks' | 'webSearch'
 }
@@ -506,9 +510,12 @@ export type ClassifiedTextRecord =
 
 export interface LauncherClient {
   macHomeBrowser?: import('./macos-home-browser-client').MacHomeBrowserClient
+  beginMacShare?(input: { invocationId: string; feature: MacLanguageFeature; text: string; dark: boolean }): Promise<PluginShareView>
+  takeMacShareTranslation?(input: { transferId: string; invocationId: string }): Promise<string>
   getPluginShareState?(): Promise<PluginShareView | null>
   selectPluginShare?(input: { transferId: string; pluginId: string; receiverId: string }): Promise<void>
   endPluginShare?(input: { transferId: string }): Promise<void>
+  readonly takeMacSelection?: (invocationId: string) => Promise<string>
   readonly macLauncherImage?: import('./macos-launcher-image').MacLauncherImageClient
   readonly macPluginManagement?: import('./macos-plugin-management-client').MacPluginManagementClient
   macosHotkeyStatus?: () => Promise<unknown>
@@ -720,7 +727,14 @@ export interface PluginPanelCommandResult {
   hostKeys: readonly PanelHostKeyDeclaration[]
 }
 
+export function shareTextDisabledReason(text: string): string | undefined {
+  return !text.trim() || /[\0\ud800-\udfff]/u.test(text) || new TextEncoder().encode(text).length > 16384
+    ? '没有可分享的有效文字（最多 16 KiB）' : undefined
+}
+
 export interface PluginShareReceiver {
+  commandName?: string
+  iconUrl?: string
   pluginId: string
   pluginName: string
   receiverId: string
@@ -924,6 +938,7 @@ export interface LauncherSnapshot {
   panel?: PluginPanelSnapshot
   quicklinks?: QuicklinksSnapshot
   processControl?: ProcessControlSource
+  macLanguage?: MacLanguageSource
   homeBrowser?: true
 }
 
@@ -934,10 +949,12 @@ export function parseLauncherShown(value: unknown): LauncherShown | null {
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) return null
   const candidate = value as Record<string, unknown>
-  const keys = Object.keys(candidate).filter((key) => key !== 'macSelectionCommand' && key !== 'commandEntry' && key !== 'builtinEntry' && key !== 'selectionTranslation').sort()
+  const keys = Object.keys(candidate).filter((key) => key !== 'macSelectionGesture' && key !== 'macLanguageEntry' && key !== 'commandEntry' && key !== 'builtinEntry' && key !== 'selectionTranslation').sort()
   if (keys.length !== shownKeys.length || keys.some((key, index) => key !== shownKeys[index])) return null
-  if ('macSelectionCommand' in candidate && (typeof candidate.macSelectionCommand !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(candidate.macSelectionCommand) ||
-      candidate.target !== 'launcher' || 'commandEntry' in candidate || 'builtinEntry' in candidate || 'selectionTranslation' in candidate)) return null
+  if ('macLanguageEntry' in candidate && (candidate.target !== 'launcher' ||
+      !['ocr', 'translate'].includes(candidate.macLanguageEntry as string) ||
+      'commandEntry' in candidate || 'builtinEntry' in candidate || 'selectionTranslation' in candidate)) return null
+  if ('macSelectionGesture' in candidate && (candidate.macLanguageEntry !== 'translate' || candidate.macSelectionGesture !== true)) return null
   if (Object.prototype.hasOwnProperty.call(candidate, 'commandEntry') && (candidate.target !== 'launcher' || !parseCommandHotkeyEntry(candidate.commandEntry))) return null
   if (Object.prototype.hasOwnProperty.call(candidate, 'builtinEntry') &&
       (candidate.target !== 'launcher' || !['quicklinks', 'webSearch'].includes(candidate.builtinEntry as string) || Object.prototype.hasOwnProperty.call(candidate, 'commandEntry'))) return null

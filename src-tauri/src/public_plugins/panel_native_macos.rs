@@ -192,7 +192,7 @@ impl Endpoint {
             .ok()??;
         struct Selection {
             host: Arc<ManagementState>,
-            source: Document,
+            source: super::share_macos::Source,
             choice: super::share_macos::Choice,
         }
         impl Drop for Selection {
@@ -203,15 +203,13 @@ impl Endpoint {
             }
         }
         let selection = {
-            let (root, epoch, doc, request) =
-                (root.clone(), epoch.clone(), doc.clone(), request.clone());
+            let (root, epoch) = (root.clone(), epoch.clone());
             tauri::async_runtime::spawn_blocking(move || {
-                let choice = host
-                    .begin_document_share(&root, &epoch, &doc, &request, payload)
-                    .ok()?;
+                let source = super::share_macos::Source::Panel { doc, request };
+                let choice = host.begin_share(&root, &epoch, &source, payload, false).ok()?;
                 Some(Selection {
                     host,
-                    source: doc,
+                    source,
                     choice,
                 })
             })
@@ -228,8 +226,7 @@ impl Endpoint {
                     &root,
                     &epoch,
                     selection.choice.id(),
-                    &doc,
-                    &request,
+                    &selection.source,
                     plugin,
                     receiver,
                 )
@@ -919,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn menu_choice_cold_starts_only_the_selected_release_and_claims_after_ack() {
+    fn menu_choice_cold_starts_only_the_selected_plugin_and_claims_after_ack() {
         use crate::public_plugins::{
             launcher_runtime_macos::LauncherRuntime,
             lifecycle_macos::tests::Temp,
@@ -943,7 +940,7 @@ mod tests {
             fn select(&self, choice: &Choice) -> Option<oneshot::Receiver<i32>> {
                 let rows = serde_json::to_value(choice).unwrap();
                 assert_eq!(rows["receivers"].as_array().unwrap().len(), 1);
-                assert_eq!(rows["receivers"][0]["pluginId"], "com.uipilot.translate");
+                assert_eq!(rows["receivers"][0]["pluginId"], "org.example.share-receiver");
                 assert!(!rows.to_string().contains("编辑"));
                 let (tx, rx) = oneshot::channel();
                 tx.send(0).unwrap();
@@ -954,9 +951,20 @@ mod tests {
         let root = temp.root();
         let host = Arc::new(ManagementState::default());
         let _runtime = LauncherRuntime::local_service(host.clone());
-        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins");
-        for release in ["com.uipilot.ocr", "com.uipilot.translate"] {
-            let package = examples.join(release).join("package").canonicalize().unwrap();
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/public-plugins/com.uipilot.demo-panel/package");
+        for slug in ["share-source", "share-receiver"] {
+            let package = root.join(slug);
+            std::fs::create_dir_all(package.join("dist")).unwrap();
+            let mut manifest: Value = serde_json::from_slice(&std::fs::read(example.join("plugin.json")).unwrap()).unwrap();
+            manifest["pluginId"] = json!(format!("org.example.{slug}"));
+            manifest["command"]["defaultName"] = json!(slug);
+            manifest["minimumHostVersion"] = json!("0.22.0");
+            manifest["share"] = if slug == "share-source" { json!({"version":1,"source":true}) }
+                else { json!({"version":1,"receivers":[{"id":"receive","title":"接收文字","commandId":"default","types":["text/plain"],"maxBytes":8192}]}) };
+            std::fs::write(package.join("plugin.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+            for asset in ["dist/runtime.js", "dist/panel.html"] {
+                std::fs::copy(example.join(asset), package.join(asset)).unwrap();
+            }
             let verified = PanelContent::released_fixture(
                 &package,
                 false,
@@ -982,7 +990,7 @@ mod tests {
         };
         let request = "public-request-00000000000000aa";
         let ctx = PluginRequestContext {
-            plugin_id: "com.uipilot.ocr".into(),
+            plugin_id: "org.example.share-source".into(),
             plugin_generation: 1,
             request_id: request.into(),
         };
@@ -1023,11 +1031,10 @@ mod tests {
                 root: root.to_owned(),
                 ui: Box::new(Ui),
                 open: Arc::new(move |launch| {
-                    assert_eq!(launch.context.plugin_id, "com.uipilot.translate");
-                    assert_eq!(launch.data["text"], "");
-                    assert!(launch.data["preferences"].is_object());
+                    assert_eq!(launch.context.plugin_id, "org.example.share-receiver");
+                    assert_eq!(launch.data["echo"], "");
                     let request = launch.context.request_id.clone();
-                    let guard = make_guard(&authority, "com.uipilot.translate", 6);
+                    let guard = make_guard(&authority, "org.example.share-receiver", 6);
                     let doc = launch.attach(6, authority.clone(), guard, None).unwrap();
                     let target = Endpoint {
                         host: host2.clone(),

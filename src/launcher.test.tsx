@@ -12936,6 +12936,20 @@ describe('single Panel share ownership', () => {
       expect(a.core.getSnapshot().panel?.sessionEpoch).toBe(a.view.sourceEpoch)
     } finally { a.core.destroy() }
   })
+  it('accepts a plugin text share into the built-in translator without submitting a main query', async () => {
+    const a = await setup({ ...previewCapabilities, platform: 'macos', plugins: false,
+      pluginManagement: true, macPluginPanels: true, macPluginShare: true })
+    a.client.takeMacShareTranslation = vi.fn(async () => '分享的文字')
+    try {
+      a.setState({ ...a.view, receivers: [{ ...a.view.receivers[0], pluginId: '@builtin', commandId: 'translate' }] })
+      await vi.waitFor(() => expect(a.core.getSnapshot().share?.phase).toBe('choosing'))
+      await a.core.selectShareReceiver('@builtin', 'translate')
+      expect(a.core.getSnapshot().macLanguage).toEqual({ feature: 'translate', initialText: '分享的文字', autoTranslate: true })
+      expect(a.core.getSnapshot().panel).toBeUndefined()
+      expect(a.core.getSnapshot().query).toBe('')
+      expect(a.client.selectPluginShare).not.toHaveBeenCalled()
+    } finally { a.core.destroy() }
+  })
   it('retires a Mac panel when the native target disappears during share handoff', async () => {
     const a = await setup({ ...previewCapabilities, platform: 'macos', plugins: false,
       pluginManagement: true, macPluginPanels: true, macPluginShare: true })
@@ -13202,6 +13216,37 @@ it.each(['context', 'keyboard'] as const)('opens the exact Mac command settings 
     await activateSettingsTab(view.host, '通用')
     await activateSettingsTab(view.host, '插件')
     expect(view.host.querySelector('.mac-plugin-detail')).toBeNull()
+  } finally { await view.unmount(); core.destroy() }
+})
+
+it.each(['ocr', 'translate'] as const)('opens and favorites the Mac /%s built-in with plugins unavailable', async feature => {
+  installMatchMedia(false)
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  const { client, emit } = fakeClient()
+  let favorite = false
+  vi.mocked(client.setBuiltinFeatureFavorite).mockImplementation(async change => { favorite = change.favorite })
+  vi.mocked(client.searchApps).mockImplementation(async () => ({ requestId: 'language', replaceLocalResults: true, items: [{
+    resultId: feature, title: '/' + feature, iconKind: feature, hasDefaultAction: true,
+    activation: { kind: 'openMacLanguage', feature, query: '' }, favorite: { target: { kind: 'builtin', feature }, favorite },
+  }] }))
+  const core = createLauncherCore(client, undefined, { ...previewCapabilities, platform: 'macos', builtinFeatures: false, plugins: false })
+  await core.start()
+  const view = await mountLauncherView(core)
+  try {
+    await act(async () => emit(shown('1')))
+    await vi.waitFor(() => expect(core.getSnapshot().results).toHaveLength(1))
+    await act(async () => view.host.querySelector<HTMLElement>('[role="option"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })))
+    const favoriteAction = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(row => row.textContent?.trim() === '设为常用')
+    await vi.waitFor(() => expect(favoriteAction()).toBeDefined())
+    await act(async () => favoriteAction()!.click())
+    expect(client.setBuiltinFeatureFavorite).toHaveBeenCalledWith({ feature, favorite: true })
+    await vi.waitFor(() => expect(core.getSnapshot().results[0]?.favorite?.favorite).toBe(true))
+    await act(async () => core.keyDown('Enter', false))
+    expect(core.getSnapshot().macLanguage?.feature).toBe(feature)
+    expect(view.host.querySelector('.mac-language-page')).toBeTruthy()
+    expect(client.openPluginPanel).not.toHaveBeenCalled()
+    await act(async () => core.closeMacLanguage())
+    expect(view.host.querySelector('input[role="combobox"]')).toBeTruthy()
   } finally { await view.unmount(); core.destroy() }
 })
 
@@ -13764,26 +13809,22 @@ describe('Mac launcher plugin presentation capabilities', () => {
     } finally { core.destroy() }
   })
 
-  it('opens the installed translation alias on a native selection gesture and submits only the admitted document text', async () => {
+  it('delivers the Mac selection directly to built-in translation without plugin lookup', async () => {
     const fake = fakeClient()
-    const pluginId = 'com.uipilot.translate'
-    const row = { resultId: 'native-row', title: '/tr', hasDefaultAction: false,
-      activation: { kind: 'panelActivation' as const, pluginId, commandId: 'default', initialArgument: '', favorite: false } }
-    const identity = { sessionEpoch: u64('4'), pluginId, commandLabel: 'tr', hostKeys: [] }
-    vi.mocked(fake.client.searchApps).mockImplementation(async ({query}) => ({ requestId: 'real-catalog', items: query === '/tr' ? [row] : [] }))
-    vi.mocked(fake.client.openPluginPanel).mockResolvedValue({...identity, selectionText: '选择 🙂'})
-    vi.mocked(fake.client.submitPluginPanel).mockResolvedValue(identity)
-    const core=createLauncherCore(fake.client,undefined,{...host,macPluginPanels:true})
+    const takeMacSelection = vi.fn(async () => '选择 🙂')
+    const core = createLauncherCore({ ...fake.client, takeMacSelection }, undefined, { ...host, macPluginPanels: false })
     try {
       await core.start()
-      fake.emit({...shown('91'), macSelectionCommand:'tr'})
-      await vi.waitFor(() => expect(fake.client.submitPluginPanel).toHaveBeenCalledExactlyOnceWith({
-        sessionEpoch:'4',argument:'选择 🙂',uiIntentEpoch:expect.any(Number),
-      }))
-      expect(fake.client.openPluginPanel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        invocationId:'91',requestId:'real-catalog',resultId:'native-row',selectionGesture:true,argument:'',
-      }))
-      expect(fake.client.searchApps).not.toHaveBeenCalledWith(expect.objectContaining({query:expect.stringContaining('选择')}))
+      fake.emit({ ...shown('91'), macLanguageEntry: 'translate' })
+      expect(core.getSnapshot().macLanguage?.initialText).toBe('')
+      fake.emit({ ...shown('91'), macLanguageEntry: 'translate', macSelectionGesture: true })
+      await vi.waitFor(() => expect(core.getSnapshot().macLanguage?.initialText).toBe('选择 🙂'))
+      expect(takeMacSelection).toHaveBeenCalledWith('91')
+      expect(core.getSnapshot().macLanguage).toEqual({ feature: 'translate', initialText: '选择 🙂', autoTranslate: true })
+      expect(fake.client.openPluginPanel).not.toHaveBeenCalled()
+      expect(fake.client.searchApps).not.toHaveBeenCalledWith(expect.objectContaining({ query: expect.stringContaining('选择') }))
+      fake.emit(shown('92'))
+      expect(core.getSnapshot().macLanguage).toBeUndefined()
     } finally { core.destroy() }
   })
 
@@ -14113,5 +14154,154 @@ describe('macOS home browser', () => {
       expect(core.getSnapshot().homeBrowser).toBeUndefined()
       expect(fake.client.macHomeBrowser.list).not.toHaveBeenCalled()
     } finally { core.destroy() }
+  })
+})
+describe('Mac built-in share', () => {
+  const target = { pluginId: 'org.example.notes', pluginName: 'Notes', receiverId: 'draft', commandId: 'default', title: '新草稿', maxBytes: 8192, disabledReason: null }
+  const translator = { ...target, pluginId: '@builtin', pluginName: '内置翻译', receiverId: 'translate', title: '翻译' }
+  const choice: import('./protocol').PluginShareView = { transferId: '31', sourceEpoch: '91', phase: 'choosing',
+    receivers: [translator, target], target: null, targetLabel: null, error: null }
+  const text = ' 校对后的文字 🙂\n'
+  async function start(native = true) {
+    const fake = fakeClient()
+    const beginMacShare = vi.fn(async () => choice)
+    const takeMacShareTranslation = vi.fn(async () => text)
+    const selectPluginShare = vi.fn(async () => {})
+    const endPluginShare = vi.fn(async () => {})
+    const getPluginShareState = vi.fn(async (): Promise<typeof choice | null> => choice)
+    const listBuiltins = vi.fn(async () => (['ocr', 'translate'] as const).map(feature => ({ feature, name: feature, command: feature, enabled: true })))
+    const core = createLauncherCore({ ...fake.client, beginMacShare, takeMacShareTranslation, selectPluginShare, endPluginShare,
+      getPluginShareState, macPluginManagement: { ...fake.client.macPluginManagement!, listBuiltins } }, undefined, {
+      ...previewCapabilities, platform: 'macos', plugins: false, pluginManagement: true, macPluginPanels: native, macPluginShare: native })
+    await core.start()
+    fake.emit({ ...shown('91'), macLanguageEntry: 'ocr' })
+    return { core, fake, beginMacShare, takeMacShareTranslation, selectPluginShare, endPluginShare, getPluginShareState, listBuiltins }
+  }
+
+  it('opens only the chooser first, cancels back to OCR and takes the selected translation once', async () => {
+    const a = await start()
+    try {
+      const source = a.core.getSnapshot().macLanguage
+      await a.core.beginMacShare(text, true)
+      expect(a.beginMacShare).toHaveBeenCalledExactlyOnceWith({ invocationId: '91', feature: 'ocr', dark: true, text })
+      expect(a.core.getSnapshot().share).toEqual(choice)
+      expect(a.takeMacShareTranslation).not.toHaveBeenCalled()
+      await a.core.endShare()
+      expect(a.endPluginShare).toHaveBeenCalledWith({ transferId: '31' })
+      expect(a.core.getSnapshot().macLanguage).toBe(source)
+      await a.core.beginMacShare(text, false)
+      await Promise.all([a.core.selectShareReceiver('@builtin', 'translate'), a.core.selectShareReceiver('@builtin', 'translate')])
+      expect(a.takeMacShareTranslation).toHaveBeenCalledExactlyOnceWith({ transferId: '31', invocationId: '91' })
+      expect(a.core.getSnapshot().macLanguage).toEqual({ feature: 'translate', initialText: text, autoTranslate: true })
+      expect(a.core.getSnapshot().share).toBeUndefined()
+      expect(a.selectPluginShare).not.toHaveBeenCalled()
+    } finally { a.core.destroy() }
+  })
+
+  it('does not submit the payload through panel input and waits for the selected plugin receipt', async () => {
+    const a = await start()
+    try {
+      a.core.openMacLanguage({ feature: 'translate', initialText: 'source' })
+      await a.core.beginMacShare(text, false)
+      await a.core.selectShareReceiver('wrong', 'draft')
+      expect(a.selectPluginShare).not.toHaveBeenCalled()
+      a.getPluginShareState.mockResolvedValue({ ...choice, phase: 'delivering', receivers: [] })
+      await a.core.selectShareReceiver(target.pluginId, 'draft')
+      expect(a.selectPluginShare).toHaveBeenCalledExactlyOnceWith({ transferId: '31', pluginId: target.pluginId, receiverId: 'draft' })
+      expect(a.core.getSnapshot().panel).toBeUndefined()
+      a.fake.emitPanelStatus({ sessionEpoch: '22', sequence: '2', status: { message: '已接收', tone: 'success' } })
+      a.fake.emitPanelStatus({ sessionEpoch: '22', sequence: '1', status: { message: '已过期', tone: 'info' } })
+      a.fake.emitPanelFocus({ sessionEpoch: '22', focusRequestId: '3' })
+      a.getPluginShareState.mockResolvedValue({ ...choice, phase: 'accepted', receivers: [],
+        target: { pluginId: target.pluginId, commandLabel: 'notes', sessionEpoch: u64('22'), hostKeys: [] } })
+      await vi.waitFor(() => expect(a.core.getSnapshot().panel?.sessionEpoch).toBe('22'))
+      expect(a.core.getSnapshot().macLanguage).toBeUndefined()
+      expect(a.core.getSnapshot().panel?.feedback?.status.message).toBe('已接收')
+      expect(a.core.getSnapshot().panel?.focusRequestId).toBe('3')
+      expect(a.core.getSnapshot().panel?.suffix).toBe('')
+      expect(a.fake.client.submitPluginPanel).not.toHaveBeenCalled()
+    } finally { a.core.destroy() }
+  })
+
+  it('serializes a cancelled native begin and a quick retry within one invocation', async () => {
+    const a = await start()
+    try {
+      const delayed = deferred<typeof choice>()
+      a.beginMacShare.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce({ ...choice, transferId: '32' })
+      const first = a.core.beginMacShare('first', false)
+      await a.core.endShare()
+      const retry = a.core.beginMacShare('second', false)
+      expect(a.beginMacShare).toHaveBeenCalledOnce()
+      delayed.resolve(choice)
+      await Promise.all([first, retry])
+      expect(a.endPluginShare).toHaveBeenCalledExactlyOnceWith({ transferId: '31' })
+      expect(a.core.getSnapshot().share?.transferId).toBe('32')
+    } finally { a.core.destroy() }
+  })
+
+  it('ignores late begin and translation responses after the launcher hides', async () => {
+    const a = await start()
+    try {
+      const late = deferred<typeof choice>()
+      a.beginMacShare.mockReturnValueOnce(late.promise)
+      const pending = a.core.beginMacShare(text, false)
+      a.fake.emitHidden()
+      late.resolve(choice)
+      await pending
+      expect(a.endPluginShare).toHaveBeenCalledWith({ transferId: '31' })
+      expect(a.core.getSnapshot().share).toBeUndefined()
+      a.fake.emit({ ...shown('91'), macLanguageEntry: 'ocr' })
+      await a.core.beginMacShare(text, false)
+      const take = deferred<string>()
+      a.takeMacShareTranslation.mockReturnValueOnce(take.promise)
+      const selection = a.core.selectShareReceiver('@builtin', 'translate')
+      a.fake.emitHidden()
+      take.resolve(text)
+      await selection
+      expect(a.core.getSnapshot().macLanguage).toBeUndefined()
+    } finally { a.core.destroy() }
+  })
+
+  it('shows a recoverable error for failed shares and prevents reading an unrelated transfer', async () => {
+    const a = await start()
+    try {
+      a.beginMacShare.mockRejectedValueOnce('expiredRequest')
+      await a.core.beginMacShare(text, false)
+      expect(a.core.getSnapshot().share?.phase).toBe('error')
+      await a.core.endShare()
+      expect(a.endPluginShare).not.toHaveBeenCalled()
+      await a.core.beginMacShare(text, false)
+      a.getPluginShareState.mockResolvedValue({ ...choice, transferId: '32', phase: 'accepted',
+        target: { pluginId: target.pluginId, commandLabel: 'notes', sessionEpoch: u64('22'), hostKeys: [] } })
+      await a.core.selectShareReceiver(target.pluginId, 'draft')
+      await vi.waitFor(() => expect(a.core.getSnapshot().share?.phase).toBe('error'))
+      expect(a.core.getSnapshot().panel).toBeUndefined()
+      await a.core.endShare()
+      expect(a.core.getSnapshot().macLanguage?.feature).toBe('ocr')
+    } finally { a.core.destroy() }
+  })
+
+  it('keeps local translation available without CEF and rechecks enabled state and byte limits', async () => {
+    const a = await start(false)
+    try {
+      for (const bad of ['', '  ', '\u0000', '\ud800', 'a'.repeat(16385)]) await a.core.beginMacShare(bad, false)
+      expect(a.core.getSnapshot().share).toBeUndefined()
+      await a.core.beginMacShare('文'.repeat(3000), false)
+      expect(a.core.getSnapshot().share?.receivers[0].disabledReason).toBeTruthy()
+      await a.core.selectShareReceiver('@builtin', 'translate')
+      expect(a.core.getSnapshot().macLanguage?.feature).toBe('ocr')
+      await a.core.endShare()
+      a.listBuiltins.mockResolvedValueOnce([{ feature: 'ocr', name: 'ocr', command: 'ocr', enabled: true }])
+      await a.core.beginMacShare(text, false)
+      expect(a.core.getSnapshot().share?.receivers).toHaveLength(0)
+      await a.core.endShare()
+      await a.core.beginMacShare(text, false)
+      await a.core.selectShareReceiver('@builtin', 'translate')
+      expect(a.core.getSnapshot().macLanguage?.initialText).toBe(text)
+      expect(a.beginMacShare).not.toHaveBeenCalled()
+      expect(a.endPluginShare).not.toHaveBeenCalled()
+      await a.core.beginMacShare(text, false)
+      expect(a.core.getSnapshot().share?.receivers).toHaveLength(0)
+    } finally { a.core.destroy() }
   })
 })

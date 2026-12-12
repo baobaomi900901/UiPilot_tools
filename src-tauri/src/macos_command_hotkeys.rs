@@ -47,8 +47,18 @@ fn candidates(app: &AppHandle) -> Vec<(Entry, RuntimeCommand)> {
     state.with(&root, |manager| manager.hotkey_candidates()).unwrap_or_default().into_iter().filter(|(_,c)|ready(app,c.output_mode)).collect()
 }
 
-fn refresh(app: AppHandle) {
-    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
+// A host binding has no plugin ID and can never resolve through plugin IPC.
+fn language_entries(app: &AppHandle) -> Vec<Entry> {
+    use crate::settings::{ManagedBuiltinFeature as Feature, SettingsStore};
+    let settings = app.state::<SettingsStore>().snapshot();
+    [Feature::Ocr, Feature::Translate].into_iter().filter_map(|feature| {
+        if !settings.builtin_feature_enabled(feature.favorite_feature()) { return None; }
+        Some(Entry { plugin_id: String::new(), command_id: feature.default_name().into(),
+            hotkey: settings.builtin_hotkey(feature)?.into(), binding_revision: String::new() })
+    }).collect()
+}
+
+pub(crate) fn refresh(app: AppHandle) {
     super::selection_hotkey::refresh(&app);
     let sequence = app
         .state::<Registry>()
@@ -63,7 +73,8 @@ fn refresh(app: AppHandle) {
         }
         let desired = candidates(&app)
             .into_iter()
-            .filter_map(|(entry, _)| {
+            .map(|(entry, _)| entry).chain(language_entries(&app))
+            .filter_map(|entry| {
                 let chord = super::hotkey::chord(&entry.hotkey)?;
                 Some((chord.id(), (chord, entry)))
             })
@@ -367,7 +378,6 @@ impl Registry {
 }
 
 pub(super) fn setup(app: &AppHandle) {
-    if !crate::macos_apps::command_runtime_available(app) { return; }
     let handle = app.clone();
     let management = app.state::<Arc<ManagementState>>();
     let lookup = app.clone();
@@ -404,7 +414,9 @@ pub(super) fn handle(app: &AppHandle, shortcut: &Shortcut, event: ShortcutState)
     };
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if !candidates(&app).iter().any(|(candidate, _)| candidate == &entry) { return; }
+        let current = if entry.plugin_id.is_empty() { language_entries(&app).contains(&entry) }
+            else { candidates(&app).iter().any(|(candidate, _)| candidate == &entry) };
+        if !current { return; }
         let presentation = app.state::<Mutex<super::Presentation>>();
         let mut presentation = presentation.lock().unwrap();
         if app.state::<Registry>().generation(id) != delivery || app.state::<Registry>().refresh.load(Ordering::Acquire) != inventory || !can_deliver(&presentation, recording_epoch) { return; }
@@ -418,7 +430,12 @@ pub(super) fn handle(app: &AppHandle, shortcut: &Shortcut, event: ShortcutState)
 }
 
 pub(crate) fn entry_for(app: &AppHandle, id: u64) -> Option<Entry> {
-    app.try_state::<Registry>()?.presented_entry(id)
+    app.try_state::<Registry>()?.presented_entry(id).filter(|entry| !entry.plugin_id.is_empty())
+}
+
+pub(super) fn language_entry_for(app: &AppHandle, id: u64) -> Option<String> {
+    let entry = app.try_state::<Registry>()?.presented_entry(id)?;
+    (entry.plugin_id.is_empty() && language_entries(app).contains(&entry)).then_some(entry.command_id)
 }
 
 impl Registry {

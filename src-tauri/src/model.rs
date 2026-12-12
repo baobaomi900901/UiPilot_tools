@@ -31,6 +31,10 @@ pub(crate) struct ProcessConfirmation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ResultIconKind {
+    #[cfg(target_os = "macos")]
+    Ocr,
+    #[cfg(target_os = "macos")]
+    Translate,
     Find,
     Kill,
     Quicklinks,
@@ -131,6 +135,8 @@ pub(crate) enum LauncherResultActivation {
         #[serde(rename = "initialArgument")]
         initial_argument: String,
     },
+    #[cfg(target_os = "macos")]
+    OpenMacLanguage { feature: BuiltinFeature, query: String },
     OpenProcessControl { query: String },
     OpenQuicklinks,
     OpenScreenshot,
