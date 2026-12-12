@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import re
+import time
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
@@ -41,19 +43,28 @@ class GitHub:
         if body is not None:
             request.add_header("Content-Type", "application/octet-stream" if upload else "application/json")
             request.data = body if upload else json.dumps(body).encode()
-        try:
-            with self.opener.open(request, timeout=120) as response:
-                cap = limit or 8 * 1024 * 1024
-                data = response.read(cap + 1)
-                if len(data) > cap:
-                    raise ValueError("GitHub 返回内容超过预期")
-                return data if limit else json.loads(data)
-        except HTTPError as exc:
-            if allow_missing and exc.code == 404:
-                return None
-            raise OSError(f"GitHub 请求失败 HTTP {exc.code}") from None
-        except (URLError, TimeoutError):
-            raise OSError("无法确认 GitHub 请求结果，请使用 resume 核对") from None
+        # A lost write response may mean the release is already public.
+        # Only retry reads. Reconcile ambiguous writes via the saved batch.
+        attempts = 3 if method == "GET" else 1
+        for attempt in range(attempts):
+            try:
+                with self.opener.open(request, timeout=120) as response:
+                    cap = limit or 8 * 1024 * 1024
+                    data = response.read(cap + 1)
+                    if len(data) > cap:
+                        raise ValueError("GitHub 返回内容超过预期")
+                    return data if limit else json.loads(data)
+            except HTTPError as exc:
+                exc.close()
+                if allow_missing and exc.code == 404:
+                    return None
+                raise OSError(f"GitHub 请求失败 HTTP {exc.code}") from None
+            except (URLError, TimeoutError, ConnectionError, IncompleteRead):
+                if attempt + 1 == attempts:
+                    if method == "GET":
+                        raise OSError(f"GitHub 读取失败，已尝试 {attempts} 次：{path or '/'}") from None
+                    raise OSError("无法确认 GitHub 写入结果，请使用 resume 核对") from None
+                time.sleep(2 ** attempt)
 
     def require_public_repo(self):
         record = self.request("")
@@ -209,7 +220,7 @@ def advance(hub, directory, batch, confirm=False):
         raise ValueError("草稿已在其他位置公开，请人工核对")
     previous = batch["phase"]
     if previous == "publishing":
-        stage("public")
+        stage("public", link=record["html_url"])
     if hub.commit(batch["tag"]) != batch["target"]:
         raise ValueError("远端 tag 提交与记录不一致")
     check_assets(hub, batch, record, True)
@@ -224,5 +235,5 @@ def advance(hub, directory, batch, confirm=False):
     actual, _ = baseline(hub, batch["manifest"], False)
     if actual != expected:
         raise ValueError("Latest 切换结果待核对，请使用 resume")
-    stage("latest")
+    stage("latest", link=record["html_url"])
     return "latest"

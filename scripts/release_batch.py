@@ -416,8 +416,8 @@ def run_release(args, root, store, build_plugins):
         try:
             phase = github.advance(hub, directory, batch, confirm)
         except (OSError, ValueError):
-            if batch["phase"] == "public":
-                print("已公开，未验证通过，请使用 resume 核对。")
+            if batch["phase"] in {"public", "switching", "latest"}:
+                print(f"版本已公开，本次核验未完成。请勿重复发布。运行 python scripts/build-desktop.py resume --batch {directory.name}")
             raise
         print(("草稿已核验，等待确认" if phase == "draft" else "已核验 Latest 入口") + " " + batch["link"])
     return 0

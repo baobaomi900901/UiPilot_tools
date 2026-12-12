@@ -2,7 +2,9 @@ import hashlib
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
+from urllib.error import HTTPError, URLError
+from http.client import IncompleteRead
 from urllib.request import Request
 
 from github_releases import (GitHub, SafeRedirect, baseline, advance, save, load)
@@ -159,9 +161,36 @@ class GithubTests(unittest.TestCase):
         def first(rid, *, latest):
             change(rid, latest=latest)
             self.hub.current = self.hub.get(rid)
+            self.hub.current["html_url"] = "https://github.com/example/app/releases/tag/v1.2.3"
         self.hub.change = first
         self.assertEqual(self.run_batch(True), "latest")
+        self.assertEqual(load(self.directory)["link"], self.hub.current["html_url"])
         self.assertEqual(self.hub.promotions, 0)
+
+    @patch("github_releases.time.sleep")
+    def test_only_transient_reads_retry_with_a_limit(self, sleep):
+        hub = GitHub("example/app", "test")
+        hub.opener = MagicMock()
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b"ok"
+        hub.opener.open.side_effect = [URLError("offline"), IncompleteRead(b"x"), response]
+        self.assertEqual(hub.read({}, "latest.json", 10, public=True, latest=True), b"ok")
+        self.assertEqual(sleep.call_count, 2)
+        for call in hub.opener.open.call_args_list:
+            self.assertIsNone(call.args[0].get_header("Authorization"))
+        hub.opener.open.reset_mock()
+        hub.opener.open.side_effect = TimeoutError()
+        with self.assertRaisesRegex(OSError, "3 次"):
+            hub.latest()
+        self.assertEqual(hub.opener.open.call_count, 3)
+        hub.opener.open.reset_mock()
+        with self.assertRaisesRegex(OSError, "resume"):
+            hub.change(1, latest=False)
+        self.assertEqual(hub.opener.open.call_count, 1)
+        hub.opener.open.reset_mock()
+        hub.opener.open.side_effect = HTTPError("https://github.com", 404, "", {}, None)
+        self.assertIsNone(hub.latest())
+        self.assertEqual(hub.opener.open.call_count, 1)
 
     def test_private_archived_or_moved_release_repository_is_rejected(self):
         hub = GitHub("example/app", "unused")

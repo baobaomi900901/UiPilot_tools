@@ -464,6 +464,7 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (OSError, ValueError, EOFError, KeyError, subprocess.SubprocessError) as error:
-        sys.exit(f"构建失败：{error}")
+        label = "发布流程未完成" if len(sys.argv) > 1 and sys.argv[1] in ("publish", "resume") else "构建失败"
+        sys.exit(f"{label}：{error}")
     except KeyboardInterrupt:
         sys.exit(130)
