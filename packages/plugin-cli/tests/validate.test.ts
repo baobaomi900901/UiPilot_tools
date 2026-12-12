@@ -63,10 +63,10 @@ function networkSnapshot() {
 }
 
 describe('validateSnapshot', () => {
-  it('reports Host 0.22.1 for a valid network Manifest', () => {
+  it('reports Host 0.23.4 for a valid network Manifest', () => {
     const report = validateSnapshot(networkSnapshot(), 'network-package', 'windows')
     expect(report.valid).toBe(true)
-    expect(report.target).toEqual({ platform: 'windows', hostVersion: '0.22.1', apiVersion: 1 })
+    expect(report.target).toEqual({ platform: 'windows', hostVersion: '0.23.4', apiVersion: 1 })
   })
 
   it('accepts the complete Timer package on Windows', () => {
@@ -114,7 +114,7 @@ it('reports declared commands in order with fixed aggregate mode on production s
     builder.addFile('dist/runtime.js', Buffer.from('export {}'))
     const report = validateSnapshot(builder.finish(), 'multi-package', 'windows')
     expect(report.valid, name).toBe(!['duplicate-name', 'empty'].includes(name))
-    expect(report.target.hostVersion).toBe('0.22.1')
+    expect(report.target.hostVersion).toBe('0.23.4')
     if (fixture.schemaValid) {
       expect(report.plugin).toEqual({ pluginId: fixture.manifest.pluginId, version: fixture.manifest.version,
         outputMode: 'mainResult', commands: fixture.manifest.commands.map((command: any) => ({

@@ -29,6 +29,8 @@ python3 scripts/package-macos-business-qa.py shared-plugins desktop-candidates -
 
 `desktop-candidates/` 包含五份以 `-desktop-candidate.uipilot-plugin` 结尾的归档和一份 SHA-256 清单。Windows 与 Mac 使用清单中的同一文件。两种命名使用相同的归档字节。脚本逐包运行 Windows CLI 校验和显式的 `--platform macos --profile macos-signed` 静态校验。工作流还用 Windows 原生安装准备流程、Mac 签名构建的归档读取器分别核对同一清单。工作流按根目录 `package.json` 的宿主版本选择校验清单，并在临时库存测试替换后保留用户配置。Apple 签名、渲染器身份和真实服务调用仍需使用对应构建实测。
 
+宿主 0.23.4 的两端候选归档使用[同一份 SHA-256 清单](releases/desktop-business-0.23.4.SHA256SUMS)，其中番茄钟为 1.2.3。
+
 宿主 0.22.1 的剪贴板历史候选为 1.3.1。主输入框与历史列表使用不同的焦点样式；回车在主输入框执行查询，在获得焦点的历史项上使用单独授权的粘贴操作。两端使用同一份归档。[0.22.1 候选校验和](releases/desktop-business-0.22.1.SHA256SUMS)
 
 宿主 0.22.0 归档时的插件版本如下。四个补丁版在源清单增加 macOS 声明，继续使用上一版的命令、业务资源和权限。Notes 已有双平台声明，本次用于同版本替换回归。
@@ -70,7 +72,7 @@ python3 scripts/package-macos-plugin-dmg.py UiPilot-Combined.app UiPilot-0.22.0-
 选择截图组件：复用固定组件 / 本机源码重编（有源码时）
 ```
 
-- 主程序默认选择测试版，使用 `<当前版本>_test_<yy.mm.dd>` 标识，例如 `0.22.1_test_26.12.10`，无需输入版本。内部版本使用 SemVer，例如 `0.22.1-test.26.12.10`；日期数字不保留前导零，避免无效 SemVer。日期在任务开始时取本地时间一次。
+- 主程序默认选择测试版，使用 `<当前版本>_test_<yy.mm.dd>` 标识，例如 `0.23.4_test_26.12.13`，无需输入版本。内部版本使用 SemVer，例如 `0.23.4-test.26.12.13`；日期数字不保留前导零，避免无效 SemVer。日期在任务开始时取本地时间一次。
 - 正式版和正式版 Setup 允许输入三段版本号，回车使用显示的当前版本。覆盖只用于本次产物，不修改仓库版本文件。三种类型均使用 Release 编译。测试版和正式版生成程序 ZIP，Setup 生成 NSIS 安装器。
 - 插件列表显示名称、版本和支持平台，回车勾选或取消，最后选择「打包所选插件」。按清单声明的平台校验；单平台插件不强制通过另一平台。Esc/Ctrl+C 取消菜单。
 - Windows 构建默认显示阶段和耗时；原始输出保存在 `run.log`，失败时显示末尾输出。`--verbose` 显示完整输出，例如 `.\Pack.cmd --verbose`。成功摘要包含类型、版本、产物路径、大小和 SHA256；取消不发布产物。

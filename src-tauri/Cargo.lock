@@ -5399,7 +5399,7 @@ dependencies = [
 
 [[package]]
 name = "uipilot"
-version = "0.22.1"
+version = "0.23.4"
 dependencies = [
  "base64 0.22.1",
  "block2",
