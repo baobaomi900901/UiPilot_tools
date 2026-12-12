@@ -112,6 +112,10 @@ def log(req, text):
 
 def build_environment():
     env = {key: value for key, value in os.environ.items() if key.upper() not in OVERRIDES | RELEASE_SECRETS}
+    for key in ("UIPILOT_APP_RELEASE_REPO", "UIPILOT_PLUGIN_RELEASE_REPO",
+                "UIPILOT_APP_UPDATE_PUBKEY", "UIPILOT_PLUGIN_UPDATE_PUBKEY"):
+        if key in env:
+            env[key] = env[key].strip()
     env.setdefault("UIPILOT_SCREENSHOT_COMPONENT_MODE", "reuse")
     env["PYTHONIOENCODING"] = "utf-8"
     return env

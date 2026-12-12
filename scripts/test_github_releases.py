@@ -163,6 +163,17 @@ class GithubTests(unittest.TestCase):
         self.assertEqual(self.run_batch(True), "latest")
         self.assertEqual(self.hub.promotions, 0)
 
+    def test_private_archived_or_moved_release_repository_is_rejected(self):
+        hub = GitHub("example/app", "unused")
+        record = dict(private=False, visibility="public", archived=False, full_name="Example/App")
+        hub.request = Mock(return_value=record)
+        hub.require_public_repo()
+        for change in [dict(private=True), dict(visibility="internal"), dict(archived=True),
+                       dict(full_name="different/app")]:
+            hub.request.return_value = {**record, **change}
+            with self.assertRaises(ValueError):
+                hub.require_public_repo()
+
     def test_initial_public_request_keeps_latest_and_anonymous_read_has_no_token(self):
         hub = GitHub("example/app", "secret")
         hub.opener = MagicMock()

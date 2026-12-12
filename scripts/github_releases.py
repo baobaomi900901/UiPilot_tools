@@ -55,6 +55,12 @@ class GitHub:
         except (URLError, TimeoutError):
             raise OSError("无法确认 GitHub 请求结果，请使用 resume 核对") from None
 
+    def require_public_repo(self):
+        record = self.request("")
+        if (record.get("private") is not False or record.get("visibility") != "public"
+                or record.get("full_name", "").lower() != self.repo.lower() or record.get("archived")):
+            raise ValueError("目标必须是指定的公开、未归档的发布仓库")
+
     def latest(self):
         return self.request("/releases/latest", allow_missing=True)
 

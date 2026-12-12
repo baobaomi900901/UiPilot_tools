@@ -1,5 +1,6 @@
 """Prepare immutable Setup or official-plugin batches, then publish by explicit ID."""
 import argparse
+import base64
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -183,6 +184,8 @@ def app_assets(root, directory, hub, base, raw, args):
         raise ValueError("缺少主程序更新说明")
     check_version(old, version, "Windows Setup")
     setup = build_setup(root, directory, version)
+    if not 1 <= setup.stat().st_size <= 1024**3:
+        raise ValueError("Setup 超出客户端允许的大小范围")
     with build_scope(signing=True):
         signature = update_signing.sign(setup, version, required(KEYS["app"]))
     url = f"https://github.com/{hub.repo}/releases/download/v{version}/{setup.name}"
@@ -317,6 +320,24 @@ def interactive(choice, root, store, menu):
     return args
 
 
+def release_config():
+    repos = {channel: required(key) for channel, key in REPOS.items()}
+    if repos["app"].lower() == repos["plugins"].lower():
+        raise ValueError("请为主程序与插件配置不同的发布仓库")
+    if not all(re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", r) for r in repos.values()):
+        raise ValueError("请检查发布仓库名称")
+    app_key, plugin_key = required(KEYS["app"]), required(KEYS["plugins"])
+    try:
+        _, line = base64.b64decode(app_key, validate=True).splitlines()
+        app = base64.b64decode(line, validate=True)
+        plugin = base64.b64decode(plugin_key, validate=True)
+        if len(app) != 42 or app[:2] != b"Ed" or len(plugin) != 32 or app[10:] == plugin:
+            raise ValueError()
+    except ValueError:
+        raise ValueError("请检查两套独立的更新公钥") from None
+    return repos
+
+
 def dispatch(argv, root, build_plugins, menu):
     store = package.ordinary_directory(root / "artifacts/packages/.releases")
     args = interactive(argv, root, store, menu) if isinstance(argv, str) else arguments(argv)
@@ -328,12 +349,9 @@ def dispatch(argv, root, build_plugins, menu):
     if not preparing:
         directory = batch_path(store, args.batch)
         args.channel = "app" if args.batch.startswith("app-") else "plugins"
-    repos = {channel: required(key) for channel, key in REPOS.items()}
-    if repos["app"].lower() == repos["plugins"].lower():
-        raise ValueError("请为主程序与插件配置不同的发布仓库")
-    for key in KEYS.values():
-        required(key)
+    repos = release_config()
     hub = github.GitHub(repos[args.channel], required("GH_TOKEN"))
+    hub.require_public_repo()
     with provider_build.locked(store / (hub.repo.lower().replace("/", "+") + ".lock")):
         if preparing:
             directory = prepare(root, store, hub, args, build_plugins)
