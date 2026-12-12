@@ -2,12 +2,24 @@
 
 适用于 Windows x64 MSVC、Python 3.10+ 和 Node 22+。先按[本地打包说明](../packaging-tool.md)准备依赖。日常使用 `Pack.cmd` 的前两个菜单项或原有的 `windows`、`macos`、`plugins` 命令无需密钥。仅 `prepare`、`publish` 和 `resume` 访问 GitHub。普通 `windows --edition release` 生成便携包，`windows --edition setup` 仅本地打包。
 
+## 日常发布
+
+当前主程序仓库是 [mtools_releases](https://github.com/baobaomi900901/mtools_releases/releases)，插件仓库是 [mtools_plugins](https://github.com/baobaomi900901/mtools_plugins/releases)。两者已有正式版本，日常发版无需勾选首次初始化。仅发布选中的通道。
+
+1. 在配置好本地密钥路径的工作树运行 `git status --short --branch` 和 `git rev-parse HEAD`，核对提交及版本。勿把另一项开发中的工作区直接用作发版目录。
+2. 从项目根目录运行 `.\Pack.cmd`，选择「准备发布 Windows Setup」或「准备发布官方插件」。应用填写高于线上版本的三段版本号和面向用户的说明。插件先在包内升版、测试并提交，再选择要发布的插件，分别填写说明。
+3. 发布令牌用于访问目标 GitHub 仓库。主程序签名提示需要生成 `app.key` 时设置的密码。仅在本机终端中输入。插件使用独立的插件签名密钥。
+4. 出现草稿后核对仓库、源码提交、批次号、版本、附件和说明。主程序应包含安装包、对应的 .sig 和 latest.json。插件应包含本批次归档及完整的 plugins.json。
+5. 选择「公开已准备的批次」，输入完整批次号。看到「已核验 Latest 入口」后，再用安装版检查更新。若输出提示已经公开但核验未完成，按下方恢复步骤操作。
+
 ## 用户端行为
 
 - 仅已配置两套发布源与公钥的 Windows x64 正式 NSIS 安装版启用。用户第一次需手动安装这样的版本。便携版和开发版不自动覆盖。
-- 每次启动先校验本地缓存，30 秒后检查 GitHub，正常运行时每 6 小时再检查。应用完全退出期间暂停。国内外均使用 GitHub，网络失败可在「设置 → 通用」重试。首期没有镜像和断点续传。
+- 每次启动先校验本地缓存，30 秒后检查 GitHub，检查成功后每 6 小时再检查，失败后约 30 分钟重试。应用完全退出期间暂停。国内外均使用 GitHub，网络失败可在「设置 → 通用」重试。首期没有镜像和断点续传。
 - 自动下载默认开启，可在「设置 → 通用」关闭。后台下载不显示弹窗，完成并验签后在启动器提示。「稍后」保留本地包，本次运行不再主动提醒该版本。确认「安装并重启」后由 NSIS 处理原路径升级，可能出现 UAC。
 - 在「设置 → 插件」查看更新并逐项授权。仅自动下载已绑定官方来源的笔记、番茄钟和剪贴板历史。旧版手动安装需先确认切换到官方来源。开发目录不参与。使用中的插件可能延期，最低宿主版本不足时先升级 UiPilot。
+- 已有就绪包时，可手动下载更高版本。新版完成校验前，旧版安装入口仍然可用。
+- 已启用且无故障的插件切换官方来源时，若版本和已验证的内容摘要一致，只变更来源。版本相同但内容不同仍须替换。实际替换若延期，请结束或重置计时、确认闹钟并关闭相关窗口和面板后重试。暂停的计时也受保护。
 
 ## 部署前
 
@@ -57,7 +69,7 @@
 以下命令会产生远端写入，只能由获授权的维护者在指定仓库执行。首次发布时各通道分别追加 `--initialize`，工具确认没有历史公开发布后才使用空基线。网络失败、清单缺失或验签失败须先排查。
 
 ```powershell
-uv run scripts/build-desktop.py prepare app --version 0.23.0 --notes-file ..\app.md
+uv run scripts/build-desktop.py prepare app --version 0.23.3 --notes-file docs/releases/windows-0.23.3.md
 uv run scripts/build-desktop.py prepare plugins --plugin com.uipilot.notes --plugin com.uipilot.pomodoro --notes-file ..\plugins.json
 ```
 
@@ -70,8 +82,8 @@ uv run scripts/build-desktop.py prepare plugins --plugin com.uipilot.notes --plu
 下列命令中的批次号换成准备时打印的实际值。交互发布须再次输入完整批次号。经审核的非交互流程须显式指定 `--confirm`。
 
 ```powershell
-uv run scripts/build-desktop.py publish --batch app-0.23.0
-uv run scripts/build-desktop.py resume --batch plugins-20261212-01
+uv run scripts/build-desktop.py publish --batch app-0.23.3
+uv run scripts/build-desktop.py resume --batch app-0.23.3
 ```
 
 公开时先请求 `make_latest=false`。此时附件已可访问，订阅者可能收到通知，首发可能已可从 Latest 看到。工具匿名核验固定 tag 下的签名原件，检查基线后按远端实际状态切换 Latest。最后匿名读取 `https://github.com/<owner>/<repo>/releases/latest/download/<清单名>`，匹配预期 Release、tag 和清单摘要才报告成功。
@@ -86,8 +98,16 @@ uv run scripts/build-desktop.py resume --batch plugins-20261212-01
 
 同一工作树按仓库串行。跨机器操作不具备原子性，应安排同一仓库同一时间只由一位维护者发布。
 
+仅在 GitHub 最新发布已是目标批次、固定附件正确且匿名入口返回上一批次目录时，工具会自动等待并重读，累计等待至多 185 秒，网络请求另计。无需重新生成版本。草稿遇到空的 starter 附件时，工具会先核实批次、其他附件和远端状态，再按原附件 ID 清理并重传。不要自行删除已发布附件。插件发布与恢复会校验沿用的历史插件链接，旧包损坏时先排查原链接。
+
 ## 验收记录与上线门槛
 
 本轮离线测试覆盖签名样本、错误密钥和篡改、单插件目录合并、打包入口、草稿断传、基线竞争、匿名核验失败和切换响应丢失。双仓模拟使用临时密钥、不可执行样本和本地替身，只检查发布内容及兼容性输入。
 
-尚未对外发布或执行真实安装。后续经授权在隔离仓库与 Windows 实例验证首次发布的实际可见性、连续两个版本的默认与自定义目录升级、UAC 拒绝及重试、普通用户重启、Everything、内置资源、用户数据、离线恢复、单插件和批量升级，以及国内外网络。另在真实界面核对浅色与深色、焦点、长列表滚动、搜索框与结果区的回车行为。验收完成前不得把模拟结果当作上线结论。
+2026-12-12，Windows x64 自定义目录实机验证记录如下。
+
+- 0.23.0 从 GitHub 下载 0.23.1，重启后识别本地包，确认安装后从原目录打开。
+- 本地测试版 0.23.2 将番茄钟 1.2.2 从手动安装切换到官方来源，重开设置后重复提示消失。随后独立更新至 1.2.3，主程序进程未变，15 分钟设置保留，7 个文件和发布包一致，就绪缓存已清理。此次未单独观察安装前的插件缓存。
+- 0.23.2 仅用于本地测试。下一次主程序使用 0.23.3，确保测试版也能正常升版。发布说明见 [Windows 0.23.3](windows-0.23.3.md)。
+
+发布后请分别核对通用设置中的版本、原安装路径、插件设置和缓存。仍需独立验收默认目录、UAC 拒绝与重试、不同用户、批量升级、不同网络、双主题、键盘焦点与长列表滚动。开发版和便携版不提供自动安装，从上方主程序发布页手动获取安装包。

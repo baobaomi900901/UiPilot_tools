@@ -161,7 +161,7 @@ Python 和 Node 负责构建、签名、发布记录与 GitHub 操作。Windows 
 
 ### Task 11: 插件更新选择、授权与逐项结果
 
-**Files:** `src/public-plugin-panel.tsx`、`src/use-plugin-install.ts`、`src/plugin-install-dialog.tsx`、`src/public-plugin-recovery.test.tsx`、`src/styles.css`。
+**Files:** `src/public-plugin-panel.tsx`、`src/use-official-plugin-update.ts`、`src/plugin-install-dialog.tsx`、`src/public-plugin-recovery.test.tsx`、`src/styles.css`。
 
 **Dependencies:** Task 10，总设计第 5、6 节，批量安装「从选择到确认」「提交与结果」。
 
