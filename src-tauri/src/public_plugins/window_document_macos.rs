@@ -271,6 +271,11 @@ impl WindowDocuments {
         if let Some(old) = old { old.close(); }
         Some(doc)
     }
+    pub(super) fn active_for_update(&self, plugin: Option<&str>) -> bool {
+        // Closed documents can still be held by a delayed native callback.
+        self.0.iter().any(|(id, doc)| doc.current()
+            && (plugin.is_none_or(|plugin| plugin == id) || !doc.active()))
+    }
     pub(super) fn inventory_changed(&mut self, revision: u64) {
         self.0.retain(|_, doc| {
             if doc.revision != revision && !doc.active() {

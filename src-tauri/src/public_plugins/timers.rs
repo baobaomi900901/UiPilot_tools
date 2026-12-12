@@ -331,11 +331,15 @@ impl PluginTimerService {
         Ok(())
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, all(target_os="macos", test)))]
     pub(super) fn blocks_replacement(&self, id: &str) -> bool {
+        self.blocks_update(Some(id))
+    }
+
+    pub(super) fn blocks_update(&self, id: Option<&str>) -> bool {
         self.lock_state().map_or(true, |state| {
             state.terminal || state.records.iter().any(|(key, record)| {
-                key.plugin_id == id && (matches!(
+                id.is_none_or(|id| key.plugin_id == id) && (matches!(
                     record.phase,
                     InternalPhase::Running | InternalPhase::Paused | InternalPhase::Claiming
                 ) || matches!(
@@ -1136,7 +1140,7 @@ mod tests {
         assert!(Arc::ptr_eq(&audio.alarm.bytes, &old_alarm.bytes));
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, target_os="macos"))]
     #[test]
     fn official_replace_waits_for_audio_but_not_a_confirmed_alarm() {
         let (service, clock, key) = fixture();

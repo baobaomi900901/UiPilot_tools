@@ -1,4 +1,5 @@
 mod activation;
+mod official_origin;
 mod replacement;
 pub(crate) use replacement::replacement_pending;
 

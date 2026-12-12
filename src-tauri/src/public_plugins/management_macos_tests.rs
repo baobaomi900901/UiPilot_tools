@@ -2588,7 +2588,7 @@ fn legacy_language_archives_migrate_once_and_disappear_only_from_plugin_surfaces
         let plugin = format!("com.uipilot.{}", feature.default_name());
         let archive = archives.join(format!("{plugin}-{version}-mac-qa.uipilot-plugin"));
         legacy.with(&temp.0, |manager| {
-            let package = read_archive_profile(&archive, &profile, true).unwrap();
+            let package = crate::public_plugins::package_macos::read_archive_profile(&archive, &profile, true).unwrap();
             let prepared = manager.host.prepare_install(package)?;
             let grants = prepared.required_permissions().clone();
             manager.host.commit_install(prepared, &grants)?;
@@ -3001,3 +3001,6 @@ fn mac_dev_mixed_business_archive_batch_installs_four_plugins() {
     let ids: BTreeSet<_> = snapshot.plugins.into_iter().map(|row| row.plugin_id).collect();
     assert_eq!(ids, expected.map(|slug| format!("com.uipilot.{slug}")).into_iter().collect());
 }
+
+#[path = "official_macos_tests.rs"]
+mod official_macos;

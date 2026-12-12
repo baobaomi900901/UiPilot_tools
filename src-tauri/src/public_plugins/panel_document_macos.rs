@@ -208,6 +208,10 @@ impl PanelDocuments {
         if !self.submission_current(sub){return false;}
         self.active.as_mut().unwrap().launcher.as_mut().unwrap().2=Arc::downgrade(permit);true
     }
+    pub(super) fn active_for_update(&self) -> bool {
+        self.active.as_ref().is_some_and(|doc| self.current(&doc.identity))
+    }
+
     pub(super) fn inventory_changed(&mut self, revision: u64) {
         if self
             .active

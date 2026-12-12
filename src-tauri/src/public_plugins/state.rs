@@ -140,27 +140,7 @@ impl fmt::Display for PluginStateError {
 
 impl std::error::Error for PluginStateError {}
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) enum InstallOrigin {
-    #[default]
-    Legacy,
-    Development,
-    Archive { instance: String },
-    Official {
-        instance: String,
-        id: String,
-        version: String,
-        archive: String,
-        snapshot: String,
-    },
-}
-
-impl InstallOrigin {
-    fn legacy(&self) -> bool {
-        matches!(self, Self::Legacy)
-    }
-}
+pub(crate) use super::official_origin::InstallOrigin;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

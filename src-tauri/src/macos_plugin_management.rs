@@ -144,8 +144,11 @@ pub(crate) struct SecretStatusInput {
 #[tauri::command]
 pub(crate) async fn purge_macos_plugin(window: WebviewWindow, input: RemoveInput) -> Result<Snapshot, &'static str> {
     require_main(&window)?;
+    let updates = window.try_state::<Arc<crate::updates::UpdateService>>().map(|s| s.inner().clone());
     state_work(&window, move |state, root, epoch| {
-        state.purge(root, epoch, &input.plugin_id, &input.expected_revision)
+        let result = state.purge(root, epoch, &input.plugin_id, &input.expected_revision);
+        if let Some(service) = updates { service.refresh_installed(); }
+        result
     }).await
 }
 #[derive(Deserialize)]
@@ -271,16 +274,51 @@ pub(crate) async fn prepare_macos_plugin_install(
         }
     }
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OfficialInput {
+    plugin_id: String,
+    candidate_id: String,
+    switch_source: bool,
+    expected_inventory_revision: String,
+}
+
+#[tauri::command]
+pub(crate) async fn prepare_official_plugin_update(
+    window: WebviewWindow,
+    input: OfficialInput,
+) -> Result<Preview, &'static str> {
+    require_main(&window)?;
+    let updates = window.try_state::<Arc<crate::updates::UpdateService>>()
+        .filter(|service| service.enabled())
+        .ok_or(FAILED)?.inner().clone();
+    state_work(&window, move |state, root, epoch| {
+        // Resolving the cached archive also reads the inventory. Do that before
+        // entering the inventory lock, then re-check the captured target inside.
+        let archive = updates.official_archive(&input.plugin_id, &input.candidate_id, input.switch_source)
+            .map_err(|_| Error::Stale)?;
+        if archive.target.id != input.plugin_id || archive.target.bound == input.switch_source {
+            return Err(Error::Stale);
+        }
+        state.with_epoch(root, epoch, |m| m.prepare_official(archive, &input.expected_inventory_revision))
+    }).await
+}
+
 #[tauri::command]
 pub(crate) async fn commit_macos_plugin_install(
     window: WebviewWindow,
     input: CommitInput,
 ) -> Result<Snapshot, &'static str> {
     require_main(&window)?;
+    let updates = window.try_state::<Arc<crate::updates::UpdateService>>().map(|s| s.inner().clone());
     state_work(&window, move |state, root, epoch| {
-        state.commit_install(root, epoch, &input.token, &input.expected_revision, input.approved_permissions)
-    })
-    .await
+        let _commit = crate::updates::commit_guard().map_err(|_| Error::PluginInUse)?;
+        let result = state.commit_install(root, epoch, &input.token, &input.expected_revision, input.approved_permissions);
+        if result.is_ok() {
+            if let Some(service) = updates { service.refresh_installed(); }
+        }
+        result
+    }).await
 }
 #[tauri::command]
 pub(crate) async fn cancel_macos_plugin_install(
@@ -334,10 +372,12 @@ pub(crate) async fn remove_macos_plugin(
     input: RemoveInput,
 ) -> Result<Snapshot, &'static str> {
     require_main(&window)?;
-    work(&window, move |m| {
-        m.remove(&input.plugin_id, &input.expected_revision)
-    })
-    .await
+    let updates = window.try_state::<Arc<crate::updates::UpdateService>>().map(|s| s.inner().clone());
+    state_work(&window, move |state, root, epoch| {
+        let snapshot = state.with_epoch(root,epoch,|m|m.remove(&input.plugin_id, &input.expected_revision))?;
+        if let Some(service) = updates { service.refresh_installed(); }
+        Ok(snapshot)
+    }).await
 }
 
 pub(crate) struct PickedSource {
@@ -569,5 +609,19 @@ mod tests {
         assert_eq!(slot.as_ref().unwrap().2, "new panel");
         assert_eq!(take_owner(&mut slot, &new).unwrap().2, "new panel");
         assert!(take_owner(&mut slot, &new).is_none());
+    }
+}
+
+#[test]
+fn official_macos_preview_rejects_injected_paths_versions_and_grants() {
+    let input = serde_json::json!({
+        "pluginId":"com.uipilot.notes", "candidateId":"candidate",
+        "switchSource":true,"expectedInventoryRevision":"9007199254740993"
+    });
+    assert!(serde_json::from_value::<OfficialInput>(input.clone()).is_ok());
+    for field in ["url", "path", "signature", "version", "publicKey", "approvedPermissions"] {
+        let mut forged = input.clone();
+        forged[field] = serde_json::json!("untrusted");
+        assert!(serde_json::from_value::<OfficialInput>(forged).is_err());
     }
 }
