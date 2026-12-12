@@ -26,6 +26,8 @@ export function UpdateSettings({updates}: {updates: Updates}) {
             {app.status === 'failed' ? '重试下载' : '下载更新'}
           </Button>}
     </div>)}
+    {state.appError && <div role="status">主程序{state.appError}</div>}
+    {state.pluginError && <div role="status">官方插件{state.pluginError}</div>}
     {(error || state.message) && <div role="status">{error || state.message}</div>}
   </section>
 }
@@ -72,7 +74,7 @@ export function UpdateNotice({updates, open}: {updates: Updates; open: (tab:'gen
   const plugins = state.plugins.filter(p => p.status === 'ready' && !p.later)
   if (!app && !plugins.length) return null
   return <span className="update-notice">
-    {updates.error && <button type="button" onClick={() => open('general')}>查看更新错误</button>}
+    {(updates.error || state.appError || state.pluginError) && <button type="button" onClick={() => open('general')}>查看更新错误</button>}
     {app && <InstallAction key={app.candidateId} updates={updates} notice />}
     {plugins.length > 0 && <button type="button" onClick={() => open('plugins')}>
       {plugins.length} 个插件可更新

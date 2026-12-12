@@ -21,6 +21,8 @@ export interface UpdateState {
   automatic: boolean
   busy: boolean
   message: string
+  appError?: string | null
+  pluginError?: string | null
   app: UpdateCandidate | null
   plugins: PluginUpdate[]
   /** Higher versions offered alongside a ready package. Empty pluginId denotes UiPilot. */

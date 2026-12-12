@@ -127,6 +127,7 @@ plist = { version = "=1.10.0", features = ["enable_unstable_features_that_may_br
 rustix = { version = "=1.1.4", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
+winreg = "=0.55.0"
 tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls"] }
 everything-ipc = { package = "everything-ipc-spike", path = "../spikes/everything-ipc" }
 webview2-com = "=0.39.1"

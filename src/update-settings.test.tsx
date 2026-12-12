@@ -6,6 +6,32 @@ import { UpdateSettings, UpdateNotice } from './update-settings'
 import { useUpdates, type UpdateState } from './update-client'
 import type { LauncherClient } from './protocol'
 
+it('reports each failed channel without hiding a verified installer', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const state: UpdateState = {
+    revision: 2, automatic: true, busy: false, currentVersion: '1.0.0', plugins: [], message: '',
+    app: { version: '1.2.3', candidateId: 'one', notes: '', status: 'ready', progress: null, later: false },
+    appError: null, pluginError: '检查更新失败',
+  }
+  const render = () => act(async () => root.render(<UpdateSettings updates={{ state, act: vi.fn(), error: '' }} />))
+  try {
+    await render()
+    expect(container.textContent).toContain('官方插件检查更新失败')
+    expect(container.textContent).toContain('安装并重启')
+    expect(container.textContent).not.toContain('主程序检查更新失败')
+    state.appError = '下载更新失败'
+    await render()
+    expect(container.textContent).toContain('主程序下载更新失败')
+    expect(container.textContent).toContain('官方插件检查更新失败')
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('keeps the verified installer available while downloading or retrying a newer version', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const container = document.body.appendChild(document.createElement('div'))

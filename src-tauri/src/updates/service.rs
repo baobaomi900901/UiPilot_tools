@@ -84,6 +84,8 @@ pub(crate) struct Status {
     app: Option<Candidate>,
     newer: Vec<Candidate>,
     message: String,
+    app_error: Option<&'static str>,
+    plugin_error: Option<&'static str>,
     #[serde(skip)]
     dismissed: HashSet<String>,
     #[serde(skip)]
@@ -103,8 +105,29 @@ impl Status {
         self.candidates()
             .any(|c| c.status == "ready" && c.candidate_id == id)
     }
+    fn begin(&mut self, requested: Option<&str>) {
+        self.busy = true;
+        self.message.clear();
+        if let Some(id) = requested {
+            let is_app = self
+                .candidates()
+                .find(|c| c.candidate_id == id)
+                .map(|c| c.plugin_id.is_empty());
+            match is_app {
+                Some(true) => self.app_error = None,
+                Some(false) => self.plugin_error = None,
+                None => {}
+            }
+        } else {
+            self.app_error = None;
+            self.plugin_error = None;
+        }
+    }
+    fn has_errors(&self) -> bool {
+        self.app_error.is_some() || self.plugin_error.is_some()
+    }
     fn checked_without_offers(&mut self, app_published: bool) {
-        if self.app.is_none() && self.plugins.is_empty() {
+        if !self.has_errors() && self.app.is_none() && self.plugins.is_empty() {
             self.message = if app_published {
                 "当前已是最新版本"
             } else {
@@ -290,12 +313,8 @@ impl UpdateService {
             tokio::time::sleep(Duration::from_secs(30)).await;
             loop {
                 let result = service.run(None).await;
-                tokio::time::sleep(Duration::from_secs(if result.is_err() {
-                    1800
-                } else {
-                    21600
-                }))
-                .await;
+                let failed = result.is_err() || service.status.lock().unwrap().has_errors();
+                tokio::time::sleep(Duration::from_secs(if failed { 1800 } else { 21600 })).await;
             }
         });
     }
@@ -448,47 +467,43 @@ impl UpdateService {
             s.newer.retain(|p| valid.contains(&p.candidate_id));
         });
     }
-    async fn check(&self) -> Result<Vec<Offer>> {
+    async fn check(&self) -> Vec<Offer> {
         let (app_feed, plugin_feed) = tokio::join!(
             transport::manifest(APP_REPO, "latest.json"),
             transport::manifest(PLUGIN_REPO, "plugins.json")
         );
         let app_published = matches!(app_feed, Ok(Some(_)));
         let mut offers = vec![];
-        let mut error = None;
-        match app_feed.and_then(|raw| raw.map_or(Ok(None), |bytes| Offer::app(Arc::new(bytes)))) {
-            Ok(Some(offer)) => offers.push(offer),
-            Ok(None) => {}
-            Err(e) => error = Some(e),
-        }
-        match plugin_feed.and_then(|raw| {
-            raw.map(|bytes| {
-                self.accept_catalog(&bytes)
-                    .map(|entries| (entries, Arc::new(bytes)))
-            })
-            .transpose()
-        }) {
-            Ok(None) => {}
-            Ok(Some((entries, manifest))) => {
+        let app_error = match app_feed
+            .and_then(|raw| raw.map_or(Ok(None), |bytes| Offer::app(Arc::new(bytes))))
+        {
+            Ok(offer) => {
+                offers.extend(offer);
+                None
+            }
+            Err(e) => Some(e),
+        };
+        let plugin_error = plugin_feed
+            .and_then(|raw| {
+                let Some(bytes) = raw else { return Ok(()) };
+                let entries = self.accept_catalog(&bytes)?;
+                let manifest = Arc::new(bytes);
                 for target in self.plugins.official_targets() {
                     if let Some(entry) = entries.iter().find(|e| e.plugin_id == target.id) {
-                        if let Some(offer) = Offer::plugin(manifest.clone(), entry, target)? {
-                            offers.push(offer)
-                        }
+                        offers.extend(Offer::plugin(manifest.clone(), entry, target)?);
                     }
                 }
-            }
-            Err(e) => error = Some(e),
-        }
-        if let Some(e) = error {
-            self.change(|s| s.message = e.into());
+                Ok(())
+            })
+            .err();
+        self.change(|s| {
+            s.app_error = app_error;
+            s.plugin_error = plugin_error;
             if offers.is_empty() {
-                return Err(e);
+                s.checked_without_offers(app_published);
             }
-        } else if offers.is_empty() {
-            self.change(|s| s.checked_without_offers(app_published));
-        }
-        Ok(offers)
+        });
+        offers
     }
 
     async fn download(&self, offer: &Offer, epoch: Option<u64>) -> Result<()> {
@@ -506,7 +521,7 @@ impl UpdateService {
                 MAX_SETUP
             },
             offer.size,
-            |n| {
+            move |n| {
                 if epoch.is_some_and(|e| self.status.lock().unwrap().epoch != e) {
                     return Err("已停止自动下载");
                 }
@@ -579,10 +594,7 @@ impl UpdateService {
         let mut interrupt = self.interrupt.subscribe();
         let _work = self.work.try_lock().map_err(|_| BUSY)?;
         self.refresh_installed();
-        self.change(|s| {
-            s.busy = true;
-            s.message.clear()
-        });
+        self.change(|s| s.begin(requested));
         let result = tokio::select! {
             result = self.process(requested) => result,
             _ = interrupt.changed() => {
@@ -613,9 +625,8 @@ impl UpdateService {
             }
             vec![offer]
         } else {
-            self.check().await?
+            self.check().await
         };
-        let mut error = None;
         for offer in candidates {
             let c = &offer.view;
             let current = self
@@ -655,12 +666,19 @@ impl UpdateService {
                             "failed"
                         },
                         ..c.clone()
-                    })
+                    });
+                    if requested.is_some() || s.epoch == epoch {
+                        if c.plugin_id.is_empty() {
+                            s.app_error = Some(e);
+                        } else {
+                            s.plugin_error.get_or_insert(e);
+                        }
+                    }
                 });
-                error = Some(e);
             }
         }
-        error.map_or(Ok(()), Err)
+        // Channel failures are in the snapshot. Only reject IPC for action-level errors.
+        Ok(())
     }
     async fn install(self: Arc<Self>, id: String) -> Result<()> {
         let _installation = self.installing.try_lock().map_err(|_| BUSY)?;
@@ -809,6 +827,24 @@ mod tests {
             assert!(state.ready("new"));
             assert!(!state.candidates().next().unwrap().later);
         }
+    }
+
+    #[test]
+    fn errors_are_scoped_to_the_request_and_never_report_false_success() {
+        let mut status = Status::default();
+        status.app_error = Some("app check");
+        status.plugin_error = Some("plugin check");
+        status.checked_without_offers(true);
+        assert!(status.message.is_empty());
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["appError"], "app check");
+        assert_eq!(json["pluginError"], "plugin check");
+        status.publish(Candidate::app("2.0.0", "", "app-id"));
+        status.begin(Some("app-id"));
+        assert_eq!(status.app_error, None);
+        assert_eq!(status.plugin_error, Some("plugin check"));
+        status.begin(None);
+        assert!(!status.has_errors());
     }
 
     #[test]

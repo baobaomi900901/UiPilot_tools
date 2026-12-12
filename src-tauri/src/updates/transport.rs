@@ -30,69 +30,218 @@ fn no_release(repo: &str, status: reqwest::StatusCode, location: Option<&str>) -
         && location == Some(format!("https://github.com/{repo}/releases").as_str())
 }
 
+// WinINet's manual proxy can be shared or mapped per protocol. Only HTTPS
+// destinations are allowed here. Never override an explicit process proxy.
+#[cfg(windows)]
+fn proxy_server(value: &str, explicit: bool) -> Option<&str> {
+    if explicit {
+        return None;
+    }
+    let value = if value.contains('=') {
+        value
+            .split(';')
+            .filter_map(|part| part.split_once('='))
+            .find(|(protocol, _)| protocol.trim().eq_ignore_ascii_case("https"))?
+            .1
+    } else {
+        value
+    };
+    Some(value.trim()).filter(|v| !v.is_empty())
+}
+
+#[cfg(windows)]
+fn bypass_list(value: &str) -> String {
+    value
+        .split(';')
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("<local>"))
+        .map(|v| {
+            v.strip_prefix("*.").map_or_else(
+                || v.to_ascii_lowercase(),
+                |suffix| format!(".{}", suffix.to_ascii_lowercase()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[cfg(windows)]
+fn windows_proxy() -> Result<Option<reqwest::Proxy>> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let explicit = ["HTTPS_PROXY", "ALL_PROXY"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()));
+    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+    else {
+        return Ok(None);
+    };
+    if key.get_value::<u32, _>("ProxyEnable").unwrap_or(0) == 0 {
+        return Ok(None);
+    }
+    let server = key
+        .get_value::<String, _>("ProxyServer")
+        .unwrap_or_default();
+    let Some(server) = proxy_server(&server, explicit) else {
+        return Ok(None);
+    };
+    let exceptions = key
+        .get_value::<String, _>("ProxyOverride")
+        .unwrap_or_default();
+    let bypass = reqwest::NoProxy::from_env()
+        .or_else(|| reqwest::NoProxy::from_string(&bypass_list(&exceptions)));
+    let proxy = reqwest::Proxy::https(server)
+        .map_err(|_| CHECK)?
+        .no_proxy(bypass);
+    Ok(Some(proxy))
+}
+
+fn client(redirect: Policy) -> Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(12))
+        .read_timeout(Duration::from_secs(30))
+        .redirect(redirect);
+    #[cfg(windows)]
+    let builder = match windows_proxy()? {
+        Some(proxy) => builder.proxy(proxy),
+        None => builder,
+    };
+    builder.build().map_err(|_| CHECK)
+}
+
+enum Failure {
+    Transient,
+    Permanent(&'static str),
+}
+type Attempt<T> = std::result::Result<T, Failure>;
+
+impl From<&'static str> for Failure {
+    fn from(message: &'static str) -> Self {
+        Self::Permanent(message)
+    }
+}
+
+fn retry_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 500 | 502 | 503 | 504)
+}
+
+async fn retry<T, F: std::future::Future<Output = Attempt<T>>>(
+    message: &'static str,
+    budget: Duration,
+    mut operation: impl FnMut(usize) -> F,
+) -> Result<T> {
+    tokio::time::timeout(budget, async {
+        for (index, delay) in [0, 500, 1500].into_iter().enumerate() {
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            match operation(index).await {
+                Ok(value) => return Ok(value),
+                Err(Failure::Transient) => continue,
+                Err(Failure::Permanent(e)) => return Err(e),
+            }
+        }
+        Err(message)
+    })
+    .await
+    .unwrap_or(Err(message))
+}
+
+async fn send(
+    request: reqwest::RequestBuilder,
+    message: &'static str,
+) -> Attempt<reqwest::Response> {
+    let response = request.send().await.map_err(|e| {
+        if e.is_timeout() || e.is_connect() || e.is_request() {
+            Failure::Transient
+        } else {
+            Failure::Permanent(message)
+        }
+    })?;
+    if retry_status(response.status())
+        && !response
+            .headers()
+            .contains_key(reqwest::header::RETRY_AFTER)
+    {
+        return Err(Failure::Transient);
+    }
+    Ok(response)
+}
+
 pub(super) async fn manifest(repo: &str, name: &str) -> Result<Option<Vec<u8>>> {
     if !valid_repo(repo) || !matches!(name, "latest.json" | "plugins.json") {
         return Err(CHECK);
     }
     let latest = format!("https://github.com/{repo}/releases/latest");
     let url = format!("{latest}/download/{name}");
-    let response = request(&url, false).await.map_err(|_| CHECK)?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND && response.url().as_str() == url {
-        let probe = reqwest::Client::builder()
-            .timeout(Duration::from_secs(12))
-            .redirect(Policy::none())
-            .build()
-            .map_err(|_| CHECK)?
-            .get(latest)
-            .send()
-            .await
-            .map_err(|_| CHECK)?;
-        let target = probe
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok());
-        if no_release(repo, probe.status(), target) {
-            return Ok(None);
+    retry(CHECK, Duration::from_secs(45), |_| async {
+        let response = request(&url, false).await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND && response.url().as_str() == url {
+            let probe = send(
+                client(Policy::none())?
+                    .get(&latest)
+                    .timeout(Duration::from_secs(12)),
+                CHECK,
+            )
+            .await?;
+            let target = probe
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok());
+            if no_release(repo, probe.status(), target) {
+                return Ok(None);
+            }
+            return Err(Failure::Permanent(if probe.status().is_redirection() {
+                MISSING
+            } else {
+                CHECK
+            }));
         }
-        return Err(if probe.status().is_redirection() {
-            MISSING
-        } else {
-            CHECK
-        });
-    }
-    read(response, MAX_MANIFEST as u64, None, |_| Ok(()))
-        .await
-        .map(Some)
-        .map_err(|e| if e == ERROR { CHECK } else { e })
+        read(response, MAX_MANIFEST as u64, None, |_| Ok(()))
+            .await
+            .map(Some)
+    })
+    .await
 }
 
 pub(super) async fn fetch(
     url: &str,
     max: u64,
     expected: u64,
-    progress: impl FnMut(u64) -> Result<()>,
+    progress: impl FnMut(u64) -> Result<()> + Clone,
 ) -> Result<Vec<u8>> {
-    read(request(url, true).await?, max, Some(expected), progress).await
+    if expected > max {
+        return Err(SIZE);
+    }
+    retry(ERROR, Duration::from_secs(1800), |attempt| {
+        let mut progress = progress.clone();
+        async move {
+            // Restart with an empty buffer. Never append to an interrupted download.
+            if attempt > 0 {
+                progress(0)?;
+            }
+            read(request(url, true).await?, max, Some(expected), progress).await
+        }
+    })
+    .await
 }
 
-async fn request(url: &str, asset: bool) -> Result<reqwest::Response> {
+async fn request(url: &str, asset: bool) -> Attempt<reqwest::Response> {
     let url = url::Url::parse(url).map_err(|_| ERROR)?;
     if !allowed(&url) {
-        return Err(ERROR);
+        return Err(ERROR.into());
     }
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(if asset { 1800 } else { 30 }))
-        .redirect(Policy::custom(|a| {
-            if a.previous().len() < 5 && allowed(a.url()) {
-                a.follow()
-            } else {
-                a.stop()
-            }
-        }))
-        .build()
-        .map_err(|_| ERROR)?;
-    client.get(url).send().await.map_err(|_| ERROR)
+    let client = client(Policy::custom(|a| {
+        if a.previous().len() < 5 && allowed(a.url()) {
+            a.follow()
+        } else {
+            a.stop()
+        }
+    }))?;
+    let req = client
+        .get(url)
+        .timeout(Duration::from_secs(if asset { 1800 } else { 30 }));
+    send(req, if asset { ERROR } else { CHECK }).await
 }
 
 async fn read(
@@ -100,32 +249,136 @@ async fn read(
     max: u64,
     expected: Option<u64>,
     mut progress: impl FnMut(u64) -> Result<()>,
-) -> Result<Vec<u8>> {
+) -> Attempt<Vec<u8>> {
     if response.status() != reqwest::StatusCode::OK {
-        return Err(ERROR);
+        return Err(Failure::Permanent(if expected.is_some() {
+            ERROR
+        } else {
+            CHECK
+        }));
     }
     let limit = expected.unwrap_or(max);
     if limit > max || response.content_length().is_some_and(|len| len > limit) {
-        return Err(SIZE);
+        return Err(SIZE.into());
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| ERROR)? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Transient)? {
         let n = bytes.len() as u64 + chunk.len() as u64;
         if n > limit {
-            return Err(SIZE);
+            return Err(SIZE.into());
         }
         progress(n)?;
         bytes.try_reserve(chunk.len()).map_err(|_| SIZE)?;
         bytes.extend_from_slice(&chunk);
     }
     if expected.is_some_and(|n| bytes.len() as u64 != n) {
-        return Err(SIZE);
+        return Err(SIZE.into());
     }
     Ok(bytes)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn select_only_https_or_shared_proxy_without_overriding_environment() {
+        assert_eq!(proxy_server("proxy:8080", false), Some("proxy:8080"));
+        assert_eq!(
+            proxy_server("http=a:1; HTTPS=b:2;ftp=c:3", false),
+            Some("b:2")
+        );
+        assert_eq!(proxy_server("http=a:1", false), None);
+        assert_eq!(proxy_server("proxy:8080", true), None);
+        assert_eq!(proxy_server(" ", false), None);
+        assert_eq!(
+            bypass_list("localhost;*.example.org;<local>;"),
+            "localhost,.example.org"
+        );
+    }
+
+    #[tokio::test]
+    async fn retries_recover_and_stop_at_the_limit() {
+        let mut calls = 0;
+        let result = retry(CHECK, Duration::from_secs(10), |i| {
+            calls += 1;
+            std::future::ready(if i == 0 {
+                Err(Failure::Transient)
+            } else {
+                Ok(42)
+            })
+        })
+        .await;
+        assert_eq!(result, Ok(42));
+        assert_eq!(calls, 2);
+        calls = 0;
+        let result = retry(ERROR, Duration::from_secs(10), |_| {
+            calls += 1;
+            std::future::ready(Err::<(), _>(Failure::Transient))
+        })
+        .await;
+        assert_eq!(result, Err(ERROR));
+        assert_eq!(calls, 3);
+    }
+
+    #[tokio::test]
+    async fn never_retry_policy_size_or_cancellation_errors() {
+        for message in [SIZE, MISSING, "已停止自动下载"] {
+            let mut calls = 0;
+            let result = retry(ERROR, Duration::from_secs(10), |_| {
+                calls += 1;
+                std::future::ready(Err::<(), _>(Failure::Permanent(message)))
+            })
+            .await;
+            assert_eq!(result, Err(message));
+            assert_eq!(calls, 1);
+        }
+        for code in [301, 403, 404, 407, 429] {
+            assert!(!retry_status(reqwest::StatusCode::from_u16(code).unwrap()));
+        }
+        for code in [408, 500, 502, 503, 504] {
+            assert!(retry_status(reqwest::StatusCode::from_u16(code).unwrap()));
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_stream_is_discarded_before_retry() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for body in ["bad", "good"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                let _ = socket.read(&mut buf).await.unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{body}"
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
+            }
+        });
+        // Use a private loopback client for the fixture. Production accepts HTTPS only.
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let result = retry(ERROR, Duration::from_secs(5), |_| async {
+            let response = send(client.get(&endpoint), ERROR).await?;
+            read(response, 4, Some(4), |_| Ok(())).await
+        })
+        .await;
+        assert_eq!(result.unwrap(), b"good");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stalled_operation_cannot_exceed_the_overall_budget() {
+        let result = retry(CHECK, Duration::from_millis(10), |_| {
+            std::future::pending::<Attempt<()>>()
+        })
+        .await;
+        assert_eq!(result, Err(CHECK));
+    }
+
     #[test]
     fn only_confirmed_empty_release_list_suppresses_manifest_not_found() {
         use reqwest::StatusCode;

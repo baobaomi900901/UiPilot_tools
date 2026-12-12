@@ -245,8 +245,10 @@ function OfficialPluginUpdates({ client, inventory, reload, disabled, onStatusCh
   const [activity, setActivity] = useState<{ action: keyof typeof updateFeedback; pending: boolean }>()
   const feedback = activity && updateFeedback[activity.action]
   const report = !activity?.pending && activity?.action === 'check' && state?.message
-  const message = error || report || (activity?.pending ? feedback?.pending : feedback?.done) || ''
-  const tone = error ? 'error' : report || activity?.pending || !activity ? 'default' : 'success'
+  const pluginError = activity && !activity.pending && activity.action !== 'later' && state?.pluginError
+  const failure = error || (pluginError && '官方插件' + pluginError)
+  const message = failure || report || (activity?.pending ? feedback?.pending : feedback?.done) || ''
+  const tone = failure ? 'error' : report || activity?.pending || !activity ? 'default' : 'success'
   useEffect(() => {
     onStatusChange?.({ message, tone })
   }, [onStatusChange, message, tone])

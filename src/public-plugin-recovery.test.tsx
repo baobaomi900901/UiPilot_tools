@@ -59,6 +59,19 @@ describe('official plugin updates', () => {
     await act(async () => root.render(null))
     expect(onStatusChange).toHaveBeenLastCalledWith({ message: '', tone: 'default' })
   })
+  it('reports only the plugin channel after checking from the plugin tab', async () => {
+    const { client, plugins } = sameVersionFixture()
+    const onStatusChange = vi.fn()
+    const result = { plugins, revision: 4, message: '', appError: '检查更新失败', pluginError: '' }
+    client.updateStatus.mockResolvedValue(result)
+    await act(async () => root.render(<PublicPluginPanel client={{ ...client, updateAction: vi.fn(async () => {}) } as unknown as LauncherClient} onStatusChange={onStatusChange} />))
+    await click('检查更新')
+    expect(onStatusChange).toHaveBeenLastCalledWith({ message: '已检查更新', tone: 'success' })
+    const failure = { ...result, revision: 5, pluginError: '下载更新失败' }
+    client.updateStatus.mockResolvedValue(failure)
+    await click('检查更新')
+    expect(onStatusChange).toHaveBeenLastCalledWith({ message: '官方插件下载更新失败', tone: 'error' })
+  })
   it('surfaces a partial check result in the footer without replaying earlier background notices', async () => {
     const { client, plugins } = sameVersionFixture()
     const onStatusChange = vi.fn()
