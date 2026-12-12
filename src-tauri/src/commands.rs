@@ -671,6 +671,23 @@ fn parse_window_storage_session_generation(value: &str) -> Result<u64, WindowSto
 pub(crate) struct CommitPublicPluginInstallInput {
     token: String,
     permission_grants: BTreeSet<PublicPermission>,
+    expected_inventory_revision: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PublicPluginInstallCommit {
+    #[serde(flatten)]
+    mutation: PublicPluginMutation,
+    revision: String,
+}
+
+impl From<PublicPluginMutation> for PublicPluginInstallCommit {
+    fn from(mutation: PublicPluginMutation) -> Self {
+        Self {
+            revision: mutation.inventory_revision.to_string(),
+            mutation,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -2205,6 +2222,42 @@ pub(crate) async fn choose_quicklink_icon(
     Ok(result)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OfficialPluginPrepareInput {
+    plugin_id: String,
+    candidate_id: String,
+    switch_source: bool,
+    expected_inventory_revision: String,
+}
+
+#[tauri::command]
+pub(crate) async fn prepare_official_plugin_update(
+    window: WebviewWindow,
+    service: State<'_, Arc<PublicPluginService>>,
+    input: OfficialPluginPrepareInput,
+) -> Result<PublicPluginPrepareSummary, CommandError> {
+    require_main_window(&window)?;
+    require_trusted_plugin_manager(&window)?;
+    let OfficialPluginPrepareInput {
+        plugin_id, candidate_id, switch_source, expected_inventory_revision,
+    } = input;
+    let updates = window.try_state::<Arc<crate::updates::UpdateService>>()
+        .ok_or(PublicPluginManagementError::Unavailable)?;
+    let archive = updates.official_archive(&plugin_id, &candidate_id, switch_source)
+        .map_err(|_| PublicPluginManagementError::StaleInventory)?;
+    if archive.target.id != plugin_id {
+        return Err(PublicPluginManagementError::StaleInventory.into());
+    }
+    Ok(service.manager()?.prepare_official(
+        window.label(), archive, switch_source, expected_inventory_revision, Instant::now(),
+    )?)
+}
+
+fn require_trusted_plugin_manager(window: &WebviewWindow) -> Result<(), CommandError> {
+    crate::host_capabilities::require_main(window).map_err(|_| CommandError::invalid_caller())
+}
+
 #[tauri::command]
 pub(crate) fn prepare_public_plugin_install(
     window: WebviewWindow,
@@ -2273,19 +2326,26 @@ pub(crate) async fn commit_public_plugin_install(
     window_controller: State<'_, Arc<PluginWindowController>>,
     panel_controller: State<'_, Arc<PluginPanelController>>,
     input: CommitPublicPluginInstallInput,
-) -> Result<PublicPluginMutation, CommandError> {
+) -> Result<PublicPluginInstallCommit, CommandError> {
     require_main_window(&window)?;
+    require_trusted_plugin_manager(&window)?;
+    let _commit = crate::updates::commit_guard()
+        .map_err(|_| PublicPluginManagementError::PluginInUse)?;
     let _focus = coordinator
         .suppress_transient_focus_loss()
         .map_err(|_| CommandError::plugin_install_failed())?;
     let manager = service.manager()?;
     manager.replace_external_reserved_names(quicklinks.commands())?;
+    let _replacement = manager.protect_replacement(&input.token, |id| {
+        window_controller.blocks_replacement(id) || panel_controller.blocks_replacement(id)
+    })?;
     let mut created_runtime = None;
     let outcome = service.manage_with_effects(|manager, effects| {
         manager.commit_with_readiness_with_effects(
             window.label(),
             &input.token,
             input.permission_grants,
+            input.expected_inventory_revision.as_deref(),
             Instant::now(),
             |candidate| match service.create_runtime(&app, candidate) {
                 Ok(_) => {
@@ -2321,7 +2381,10 @@ pub(crate) async fn commit_public_plugin_install(
                 &commit.mutation.plugin_id,
             );
             let _ = focus_main_window_content_now(&app);
-            Ok(commit.mutation)
+            if let Some(updates) = app.try_state::<Arc<crate::updates::UpdateService>>() {
+                updates.refresh_installed();
+            }
+            Ok(commit.mutation.into())
         }
         Err(error) => {
             PublicPluginService::destroy_runtime(&app, created_runtime.as_deref());
@@ -2680,6 +2743,9 @@ pub(crate) fn uninstall_plugin(
     };
     PublicPluginService::destroy_runtime(&app, committed.runtime_label.as_deref());
     plugin_window::destroy_current(&app, &plugin_id);
+    if let Some(updates) = app.try_state::<Arc<crate::updates::UpdateService>>() {
+        updates.refresh_installed();
+    }
     manager.finish_uninstall_cleanup(&committed, app.state::<SettingsStore>().inner())?;
     Ok(())
 }
@@ -9027,6 +9093,51 @@ mod tests {
         assert!(command.contains("failed_closed"));
         assert!(command.contains("reset_plugin_panel_checked("));
         assert!(command.contains("plugin_window::teardown_current_checked("));
+    }
+
+    #[test]
+    fn update_ipc_official_prepare_only_accepts_host_references() {
+        let input = serde_json::json!({
+            "pluginId": "com.uipilot.notes",
+            "candidateId": "candidate",
+            "switchSource": false,
+            "expectedInventoryRevision": "1"
+        });
+        assert!(serde_json::from_value::<super::OfficialPluginPrepareInput>(input.clone()).is_ok());
+        for key in ["url", "path", "publicKey", "permissionGrants", "sourceVerified"] {
+            let mut injected = input.clone();
+            injected[key] = serde_json::json!("untrusted");
+            assert!(serde_json::from_value::<super::OfficialPluginPrepareInput>(injected).is_err());
+        }
+        let source = include_str!("commands.rs");
+        let body = source.split_once("pub(crate) async fn prepare_official_plugin_update(").unwrap().1;
+        assert!(body.find("require_main_window(&window)?").unwrap() < body.find("window.try_state").unwrap());
+        assert!(body.find("require_trusted_plugin_manager(&window)?").unwrap() < body.find("window.try_state").unwrap());
+    }
+
+    #[test]
+    fn batch_install_accepts_exact_revision_and_legacy_single_input() {
+        use super::CommitPublicPluginInstallInput;
+        let input = serde_json::json!({
+            "token": "one", "permissionGrants": [],
+            "expectedInventoryRevision": "9007199254740993"
+        });
+        assert!(serde_json::from_value::<CommitPublicPluginInstallInput>(input).is_ok());
+        let single = serde_json::json!({"token": "one", "permissionGrants": []});
+        assert!(serde_json::from_value::<CommitPublicPluginInstallInput>(single).is_ok());
+        let response = super::PublicPluginInstallCommit::from(super::PublicPluginMutation {
+            plugin_id: "com.example.batch".to_owned(),
+            generation: 1,
+            inventory_revision: 9_007_199_254_740_993,
+            enabled: true,
+        });
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            serde_json::json!({
+                "pluginId": "com.example.batch", "generation": 1, "enabled": true,
+                "inventoryRevision": 9_007_199_254_740_993u64, "revision": "9007199254740993"
+            })
+        );
     }
 
     #[test]

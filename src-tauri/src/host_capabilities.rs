@@ -27,6 +27,7 @@ pub(crate) struct HostCapabilities {
     web_search: bool,
     quicklinks: bool,
     login_items: bool,
+    official_updates: bool,
 }
 
 fn local_webview(label: &str, expected: &str, page: &url::Url, origin: &url::Url) -> bool {
@@ -122,7 +123,16 @@ pub(crate) fn get_host_capabilities(window: WebviewWindow) -> Result<HostCapabil
     };
     #[cfg(not(target_os = "macos"))]
     let surfaces = (false, false);
+    #[cfg(all(windows, any(test, not(feature = "test-instrumentation"))))]
+    let official_updates = {
+        use tauri::Manager;
+        window.try_state::<std::sync::Arc<crate::updates::UpdateService>>()
+            .is_some_and(|service| service.enabled())
+    };
+    #[cfg(not(all(windows, any(test, not(feature = "test-instrumentation")))))]
+    let official_updates = false;
     Ok(HostCapabilities {
+        official_updates,
         version: 1, platform: if windows { "windows" } else { "macos" },
         mac_plugin_permissions: cfg!(target_os = "macos"),
         mac_plugin_command_shortcut_settings: cfg!(target_os = "macos"),

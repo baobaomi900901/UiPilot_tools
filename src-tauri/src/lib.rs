@@ -28,6 +28,9 @@ const HOTKEY_RECORDING_CURRENT_EVENT: &str = "hotkey-recording://current";
 mod atomic_file;
 
 #[cfg(any(test, not(feature = "test-instrumentation")))]
+mod updates;
+
+#[cfg(any(test, not(feature = "test-instrumentation")))]
 mod message_center;
 
 #[cfg(any(test, not(feature = "test-instrumentation")))]
@@ -387,6 +390,7 @@ fn setup_production_lifecycle(
     let _ = coordinator.reconcile_command_hotkeys(app.handle());
     let _ = coordinator.reconcile_screenshot_hotkey(app.handle());
     let _ = coordinator.reconcile_builtin_hotkeys(app.handle());
+    updates::UpdateService::start(app.handle(), public_plugin_service);
     let _ = apps::start_initial_refresh(Arc::clone(app_cache))?;
     coordinator
         .mark_setup_ready(app.handle())
@@ -496,6 +500,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Arc::clone(&app_cache))
         .manage(Arc::clone(&coordinator))
         .manage(Arc::clone(&file_index))
@@ -526,6 +531,9 @@ pub fn run() {
         .manage(Arc::new(screenshot::window::ScreenshotHost::default()))
         .invoke_handler(tauri::generate_handler![
             host_capabilities::get_host_capabilities,
+            updates::service::update_status,
+            updates::service::update_action,
+            commands::prepare_official_plugin_update,
             screenshot::commands::start_screenshot,
             screenshot::commands::get_screenshot_state,
             screenshot::commands::read_screenshot_image,
@@ -978,6 +986,9 @@ mod tests {
             .collect::<Vec<_>>();
         let mut expected = vec![
             "host_capabilities::get_host_capabilities",
+            "updates::service::update_status",
+            "updates::service::update_action",
+            "commands::prepare_official_plugin_update",
             "commands::open_find_window",
             "commands::prepare_find_initialization",
             "commands::commit_find_ready",

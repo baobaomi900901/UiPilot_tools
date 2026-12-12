@@ -1,4 +1,8 @@
 fn main() {
+    for key in ["UIPILOT_APP_RELEASE_REPO", "UIPILOT_PLUGIN_RELEASE_REPO",
+        "UIPILOT_APP_UPDATE_PUBKEY", "UIPILOT_PLUGIN_UPDATE_PUBKEY"] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
     // Tauri supplies the merged CLI overrides to Cargo. Plugin v1 reports and
     // compares only the numeric release, including for development builds.
     println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
@@ -31,17 +35,9 @@ fn main() {
             );
             println!("cargo:rustc-link-arg-bin=uipilot-everything-installer=/MANIFEST:EMBED");
         } else {
-            // Cargo's tests-only linker args omit lib unit tests. Embed the same
-            // Common Controls dependency for every ordinary Windows link target;
-            // preserve Tauri's app resource manifest and the separate helper path.
-            println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
-            println!(
-                "cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
-            );
-            // Ordinary binaries already embed Tauri's manifest via resource.lib.
-            // Keep that resource instead of generating a second manifest with ID 1.
-            println!("cargo:rustc-link-arg-bin=uipilot=/MANIFEST:NO");
-            println!("cargo:rustc-link-arg-bin=generate_public_plugin_schema=/MANIFEST:NO");
+            // tauri-build links resource.lib into library tests as well as binaries.
+            // Its manifest already includes Common Controls 6. Avoid duplicate ID 1.
+            println!("cargo:rustc-link-arg=/MANIFEST:NO");
         }
     }
     if helper_build {
@@ -109,6 +105,9 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "g0_status", "g0_directory", "g0_copy_logs", "g0_clear_logs", "g0_passive", "g0_begin", "g0_overlay_info", "g0_overlay_ready", "g0_end",
             "get_host_capabilities",
+            "update_status",
+            "update_action",
+            "prepare_official_plugin_update",
             "list_macos_builtin_features",
             "set_macos_builtin_enabled",
             "manage_macos_history_folder",
