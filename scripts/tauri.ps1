@@ -12,7 +12,8 @@ if ($null -eq $TauriArguments) {
 }
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
-$tauriPath = Join-Path $repositoryRoot 'node_modules\.bin\tauri.cmd'
+# Both pinned CLIs export the same npm bin name. Select the packaging CLI explicitly.
+$tauriPath = Join-Path $repositoryRoot 'node_modules\@tauri-apps\cli\tauri.js'
 if (-not (Test-Path -LiteralPath $tauriPath -PathType Leaf)) {
     throw 'Tauri CLI is not installed. Run npm.cmd ci before starting dev.'
 }
@@ -35,7 +36,7 @@ if ($TauriArguments.Count -gt 0 -and $TauriArguments[0] -eq 'dev') {
 
     $remainingArguments = @($TauriArguments | Select-Object -Skip 1)
     try {
-        & $tauriPath 'dev' '--config' $configPath @remainingArguments
+        & node $tauriPath 'dev' '--config' $configPath @remainingArguments
     }
     finally {
         Remove-Item -LiteralPath $configPath -Force -ErrorAction SilentlyContinue
@@ -45,7 +46,7 @@ elseif ($TauriArguments.Count -gt 0 -and $TauriArguments[0] -in @('build', 'bund
     & python (Join-Path $PSScriptRoot 'provider_build.py') build-session -- @TauriArguments
 }
 else {
-    & $tauriPath @TauriArguments
+    & node $tauriPath @TauriArguments
 }
 
 exit $LASTEXITCODE

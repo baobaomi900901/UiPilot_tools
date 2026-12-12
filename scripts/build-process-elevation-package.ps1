@@ -43,9 +43,9 @@ Push-Location $packageRoot
 try {
     & cargo build --manifest-path spikes/process-elevation-feasibility/Cargo.toml --locked --offline --release
     if ($LASTEXITCODE -ne 0) { throw 'Installation checker build failed.' }
-    $tauri = Join-Path $packageRoot 'node_modules/.bin/tauri.cmd'
+    $tauri = Join-Path $packageRoot 'node_modules/@tauri-apps/cli/tauri.js'
     if (-not (Test-Path -LiteralPath $tauri -PathType Leaf)) { throw 'Install locked Node dependencies with npm.cmd ci first.' }
-    & $tauri build --target x86_64-pc-windows-msvc --bundles nsis --config $profilePath -- --locked --offline
+    & node $tauri build --target x86_64-pc-windows-msvc --bundles nsis --config $profilePath -- --locked --offline
     if ($LASTEXITCODE -ne 0) { throw 'Protected NSIS build failed.' }
     $bundlePath = Join-Path $packageRoot 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis'
     $installer = Join-Path $bundlePath "$($profile.productName)_$($base.version)_x64-setup.exe"

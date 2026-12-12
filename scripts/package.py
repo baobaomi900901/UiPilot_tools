@@ -123,7 +123,7 @@ def build_environment():
 
 def tools_for(req):
     root = Path(req["root"])
-    if not (root / "node_modules/.bin/tauri.cmd").is_file():
+    if not (root / "node_modules/@tauri-apps/cli/tauri.js").is_file():
         raise ValueError("缺少项目依赖，请先在项目目录运行 npm ci")
     node, npm = shutil.which("node.exe"), shutil.which("npm.cmd")
     if not node or not npm:
