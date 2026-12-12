@@ -301,7 +301,7 @@ impl ProcessOperationAdapter for WindowsProcessAdapter {
         wait_result_with(
             timeout,
             |timeout| unsafe { WaitForSingleObject(handle.0.get(), timeout) },
-            windows::core::Error::from_win32,
+            windows::core::Error::from_thread,
         )
     }
 }
@@ -544,7 +544,7 @@ fn read_native_window_facts(
     let mut pid = 0;
     let thread_id = unsafe { GetWindowThreadProcessId(window.raw(), Some(&mut pid)) };
     if thread_id == 0 || pid == 0 {
-        return Err(classify_window_error(windows::core::Error::from_win32()));
+        return Err(classify_window_error(windows::core::Error::from_thread()));
     }
 
     let visible = unsafe { IsWindowVisible(window.raw()) }.as_bool();

@@ -410,7 +410,7 @@ fn decode_wic(bytes: &[u8]) -> Result<LauncherImage, &'static str> {
             )
         }?;
         if unsafe { decoder.GetFrameCount() }? != 1 {
-            return Err(windows::core::Error::from_win32());
+            return Err(windows::core::Error::from_thread());
         }
         let frame = unsafe { decoder.GetFrame(0) }?;
         let (mut width, mut height) = (0, 0);
