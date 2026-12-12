@@ -285,15 +285,19 @@ def check_assets(hub, batch, record, public):
         check_asset(hub, record, name, expected, public)
 
 
-def advance(hub, directory, batch, confirm=False):
-    """Reconcile the remote release before any write. Never edit public assets."""
-    if hub.repo != batch["repo"]:
-        raise ValueError("批次目标仓库已改变")
+def validate_local(directory, batch):
     for name, item in batch["assets"].items():
         path = directory / name
         if (not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", name) or package.is_reparse(path)
                 or path.stat().st_size != item["size"] or package.hash_file(path) != item["sha256"]):
             raise ValueError("本地批次内容已被修改")
+
+
+def advance(hub, directory, batch, confirm=False):
+    """Reconcile the remote release before any write. Never edit public assets."""
+    if hub.repo != batch["repo"]:
+        raise ValueError("批次目标仓库已改变")
+    validate_local(directory, batch)
 
     def stage(phase, **fields):
         batch.update(phase=phase, **fields)

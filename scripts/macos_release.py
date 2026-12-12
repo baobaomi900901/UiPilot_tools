@@ -1,0 +1,210 @@
+"""Assemble and independently check a production Apple Silicon update and its installer."""
+import json
+import mmap
+import os
+from pathlib import Path, PurePosixPath
+import plistlib
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+import package
+
+UNPACKED_LIMIT = 2 * 1024**3
+ENTRY_LIMIT = 50_000
+APP = "UiPilot.app"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def external(*command, env=None, stderr=False):
+    # Child errors may include credential metadata. Report the failed stage only.
+    context = os.environ if env is None else env
+    clean = {k: v for k, v in context.items() if k.upper() not in package.RELEASE_SECRETS}
+    result = subprocess.run(command, capture_output=True, env=clean)
+    require(not result.returncode, f"Mac 发布检查失败，请核对 {Path(command[0]).name} {command[1]}")
+    return (result.stderr if stderr else result.stdout).decode("utf-8", errors="replace").strip()
+
+
+def signing_identity():
+    identity = os.getenv("UIPILOT_MAC_SIGN_IDENTITY", "").upper().strip()
+    require(re.fullmatch(r"[0-9A-F]{40}", identity), "请配置 Developer ID Application 证书 SHA-1")
+    available = external("/usr/bin/security", "find-identity", "-p", "codesigning", "-v")
+    found = re.search(rf'^\s*\d+\) {identity} "Developer ID Application: .+ \(([A-Z0-9]{{10}})\)"',
+                      available, re.MULTILINE)
+    require(found, "未找到有效的 Developer ID Application 签名身份")
+    return identity, found.group(1)
+
+
+def notarize(target, submission, profile):
+    response = external("/usr/bin/xcrun", "notarytool", "submit", submission,
+                        "--keychain-profile", profile, "--wait", "--output-format", "json")
+    require(json.loads(response).get("status") == "Accepted", "Apple 尚未通过公证，请核对公证记录")
+    external("/usr/bin/xcrun", "stapler", "staple", target)
+
+
+def verify_app(root, app, version, team):
+    config = package.read_json(root / "src-tauri/tauri.conf.json")
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    require(info.get("CFBundleIdentifier") == config["identifier"]
+            and info.get("CFBundleExecutable") == config["mainBinaryName"]
+            and info.get("CFBundleShortVersionString") == version, "App 标识、版本或入口不一致")
+    exe = app / "Contents/MacOS" / config["mainBinaryName"]
+    require(external("/usr/bin/lipo", "-archs", exe) == "arm64", "更新仅支持原生 arm64")
+    external("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+    signing = external("/usr/bin/codesign", "-dvvv", app, stderr=True).splitlines()
+    require(f"TeamIdentifier={team}" in signing and any(line.startswith("Authority=Developer ID Application:")
+            for line in signing), "Developer ID Application 或 Team 不匹配")
+    # Guard against a stale incremental build compiled without a feed or with another trust root.
+    with exe.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+        for key in ("UIPILOT_APP_RELEASE_REPO", "UIPILOT_PLUGIN_RELEASE_REPO",
+                    "UIPILOT_APP_UPDATE_PUBKEY", "UIPILOT_PLUGIN_UPDATE_PUBKEY"):
+            value = os.getenv(key, "").strip().encode()
+            require(value and mapped.find(value) >= 0, f"正式宿主缺少预期的 {key}")
+    external("/usr/bin/xcrun", "stapler", "validate", app)
+    external("/usr/sbin/spctl", "--assess", "--type", "execute", app)
+
+
+def inside_link(relative, target):
+    if not target or PurePosixPath(target).is_absolute():
+        return False
+    depth = len(relative.parts) - 2
+    for part in PurePosixPath(target).parts:
+        depth += -1 if part == ".." else 1
+        if depth < 0:
+            return False
+    return True
+
+
+def archive_app(app, path):
+    require(app.name == APP and app.is_dir() and not app.is_symlink(), "需要唯一的应用包")
+
+    def metadata(entry):
+        entry.uid = entry.gid = 0
+        entry.uname = entry.gname = ""
+        return entry
+
+    total = 0
+    with tarfile.open(path, "x:gz", format=tarfile.PAX_FORMAT, dereference=False) as archive:
+        for index, item in enumerate([app, *sorted(app.rglob("*"))]):
+            require(index < ENTRY_LIMIT, "更新包条目过多")
+            if item.is_symlink():
+                target = item.readlink()
+                require(inside_link(item.relative_to(app.parent), str(target))
+                        and item.exists() and item.resolve().is_relative_to(app.resolve()),
+                        "更新包内存在无效或越界链接")
+            elif item.is_file():
+                total += item.stat().st_size
+                require(total <= UNPACKED_LIMIT and item.stat().st_nlink == 1, "文件过大或出现硬链接")
+            else:
+                require(item.is_dir(), "更新包含有特殊文件")
+            require(not item.lstat().st_mode & 0o6000, "不允许特殊可执行权限")
+            archive.add(item, arcname=item.relative_to(app.parent), recursive=False, filter=metadata)
+
+
+def extract_app(path, scratch):
+    """Audit the exact archive, writing regular files before any relative links."""
+    app = scratch / APP
+    total, seen, links = 0, set(), []
+    require(not any(scratch.iterdir()), "解压检查需要空目录")
+    with tarfile.open(path, "r:gz") as archive:
+        for index, entry in enumerate(archive):
+            relative = PurePosixPath(entry.name)
+            total += entry.size
+            require(index < ENTRY_LIMIT and total <= UNPACKED_LIMIT and entry.size >= 0
+                    and relative.parts and relative.parts[0] == APP and ".." not in relative.parts
+                    and relative not in seen and not entry.mode & 0o6000, "更新归档异常")
+            seen.add(relative)
+            dest = scratch / relative
+            if entry.isdir():
+                dest.mkdir()
+            elif entry.isfile():
+                with archive.extractfile(entry) as src, dest.open("xb") as out:
+                    shutil.copyfileobj(src, out)
+                dest.chmod(entry.mode & 0o777)
+            elif entry.issym():
+                require(inside_link(relative, entry.linkname), "不允许绝对或越界链接")
+                links.append((dest, entry.linkname))
+            else:
+                raise ValueError("更新归档不允许硬链接或特殊文件")
+    for dest, target in links:
+        require(dest.parent.resolve() == dest.parent, "更新归档链接父级异常")
+        dest.symlink_to(target)
+    for dest, _ in links:
+        require(dest.resolve(strict=True).is_relative_to(app), "更新归档链接越界")
+    require(app.is_dir() and not app.is_symlink(), "更新归档缺少应用")
+    return app
+
+
+def verify_distribution(root, directory, version):
+    identity, team = signing_identity()
+    archive = directory / f"UiPilot_{version}_aarch64.app.tar.gz"
+    image = directory / f"UiPilot_{version}_aarch64.dmg"
+    external("/usr/bin/hdiutil", "verify", image)
+    external("/usr/bin/codesign", "--verify", "--strict", image)
+    external("/usr/bin/xcrun", "stapler", "validate", image)
+    external("/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature", image)
+    with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
+        # Both copies must contain the exact same signed host and nested processes.
+        work = Path(temp).resolve()
+        app = extract_app(archive, work)
+        verify_app(root, app, version, team)
+        check = runpy.run_path(str(root / "scripts/package-macos-plugin-dmg.py"))["check"]
+        cdhash = check(app, identity)
+        mount = work / "mounted"
+        mount.mkdir()
+        external("/usr/bin/hdiutil", "attach", image, "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount)
+        try:
+            require(check(mount / APP, identity) == cdhash, "安装映像与更新包的应用签名不一致")
+        finally:
+            external("/usr/bin/hdiutil", "detach", mount)
+
+
+def build_update(root, directory, version):
+    identity, team = signing_identity()
+    profile = os.getenv("UIPILOT_MAC_NOTARY_PROFILE", "").strip()
+    require(profile and not profile.startswith("-"), "请配置 Apple 公证钥匙串 profile 名称")
+    settings = root / ".uipilot-local.json"
+    local = package.read_json(settings) if settings.is_file() else {}
+    cef = os.getenv("UIPILOT_CEF_ARCHIVE") or local.get("macos_cef_archive")
+    cmake = os.getenv("UIPILOT_CMAKE") or local.get("macos_cmake") or shutil.which("cmake")
+    require(cef and cmake and sys.version_info >= (3, 11), "Mac 正式版需要固定 CEF、CMake 与 Python 3.11+")
+    build = runpy.run_path(str(root / "scripts/build-desktop.py"))
+    with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
+        work = Path(temp).resolve()
+        env = build["mac_build_environment"]()
+        env["UIPILOT_XPC_SIGN_IDENTITY"] = identity
+        env.pop("UIPILOT_XPC_SANDBOX_SMOKE", None)
+        source = build["build_mac_host"](None, version, None, display_version=version, distribution_staging=work)
+        native = work / "Host.app"
+        external("/usr/bin/ditto", source, native)
+        external("/usr/bin/codesign", "--force", "--sign", identity, "--options", "runtime", "--timestamp",
+                 "--entitlements", root / "src-tauri/FindDocuments.entitlements", native)
+        scripts = root / "scripts"
+        runtime, app = work / "Runtime.app", work / APP
+        print("正在签署并验证 XPC 和 CEF 组件…", flush=True)
+        external("/bin/bash", scripts / "stage-macos-plugin-runtime.sh", native, runtime, env=env)
+        external(sys.executable, scripts / "stage-macos-plugin-renderer.py", runtime, app,
+                 (root / Path(cef).expanduser()).resolve(strict=True),
+                 (root / Path(cmake).expanduser()).resolve(strict=True),
+                 "--identity", identity, "--installed-documents", env=env)
+        print("正在等待 Apple 公证 App…", flush=True)
+        submission = work / "application.zip"
+        external("/usr/bin/ditto", "-c", "-k", "--keepParent", app, submission)
+        notarize(app, submission, profile)
+        verify_app(root, app, version, team)
+        archive = directory / f"UiPilot_{version}_aarch64.app.tar.gz"
+        archive_app(app, archive)
+        image = directory / f"UiPilot_{version}_aarch64.dmg"
+        external(sys.executable, scripts / "package-macos-plugin-dmg.py", app, image, "--identity", identity)
+        print("正在等待 Apple 公证安装映像…", flush=True)
+        notarize(image, image, profile)
+        verify_distribution(root, directory, version)
+        return archive

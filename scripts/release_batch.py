@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from getpass import getpass
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -48,9 +49,9 @@ def required(key):
 @contextmanager
 def build_scope(*, signing=False):
     # Single-threaded launcher. Never serialize credentials into a worker request.
-    names = {"GH_TOKEN", "GITHUB_TOKEN", "UIPILOT_PLUGIN_SIGNING_KEY_FILE"}
-    if not signing:
-        names.update(k for k in os.environ if k.startswith("TAURI_SIGNING_PRIVATE"))
+    names = {k for k in os.environ if k in package.RELEASE_SECRETS or k.startswith("TAURI_SIGNING_PRIVATE")}
+    if signing:
+        names = {k for k in names if not k.startswith("TAURI_SIGNING_PRIVATE")}
     secrets = {k: os.environ.pop(k) for k in names if k in os.environ}
     try:
         yield
@@ -229,6 +230,9 @@ def app_assets(root, directory, hub, raw, mac_raw, args):
     check_version(old, version, platform)
     target, tag, filename = app_details(platform, version)
     maker = build_mac if platform == "macos" else build_setup
+    if platform == "macos" and not os.getenv("TAURI_SIGNING_PRIVATE_KEY"):
+        if not Path(required("TAURI_SIGNING_PRIVATE_KEY_PATH")).is_file():
+            raise ValueError("未找到主程序更新私钥，已停止构建和公证")
     with build_scope():
         setup = maker(root, directory, version)
     if setup.name != filename or not 1 <= setup.stat().st_size <= 1024**3:
@@ -392,7 +396,7 @@ def prepare(root, store, hub, args, build_plugins):
 
 
 def arguments(argv):
-    parser = argparse.ArgumentParser(description="准备或发布 Windows 更新")
+    parser = argparse.ArgumentParser(description="准备、检查和发布 Windows 或 macOS 更新")
     actions = parser.add_subparsers(dest="action", required=True)
     channels = actions.add_parser("prepare").add_subparsers(dest="channel", required=True)
     for channel in REPOS:
@@ -403,7 +407,9 @@ def arguments(argv):
             p.add_argument("--version", required=True)
         else:
             p.add_argument("--plugin", action="append", required=True)
-    for action in ("publish", "resume"):
+            p.add_argument("--platform", choices=("all", "windows", "macos"),
+                           help="默认只发布当前平台；all 使用每个插件声明的平台")
+    for action in ("inspect", "publish", "resume"):
         p = actions.add_parser(action)
         p.add_argument("--batch", required=True)
         if action == "publish":
@@ -416,7 +422,7 @@ def arguments(argv):
 
 
 def interactive(choice, root, store, menu):
-    if choice in ("publish", "resume"):
+    if choice in ("inspect", "publish", "resume"):
         names = sorted(p.parent.name for p in store.glob("*/batch.json"))
         if not names:
             raise ValueError("尚无发布批次")
@@ -425,7 +431,7 @@ def interactive(choice, root, store, menu):
     channel = choice.removeprefix("prepare-")
     args = argparse.Namespace(action="prepare", channel=channel)
     if channel == "app":
-        args.version = input("Windows Setup 正式版本：").strip()
+        args.version = input("Mac 正式版本：" if sys.platform == "darwin" else "Windows Setup 正式版本：").strip()
         args.notes = input("更新说明：").strip()
     else:
         ids = list(OFFICIAL)
@@ -433,6 +439,10 @@ def interactive(choice, root, store, menu):
         if not rows:
             return None
         args.plugin = [ids[i] for i in rows]
+        targets = menu("platform", ["按插件声明的平台发布", "仅 Windows", "仅 macOS"])
+        if not targets:
+            return None
+        args.platform = ("all", "windows", "macos")[targets[0]]
         args.notes = {pid: input(f"{pid} 更新说明：").strip() for pid in args.plugin}
     args.initialize = input("若尚无任何历史发布，是否允许首次初始化？[y/N] ").strip().lower() == "y"
     return args
@@ -445,17 +455,22 @@ def local_settings(root):
     saved = parse(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
     if not isinstance(saved, dict):
         raise ValueError("本机配置应为 JSON 对象")
-    if "windows_release" not in saved:
+    section = "macos_release" if sys.platform == "darwin" and "macos_release" in saved else "windows_release"
+    if section not in saved:
         yield
         return
-    config = saved["windows_release"]
-    if (not isinstance(config, dict) or set(config) != {"app", "plugins", "signing_directory"}
+    config = saved[section]
+    base = {"app", "plugins", "signing_directory"}
+    apple = {"identity": "UIPILOT_MAC_SIGN_IDENTITY", "notary_profile": "UIPILOT_MAC_NOTARY_PROFILE"}
+    allowed = base | apple.keys() if section == "macos_release" else base
+    if (not isinstance(config, dict) or not base <= set(config) <= allowed
             or not all(isinstance(value, str) and value.strip() for value in config.values())):
-        raise ValueError("windows_release 仅接受 app、plugins 和 signing_directory")
+        raise ValueError(f"{section} 字段无效，请检查发布手册")
     directory = Path(config["signing_directory"]).expanduser()
     if not directory.is_absolute():
         raise ValueError("签名目录必须使用绝对路径或用户主目录")
     defaults = {key: config[channel] for channel, key in REPOS.items()}
+    defaults.update({key: config[k] for k, key in apple.items() if k in config})
     for channel, name in (("app", "app.key.pub"), ("plugins", "plugin.pub")):
         if KEYS[channel] not in os.environ:
             defaults[KEYS[channel]] = (directory / name).read_text(encoding="ascii").strip()
@@ -494,8 +509,13 @@ def dispatch(argv, root, build_plugins, menu):
     args = interactive(argv, root, store, menu) if isinstance(argv, str) else arguments(argv)
     if not args:
         return 0
-    if sys.platform != "win32":
-        raise ValueError("首期仅支持 Windows 发布")
+    if sys.platform not in ("win32", "darwin"):
+        raise ValueError("请在 Windows 或 macOS 上发布")
+    if args.action == "prepare" and not getattr(args, "platform", None):
+        args.platform = "macos" if sys.platform == "darwin" else "windows"
+    if (args.action == "prepare" and args.channel == "app" and args.platform == "macos"
+            and platform.machine() != "arm64"):
+        raise ValueError("请在 Apple Silicon Mac 上构建正式主程序")
     with local_settings(root):
         return run_release(args, root, store, build_plugins)
 
@@ -506,6 +526,15 @@ def run_release(args, root, store, build_plugins):
         directory = batch_path(store, args.batch)
         args.channel = "app" if args.batch.startswith("app-") else "plugins"
     repos = release_config()
+    if args.action == "inspect":
+        batch = github.load(directory)
+        if batch["repo"] != repos[args.channel] or batch["channel"] != args.channel:
+            raise ValueError("本地批次与发布配置不匹配")
+        github.validate_local(directory, batch)
+        verify_batch(directory, batch)
+        print(json.dumps(batch, ensure_ascii=False, indent=2))
+        print("本地附件、摘要和更新签名核验通过。未查询 GitHub。")
+        return 0
     interactive_console = sys.stdin.isatty() and sys.stderr.isatty()
     token = os.environ.get("GH_TOKEN", "").strip()
     if not token and interactive_console:
@@ -522,7 +551,12 @@ def run_release(args, root, store, build_plugins):
         if batch["repo"] != hub.repo or batch["channel"] != args.channel or batch["manifest"] != MANIFESTS[args.channel]:
             raise ValueError("发布仓库或通道已改变")
         if not preparing:
+            github.validate_local(directory, batch)
             verify_batch(directory, batch, hub=hub)
+            if args.channel == "app" and batch["changes"].get("macos"):
+                from macos_release import verify_distribution
+                with build_scope():
+                    verify_distribution(root, directory, batch["entries"][0]["version"])
         print(f"批次 {directory.name}")
         print(json.dumps(batch, ensure_ascii=False, indent=2))
         confirm = args.action == "publish"
