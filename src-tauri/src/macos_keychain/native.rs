@@ -64,6 +64,7 @@ struct Query {
 enum Access {
     Presence,
     Read,
+    Unlock,
     Change,
 }
 
@@ -101,8 +102,8 @@ impl Query {
                     CFArray::from_CFTypes(std::slice::from_ref(keychain)).into_CFType(),
                 )
             });
-            // Explicit saves and deletes can request approval after an ad-hoc rebuild.
-            if !matches!(access, Access::Change) {
+            // Startup and explicit settings authorization may prompt after a rebuild.
+            if !matches!(access, Access::Change | Access::Unlock) {
                 item.push(unsafe {
                     (
                         constant(kSecUseAuthenticationUI),
@@ -111,7 +112,7 @@ impl Query {
                 });
             }
         }
-        if matches!(access, Access::Read) {
+        if matches!(access, Access::Read | Access::Unlock) {
             item.push((unsafe { constant(kSecReturnData) }, CFBoolean::true_value().into_CFType()));
         }
         CFDictionary::from_CFType_pairs(&item)
@@ -152,6 +153,19 @@ fn failure(status: i32, mutation: bool) -> Error {
         _ => Error::Unavailable,
     }
 }
+impl<C: NativeCalls> NativeKeychain<C> {
+    fn fetch(&self, address: &Address, max_bytes: usize, access: Access) -> Result<Option<SecretBytes>> {
+        let dictionary = Query::new(address, self.login.as_ref())?.search(access);
+        let (status, owned) = self.calls.copy(&dictionary);
+        if status == -25300 { return Ok(None); }
+        if status != 0 { return Err(failure(status, false)); }
+        let result = owned.ok_or(Error::Corrupt)?;
+        let data = result.downcast::<CFData>().ok_or(Error::Corrupt)?;
+        // Security.framework may already have allocated CFData; limit the Rust copy.
+        if data.len() < 0 || data.len() as usize > max_bytes { return Err(Error::TooLarge); }
+        Ok(Some(SecretBytes::new(data.bytes().to_vec())))
+    }
+}
 impl<C: NativeCalls> Backend for NativeKeychain<C> {
     fn contains(&self, address: &Address) -> Result<bool> {
         let dictionary = Query::new(address, self.login.as_ref())?.search(Access::Presence);
@@ -162,15 +176,19 @@ impl<C: NativeCalls> Backend for NativeKeychain<C> {
         }
     }
     fn get(&self, address: &Address, max_bytes: usize) -> Result<Option<SecretBytes>> {
-        let dictionary = Query::new(address, self.login.as_ref())?.search(Access::Read);
-        let (status, owned) = self.calls.copy(&dictionary);
-        if status == -25300 { return Ok(None); }
-        if status != 0 { return Err(failure(status, false)); }
-        let result = owned.ok_or(Error::Corrupt)?;
-        let data = result.downcast::<CFData>().ok_or(Error::Corrupt)?;
-        // Security.framework may already have allocated CFData; limit the Rust copy.
-        if data.len() < 0 || data.len() as usize > max_bytes { return Err(Error::TooLarge); }
-        Ok(Some(SecretBytes::new(data.bytes().to_vec())))
+        self.fetch(address, max_bytes, Access::Read)
+    }
+    fn get_for_unlock(&self, address: &Address, max_bytes: usize) -> Result<Option<SecretBytes>> {
+        if address.service != super::HOST_SERVICE { return Err(Error::PermissionDenied); }
+        self.fetch(address, max_bytes, Access::Unlock)
+    }
+    fn create(&self, address: &Address, value: &SecretBytes) -> Result<()> {
+        let query = Query::new(address, self.login.as_ref())?;
+        let data = CFData::from_buffer(value.as_bytes());
+        let add = query.add((unsafe { constant(kSecValueData) }, data.into_CFType()))?;
+        match self.calls.add(&add) {
+            0 => Ok(()), status => Err(failure(status, true)),
+        }
     }
     fn put(&self, address: &Address, value: &SecretBytes) -> Result<()> {
         let query = Query::new(address, self.login.as_ref())?;

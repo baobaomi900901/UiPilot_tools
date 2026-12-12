@@ -45,6 +45,7 @@
     "core:window:allow-start-dragging",
     "allow-list-macos-builtin-features",
     "allow-set-macos-builtin-enabled",
+    "allow-unlock-macos-credentials",
     "allow-list-credentials",
     "allow-add-credential",
     "allow-delete-credential",

@@ -706,6 +706,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         &app.config().identifier,
     ));
     app.manage(credentials.clone());
+    let startup_credentials = credentials.clone();
     let ocr_credentials = credentials.clone();
     if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()
         .register_baidu(std::sync::Arc::new(move |retire| ocr_credentials.prepare_baidu_ocr(retire))) {
@@ -785,6 +786,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .on_menu_event(|app, event| tray_menu_action(app, event.id().as_ref()))
         .build(app)?;
     show(app.handle());
+    // Never block the launcher on a login Keychain prompt. The user can retry from settings.
+    tauri::async_runtime::spawn_blocking(move || {
+        if startup_credentials.startup_unlock().is_err() {
+            eprintln!("UiPilot: service credentials require attention in settings");
+        }
+    });
     Ok(())
 }
 
@@ -880,6 +887,7 @@ pub fn run() {
             crate::macos_plugin_management::copy_macos_plugin_diagnostics,
             crate::macos_plugin_management::get_macos_plugin_secret_status,
             crate::macos_launcher_image_session::list_macos_launcher_image_commands,
+            crate::credentials::macos::unlock_macos_credentials,
             crate::credentials::macos::list_credentials,
             crate::credentials::macos::add_credential,
             crate::credentials::macos::delete_credential,

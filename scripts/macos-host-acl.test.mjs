@@ -20,7 +20,7 @@ test('Mac production enables only a local main capability and its core commands'
     'allow-search-apps', 'allow-open-plugin-panel', 'allow-plugin-panel-focus-host-input-ack', 'allow-plugin-panel-host-key-enqueue', 'allow-set-plugin-panel-bounds', 'allow-commit-plugin-window-transfer', 'allow-open-plugin-panel-actions', 'allow-submit-plugin-panel', 'allow-close-plugin-panel', 'allow-execute-result', 'allow-execute-result-action', 'allow-retire-result-actions', 'allow-set-web-search-engine', 'allow-save-hotkey', 'allow-set-hotkey-recording',
     'allow-get-macos-login-item', 'allow-set-macos-login-item', 'allow-open-macos-login-item-settings',
     'allow-list-macos-builtin-features', 'allow-set-macos-builtin-enabled',
-    'allow-list-credentials', 'allow-add-credential', 'allow-delete-credential', 'allow-set-credential-enabled', 'allow-save-credential',
+    'allow-unlock-macos-credentials', 'allow-list-credentials', 'allow-add-credential', 'allow-delete-credential', 'allow-set-credential-enabled', 'allow-save-credential',
     'allow-list-macos-plugins', 'allow-prepare-macos-plugin-install', 'allow-commit-macos-plugin-install',
     'allow-cancel-macos-plugin-install', 'allow-set-macos-plugin-enabled', 'allow-set-macos-plugin-permission',
     'allow-purge-macos-plugin',
@@ -38,7 +38,7 @@ test('Mac production enables only a local main capability and its core commands'
 test('only the Mac main webview may use the two built-in provider services', () => {
   for (const name of ['main', 'find', 'plugin-runtime', 'plugin-panel-content', 'plugin-window-content', 'plugin-window-shell', 'macos-g0', 'macos-g0-overlay', 'macos-screenshot-overlay', 'macos-screenshot-pin-editor']) {
     const { permissions } = read('capabilities/' + name + '.json');
-    for (const permission of ['allow-mac-builtin-share-begin', 'allow-mac-builtin-share-take-translation', 'allow-mac-builtin-take-selection', 'allow-mac-builtin-language-copy', 'allow-mac-builtin-ocr', 'allow-mac-builtin-translate']) {
+    for (const permission of ['allow-unlock-macos-credentials', 'allow-mac-builtin-share-begin', 'allow-mac-builtin-share-take-translation', 'allow-mac-builtin-take-selection', 'allow-mac-builtin-language-copy', 'allow-mac-builtin-ocr', 'allow-mac-builtin-translate']) {
       assert.ok(!permissions.includes(permission), name);
     }
   }

@@ -142,6 +142,7 @@ fn main() {
             "set_find_pinned",
             "set_settings_pinned",
             "validate_youdao_translation",
+            "unlock_macos_credentials",
             "list_credentials",
             "add_credential",
             "save_credential",

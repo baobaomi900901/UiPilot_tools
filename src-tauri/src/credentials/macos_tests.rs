@@ -12,6 +12,7 @@ struct Fake(Arc<Objects>);
 struct Objects {
     items: Mutex<BTreeMap<Address, Vec<u8>>>,
     locked: AtomicBool,
+    refuse_read: AtomicUsize,
     missing_entitlement: AtomicBool,
     put_unconfirmed: AtomicBool,
     calls: AtomicUsize,
@@ -35,6 +36,9 @@ impl Backend for Fake {
     }
     fn get(&self, key: &Address, _: usize) -> KeyResult<Option<SecretBytes>> {
         self.check()?;
+        if self.0.refuse_read.load(Ordering::Relaxed) == self.0.calls.load(Ordering::Relaxed) {
+            return Err(VaultError::InteractionRequired);
+        }
         Ok(self
             .0
             .items
@@ -43,6 +47,13 @@ impl Backend for Fake {
             .get(key)
             .cloned()
             .map(SecretBytes::new))
+    }
+    fn create(&self, key: &Address, value: &SecretBytes) -> KeyResult<()> {
+        self.check()?;
+        let mut items = self.0.items.lock().unwrap();
+        if items.contains_key(key) { return Err(VaultError::Conflict); }
+        items.insert(key.clone(), value.as_bytes().to_vec());
+        Ok(())
     }
     fn put(&self, key: &Address, value: &SecretBytes) -> KeyResult<()> {
         self.check()?;
@@ -127,6 +138,10 @@ fn switching_to_local_credentials_survives_restart_without_accessing_keychain() 
         assert_eq!(entry.storage, CredentialStorage::LocalFile);
 
         drop(store);
+        let local = Store::unified(dir.0.clone(), keychain.clone());
+        local.startup_unlock().unwrap();
+        assert!(local.read_secret(service, CredentialStorage::LocalFile, false).unwrap().is_some());
+        drop(local);
         store = Store::new(dir.0.clone(), keychain.clone());
         let retire: Retire = Arc::new(|| {});
         let request = store.prepare_service(service, &retire, |values| {
@@ -166,7 +181,7 @@ fn login_keychain_survives_process_restart() {
         "com.uipilot.keychain-smoke.{}",
         root.file_name().unwrap().to_str().unwrap()
     );
-    let store = Store::for_host(root.to_owned(), &home, &identifier);
+    let mut store = Store::for_host(root.to_owned(), &home, &identifier);
     assert!(
         store.login_keychain,
         "test executable must have a valid ad-hoc signature"
@@ -174,7 +189,7 @@ fn login_keychain_survives_process_restart() {
     let service = Service::YoudaoTranslation;
     let secret = "uipilot-synthetic-persistence-fixture";
     if child_root.is_some() {
-        let inventory = store.list().unwrap();
+        let inventory = store.unlock().unwrap();
         assert!(inventory.items[0].configured && inventory.items[0].enabled);
         assert_eq!(
             store
@@ -192,6 +207,8 @@ fn login_keychain_survives_process_restart() {
         return;
     }
 
+    // Write the fixture through the legacy backend, then reopen as an upgraded host.
+    store.master = None;
     let added = store
         .add(MutationInput {
             service,
@@ -213,13 +230,18 @@ fn login_keychain_survives_process_restart() {
     let saved = store
         .change_secret(&saved.revision, service, Some(candidate), None)
         .unwrap();
-    let enabled = store
+    store
         .enabled(EnabledInput {
             service,
             enabled: true,
             expected_revision: saved.revision,
         })
         .unwrap();
+    drop(store);
+    let store = Store::for_host(root.to_owned(), &home, &identifier);
+    let enabled = store.unlock().unwrap();
+    let token = store.vault.authorize(owner(service)).unwrap();
+    assert!(!store.vault.contains(&token, "record").unwrap());
     let metadata =
         fs::read(root.join("host-credentials-login-v1/inventory/services.json")).unwrap();
     drop(store);
@@ -231,9 +253,11 @@ fn login_keychain_survives_process_restart() {
         .output();
     // Clear the fixture even when the child fails.
     let store = Store::for_host(root.to_owned(), &home, &identifier);
+    store.unlock().unwrap();
     let removed = store
         .change_secret(&enabled.revision, service, None, None)
         .unwrap();
+    assert!(store.vault.remove_test_master().unwrap());
     assert!(removed.items.is_empty());
     assert!(!String::from_utf8(metadata).unwrap().contains(secret));
     let child = child.unwrap();
@@ -616,4 +640,130 @@ fn ocr_discovery_reads_only_metadata_and_distinguishes_absent_disabled_and_uncer
     store.access(|doc,_| { let r=doc.rows.get_mut(&Service::BaiduOcr).unwrap(); r.pending=true; r.enabled=false; Ok(((),true)) }).unwrap();
     assert_eq!(store.baidu_ocr_disabled_reason(),Some("无法确认百度 OCR 配置，请在设置中检查"));
     assert_eq!(vault.0.calls.load(Ordering::Relaxed), reads);
+}
+
+const FIXTURE: &str = "private-credential-migration-fixture";
+fn seed(store: &Store<Fake>, service: Service) {
+    let added = store.add(MutationInput { service, expected_revision: store.list().unwrap().revision }).unwrap();
+    let input = SaveInput {
+        service, name: "Synthetic".into(), expected_revision: added.revision, storage: None,
+        values: service.fields().iter().map(|key| ((*key).into(), FIXTURE.into())).collect(),
+    };
+    let saved = store.change_secret(&input.expected_revision, service, Some(store.prepare(&input).unwrap()), None).unwrap();
+    store.enabled(EnabledInput { service, expected_revision: saved.revision, enabled: true }).unwrap();
+}
+
+fn use_fixture(store: &Store<Fake>, service: Service) -> Result<(), &'static str> {
+    let retire: Retire = Arc::new(|| {});
+    store.prepare_service(service, &retire, |values| {
+        assert!(values.values().all(|value| value == FIXTURE));
+        Ok(crate::public_plugins::baidu_ocr::form_request("https://example.com", BTreeMap::new()))
+    }).map(|_| ())
+}
+
+#[test]
+fn unified_migrates_once_then_restarts_with_one_read_and_no_provider_prompts() {
+    let dir = Temp::new();
+    let fake = Fake::default();
+    let services = [Service::YoudaoTranslation, Service::BaiduOcr, Service::Deepseek];
+    let legacy = Store::new(dir.0.clone(), fake.clone());
+    for service in services { seed(&legacy, service); }
+    drop(legacy);
+    let store = Store::unified(dir.0.clone(), fake.clone());
+    assert!(use_fixture(&store, SERVICE).is_err());
+    store.startup_unlock().unwrap();
+    let inventory = store.list().unwrap();
+    assert_eq!(inventory.items.len(), 3);
+    assert!(inventory.items.iter().all(|e| e.enabled && e.configured));
+    assert_eq!(fake.0.items.lock().unwrap().len(), 1);
+    drop(store);
+    let before = fake.0.calls.load(Ordering::Relaxed);
+    let store = Store::unified(dir.0.clone(), fake.clone());
+    store.unlock().unwrap();
+    fake.0.locked.store(true, Ordering::Relaxed);
+    store.unlock().unwrap();
+    for service in services {
+        use_fixture(&store, service).unwrap();
+        use_fixture(&store, service).unwrap();
+    }
+    seed(&store, Service::BaiduTranslation);
+    use_fixture(&store, Service::BaiduTranslation).unwrap();
+    assert_eq!(fake.0.calls.load(Ordering::Relaxed), before + 1);
+    let file = dir.0.join("host-credentials-v1/sealed-deepseek/credential.json");
+    let mut data = fs::read(&file).unwrap();
+    assert!(!data.windows(FIXTURE.len()).any(|b| b == FIXTURE.as_bytes()));
+    data[15] ^= 1;
+    fs::write(file, data).unwrap();
+    assert!(use_fixture(&store, SERVICE).is_err());
+}
+
+#[test]
+fn unified_refusal_never_causes_lazy_reads_or_replaces_a_missing_master() {
+    let dir = Temp::new();
+    let fake = Fake::default();
+    let legacy = Store::new(dir.0.clone(), fake.clone());
+    seed(&legacy, SERVICE);
+    let old = legacy.list().unwrap();
+    drop(legacy);
+    let store = Store::unified(dir.0.clone(), fake.clone());
+    fake.0.locked.store(true, Ordering::Relaxed);
+    assert!(store.unlock().is_err());
+    let calls = fake.0.calls.load(Ordering::Relaxed);
+    assert_eq!(store.list().unwrap(), old);
+    assert!(use_fixture(&store, SERVICE).is_err());
+    assert!(store.prepare(&save_input(&old.revision, "")).is_err());
+    assert!(store.prepare(&save_input(&old.revision, "full-replacement")).is_err());
+    assert!(store.change_secret(&old.revision, SERVICE, None, None).is_err());
+    assert_eq!(store.list().unwrap(), old);
+    assert_eq!(calls, fake.0.calls.load(Ordering::Relaxed));
+    fake.0.locked.store(false, Ordering::Relaxed);
+    store.unlock().unwrap();
+    use_fixture(&store, SERVICE).unwrap();
+    drop(store);
+    fake.0.items.lock().unwrap().clear();
+    let store = Store::unified(dir.0.clone(), fake.clone());
+    assert!(store.unlock().is_err());
+    assert!(fake.0.items.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unified_interrupted_migration_preserves_original_and_resumes_remaining_items() {
+    let dir = Temp::new();
+    let fake = Fake::default();
+    let legacy = Store::new(dir.0.clone(), fake.clone());
+    seed(&legacy, Service::YoudaoTranslation);
+    seed(&legacy, SERVICE);
+    drop(legacy);
+    let store = Store::unified(dir.0.clone(), fake.clone());
+    // First migration creates, verifies, then migrates one entry before the next read is denied.
+    fake.0.refuse_read.store(fake.0.calls.load(Ordering::Relaxed) + 6, Ordering::Relaxed);
+    assert_eq!(store.unlock().unwrap_err().code, "keychainLocked");
+    let before = fake.0.calls.load(Ordering::Relaxed);
+    use_fixture(&store, Service::YoudaoTranslation).unwrap();
+    assert!(use_fixture(&store, SERVICE).is_err());
+    assert_eq!(fake.0.calls.load(Ordering::Relaxed), before);
+    assert_eq!(fake.0.items.lock().unwrap().len(), 2);
+    store.unlock().unwrap();
+    assert_eq!(fake.0.calls.load(Ordering::Relaxed), before + 2);
+    assert_eq!(fake.0.items.lock().unwrap().len(), 1);
+    use_fixture(&store, SERVICE).unwrap();
+}
+
+#[test]
+fn unified_failed_local_write_keeps_the_legacy_credential_recoverable() {
+    let dir = Temp::new();
+    let fake = Fake::default();
+    let legacy = Store::new(dir.0.clone(), fake.clone());
+    seed(&legacy, SERVICE);
+    let inventory = legacy.list().unwrap();
+    drop(legacy);
+    let store = Store::unified(dir.0.clone(), fake.clone());
+    let blocked = dir.0.join("host-credentials-v1/sealed-deepseek");
+    fs::write(&blocked, "not a directory").unwrap();
+    assert!(store.unlock().is_err());
+    assert_eq!(store.list().unwrap(), inventory);
+    assert_eq!(fake.0.items.lock().unwrap().len(), 2);
+    fs::remove_file(&blocked).unwrap();
+    store.unlock().unwrap();
+    use_fixture(&store, SERVICE).unwrap();
 }

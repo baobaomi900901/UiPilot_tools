@@ -19,7 +19,7 @@ beforeEach(() => {
 })
 afterEach(async () => { await act(async () => cleanups.splice(0).forEach((cleanup) => cleanup())); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals() })
 async function setup(initial = inventory(), unavailable = false, guardedTab = false, mac = false) {
-  const client = { list: vi.fn(async () => initial), add: vi.fn<CredentialClient['add']>(async () => initial), save: vi.fn<CredentialClient['save']>(async () => initial), remove: vi.fn<CredentialClient['remove']>(async () => inventory([], '2')), setEnabled: vi.fn<CredentialClient['setEnabled']>(async () => initial) } satisfies CredentialClient
+  const client = { unlock: vi.fn(async () => initial), list: vi.fn(async () => initial), add: vi.fn<CredentialClient['add']>(async () => initial), save: vi.fn<CredentialClient['save']>(async () => initial), remove: vi.fn<CredentialClient['remove']>(async () => inventory([], '2')), setEnabled: vi.fn<CredentialClient['setEnabled']>(async () => initial) } satisfies CredentialClient
   const host = document.createElement('div'); document.body.append(host); const root = createRoot(host)
   const ref = createRef<CredentialSettingsHandle>(); const status = vi.fn(); const leave = vi.fn()
   await act(async () => root.render(<ConfigProvider theme={{ token: { motion: false } }}><div onFocusCapture={(event) => {
@@ -35,11 +35,24 @@ async function input(label: string, value: string) {
 }
 
 describe('CredentialSettings', () => {
+  it('only retries authorization on an explicit Mac action and permits retry after cancellation', async () => {
+    const { client, status } = await setup(inventory(), false, false, true)
+    await click(button('刷新密钥配置'))
+    expect(client.unlock).not.toHaveBeenCalled()
+    client.unlock.mockRejectedValueOnce({ code: 'keychainLocked' })
+    await click(button('授权密钥'))
+    expect(status.mock.lastCall?.[0].tone).toBe('error')
+    expect(client.unlock).toHaveBeenCalledOnce()
+    await click(button('授权密钥'))
+    expect(status.mock.lastCall?.[0].tone).toBe('success')
+    expect(client.unlock).toHaveBeenCalledTimes(2)
+  })
   it('loads persisted entries in the three groups and prevents unconfigured enable', async () => {
     const { host } = await setup()
     expect([...host.querySelectorAll('h3')].map((node) => node.textContent)).toEqual(['翻译 / Translation', '文字识别 / OCR', '大模型 / LLM'])
     expect(button('启用有道翻译').disabled).toBe(true)
     expect(host.textContent).not.toContain('有道 OCR')
+    expect(host.textContent).not.toContain('授权密钥')
   })
   it('shows a static unavailable error when there is no credential client', async () => {
     const { host } = await setup(inventory(), true)

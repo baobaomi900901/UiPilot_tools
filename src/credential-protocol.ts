@@ -10,6 +10,7 @@ export interface CredentialEntry {
 }
 export interface CredentialInventory { revision: string; items: CredentialEntry[] }
 export interface CredentialClient {
+  unlock?(): Promise<CredentialInventory>
   list(): Promise<CredentialInventory>
   add(input: { service: CredentialService; expectedRevision: string }): Promise<CredentialInventory>
   save(input: { service: CredentialService; name: string; values: Record<string, string>; expectedRevision: string; storage?: CredentialStorage }): Promise<CredentialInventory>

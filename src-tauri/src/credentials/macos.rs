@@ -1,4 +1,6 @@
 use super::*;
+#[path = "macos_unlock.rs"]
+mod unlock;
 use crate::macos_keychain::{
     Backend, Error as VaultError, HostService, NativeKeychain, Owner, SecretBytes, Vault,
 };
@@ -12,12 +14,16 @@ use tauri::{Manager, WebviewWindow};
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    master_id: Option<[u8; 32]>,
     revision: u64,
     rows: BTreeMap<Service, Row>,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sealed: bool,
     name: String,
     enabled: bool,
     saved: Option<u64>,
@@ -71,6 +77,7 @@ pub(crate) struct Store<B: Backend> {
     path: PathBuf,
     login_keychain: bool,
     vault: Vault<B>,
+    master: Option<std::sync::OnceLock<SecretBytes>>,
     state: Mutex<State>,
 }
 type NativeStore = Arc<Store<NativeKeychain>>;
@@ -79,7 +86,7 @@ impl Store<NativeKeychain> {
     pub(crate) fn for_host(path: PathBuf, home: &Path, identifier: &str) -> Self {
         let backend = NativeKeychain::for_host_credentials(home, identifier);
         let login_keychain = backend.uses_login_keychain();
-        let mut store = Self::new(path, backend);
+        let mut store = Self::unified(path, backend);
         store.login_keychain = login_keychain;
         store
     }
@@ -108,12 +115,21 @@ fn vault_error(error: VaultError) -> Error {
     }
 }
 impl<B: Backend> Store<B> {
-    pub(crate) fn new(path: PathBuf, backend: B) -> Self {
+    #[cfg(test)]
+    fn new(path: PathBuf, backend: B) -> Self {
+        // Legacy fixture constructor. Production always starts in unified mode.
+        let mut store = Self::unified(path, backend);
+        store.master = None;
+        store
+    }
+
+    fn unified(path: PathBuf, backend: B) -> Self {
         Self {
             path,
             login_keychain: false,
             uses: Mutex::default(),
             vault: Vault::new(backend),
+            master: Some(Default::default()),
             state: Mutex::new(State {
                 file: None,
                 writing: false,
@@ -130,12 +146,17 @@ impl<B: Backend> Store<B> {
         operation(file, &host_service(service).name().to_ascii_lowercase())
             .map_err(|_| VaultError::Unavailable)
     }
-    fn read_secret(&self, service: Service, storage: CredentialStorage) -> Result<Option<SecretBytes>, VaultError> {
+    fn read_secret(&self, service: Service, storage: CredentialStorage, sealed: bool) -> Result<Option<SecretBytes>, VaultError> {
         match storage {
             CredentialStorage::LocalFile => self.with_local(service, HostCredentialMetadata::read_local),
-            CredentialStorage::Keychain => {
+            #[cfg(test)]
+            CredentialStorage::Keychain if self.master.is_none() => {
                 let token = self.vault.authorize(owner(service))?;
                 self.vault.read(&token, "record")
+            }
+            CredentialStorage::Keychain => {
+                if !sealed { return Err(VaultError::InteractionRequired); }
+                self.read_sealed(service)
             }
         }
     }
@@ -146,12 +167,15 @@ impl<B: Backend> Store<B> {
         bytes: Option<&SecretBytes>,
     ) -> Result<(), VaultError> {
         if storage == CredentialStorage::Keychain {
-            let token = self.vault.authorize(owner(service))?;
-            match bytes {
-                Some(bytes) => self.vault.write(&token, "record", bytes)?,
-                None => { self.vault.delete(&token, "record")?; }
+            #[cfg(test)]
+            if self.master.is_none() {
+                let token = self.vault.authorize(owner(service))?;
+                return match bytes {
+                    Some(bytes) => self.vault.write(&token, "record", bytes),
+                    None => self.vault.delete(&token, "record").map(|_| ()),
+                };
             }
-            return Ok(());
+            return self.write_sealed(service, bytes);
         } else if let Some(bytes) = bytes {
             return self.with_local(service, |file, owner| file.write_local(owner, bytes))
                 .map_err(|_| VaultError::MutationUnconfirmed);
@@ -247,7 +271,7 @@ impl<B: Backend> Store<B> {
             &'static str,
         >,
     ) -> Result<crate::public_plugins::network::PluginNetworkRequest, &'static str> {
-        let version = |doc: &Document| -> Result<(u64, CredentialStorage), Error> {
+        let version = |doc: &Document| -> Result<(u64, CredentialStorage, bool), Error> {
             let unavailable = |code| Error {
                 code,
                 message: "Service credential is unavailable",
@@ -265,16 +289,16 @@ impl<B: Backend> Store<B> {
             if !row.enabled {
                 return Err(unavailable("credentialDisabled"));
             }
-            Ok((saved, row.storage))
+            Ok((saved, row.storage, row.sealed))
         };
-        let (revision, (saved, storage)) = self
+        let (revision, (saved, storage, sealed)) = self
             .access(|doc, _| Ok(((doc.revision, version(doc)?), false)))
             .map_err(|e| match e.code {
                 "credentialNotConfigured" | "credentialDisabled" => e.code,
                 _ => "credentialUnavailable",
             })?;
         let bytes = self
-            .read_secret(service, storage)
+            .read_secret(service, storage, sealed)
             .map_err(|_| "credentialUnavailable")?
             .ok_or("credentialUnavailable")?;
         let stored: SecretRecord =
@@ -288,7 +312,7 @@ impl<B: Backend> Store<B> {
         }
         let request = prepare(&stored.record.values)?;
         self.access(|doc, _| {
-            if doc.revision != revision || version(doc)? != (saved, storage) {
+            if doc.revision != revision || version(doc)? != (saved, storage, sealed) {
                 return Err(Error::stale());
             }
             let mut uses = self.uses.lock().map_err(|_| Error::storage())?;
@@ -339,6 +363,7 @@ impl<B: Backend> Store<B> {
             doc.rows.insert(
                 input.service,
                 Row {
+                    sealed: false,
                     name: input.service.default_name().into(),
                     enabled: false,
                     saved: None,
@@ -386,11 +411,21 @@ impl<B: Backend> Store<B> {
                 return Err(Error::stale());
             }
             let row = doc.rows.get_mut(&service).ok_or_else(Error::missing)?;
+            let target = requested_storage.unwrap_or(row.storage);
+            self.require_unlocked(target)?;
+            // Never report a successful deletion while leaving an unmigrated login item behind.
+            if self.master.is_some() && candidate.is_none() && row.storage == CredentialStorage::Keychain
+                && row.saved.is_some() && !row.pending && !row.sealed
+            {
+                return Err(vault_error(VaultError::InteractionRequired));
+            }
             let previous = row.clone();
             self.retire(service)?;
             row.enabled = false;
             row.pending = true;
-            row.storage = requested_storage.unwrap_or(row.storage);
+            row.storage = target;
+            row.sealed = self.master.is_some() && target == CredentialStorage::Keychain;
+            if row.sealed { doc.master_id = self.master_id(); }
             doc.revision = doc.revision.checked_add(1).ok_or_else(Error::storage)?;
             *writing = true;
             Ok(((doc.revision, previous, row.storage), true))
@@ -399,6 +434,7 @@ impl<B: Backend> Store<B> {
             let saving = candidate.is_some();
             let mutation = if let Some(record) = candidate {
                 let row = Row {
+                    sealed: self.master.is_some() && storage == CredentialStorage::Keychain,
                     name: record.name.clone(),
                     enabled: record.enabled,
                     saved: Some(pending),
@@ -417,6 +453,10 @@ impl<B: Backend> Store<B> {
             } else {
                 self.write_or_delete_secret(service, storage, None).map(|()| None)
             }.and_then(|row| {
+                if storage == CredentialStorage::LocalFile && previous.sealed {
+                    self.with_local(service, |file, name| file.delete_local(&format!("sealed-{name}")))
+                        .map_err(|_| VaultError::MutationUnconfirmed)?;
+                }
                 // Discard a prior local copy only after the Keychain mutation succeeds.
                 if storage == CredentialStorage::Keychain
                     && (previous.storage == CredentialStorage::LocalFile || previous.pending)
@@ -461,11 +501,20 @@ impl<B: Backend> Store<B> {
         self.state.lock().map_err(|_| Error::storage())?.writing = false;
         result
     }
+    fn require_unlocked(&self, storage: CredentialStorage) -> Result<(), Error> {
+        if storage == CredentialStorage::Keychain
+            && self.master.as_ref().is_some_and(|cell| cell.get().is_none())
+        {
+            return Err(vault_error(VaultError::InteractionRequired));
+        }
+        Ok(())
+    }
     fn prepare(&self, input: &SaveInput) -> Result<Record, Error> {
         if !valid_name(&input.name) || !valid_values(input.service, &input.values) {
             return Err(Error::invalid_input());
         }
         let row = self.snapshot(&input.expected_revision, input.service)?;
+        self.require_unlocked(input.storage.unwrap_or(row.storage))?;
         let storage_changed = input.storage.is_some_and(|target| target != row.storage);
         let mut candidate = Record {
             service: input.service,
@@ -483,7 +532,7 @@ impl<B: Backend> Store<B> {
                 .any(|k| input.values.get(*k).is_none_or(String::is_empty))
         {
             let bytes = self
-                .read_secret(input.service, row.storage)
+                .read_secret(input.service, row.storage, row.sealed)
                 .map_err(|error| if row.storage == CredentialStorage::LocalFile { Error::storage() } else { vault_error(error) })?
                 .ok_or_else(Error::missing)?;
             let mut old: SecretRecord =
@@ -523,6 +572,11 @@ async fn work<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(job)
         .await
         .map_err(|_| Error::storage())?
+}
+#[tauri::command]
+pub(crate) async fn unlock_macos_credentials(window: WebviewWindow) -> Result<Inventory, Error> {
+    let store = trusted(&window)?;
+    work(move || store.unlock()).await
 }
 #[tauri::command]
 pub(crate) async fn list_credentials(window: WebviewWindow) -> Result<Inventory, Error> {

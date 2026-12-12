@@ -34,6 +34,7 @@ export function createCredentialClient(invoke: (command: string, args?: Record<s
     return parsed
   }
   return {
+    unlock: () => request('unlock_macos_credentials'),
     list: () => request('list_credentials'),
     add: (input) => request('add_credential', input),
     save: (input) => request('save_credential', input),

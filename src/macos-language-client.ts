@@ -27,7 +27,7 @@ const serviceErrors: Record<string, string> = {
   expiredRequest: '本次操作已失效，请重新打开命令。',
   featureDisabled: '此功能已在设置中关闭。',
   credentialNotConfigured: '请先在设置的服务凭据中配置服务密钥。',
-  credentialUnavailable: '无法读取服务密钥，请在设置中检查凭据。',
+  credentialUnavailable: '无法读取服务密钥，请在「设置 → 密钥配置」中点击「授权密钥」。',
   credentialDisabled: '服务密钥已停用，请在设置中启用。',
   networkTimeout: '服务请求超时，请重试。',
   networkFailure: '无法连接服务，请检查网络后重试。',
