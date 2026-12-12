@@ -16,6 +16,7 @@ class LocalHub:
         self.current = None
         self.records = {}
         self.uploads = []
+        self.deleted = []
         self.promotions = self.publications = 0
         self.break_upload = False
         self.corrupt = False
@@ -47,7 +48,14 @@ class LocalHub:
         if self.break_upload and self.uploads:
             raise OSError("network")
         self.uploads.append(path.name)
-        self.records[rid]["assets"].append({"name": path.name, "data": path.read_bytes()})
+        self.records[rid]["assets"].append({"name": path.name, "data": path.read_bytes(),
+                                             "id": len(self.uploads), "state": "uploaded",
+                                             "size": path.stat().st_size})
+
+    def delete_asset(self, asset_id):
+        self.deleted.append(asset_id)
+        for record in self.records.values():
+            record["assets"] = [a for a in record["assets"] if a["id"] != asset_id]
 
     def read(self, record, name, size, *, public=False, latest=False):
         if latest:
@@ -147,6 +155,144 @@ class GithubTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_batch(True)
         self.assertEqual(self.hub.publications, 0)
+
+    def old_latest(self):
+        prior = self.hub.create(dict(self.batch, tag="v1.2.2"))
+        prior.update(draft=False, assets=[{"name": "latest.json", "data": b"previous"}])
+        self.hub.current = prior
+        self.batch["baseline"], _ = baseline(self.hub, "latest.json", False)
+        save(self.directory, self.batch)
+        self.run_batch()
+        original = self.hub.read
+        def delayed(record, name, size, *, public=False, latest=False):
+            if latest and self.hub.promotions:
+                return self.cached()
+            return original(record, name, size, public=public, latest=latest)
+        self.hub.read = delayed
+        self.cached = Mock(return_value=b"previous")
+        return prior
+
+    @patch("github_releases.time.sleep")
+    def test_old_cdn_manifest_retries_reads_without_republishing(self, sleep):
+        self.old_latest()
+        self.cached.side_effect = [b"previous", b"previous", b"latest.json"]
+        self.assertEqual(self.run_batch(True), "latest")
+        delays = [call.args[0] for call in sleep.call_args_list]
+        self.assertEqual(len(delays), 2)
+        self.assertGreater(delays[1], delays[0])
+        self.assertEqual((self.hub.publications, self.hub.promotions), (1, 1))
+
+    @patch("github_releases.time.sleep")
+    def test_cdn_timeout_and_recovery_never_repeat_switch(self, sleep):
+        self.old_latest()
+        with self.assertRaisesRegex(ValueError, "resume"):
+            self.run_batch(True)
+        self.assertEqual(load(self.directory)["phase"], "switching")
+        total = sum(call.args[0] for call in sleep.call_args_list)
+        self.assertTrue(180 <= total <= 240)
+        self.cached.return_value = b"latest.json"
+        self.assertEqual(self.run_batch(), "latest")
+        self.assertEqual((self.hub.publications, self.hub.promotions), (1, 1))
+
+    @patch("github_releases.time.sleep")
+    def test_latest_unknown_bytes_or_api_drift_stop_immediately(self, sleep):
+        prior = self.old_latest()
+        self.cached.return_value = b"not a known manifest"
+        with self.assertRaises(ValueError):
+            self.run_batch(True)
+        sleep.assert_not_called()
+        self.cached.return_value = b"previous"
+        sleep.side_effect = lambda _: setattr(self.hub, "current", prior)
+        with self.assertRaises(ValueError):
+            self.run_batch()
+        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(self.hub.promotions, 1)
+
+    def interrupt_upload(self):
+        self.hub.break_upload = True
+        with self.assertRaises(OSError):
+            self.run_batch()
+        self.hub.break_upload = False
+        starter = {"name": "latest.json", "id": 45, "size": 0, "data": b"", "state": "starter"}
+        self.hub.get(1)["assets"].append(starter)
+        return starter
+
+    def test_retry_only_the_empty_unacknowledged_draft_starter(self):
+        self.interrupt_upload()
+        self.assertEqual(self.run_batch(), "draft")
+        self.assertEqual(self.hub.deleted, [45])
+        self.assertEqual(self.hub.uploads, ["app.exe", "latest.json"])
+        self.assertEqual(self.hub.publications, 0)
+        self.assertEqual(self.run_batch(), "draft")
+        self.assertEqual(self.hub.deleted, [45])
+
+    def test_reject_inconsistent_assets_or_changed_draft_before_delete(self):
+        starter = self.interrupt_upload()
+        original = starter.copy()
+        for delta in ({"size": 1}, {"state": "uploaded"}, {"state": "unknown"}, {"id": 1},
+                      {"id": None}, {"size": None}, {"name": "foreign"}):
+            starter.update({**original, **delta})
+            with self.subTest(delta=delta), self.assertRaises(ValueError):
+                self.run_batch()
+        starter.update(original)
+        record = self.hub.get(1)
+        for change in ({"target_commitish": "bad"}, {"tag_name": "bad"}, {"body": "bad"},
+                       {"draft": False}, {"id": 23}):
+            with self.subTest(change=change), patch.dict(record, change), self.assertRaises(ValueError):
+                self.run_batch()
+        self.assertEqual(self.hub.deleted, [])
+        self.assertEqual(self.hub.uploads, ["app.exe"])
+
+    def test_draft_or_asset_changed_immediately_before_delete(self):
+        self.interrupt_upload()
+        current = self.hub.get(1)
+        for changed in [dict(current, draft=False), dict(current, assets=[
+                current["assets"][0], dict(current["assets"][1], state="uploaded")])]:
+            self.hub.get = Mock(side_effect=[current, changed])
+            with self.assertRaises(ValueError):
+                self.run_batch()
+        self.assertEqual(self.hub.deleted, [])
+        self.assertEqual(self.hub.uploads, ["app.exe"])
+
+    def test_starter_with_missing_or_tampered_acknowledged_asset_is_not_deleted(self):
+        starter = self.interrupt_upload()
+        record = self.hub.get(1)
+        acknowledged = record["assets"][0]
+        for others in [[], [dict(acknowledged, data=b"invalid")]]:
+            record["assets"] = [*others, starter]
+            with self.assertRaises(ValueError):
+                self.run_batch()
+        self.assertEqual(self.hub.deleted, [])
+        self.assertEqual(self.hub.uploads, ["app.exe"])
+
+    def test_lost_starter_delete_response_resume_reconciles_before_upload(self):
+        self.interrupt_upload()
+        delete = self.hub.delete_asset
+        def missing_reply(asset_id):
+            delete(asset_id)
+            raise OSError("lost")
+        self.hub.delete_asset = missing_reply
+        with self.assertRaises(OSError):
+            self.run_batch()
+        self.assertEqual(self.hub.uploads, ["app.exe"])
+        self.assertEqual(self.run_batch(), "draft")
+        self.assertEqual(self.hub.deleted, [45])
+        self.assertEqual(self.hub.uploads, ["app.exe", "latest.json"])
+
+    def test_delete_asset_204_and_lost_reply_never_repeats_write(self):
+        hub = GitHub("example/app", "test")
+        hub.opener = MagicMock()
+        response = hub.opener.open.return_value.__enter__.return_value
+        response.status = 204
+        response.read.return_value = b""
+        hub.delete_asset(45)
+        req = hub.opener.open.call_args.args[0]
+        self.assertEqual(req.get_method(), "DELETE")
+        self.assertEqual(req.full_url, "https://api.github.com/repos/example/app/releases/assets/45")
+        hub.opener.open.side_effect = TimeoutError()
+        with self.assertRaises(OSError):
+            hub.delete_asset(45)
+        self.assertEqual(hub.opener.open.call_count, 2)
 
     def test_conflicting_tag_created_during_review_blocks_publication(self):
         self.run_batch()

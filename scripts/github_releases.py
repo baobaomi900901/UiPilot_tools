@@ -13,6 +13,7 @@ from uuid import uuid4
 import package
 
 MANIFEST_LIMIT = 1024 * 1024
+LATEST_DELAYS = (5, 10, 20, 30, 30, 30, 30, 30)
 
 
 class SafeRedirect(HTTPRedirectHandler):
@@ -49,6 +50,8 @@ class GitHub:
         for attempt in range(attempts):
             try:
                 with self.opener.open(request, timeout=120) as response:
+                    if method == "DELETE" and response.status == 204:
+                        return None
                     cap = limit or 8 * 1024 * 1024
                     data = response.read(cap + 1)
                     if len(data) > cap:
@@ -108,6 +111,9 @@ class GitHub:
         self.request(f"/releases/{int(rid)}/assets?name={quote(path.name)}",
                      method="POST", upload=True, body=path.read_bytes())
 
+    def delete_asset(self, asset_id):
+        self.request(f"/releases/assets/{int(asset_id)}", method="DELETE")
+
     def read(self, record, name, size, *, public=False, latest=False):
         if public:
             prefix = "latest/download" if latest else "download/" + quote(record["tag_name"], safe="")
@@ -146,14 +152,86 @@ def baseline(hub, name, initialize, *, own=None):
     return {"id": record["id"], "tag": record["tag_name"], "sha256": hashlib.sha256(data).hexdigest()}, data
 
 
+def confirm_latest(hub, batch):
+    """Wait only for known stale CDN bytes. Never retry the promotion itself."""
+    name = batch["manifest"]
+    expected = batch["assets"][name]["sha256"]
+    previous = (batch["baseline"] or {}).get("sha256")
+    for delay in (*LATEST_DELAYS, None):
+        record = hub.latest()
+        if (not record or record["id"] != batch["releaseId"] or record["tag_name"] != batch["tag"]
+                or record["draft"] or record["prerelease"]):
+            raise ValueError("Latest 切换结果待核对，请使用 resume")
+        fixed = hub.read(record, name, MANIFEST_LIMIT, public=True)
+        if not fixed or hashlib.sha256(fixed).hexdigest() != expected:
+            raise ValueError("固定清单与发布批次不一致")
+        data = hub.read(record, name, MANIFEST_LIMIT, public=True, latest=True)
+        if data == fixed:
+            return
+        if not data or hashlib.sha256(data).hexdigest() != previous:
+            raise ValueError("Latest 入口与固定附件不一致，请使用 resume 核对")
+        if delay is None:
+            raise ValueError("Latest 入口仍返回上一批次清单，请稍后使用 resume 核对")
+        print(f"Latest 入口仍返回旧清单，{delay} 秒后再次核验。", flush=True)
+        time.sleep(delay)
+
+
+def draft_assets(batch, record):
+    if (record["id"] != batch["releaseId"] or record["draft"] is not True
+            or record["prerelease"] is not False or record["tag_name"] != batch["tag"]
+            or record["target_commitish"] != batch["target"] or record["body"] != batch["body"]):
+        raise ValueError("远端草稿身份或内容已改变")
+    present = {}
+    starter = None
+    ids = set()
+    for asset in record["assets"]:
+        name, asset_id = asset["name"], asset.get("id")
+        if (name not in batch["assets"] or name in present or (starter and name == starter[0])
+                or type(asset_id) is not int or asset_id <= 0 or asset_id in ids):
+            raise ValueError("草稿附件身份异常")
+        ids.add(asset_id)
+        if (asset.get("state") == "uploaded" and type(asset.get("size")) is int
+                and asset["size"] == batch["assets"][name]["size"]):
+            present[name] = asset_id
+        elif (batch["phase"] == "uploading" and not starter and name not in batch.get("uploaded", [])
+              and asset.get("state") == "starter" and type(asset.get("size")) is int and asset["size"] == 0):
+            starter = (name, asset_id)
+        else:
+            raise ValueError(f"草稿附件状态或大小异常 {name}")
+    return present, starter
+
+
+def reconcile_draft(hub, batch, record):
+    present, starter = draft_assets(batch, record)
+    if starter:
+        # A failed POST can leave an empty reservation. Only remove that exact ID
+        # while the release is still our draft and all other assets match.
+        if not set(batch.get("uploaded", [])).issubset(present):
+            raise ValueError("草稿缺少已上传附件，停止清理")
+        for name in present:
+            check_asset(hub, record, name, batch["assets"][name], False)
+        rid = batch["releaseId"]
+        if (hub.tag_target(batch["tag"]) not in (None, batch["target"])
+                or draft_assets(batch, hub.get(rid)) != (present, starter)):
+            raise ValueError("草稿已改变，停止清理未完成的附件")
+        hub.delete_asset(starter[1])
+        if draft_assets(batch, hub.get(rid)) != (present, None):
+            raise ValueError("草稿附件清理结果待核对，请使用 resume")
+    return set(present)
+
+
+def check_asset(hub, record, name, expected, public):
+    data = hub.read(record, name, expected["size"], public=public)
+    if len(data) != expected["size"] or hashlib.sha256(data).hexdigest() != expected["sha256"]:
+        raise ValueError(f"附件核验失败 {name}")
+
+
 def check_assets(hub, batch, record, public):
     names = [a["name"] for a in record["assets"]]
     if sorted(names) != sorted(batch["assets"]):
         raise ValueError("附件列表与批次不一致")
     for name, expected in batch["assets"].items():
-        data = hub.read(record, name, expected["size"], public=public)
-        if len(data) != expected["size"] or hashlib.sha256(data).hexdigest() != expected["sha256"]:
-            raise ValueError(f"附件核验失败 {name}")
+        check_asset(hub, record, name, expected, public)
 
 
 def advance(hub, directory, batch, confirm=False):
@@ -193,18 +271,16 @@ def advance(hub, directory, batch, confirm=False):
     if record["tag_name"] != batch["tag"] or record["prerelease"]:
         raise ValueError("远端发布身份已改变")
     if record["draft"]:
-        if record["target_commitish"] != batch["target"] or record["body"] != batch["body"]:
-            raise ValueError("远端草稿内容已改变")
         unchanged()
-        present = {a["name"] for a in record["assets"]}
-        if not present.issubset(batch["assets"]):
-            raise ValueError("草稿中存在额外附件")
+        present = reconcile_draft(hub, batch, record)
         for name in batch["assets"]:
             if name not in present:
                 hub.upload(rid, directory / name)
                 present.add(name)
                 stage("uploading", uploaded=sorted(present))
-        check_assets(hub, batch, hub.get(rid), False)
+        record = hub.get(rid)
+        draft_assets(batch, record)
+        check_assets(hub, batch, record, False)
         stage("draft")
         if not confirm:
             return "draft"
@@ -231,9 +307,6 @@ def advance(hub, directory, batch, confirm=False):
         unchanged(rid)
         stage("switching")
         hub.change(rid, latest=True)
-    expected = {"id": rid, "tag": batch["tag"], "sha256": batch["assets"][batch["manifest"]]["sha256"]}
-    actual, _ = baseline(hub, batch["manifest"], False)
-    if actual != expected:
-        raise ValueError("Latest 切换结果待核对，请使用 resume")
+    confirm_latest(hub, batch)
     stage("latest", link=record["html_url"])
     return "latest"

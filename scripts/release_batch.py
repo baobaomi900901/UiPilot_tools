@@ -199,7 +199,7 @@ def app_assets(root, directory, hub, base, raw, args):
     return old, [{"version": version, "notes": args.notes}]
 
 
-def verify_batch(directory, batch):
+def verify_batch(directory, batch, *, hub=None):
     channel = batch["channel"]
     raw = (directory / MANIFESTS[channel]).read_bytes()
     if len(raw) > github.MANIFEST_LIMIT:
@@ -227,6 +227,15 @@ def verify_batch(directory, batch):
         if (directory.name != batch["tag"] or data["batchId"] != batch["tag"]
                 or not changes or len(changes) != len(expected)):
             raise ValueError("目录批次不一致")
+        # The verified catalog fixes the repository, tag, file name and digest.
+        # A new single-plugin release must not strand users of the other plugins.
+        if hub is not None:
+            if hub.repo != batch["repo"]:
+                raise ValueError("插件仓库已改变")
+            for item in data["plugins"]:
+                tag, name = item["url"].split("/")[-2:]
+                if tag != batch["tag"]:
+                    github.check_asset(hub, {"tag_name": tag}, name, item, public=True)
         for item in changes:
             name = item.pop("url").split("/")[-1]
             path = directory / name
@@ -406,7 +415,7 @@ def run_release(args, root, store, build_plugins):
         if batch["repo"] != hub.repo or batch["channel"] != args.channel or batch["manifest"] != MANIFESTS[args.channel]:
             raise ValueError("发布仓库或通道已改变")
         if not preparing:
-            verify_batch(directory, batch)
+            verify_batch(directory, batch, hub=hub)
         print(f"批次 {directory.name}")
         print(json.dumps(batch, ensure_ascii=False, indent=2))
         confirm = args.action == "publish"

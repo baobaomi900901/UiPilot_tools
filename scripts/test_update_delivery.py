@@ -144,6 +144,23 @@ class DeliveryTests(unittest.TestCase):
             self.deliver(self.plugins, ids=[self.notes])
         self.assertEqual(self.plugins.publications, 3)
 
+    def test_retained_plugins_must_still_match_the_public_archive(self):
+        first = self.deliver(self.plugins, ids=list(release.OFFICIAL))
+        self.source(self.notes, "1.0.1", "1.0.0")
+        second = self.deliver(self.plugins, ids=[self.notes])
+        batch = github.load(second)
+        retained = next(a for a in self.plugins.records[1]["assets"] if "pomodoro" in a["name"])
+        def download(record, name, size, *, public=False, latest=False):
+            self.assertTrue(public and not latest)
+            self.assertEqual(record["tag_name"], first.name)
+            return next(a["data"] for a in self.plugins.records[1]["assets"] if a["name"] == name)
+        with patch.object(self.plugins, "read", side_effect=download) as fetch:
+            release.verify_batch(second, batch, hub=self.plugins)
+            self.assertEqual(fetch.call_count, len(release.OFFICIAL) - 1)
+            retained["data"] = bytes(len(retained["data"]))
+            with self.assertRaisesRegex(ValueError, "pomodoro"):
+                release.verify_batch(second, batch, hub=self.plugins)
+
     def test_invalid_second_archive_stops_before_draft(self):
         original = self.pack
         def corrupt(sources):
