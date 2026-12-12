@@ -110,8 +110,18 @@ pub(crate) fn commit_with_backup(
 }
 
 pub(crate) fn replace_current(path: &Path, bytes: &[u8]) -> Result<(), AtomicFileError> {
+    replace_parts_if(path, &[bytes], || true)
+}
+
+// Keep large update packages in one buffer. The final policy check happens
+// after the durable write and before the atomic publication point.
+pub(crate) fn replace_parts_if(path: &Path, parts: &[&[u8]], publish: impl FnOnce() -> bool) -> Result<(), AtomicFileError> {
     let candidate_temp = sibling_temp(path, "temp");
-    if write_synced(&candidate_temp, bytes).is_err() {
+    if write_parts_synced(&candidate_temp, parts).is_err() {
+        return Err(AtomicFileError::CandidateWrite);
+    }
+    if !publish() {
+        remove_temp(&candidate_temp);
         return Err(AtomicFileError::CandidateWrite);
     }
     if replace_file(&candidate_temp, path, replace_flags()).is_err() {
@@ -173,8 +183,12 @@ fn sibling_temp(destination: &Path, label: &str) -> PathBuf {
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_parts_synced(path, &[bytes])
+}
+
+fn write_parts_synced(path: &Path, parts: &[&[u8]]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    let result = parts.iter().try_for_each(|part| file.write_all(part)).and_then(|_| file.sync_all());
     drop(file);
     if result.is_err() {
         remove_temp(path);

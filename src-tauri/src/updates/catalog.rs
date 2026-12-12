@@ -90,12 +90,18 @@ fn batch_tag(tag: &str) -> bool {
     let Some((date, number)) = tag.strip_prefix("plugins-").and_then(|s| s.split_once('-')) else {
         return false;
     };
-    date.len() == 8 && number.len() >= 2 && date.bytes().chain(number.bytes()).all(|c| c.is_ascii_digit())
+    date.len() == 8
+        && number.len() >= 2
+        && date
+            .bytes()
+            .chain(number.bytes())
+            .all(|c| c.is_ascii_digit())
 }
 
 impl Catalog {
     pub(super) fn accepts(&self, next: &Self) -> bool {
-        next.sequence > self.sequence || (next.sequence == self.sequence && next.digest == self.digest)
+        next.sequence > self.sequence
+            || (next.sequence == self.sequence && next.digest == self.digest)
     }
 }
 
@@ -137,7 +143,12 @@ pub(super) fn verify(bytes: &[u8], key: &str, repo: &str) -> Result<Catalog> {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             || !entry.supported_platforms.iter().any(|p| p == "windows")
-            || entry.supported_platforms.iter().collect::<HashSet<_>>().len() != entry.supported_platforms.len()
+            || entry
+                .supported_platforms
+                .iter()
+                .collect::<HashSet<_>>()
+                .len()
+                != entry.supported_platforms.len()
             || entry.notes.trim().is_empty()
             || entry
                 .supported_platforms
