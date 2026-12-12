@@ -175,6 +175,12 @@ label,
 .launcher-operations-trigger:hover { background: var(--uipilot-ui-selection); color: var(--uipilot-ui-foreground); }
 .launcher-operations-trigger:focus-visible { outline: 2px solid var(--uipilot-ui-primary); outline-offset: 1px; }
 .launcher-operations-trigger kbd { font: inherit; }
+.update-settings { display: grid; gap: 10px; padding-block: 12px; border-top: 1px solid var(--uipilot-ui-border); }
+.update-row, .update-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.update-notice button { border: 0; background: transparent; color: var(--uipilot-ui-body); font: inherit; cursor: pointer; padding: 3px 6px; border-radius: 6px; }
+.update-notice button:hover { color: var(--uipilot-ui-foreground); background: var(--uipilot-ui-selection); }
+.update-notice button:focus-visible { outline: 2px solid var(--uipilot-ui-primary); }
+.update-notes { max-height: 160px; padding-right: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .launcher-view {
   display: grid;

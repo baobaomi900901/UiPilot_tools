@@ -17,6 +17,7 @@ export type HostCapabilities = Readonly<{
   macPluginWindows?: boolean
   macScreenshotWindows?: boolean
   quicklinks?: boolean
+  officialUpdates?: boolean
 } & Record<typeof flags[number], boolean>>
 
 // Standalone clients (browser preview and test fixtures) model the full Windows host.
@@ -49,6 +50,8 @@ export function parseHostCapabilities(value: unknown): HostCapabilities | null {
   if (snapshot.macScreenshotWindows !== undefined && (typeof snapshot.macScreenshotWindows !== 'boolean' ||
       (snapshot.macScreenshotWindows && (snapshot.platform !== 'macos' || snapshot.screenshot !== true)))) return null
   if (snapshot.quicklinks !== undefined && typeof snapshot.quicklinks !== 'boolean') return null
+  if (snapshot.officialUpdates !== undefined && (typeof snapshot.officialUpdates !== 'boolean' ||
+      (snapshot.officialUpdates && snapshot.platform !== 'windows'))) return null
   return Object.freeze({ ...snapshot }) as HostCapabilities
 }
 

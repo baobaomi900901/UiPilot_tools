@@ -53,6 +53,20 @@ const trayRecovery = new URLSearchParams(window.location.search).get('uipilotTra
 const startupArgs: [] | [{ trayRecovery: string }] = trayRecovery ? [{ trayRecovery }] : []
 
 export const client: LauncherClient = {
+  updateStatus: () => invoke('update_status'),
+  updateAction: (input) => invoke('update_action', { input }),
+  listenUpdates: (handler) => listen('updates://changed', handler),
+  prepareOfficialPluginUpdate: async (input) => {
+    const value = await invoke<unknown>('prepare_official_plugin_update', { input })
+    const prepared = parsePublicPluginPrepareSummary(value)
+    if (!prepared || !prepared.sourceVerified || prepared.pluginId !== input.pluginId || prepared.operation !== 'replace') {
+      if (value && typeof value === 'object' && 'token' in value && typeof value.token === 'string') {
+        await invoke('cancel_public_plugin_install', { token: value.token }).catch(() => {})
+      }
+      throw { code: 'pluginInstallFailed' }
+    }
+    return prepared
+  },
   macHomeBrowser: createMacHomeBrowserClient(invoke),
   macLauncherImage: {
     commands: (invocationId, sequence) => invoke('list_macos_launcher_image_commands', { invocationId, sequence }),
@@ -219,7 +233,13 @@ export const client: LauncherClient = {
     if (!report) throw { code: 'invalidPackage' }
     await invoke('copy_public_plugin_diagnostics', { report })
   },
-  commitPublicPlugin: async (input) => { await invoke('commit_public_plugin_install', input) },
+  commitPublicPlugin: async (input) => {
+    const result = await invoke<{revision?: unknown}>('commit_public_plugin_install', input)
+    if (input.input.expectedInventoryRevision === undefined) return
+    const revision = result?.revision
+    if (typeof revision !== 'string' || !/^(0|[1-9]\d*)$/.test(revision)) throw {code:'commitOutcomeUnknown'}
+    return revision
+  },
   cancelPublicPlugin: async (input) => { await invoke('cancel_public_plugin_install', input) },
   setPublicPluginEnabled: async (input) => { await invoke('set_plugin_enabled', input) },
   setPublicPluginNetworkAccess: async (input) => { await invoke('set_public_plugin_network_access', input) },
@@ -349,7 +369,13 @@ const listenWindowsShown: LauncherClient['listenShown'] = async (handler) => {
 }
 
 function mountMain(host: HTMLElement, capabilities: HostCapabilities) {
-  const launcherClient = capabilities.platform === 'windows' ? { ...client, listenShown: listenWindowsShown } : client
+  const launcherClient = {
+    ...client,
+    ...(capabilities.platform === 'windows' && { listenShown: listenWindowsShown }),
+    ...(!capabilities.officialUpdates && {
+      updateStatus: undefined, listenUpdates: undefined, updateAction: undefined, prepareOfficialPluginUpdate: undefined,
+    }),
+  }
   const core = createLauncherCore(launcherClient, undefined, capabilities)
   const panelFocusListenerReady = core.preparePanelHostInputFocusListener()
   let settleReady!: (result: 'ready' | 'failed') => void

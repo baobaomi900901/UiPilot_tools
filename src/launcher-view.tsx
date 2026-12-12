@@ -11,6 +11,8 @@ import { MacHotkeyStatusNotice } from './macos-hotkey-status'
 import { bindCompositionKeys, isCompositionKey } from './ime-keyboard'
 import { MacLoginItemControl } from './macos-login-item-control'
 import { settingsTabAvailable } from './host-capabilities'
+import { useUpdates } from './update-client'
+import { UpdateNotice, UpdateSettings } from './update-settings'
 import { BuiltinFeatureDetail } from './builtin-feature-panel'
 import {
   App,
@@ -395,6 +397,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const panelHostRef = useRef<HTMLDivElement | null>(null)
   const publicPluginDetailRef = useRef<HTMLElement | null>(null)
   const settingsTabsRef = useRef<HTMLDivElement>(null)
+  const updates = useUpdates(core.client, core.capabilities.officialUpdates === true)
   const macPluginManagementRef = useRef<MacPluginManagementHandle | null>(null)
   const [macPluginTarget, setMacPluginTarget] = useState<(MacPluginCommandTarget & { invocationId: string; viewEpoch: number }) | undefined>(undefined)
   const clearMacPluginTarget = useCallback(() => setMacPluginTarget(undefined), [])
@@ -1401,6 +1404,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     return true
   }
   const settingsKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (!event.currentTarget.contains(event.target as Node)) return
     const isComposing = composing(event)
     const primaryModifier = primaryModifierPressed(event, core.capabilities.platform)
     if (
@@ -2382,6 +2386,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 onChange={(value: WebSearchEngine) => core.setWebSearchEngine(value)}
               />
             </Form.Item>}
+            {core.capabilities.platform === 'windows' && <UpdateSettings updates={updates} />}
             {(core.capabilities.platform === 'windows' || settings.loadStatus === 'error') && <div className="settings-actions">
               {core.capabilities.platform === 'windows' && <Popconfirm
                 title="恢复初始化设置？"
@@ -2798,6 +2803,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 {status}
               </div>
               <div className="launcher-status-actions">
+              {snapshot.view === 'launcher' && snapshot.invocationId && !panel && !shareLocked &&
+                <UpdateNotice updates={updates} open={tab => { core.navigate('settings'); applySettingsTab(tab) }} />}
               {snapshot.view === 'settings' ? <AppVersion /> : null}
               <button ref={actionsButtonRef} className="launcher-operations-trigger" type="button" aria-label={`操作 ${primaryShortcutLabel(core.capabilities.platform, 'K')}`}
                 disabled={shareLocked} aria-haspopup="dialog" aria-expanded={panel ? undefined : operationsOpen} aria-keyshortcuts={core.capabilities.platform === 'macos' ? 'Meta+k' : 'Control+k'} onPointerDown={(event) => event.preventDefault()} onClick={openOperations}>

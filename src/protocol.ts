@@ -516,6 +516,10 @@ export type ClassifiedTextRecord =
   | { kind: 'compositionBoundary'; control: ControlKey }
 
 export interface LauncherClient {
+  updateStatus?(): Promise<import('./update-client').UpdateState | null>
+  updateAction?(input: import('./update-client').UpdateAction): Promise<void>
+  listenUpdates?(handler: () => void): Promise<() => void>
+  prepareOfficialPluginUpdate?(input: {pluginId:string; candidateId:string; switchSource:boolean; expectedInventoryRevision:string}): Promise<PublicPluginPrepareSummary>
   macHomeBrowser?: import('./macos-home-browser-client').MacHomeBrowserClient
   getPluginShareState?(): Promise<PluginShareView | null>
   selectPluginShare?(input: { transferId: string; pluginId: string; receiverId: string }): Promise<void>
@@ -585,7 +589,7 @@ export interface LauncherClient {
   selectPublicPluginArchive(): Promise<string | null>
   selectPublicPluginDirectory(): Promise<string | null>
   preparePublicPlugin(input: { source: { kind: 'archive' | 'developmentDirectory'; path: string }; refreshTarget?: { pluginId: string; expectedInventoryRevision: string } }): Promise<PublicPluginPrepareSummary>
-  commitPublicPlugin(input: { input: { token: string; permissionGrants: readonly PublicPermission[] } }): Promise<void>
+  commitPublicPlugin(input: { input: { token: string; permissionGrants: readonly PublicPermission[]; expectedInventoryRevision?: string } }): Promise<string | void>
   getPublicPluginDiagnostics(input: { pluginId: string }): Promise<PublicPluginDiagnosticReport>
   copyPublicPluginDiagnostics(input: { report: PublicPluginDiagnosticReport }): Promise<void>
   cancelPublicPlugin(input: { token: string }): Promise<void>
@@ -1843,7 +1847,7 @@ export function parseFileSearchResponse(value: unknown): FileSearchResponse | nu
 }
 
 
-export type PublicPluginManagementCode = 'invalidPackage' | 'incompatiblePlatform' | 'incompatibleApi' | 'unsupportedPermission' | 'permissionDenied' | 'runtimeNotReady' | 'nameConflict' | 'invalidToken' | 'expiredToken' | 'invalidCaller' | 'dataCleanupPending' | 'pluginUnavailable' | 'refreshTargetMismatch' | 'refreshVersionMismatch' | 'staleInventory'
+export type PublicPluginManagementCode = 'invalidPackage' | 'incompatiblePlatform' | 'incompatibleApi' | 'unsupportedPermission' | 'permissionDenied' | 'runtimeNotReady' | 'nameConflict' | 'invalidToken' | 'expiredToken' | 'invalidCaller' | 'dataCleanupPending' | 'pluginUnavailable' | 'refreshTargetMismatch' | 'refreshVersionMismatch' | 'staleInventory' | 'installNotCommitted' | 'pluginInUse'
 export interface PublicPluginDiagnosticReport {
   schemaVersion: 1
   hostVersion: string
@@ -1852,7 +1856,7 @@ export interface PublicPluginDiagnosticReport {
   state: null | { status: 'notInstalled'; inventoryRevision: string } | { status: 'installed'; packageVersion: string; generation: string; inventoryRevision: string; enabled: boolean; fault: PublicPluginFault | null }
   lastOperation: null | { operation: 'prepare' | 'developmentRefresh' | 'replace' | 'enable'; phase: 'validation' | 'readiness' | 'persistence' | 'publication' | 'complete'; errorCode: PublicPluginManagementCode | null; stateCommitOutcome: 'notAttempted' | 'committed' | 'notCommitted' | 'unknown' }
 }
-const managementCodes = new Set<string>(['invalidPackage', 'incompatiblePlatform', 'incompatibleApi', 'unsupportedPermission', 'permissionDenied', 'runtimeNotReady', 'nameConflict', 'invalidToken', 'expiredToken', 'invalidCaller', 'dataCleanupPending', 'pluginUnavailable', 'refreshTargetMismatch', 'refreshVersionMismatch', 'staleInventory'])
+const managementCodes = new Set<string>(['invalidPackage', 'incompatiblePlatform', 'incompatibleApi', 'unsupportedPermission', 'permissionDenied', 'runtimeNotReady', 'nameConflict', 'invalidToken', 'expiredToken', 'invalidCaller', 'dataCleanupPending', 'pluginUnavailable', 'refreshTargetMismatch', 'refreshVersionMismatch', 'staleInventory', 'installNotCommitted', 'pluginInUse'])
 // Copy and preview share this canonical field order with Rust's explicit DTO.
 export function formatPublicPluginDiagnostics(report: PublicPluginDiagnosticReport): string { return JSON.stringify(report, null, 2) }
 function diagnosticRecord(value: unknown): Record<string, unknown> | null {
