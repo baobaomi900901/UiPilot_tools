@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+from getpass import getpass
 import json
 import os
 from pathlib import Path
@@ -54,7 +55,7 @@ def verify(path: Path, version: str, public_key: str, signature: str) -> None:
         raise ValueError(failure)
 
 
-def sign(path: Path, version: str, public_key: str) -> str:
+def sign(path: Path, version: str, public_key: str, *, prompt_password=False) -> str:
     """The CLI reads its signing key only from environment settings."""
     if not _VERSION.fullmatch(version):
         raise ValueError("无效的主程序版本")
@@ -63,8 +64,11 @@ def sign(path: Path, version: str, public_key: str) -> str:
     output = Path(str(path) + ".sig")
     if output.exists():
         raise ValueError("签名文件已存在")
+    env = os.environ.copy()
+    if prompt_password and "TAURI_SIGNING_PRIVATE_KEY_PASSWORD" not in env:
+        env["TAURI_SIGNING_PRIVATE_KEY_PASSWORD"] = getpass("主程序签名密码（不回显）：")
     result = subprocess.run(["node", CLI, "signer", "sign", "--app-version", version, path],
-                            capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
+                            env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     if result.returncode or not output.is_file():
         raise ValueError("主程序签名失败")
     signature = output.read_text(encoding="ascii").strip()

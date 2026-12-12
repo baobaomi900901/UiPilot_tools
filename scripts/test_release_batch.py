@@ -19,6 +19,71 @@ class BatchTests(unittest.TestCase):
         self.entry = {"pluginId": "com.uipilot.notes", "version": "1.0.0",
                       "minimumHostVersion": "0.10.0", "supportedPlatforms": ["windows", "macos"]}
 
+    def test_local_settings_supply_paths_only_during_release(self):
+        keys = self.root / "my keys"
+        keys.mkdir()
+        (keys / "app.key.pub").write_text("app-public\n")
+        (keys / "plugin.pub").write_text("plugin-public")
+        config = {"app": "test/app", "plugins": "test/plugins", "signing_directory": str(keys)}
+        package.write_json(self.root / ".uipilot-local.json", {"windows_release": config})
+        with patch.dict(os.environ, {}, clear=True):
+            with release.local_settings(self.root):
+                self.assertEqual(os.environ["UIPILOT_APP_RELEASE_REPO"], "test/app")
+                self.assertEqual(os.environ["UIPILOT_PLUGIN_RELEASE_REPO"], "test/plugins")
+                self.assertEqual(os.environ["UIPILOT_APP_UPDATE_PUBKEY"], "app-public")
+                self.assertEqual(os.environ["UIPILOT_PLUGIN_UPDATE_PUBKEY"], "plugin-public")
+                self.assertEqual(os.environ["TAURI_SIGNING_PRIVATE_KEY_PATH"], str(keys / "app.key"))
+                self.assertEqual(os.environ["UIPILOT_PLUGIN_SIGNING_KEY_FILE"], str(keys / "plugin.pem"))
+                self.assertNotIn("GH_TOKEN", os.environ)
+                self.assertNotIn("TAURI_SIGNING_PRIVATE_KEY_PATH", package.build_environment())
+            self.assertNotIn("UIPILOT_APP_RELEASE_REPO", os.environ)
+            self.assertNotIn("UIPILOT_PLUGIN_SIGNING_KEY_FILE", os.environ)
+            config["GH_TOKEN"] = "not allowed"
+            package.write_json(self.root / ".uipilot-local.json", {"windows_release": config})
+            with self.assertRaises(ValueError), release.local_settings(self.root):
+                self.fail("should reject secret fields")
+
+    def test_interactive_auth_is_only_for_the_selected_release(self):
+        from argparse import Namespace
+        for channel in ("plugins", "app"):
+            args = Namespace(action="prepare", channel=channel)
+            repos = {"app": "test/app", "plugins": "test/plugins"}
+            with patch.dict(os.environ, {}, clear=True), \
+                    patch.object(release, "release_config", return_value=repos), \
+                    patch.object(release.sys, "stdin") as stdin, \
+                    patch.object(release.sys, "stderr") as stderr, \
+                    patch.object(release, "getpass", return_value="temporary") as prompt, \
+                    patch.object(release.github, "GitHub") as hub:
+                stdin.isatty.return_value = False
+                with self.assertRaises(ValueError):
+                    release.run_release(args, self.root, self.root, None)
+                prompt.assert_not_called()
+                hub.assert_not_called()
+                stdin.isatty.return_value = stderr.isatty.return_value = True
+                hub.return_value.require_public_repo.side_effect = OSError("offline")
+                with self.assertRaises(OSError):
+                    release.run_release(args, self.root, self.root, None)
+                hub.assert_called_once_with(repos[channel], "temporary")
+                self.assertEqual(args.prompt_password, channel == "app")
+                self.assertNotIn("GH_TOKEN", os.environ)
+
+    def test_password_prompt_only_supplies_signer_process(self):
+        with patch.dict(os.environ, {"TAURI_SIGNING_PRIVATE_KEY_PATH": "test.key"}, clear=True), \
+                patch.object(release.update_signing, "getpass", return_value="temporary") as prompt, \
+                patch.object(subprocess, "run") as run:
+            run.return_value.returncode = 1
+            with self.assertRaises(ValueError):
+                release.update_signing.sign(self.root / "test.bin", "1.0.0", "test", prompt_password=True)
+            prompt.assert_called_once()
+            self.assertEqual(run.call_args.kwargs["env"]["TAURI_SIGNING_PRIVATE_KEY_PASSWORD"], "temporary")
+            self.assertNotIn("temporary", str(run.call_args.args))
+            self.assertNotIn("TAURI_SIGNING_PRIVATE_KEY_PASSWORD", os.environ)
+
+    def test_no_local_config_leaves_environment_alone(self):
+        with patch.dict(os.environ, {"UIPILOT_APP_RELEASE_REPO": "test/app"}):
+            with release.local_settings(self.root):
+                self.assertEqual(os.environ["UIPILOT_APP_RELEASE_REPO"], "test/app")
+
     def test_only_official_unique_and_complete_notes(self):
         pid = self.entry["pluginId"]
         for ids, notes in [([], {}), ([pid, pid], {pid: "x"}), ([pid], {}),

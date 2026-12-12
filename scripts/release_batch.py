@@ -3,6 +3,7 @@ import argparse
 import base64
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from getpass import getpass
 import json
 import os
 from pathlib import Path
@@ -187,7 +188,8 @@ def app_assets(root, directory, hub, base, raw, args):
     if not 1 <= setup.stat().st_size <= 1024**3:
         raise ValueError("Setup 超出客户端允许的大小范围")
     with build_scope(signing=True):
-        signature = update_signing.sign(setup, version, required(KEYS["app"]))
+        signature = update_signing.sign(setup, version, required(KEYS["app"]),
+                                        prompt_password=getattr(args, "prompt_password", False))
     url = f"https://github.com/{hub.repo}/releases/download/v{version}/{setup.name}"
     platform = dict(receipt(setup), url=url, signature=signature)
     package.write_json(directory / "latest.json", {
@@ -320,6 +322,39 @@ def interactive(choice, root, store, menu):
     return args
 
 
+@contextmanager
+def local_settings(root):
+    """Scope per-checkout defaults to an explicit release command."""
+    path = root / ".uipilot-local.json"
+    saved = parse(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+    if not isinstance(saved, dict):
+        raise ValueError("本机配置应为 JSON 对象")
+    if "windows_release" not in saved:
+        yield
+        return
+    config = saved["windows_release"]
+    if (not isinstance(config, dict) or set(config) != {"app", "plugins", "signing_directory"}
+            or not all(isinstance(value, str) and value.strip() for value in config.values())):
+        raise ValueError("windows_release 仅接受 app、plugins 和 signing_directory")
+    directory = Path(config["signing_directory"]).expanduser()
+    if not directory.is_absolute():
+        raise ValueError("签名目录必须使用绝对路径或用户主目录")
+    defaults = {key: config[channel] for channel, key in REPOS.items()}
+    for channel, name in (("app", "app.key.pub"), ("plugins", "plugin.pub")):
+        if KEYS[channel] not in os.environ:
+            defaults[KEYS[channel]] = (directory / name).read_text(encoding="ascii").strip()
+    if not os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
+        defaults["TAURI_SIGNING_PRIVATE_KEY_PATH"] = str(directory / "app.key")
+    defaults["UIPILOT_PLUGIN_SIGNING_KEY_FILE"] = str(directory / "plugin.pem")
+    added = {key: value for key, value in defaults.items() if key not in os.environ}
+    try:
+        os.environ.update(added)
+        yield
+    finally:
+        for key in added:
+            os.environ.pop(key, None)
+
+
 def release_config():
     repos = {channel: required(key) for channel, key in REPOS.items()}
     if repos["app"].lower() == repos["plugins"].lower():
@@ -345,12 +380,24 @@ def dispatch(argv, root, build_plugins, menu):
         return 0
     if sys.platform != "win32":
         raise ValueError("首期仅支持 Windows 发布")
+    with local_settings(root):
+        return run_release(args, root, store, build_plugins)
+
+
+def run_release(args, root, store, build_plugins):
     preparing = args.action == "prepare"
     if not preparing:
         directory = batch_path(store, args.batch)
         args.channel = "app" if args.batch.startswith("app-") else "plugins"
     repos = release_config()
-    hub = github.GitHub(repos[args.channel], required("GH_TOKEN"))
+    interactive_console = sys.stdin.isatty() and sys.stderr.isatty()
+    token = os.environ.get("GH_TOKEN", "").strip()
+    if not token and interactive_console:
+        token = getpass(f"请输入 {repos[args.channel]} 的 GitHub 发布令牌（不回显）：").strip()
+    if not token:
+        raise ValueError("请配置 GH_TOKEN")
+    hub = github.GitHub(repos[args.channel], token)
+    args.prompt_password = interactive_console and preparing and args.channel == "app"
     hub.require_public_repo()
     with provider_build.locked(store / (hub.repo.lower().replace("/", "+") + ".lock")):
         if preparing:
