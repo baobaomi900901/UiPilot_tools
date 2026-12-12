@@ -8,6 +8,7 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
 import { createElement } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 
 import { createFindCore } from './find-core'
@@ -68,6 +69,7 @@ export const client: LauncherClient = {
     return prepared
   },
   macHomeBrowser: createMacHomeBrowserClient(invoke),
+  takeMacSelection: invocationId => invoke('mac_builtin_take_selection', { invocationId }),
   macLauncherImage: {
     commands: (invocationId, sequence) => invoke('list_macos_launcher_image_commands', { invocationId, sequence }),
     import: (invocationId, sequence, source, displayedImageId, panelEpoch) => invoke('import_macos_launcher_image', { invocationId, sequence, source, displayedImageId, ...(panelEpoch ? {panelEpoch} : {}) }),
@@ -159,6 +161,8 @@ export const client: LauncherClient = {
     if (!result) throw { code: 'windowFailed', message: 'panel open failed' }
     return result
   },
+  beginMacShare: input => invoke('mac_builtin_share_begin', input),
+  takeMacShareTranslation: input => invoke('mac_builtin_share_take_translation', input),
   getPluginShareState: () => invoke('plugin_share_state'),
   selectPluginShare: (input) => invoke('plugin_share_select', input),
   endPluginShare: (input) => invoke('plugin_share_end', input),
@@ -348,30 +352,39 @@ export function currentWindowLabel(): string {
 const host = document.querySelector<HTMLElement>('#app')
 if (!host) throw new Error('Missing application root')
 
-const listenWindowsShown: LauncherClient['listenShown'] = async (handler) => {
-  const unlistenShown = await client.listenShown(handler)
-  try {
-    const unlistenPrepare = await listen('launcher://prepare', event => {
-      const payload = parseLauncherShown(event.payload)
-      if (!payload) return
-      handler(payload)
-      // React commits the new view and its layout effects before the native
-      // host reveals the surface for this invocation.
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        void invoke('launcher_hidden_painted', { invocationId: payload.invocationId }).catch(() => {})
-      }))
-    })
-    return () => { unlistenPrepare(); unlistenShown() }
-  } catch (error) {
-    unlistenShown()
-    throw error
+function listenPreparedShown(platform: HostCapabilities['platform']): LauncherClient['listenShown'] {
+  return async (handler) => {
+    const unlistenShown = await client.listenShown(handler)
+    try {
+      const unlistenPrepare = await listen('launcher://prepare', event => {
+        const payload = parseLauncherShown(event.payload)
+        if (!payload) return
+        if (platform === 'macos') {
+          // Hidden WKWebViews may suspend rAF. Commit React now, then let the
+          // native WebKit snapshot completion gate the first visible frame.
+          flushSync(() => handler(payload))
+          void invoke('launcher_hidden_painted', { invocationId: payload.invocationId }).catch(() => {})
+          return
+        }
+        handler(payload)
+        // React commits the new view and its layout effects before the native
+        // host reveals the surface for this invocation.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          void invoke('launcher_hidden_painted', { invocationId: payload.invocationId }).catch(() => {})
+        }))
+      })
+      return () => { unlistenPrepare(); unlistenShown() }
+    } catch (error) {
+      unlistenShown()
+      throw error
+    }
   }
 }
 
 function mountMain(host: HTMLElement, capabilities: HostCapabilities) {
   const launcherClient = {
     ...client,
-    ...(capabilities.platform === 'windows' && { listenShown: listenWindowsShown }),
+    listenShown: listenPreparedShown(capabilities.platform),
     ...(!capabilities.officialUpdates && {
       updateStatus: undefined, listenUpdates: undefined, updateAction: undefined, prepareOfficialPluginUpdate: undefined,
     }),

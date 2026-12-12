@@ -13,6 +13,7 @@ use super::{
     package_macos::{read_archive_profile, read_directory_profile, signed_package_surface},
     private_file_macos::{ensure_management_root, ensure_private_child},
     settings_values::reconcile_settings,
+    share_macos::Source as ShareSource,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -482,6 +483,12 @@ impl Management {
         })
     }
 
+    fn visible_inventory(&mut self) -> Result<(u64, Vec<InstalledView>)> {
+        let (revision, mut rows) = self.host.management_snapshot()?;
+        rows.retain(|row| crate::settings::ManagedBuiltinFeature::from_legacy_language_plugin(&row.manifest.plugin_id).is_none());
+        Ok((revision, rows))
+    }
+
     pub(crate) fn list(&mut self) -> Result<Snapshot> {
         if self
             .pending
@@ -491,7 +498,7 @@ impl Management {
             self.pending = None;
         }
         self.batch.items.retain(|_, item| Instant::now() < item.expires);
-        let (revision, rows) = self.host.management_snapshot()?;
+        let (revision, rows) = self.visible_inventory()?;
         let authority_revision = self.host.authority_revision().to_string();
         self.shortcut_catalog = rows
             .iter()
@@ -641,6 +648,9 @@ impl Management {
             super::manifest::PublicPackageError::IncompatibleApi => Error::IncompatibleApi,
             super::manifest::PublicPackageError::UnsupportedPermission => Error::UnsupportedPermission,
         })?;
+        if crate::settings::ManagedBuiltinFeature::from_legacy_language_plugin(&package.manifest().plugin_id).is_some() {
+            return Err(Error::IncompatiblePlatform);
+        }
         let prepared = self.host.prepare_install(package)?;
         let manifest = prepared.package().manifest();
         let old = current
@@ -974,13 +984,16 @@ impl Management {
     fn check_quicklink_names<'a>(&self, names: impl Iterator<Item = &'a str>) -> Result<()> {
         let links = self.quicklinks.list();
         if links.load_error.is_some() { return Err(Error::Storage); }
-        if names.into_iter().any(|name| links.items.iter().any(|q| q.command == name)) { return Err(Error::Conflict); }
+        if names.into_iter().any(|name| matches!(name, "ocr" | "translate") || links.items.iter().any(|q| q.command == name)) { return Err(Error::Conflict); }
         Ok(())
     }
     pub(crate) fn save_quicklink(&mut self, input: crate::quicklinks::QuicklinkSaveInput)
         -> Result<std::result::Result<crate::quicklinks::QuicklinkView, crate::quicklinks::QuicklinkErrorCode>> {
-        let current = self.list()?;
-        let mut names: Vec<_> = current.plugins.iter().flat_map(|p| p.commands.iter().map(|c| c.name.clone())).collect();
+        // Keep inherited aliases reserved even though their old plugin rows are hidden.
+        let (_, rows) = self.host.management_snapshot()?;
+        let mut names: Vec<_> = rows.iter().flat_map(|row| row.manifest.normalized_commands().map(|(id, command)| {
+            row.commands.get(id).and_then(|p| p.name_override.clone()).unwrap_or_else(|| command.default_name.clone())
+        })).collect();
         names.extend(super::host_command_names::host_command_names().map(str::to_owned));
         Ok(crate::macos_quicklinks::save_validated(&self.quicklinks, input, &names))
     }
@@ -1575,7 +1588,7 @@ impl ManagementState {
             let mut panels = self.panels.lock().map_err(|_| Error::Storage)?;
             let mut shares = self.shares.lock().map_err(|_|Error::Storage)?;
             if opening.is_some_and(|ticket| !shares.source_current(ticket, revision,
-                |source| panels.attached_entry(source).is_some())) { return Err(Error::Stale); }
+                |source| source.panel_current(&panels))) { return Err(Error::Stale); }
             let doc = panels.attach(content, session_epoch, context.plugin_generation, revision, authority, guard).ok_or(Error::Stale)?;
             if let Some(opening) = opening {
                 if !shares.attach_target(opening, revision, &doc, &context.request_id, std::time::Instant::now()) {
@@ -1603,7 +1616,7 @@ impl ManagementState {
     pub(super) fn launcher_panel_command(&self,root:&Path,epoch:&ManagementEpoch,plugin:&str,id:&str)
         ->Result<Option<super::launcher_runtime_macos::panel::launcher::PanelCommand>> {
         self.with_epoch(root,epoch.clone(),|m|{
-            let (public_revision,rows)=m.host.management_snapshot()?;
+            let (public_revision,rows)=m.visible_inventory()?;
             for row in rows {
                 if row.manifest.plugin_id!=plugin || row.cleanup_pending || !row.enabled || row.fault.is_some()
                     || !m.allows_surface(&row.manifest,PublicOutputMode::Panel)
@@ -1692,40 +1705,40 @@ impl ManagementState {
         Ok(snapshot)
     }
 
-    pub(crate) fn begin_document_share(
-        &self, root: &Path, epoch: &ManagementEpoch, source: &super::share_macos::Document, request: &str,
-        payload: super::share_macos::Payload,
+    pub(crate) fn begin_share(
+        &self, root: &Path, epoch: &ManagementEpoch, source: &ShareSource,
+        payload: super::share_macos::Payload, translation_enabled: bool,
     ) -> Result<super::share_macos::Choice> {
         self.with_epoch(root, epoch.clone(), |m| {
-            let (_, mut rows) = m.host.management_snapshot()?;
+            let (_, mut rows) = m.visible_inventory()?;
             if let Some(roles) = m.signed_surfaces {
                 rows.retain(|row| signed_package_surface(&row.manifest, roles) == Some(PublicOutputMode::Panel));
             }
             let revision = m.host.authority_revision();
             let panels = self.panels.lock().map_err(|_| Error::Storage)?;
-            if panels.share_request(source) != Some(request) { return Err(Error::Stale); }
+            if !source.panel_current(&panels) { return Err(Error::Stale); }
             self.shares.lock().map_err(|_| Error::Storage)?
-                .begin(source, revision, &rows, payload).ok_or(Error::Stale)
+                .begin(source, revision, &rows, payload, translation_enabled).ok_or(Error::Stale)
         })
     }
-    pub(crate) fn document_shares<T>(&self, root: &Path, epoch: &ManagementEpoch,
-        operation: impl FnOnce(&mut super::share_macos::Shares, u64) -> Option<T>) -> Result<T> {
+    pub(super) fn with_share_source<T>(
+        &self, root: &Path, epoch: &ManagementEpoch, source: &ShareSource,
+        operation: impl FnOnce(&mut super::share_macos::Shares, u64) -> Option<T>,
+    ) -> Result<T> {
         self.with_epoch(root, epoch.clone(), |m| {
             m.host.management_snapshot()?;
             let revision = m.host.authority_revision();
+            let panels = self.panels.lock().map_err(|_| Error::Storage)?;
+            if !source.panel_current(&panels) { return Err(Error::Stale); }
             let mut shares = self.shares.lock().map_err(|_| Error::Storage)?;
             operation(&mut shares, revision).ok_or(Error::Stale)
         })
     }
     pub(crate) fn select_share_receiver(&self, root: &Path, epoch: &ManagementEpoch,
-        id: u64, source: &super::share_macos::Document, request: &str, plugin: &str, receiver: &str) -> Result<super::share_macos::Opening> {
+        id: u64, source: &ShareSource, plugin: &str, receiver: &str) -> Result<super::share_macos::Opening> {
         let now = std::time::Instant::now();
-        let target = self.with_epoch(root, epoch.clone(), |manager| {
-            manager.host.management_snapshot()?;
-            let revision = manager.host.authority_revision();
-            let panels = self.panels.lock().map_err(|_| Error::Storage)?;
-            if panels.share_request(source) != Some(request) { return Err(Error::Stale); }
-            self.shares.lock().map_err(|_| Error::Storage)?.select(id, revision, source, plugin, receiver, now).ok_or(Error::Stale)
+        let target = self.with_share_source(root, epoch, source, |shares, revision| {
+            shares.select(id, revision, source, plugin, receiver, now)
         })?;
         let shares = Arc::downgrade(&self.shares);
         tauri::async_runtime::spawn(async move {
@@ -1741,7 +1754,7 @@ impl ManagementState {
     pub(crate) fn image_runtime_command(&self, root: &Path, epoch: &ManagementEpoch, plugin: &str, command: &str) -> Result<RuntimeCommand> {
         self.with_epoch(root, epoch.clone(), |manager| {
             manager.list()?;
-            let (_, rows) = manager.host.management_snapshot()?;
+            let (_, rows) = manager.visible_inventory()?;
             if !image_commands(&rows).iter().any(|item| item.plugin_id == plugin && item.command_id == command && item.disabled_reason.is_none()) {
                 return Err(Error::Stale);
             }
@@ -1754,7 +1767,7 @@ impl ManagementState {
         }
         self.with(root, |manager| {
             manager.list()?;
-            let mut commands = image_commands(&manager.host.management_snapshot()?.1);
+            let mut commands = image_commands(&manager.visible_inventory()?.1);
             for item in &mut commands {
                 item.runnable = item.disabled_reason.is_none() && runtime_available && (item.panel || manager.runtime_catalog.iter().any(|command| command.plugin_id == item.plugin_id && command.command_id == item.command_id));
             }
@@ -1776,7 +1789,7 @@ impl ManagementState {
         &self, root: &Path, epoch: &ManagementEpoch, name: &str,
     ) -> Result<Option<(String, String, u64, bool, String, u8)>> {
         self.with_epoch(root, epoch.clone(), |manager| {
-            let (revision, rows) = manager.host.management_snapshot()?;
+            let (revision, rows) = manager.visible_inventory()?;
             for row in rows {
                 if !row.enabled || row.fault.is_some() || row.cleanup_pending || row.manifest.window.is_none()
                     || !manager.allows_surface(&row.manifest,PublicOutputMode::Window)
@@ -1795,8 +1808,22 @@ impl ManagementState {
             Ok(None)
         })
     }
-    /// Installed metadata only. Never selects a Runtime adapter or opens a request.
-    /// An empty launcher must not create an installation store on first launch.
+    pub(crate) fn migrate_language_builtins(&self, root: &Path, settings: &crate::settings::SettingsStore) -> Result<()> {
+        if settings.snapshot().language_builtins_migrated { return Ok(()); }
+        if !root.join("plugin-management-v1").try_exists().map_err(|_| Error::Storage)? {
+            return settings.migrate_language_builtins(Vec::new()).map_err(|_| Error::Storage);
+        }
+        let preferences = self.with(root, |manager| {
+            let (_, rows) = manager.host.management_snapshot()?;
+            Ok(rows.into_iter().filter(|row| !row.cleanup_pending).filter_map(|mut row| {
+                let feature = crate::settings::ManagedBuiltinFeature::from_legacy_language_plugin(&row.manifest.plugin_id)?;
+                Some((feature, row.enabled, row.commands.remove("default").unwrap_or_default()))
+            }).collect())
+        })?;
+        settings.migrate_language_builtins(preferences).map_err(|_| Error::Storage)
+    }
+
+    /// Installed metadata only. An empty launcher must not create an installation store.
     pub(crate) fn launcher_entries(
         &self, appdata: &Path, query: &str, main_results: bool,
     ) -> Result<Vec<crate::model::ResultItem>> {

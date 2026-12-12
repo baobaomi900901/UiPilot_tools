@@ -96,6 +96,11 @@ pub(crate) fn window_presentation_available(app: &AppHandle) -> bool {
 pub(crate) fn setup(app: &mut tauri::App) {
     let registries = Arc::new(ResultRegistries::default());
     let management = app.state::<Arc<ManagementState>>().inner().clone();
+    if let Ok(root) = app.path().app_data_dir() {
+        if let Err(error) = management.migrate_language_builtins(&root, app.state::<SettingsStore>().inner()) {
+            eprintln!("Could not migrate language command preferences: {error:?}");
+        }
+    }
     let service = Arc::new(MacApplications::new(AppCache::new(), registries.main().clone(), management));
     app.manage(registries);
     app.manage(Arc::clone(&service));
@@ -210,6 +215,14 @@ pub(crate) async fn search_apps(
     }
     if completion_origin.is_none() && stable_command_target.is_none() {
         let text = query.trim();
+        let snapshot = app.state::<SettingsStore>().snapshot();
+        if language_matches(&snapshot, text, true).next().is_some() {
+            let token = service.registry.begin_query(QueryDomain::Application, &invocation_id, query_sequence);
+            return Ok(token.and_then(|token| service.registry.publish_if_latest(
+                token, language_entries(&snapshot, text), || true,
+                |request_id, items| SearchResponse { replace_local_results: true, ..search_response(request_id, items) },
+            )));
+        }
         if let Some(argument) = crate::process_launcher::argument(text)
             .filter(|_| text == "/kill" || text.starts_with("/kill "))
         {
@@ -362,6 +375,45 @@ fn web_command_entry(settings: &SettingsStore, query: &str) -> Option<(crate::mo
     web_query_entry(settings, argument)
 }
 
+// Canonical commands stay usable even if an old installation used a different label.
+fn language_matches<'a>(
+    settings: &'a crate::settings::Settings,
+    query: &'a str,
+    exact: bool,
+) -> impl Iterator<Item = (crate::settings::ManagedBuiltinFeature, &'a str)> + 'a {
+    use crate::settings::ManagedBuiltinFeature::{Ocr, Translate};
+    let (word, argument) = query.trim().split_once(char::is_whitespace).unwrap_or((query.trim(), ""));
+    let name = word.strip_prefix('/').unwrap_or(word).to_ascii_lowercase();
+    [Ocr, Translate].into_iter().filter_map(move |feature| {
+        let names = [Some(feature.default_name()), settings.builtin_names.get(&feature).map(String::as_str)];
+        let matched = names.into_iter().flatten().any(|candidate| {
+            if exact || !argument.is_empty() { word.starts_with('/') && name.eq_ignore_ascii_case(candidate) }
+            else { candidate.to_ascii_lowercase().starts_with(&name) }
+        });
+        let description = match feature { Ocr => "文字识别", _ => "翻译" };
+        (matched || (!exact && !word.starts_with('/') && description == word)).then_some((feature, argument.trim()))
+    })
+}
+
+fn language_entries(settings: &crate::settings::Settings, query: &str) -> Vec<(crate::model::ResultItem, Option<ResultAction>)> {
+    use crate::{model::{LauncherResultActivation, ResultFavorite, ResultIconKind, ResultItem}, settings::ManagedBuiltinFeature};
+    language_matches(settings, query, false)
+        .filter(|(feature, argument)| settings.builtin_feature_enabled(*feature) && argument.len() <= 64 * 1024 && !argument.contains('\0'))
+        .map(|(feature, argument)| {
+            let (icon, subtitle) = if feature == ManagedBuiltinFeature::Ocr {
+                (ResultIconKind::Ocr, "识别图片中的文字")
+            } else { (ResultIconKind::Translate, "翻译文字") };
+            let builtin = feature.favorite_feature();
+            (ResultItem {
+                result_id: String::new(), title: format!("/{}", feature.default_name()), subtitle: Some(subtitle.into()),
+                activation: LauncherResultActivation::OpenMacLanguage { feature: builtin, query: argument.into() },
+                result_actions: None, icon: None, plugin_icon_url: None, icon_kind: Some(icon), detail: None,
+                favorite: Some(ResultFavorite::builtin(builtin, settings.favorite_builtin_features.contains(&builtin))),
+                has_default_action: true,
+            }, None)
+        }).collect()
+}
+
 #[cfg(test)]
 fn publish(service: &MacApplications, settings: &SettingsStore, token: QueryToken, query: &str) -> Option<SearchResponse> {
     publish_with_plugins(service, settings, token, query, Vec::new())
@@ -421,6 +473,7 @@ fn publish_catalog_with_links(service: &MacApplications, settings: &SettingsStor
     if query.is_empty() {
         entries.extend(crate::process_launcher::enabled_entry("", &builtin_settings));
     }
+    entries.extend(language_entries(&builtin_settings, query));
     entries.extend(plugins.into_iter().map(|item| catalog_entry(item, _revision)));
     if let Some(entry) = web_entry(settings, query) { entries.push(entry); }
     service.registry.publish_if_latest(token, entries, || true, |id, items| {
@@ -704,6 +757,32 @@ mod platform_app_commands {
         let settings = SettingsStore::load(&f.0.join("settings")).unwrap();
         service.registry.on_show("1".into());
         (f, service, settings)
+    }
+
+    #[test]
+    fn language_results_have_native_activations_and_persisted_favorites_without_plugins() {
+        use crate::{model::LauncherResultActivation, settings::ManagedBuiltinFeature};
+        let (_f, service, settings) = fixture();
+        settings.set_builtin_feature_favorite(ManagedBuiltinFeature::Translate.into(), true).unwrap();
+        settings.set_builtin_feature_name(ManagedBuiltinFeature::Translate, Some("tr".into())).unwrap();
+        for (i, (input, argument)) in [
+            ("", ""), ("/", ""), ("/tra", ""), ("翻译", ""), ("/Tr hello 世界", "hello 世界"),
+            ("/translate some text", "some text"),
+        ].into_iter().enumerate() {
+            let token = service.registry.begin_query(QueryDomain::Application, "1", (i + 1) as u64).unwrap();
+            let response = publish(&service, &settings, token, input).unwrap();
+            let row = response.items.iter().find(|r| r.title == "/translate").unwrap();
+            assert_eq!(row.favorite, Some(crate::model::ResultFavorite::builtin(ManagedBuiltinFeature::Translate.into(), true)));
+            assert_eq!(serde_json::to_value(&row.activation).unwrap(), serde_json::json!({
+                "kind":"openMacLanguage", "feature":"translate", "query":argument
+            }));
+        }
+        let entries = language_entries(&settings.snapshot(), "/oc");
+        assert!(matches!(entries[0].0.activation, LauncherResultActivation::OpenMacLanguage { feature: crate::settings::BuiltinFeature::Ocr, .. }));
+        settings.set_builtin_feature_enabled(ManagedBuiltinFeature::Translate, false).unwrap();
+        for query in ["", "/translate", "/tr text"] {
+            assert!(language_entries(&settings.snapshot(), query).iter().all(|(item, _)| item.title != "/translate"));
+        }
     }
 
     #[test]

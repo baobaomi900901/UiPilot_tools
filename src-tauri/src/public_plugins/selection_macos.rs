@@ -82,15 +82,12 @@ impl LauncherRuntime {
     }
 }
 
-#[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
 pub(crate) fn ax_trusted() -> bool {
     extern "C" { fn AXIsProcessTrusted() -> bool; }
     unsafe { AXIsProcessTrusted() }
 }
 
-#[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
 pub(crate) struct ForegroundSelection(AxTarget);
-#[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
 impl ForegroundSelection {
     pub(crate) fn current(&self)->bool { self.0.current() }
     pub(crate) fn read(&self)->Option<String> {
@@ -98,7 +95,6 @@ impl ForegroundSelection {
         (self.current() && !text.trim().is_empty() && !text.contains('\0')).then_some(text)
     }
 }
-#[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
 pub(crate) fn bind_foreground() -> Option<ForegroundSelection> {
     AxTarget::bind().map(ForegroundSelection)
 }

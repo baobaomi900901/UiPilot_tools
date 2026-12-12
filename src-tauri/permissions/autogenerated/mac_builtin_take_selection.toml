@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mac-builtin-take-selection"
+description = "Enables the mac_builtin_take_selection command without any pre-configured scope."
+commands.allow = ["mac_builtin_take_selection"]
+
+[[permission]]
+identifier = "deny-mac-builtin-take-selection"
+description = "Denies the mac_builtin_take_selection command without any pre-configured scope."
+commands.deny = ["mac_builtin_take_selection"]

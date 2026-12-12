@@ -8,6 +8,8 @@ describe('credential IPC client', () => {
     const client = createCredentialClient(invoke)
     expect(await client.list()).toEqual(inventory)
     expect(invoke).toHaveBeenLastCalledWith('list_credentials', undefined)
+    expect(await client.unlock!()).toEqual(inventory)
+    expect(invoke).toHaveBeenLastCalledWith('unlock_macos_credentials', undefined)
     const input = { service: 'deepseek' as const, name: '模型', values: { apiKey: 'synthetic-key' }, expectedRevision: '1' }
     await client.save(input)
     expect(invoke).toHaveBeenLastCalledWith('save_credential', { input })

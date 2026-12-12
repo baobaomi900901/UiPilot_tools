@@ -2575,139 +2575,52 @@ fn exercise_installed_history_archive(archive:PathBuf, roles:Option<Arc<std::syn
 
 #[cfg(any(feature="macos-plugin-local-qa", feature="macos-plugin-signed-presentation"))]
 #[test]
-#[ignore = "two original provider archives and local QuickJS service"]
-fn installed_provider_panels_submit_from_verified_archives_without_credentials() {
-    use crate::public_plugins::{
-        launcher_runtime_macos::LauncherRuntime,
-        panel_native_macos::PanelDestination,
-        request_contract::PluginInvocationTheme,
-        webview_audio_guard::{complete_bootstrap, NativeNavigation, WebViewGuardAuthority, WebViewGuardError, WebViewGuardOwner},
-    };
-    struct Navigation;
-    impl NativeNavigation for Navigation {
-        fn navigate(&mut self) -> std::result::Result<(), WebViewGuardError> { Ok(()) }
-    }
-    let archives = std::env::var_os("UIPILOT_PROVIDER_QA_ARCHIVES").map(PathBuf::from).unwrap_or_else(||
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/launcher-local-qa"));
-    for (plugin, version, query) in [("com.uipilot.translate","1.5.0","/translate"), ("com.uipilot.ocr","1.1.0","/ocr")] {
-        let temp = Temp::new();
-        let archive = archives.join(format!("{plugin}-{version}-mac-qa.uipilot-plugin")).canonicalize().unwrap();
-        let host = Arc::new(ManagementState::default());
-        host.enable_signed_network_candidate();
-        let registry = crate::result_registry::ResultRegistries::default().main().clone();
-        let roles = Arc::new(std::sync::atomic::AtomicU8::new(1));
-        let signed = cfg!(all(feature="macos-plugin-signed-presentation",not(feature="macos-plugin-local-qa")));
-        let runtime = LauncherRuntime::local_service_with_roles(host.clone(), registry.clone(), std::time::Duration::from_secs(30), signed.then(||roles.clone()));
-        if signed && plugin == "com.uipilot.translate" {
-            use crate::macos_keychain::{Address, Backend, Result as VaultResult, SecretBytes};
-            struct NoSecrets;
-            impl Backend for NoSecrets {
-                fn contains(&self, _: &Address) -> VaultResult<bool> { panic!("unexpected credential lookup") }
-                fn get(&self, _: &Address, _: usize) -> VaultResult<Option<SecretBytes>> { panic!("unexpected credential read") }
-                fn put(&self, _: &Address, _: &SecretBytes) -> VaultResult<()> { panic!("unexpected credential write") }
-                fn delete(&self, _: &Address) -> VaultResult<bool> { panic!("unexpected credential delete") }
-            }
-            let credentials = crate::credentials::macos::Store::new(temp.0.clone(), NoSecrets);
-            assert!(host.register_youdao(Arc::new(move |input, retire| credentials.prepare_youdao(input, retire))));
-        }
-        let preview = host.with(&temp.0, |manager| {
-            let revision = manager.list()?.revision;
-            let ticket = manager.reserve(SourceKind::Archive, &revision)?;
-            manager.selected(ticket, Some(&archive))?.ok_or(Error::Stale)
+fn legacy_language_archives_migrate_once_and_disappear_only_from_plugin_surfaces() {
+    use crate::settings::{ManagedBuiltinFeature, SettingsStore};
+    let temp = Temp::new();
+    let profile = PublicPluginHost::current(PublicPlatform::Macos);
+    let archives = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/launcher-local-qa");
+    let legacy = ManagementState::default();
+    for (feature, version, enabled, alias, chord) in [
+        (ManagedBuiltinFeature::Translate, "1.5.0", false, "tr", "Meta+J"),
+        (ManagedBuiltinFeature::Ocr, "1.1.0", true, "scan", "Meta+L"),
+    ] {
+        let plugin = format!("com.uipilot.{}", feature.default_name());
+        let archive = archives.join(format!("{plugin}-{version}-mac-qa.uipilot-plugin"));
+        legacy.with(&temp.0, |manager| {
+            let package = read_archive_profile(&archive, &profile, true).unwrap();
+            let prepared = manager.host.prepare_install(package)?;
+            let grants = prepared.required_permissions().clone();
+            manager.host.commit_install(prepared, &grants)?;
+            manager.host.set_command_preference(&plugin, "default", CommandPreference {
+                hotkey: Some(chord.into()), name_override: Some(alias.into()), favorite: true,
+            })?;
+            manager.host.set_enabled(&plugin, enabled)?;
+            Ok(())
         }).unwrap();
-        assert!(preview.required_permissions.contains(&PublicPermission::NetworkHttps));
-        assert!(!preview.required_permissions.iter().any(|p| p.is_host_service()));
-        host.commit_install(&temp.0, host.epoch().unwrap(), &preview.token, &preview.expected_revision, preview.required_permissions).unwrap();
-        if signed && plugin == "com.uipilot.translate" {
-            host.with(&temp.0, |m| {
-                let rev = m.list()?.revision;
-                m.permission(plugin, PublicPermission::CredentialsYoudaoTranslation, true, &rev)
-            }).unwrap();
-        }
-        let (revision, rows) = host.launcher_surface_catalog(&temp.0, query, true, true, false).unwrap();
-        assert_eq!(rows.len(),1);
-        registry.on_show("1".into());
-        runtime.begin_invocation(1);
-        runtime.route(&temp.0,1,1,query,PluginInvocationTheme::Light,false,None).unwrap();
-        let token = registry.begin_query(crate::result_registry::QueryDomain::Application,"1",1).unwrap();
-        let (request,result) = registry.publish_if_latest(token,rows.into_iter().map(|r| crate::macos_apps::catalog_entry(r,revision)).collect(),
-            || true, |id,rows| (id,rows.into_iter().next().unwrap().0)).unwrap();
-        let mut ticket = runtime.prepare_panel(&temp.0,1,1,plugin,"default","",&request,&result).unwrap();
-        if signed && plugin == "com.uipilot.translate" {
-            use crate::macos_host::command_hotkeys::{Edit, Registry};
-            let bindings = Arc::new(Registry::default());
-            let rev = host.with(&temp.0, |m| Ok(m.list()?.revision)).unwrap();
-            bindings.save(&host, &temp.0, host.epoch().unwrap(), Edit {plugin, command:"default", key:Some("Meta+J"), revision:&rev},
-                |mode| mode == PublicOutputMode::Panel, |_| true, |_,_| Ok(())).unwrap();
-            // Saving the binding changes inventory authority. Republish the command under the new owner.
-            roles.store(0, Ordering::Release);
-            assert!(host.with(&temp.0, |m| m.hotkey_candidates()).unwrap().is_empty());
-            roles.store(1, Ordering::Release);
-            bindings.present_confirmed_for_test(1,"Meta+J");
-            let entry = bindings.presented_entry(1).unwrap();
-            assert!(host.with(&temp.0, |m| m.hotkey_candidates()).unwrap().iter().any(|(current,_)|current==&entry));
-            assert!(!ticket.bind_hotkey(&entry, || false));
-            let (revision, rows) = host.launcher_surface_catalog(&temp.0, query, true, true, false).unwrap();
-            runtime.route(&temp.0,1,2,query,PluginInvocationTheme::Light,false,None).unwrap();
-            let token = registry.begin_query(crate::result_registry::QueryDomain::Application,"1",2).unwrap();
-            let (request,result) = registry.publish_if_latest(token, rows.into_iter().map(|r| crate::macos_apps::catalog_entry(r,revision)).collect(),
-                || true, |id,rows| (id,rows.into_iter().next().unwrap().0)).unwrap();
-            ticket = runtime.prepare_panel(&temp.0,1,2,plugin,"default","",&request,&result).unwrap();
-            let active = bindings.clone();
-            let receipt = entry.clone();
-            assert!(ticket.bind_hotkey(&entry, move || active.presented_entry(1).as_ref()==Some(&receipt)));
-        }
-        let authority = Arc::new(WebViewGuardAuthority::default());
-        let guard = authority.issue(WebViewGuardOwner::Content { label:"provider-panel".into(),plugin_id:plugin.into(),session_generation:1 }).unwrap();
-        complete_bootstrap(&authority,&guard,&mut Navigation).unwrap();
-        let (doc,_) = runtime.mount_panel(&temp.0,ticket,&PanelDestination::for_test(authority,guard,1)).unwrap();
-        {
-            let mut panels = host.panels.lock().unwrap();
-            if plugin == "com.uipilot.ocr" { assert!(panels.key_receiver(&doc)); }
-            assert!(panels.ready(&doc));
-        }
-        let input=if plugin=="com.uipilot.translate" {"划词测试 🙂"} else {""};
-        if plugin=="com.uipilot.translate" {
-            assert_eq!(runtime.selection_permission(&temp.0).unwrap().1,"translate");
-            if signed {
-                roles.store(2, Ordering::Release);
-                assert!(runtime.selection_permission(&temp.0).is_none());
-                roles.store(1, Ordering::Release);
-            }
-        }
-        let (_,id) = runtime.submit_mounted_panel(&temp.0,1,1,input,PluginInvocationTheme::Light).unwrap();
-        let update=host.panels.lock().unwrap().take_update(&doc).unwrap();
-        assert_eq!(update.request_id,id);
-        if plugin=="com.uipilot.translate" {assert_eq!(update.data["text"],input);}
-        assert!(host.panels.lock().unwrap().acknowledge(&doc,"1",&id));
-        let (action, denial) = if plugin == "com.uipilot.ocr" {
-            let launcher = crate::macos_launcher_image_session::Images::default();
-            let display = launcher.synthetic_display(1);
-            let panel = host.panels.lock().unwrap().images(&doc).unwrap();
-            panel.replace(launcher.confirmed("1",&display)).unwrap();
-            (json!({"requestId":id,"action":"recognize","imageId":"panel-image-1-2","payload":{"providerId":"baidu"}}),
-                "ServicePermissionDeniedError")
-        } else {
-            (json!({"requestId":id,"action":"translate","payload":{"providerId":"youdao","sourceLanguage":"auto","targetLanguage":"en","text":"sample"}}),
-                if signed { "CREDENTIAL_NOT_CONFIGURED" } else { "SERVICE_PERMISSION_DENIED" })
-        };
-        let result = runtime.panel_action(&doc,serde_json::from_value(action).unwrap()).unwrap();
-        assert_eq!(result["ok"], false);
-        assert_eq!(result["code"], denial, "{result}");
-        if plugin=="com.uipilot.translate" {
-            let revision=runtime.selection_permission(&temp.0).unwrap().0;
-            for granted in [false,true] {
-                host.with(&temp.0, |manager| {
-                    let rev=manager.list()?.revision;
-                    manager.permission(plugin,PublicPermission::SelectionRead,granted,&rev)
-                }).unwrap();
-                let permission=runtime.selection_permission(&temp.0);
-                assert_eq!(permission.is_some(),granted);
-                if let Some((current,_,_))=permission {assert_ne!(current,revision);}
-            }
-        }
-
     }
+    drop(legacy);
+    let settings = SettingsStore::load(&temp.0).unwrap();
+    let host = ManagementState::default();
+    host.migrate_language_builtins(&temp.0, &settings).unwrap();
+    let snapshot = settings.snapshot();
+    for (feature, enabled, alias, chord) in [
+        (ManagedBuiltinFeature::Translate, false, "/tr", "Meta+J"),
+        (ManagedBuiltinFeature::Ocr, true, "/scan", "Meta+L"),
+    ] {
+        assert_eq!(snapshot.builtin_command(feature), alias);
+        assert_eq!(snapshot.builtin_hotkey(feature), Some(chord));
+        assert_eq!(snapshot.builtin_feature_enabled(feature), enabled);
+        assert!(snapshot.favorite_builtin_features.contains(&feature.into()));
+        assert!(host.launcher_surface_catalog(&temp.0, alias, true, true, true).unwrap().1.is_empty());
+    }
+    assert!(host.with(&temp.0, |m| Ok(m.list()?.plugins.is_empty())).unwrap());
+    assert!(host.installed_image_commands(&temp.0, true).unwrap().is_empty());
+    assert_eq!(host.with(&temp.0, |m| Ok(m.host.management_snapshot()?.1.len())).unwrap(), 2);
+    settings.set_builtin_feature_enabled(ManagedBuiltinFeature::Translate, true).unwrap();
+    let restarted = SettingsStore::load(&temp.0).unwrap();
+    host.migrate_language_builtins(&temp.0, &restarted).unwrap();
+    assert!(restarted.snapshot().builtin_feature_enabled(ManagedBuiltinFeature::Translate));
 }
 
 #[cfg(feature="macos-plugin-local-qa")]
@@ -2881,7 +2794,7 @@ fn signed_window_demo_notification_uses_current_install_and_ten_second_schedule(
     not(feature = "macos-plugin-local-qa")
 ))]
 #[test]
-#[ignore = "requires the five release-source desktop candidates"]
+#[ignore = "requires the release-source desktop plugin candidates"]
 fn signed_mac_upgrades_published_desktop_candidates_preserving_preferences_and_grants() {
     use super::super::launcher_runtime_macos::LauncherRuntime;
     let directory =
@@ -2894,19 +2807,9 @@ fn signed_mac_upgrades_published_desktop_candidates_preserving_preferences_and_g
             PublicPermission::ClipboardHistoryCopy,
         ),
         (
-            "ocr",
-            "com.uipilot.ocr-1.1.0-mac-qa.uipilot-plugin",
-            PublicPermission::ClipboardWrite,
-        ),
-        (
             "pomodoro",
             "pomodoro-1.2.0-local-qa.uipilot-plugin",
             PublicPermission::NotificationsPublish,
-        ),
-        (
-            "translate",
-            "com.uipilot.translate-1.5.0-mac-qa.uipilot-plugin",
-            PublicPermission::SpeechSpeak,
         ),
         ("notes", "", PublicPermission::UiPanel),
     ];

@@ -53,6 +53,10 @@ pub(crate) fn network_code(error: PluginNetworkErrorCode) -> &'static str {
     }
 }
 impl YoudaoInput {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn new(text: String, from: String, to: String) -> Self {
+        Self { text, from, to }
+    }
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if self.text.trim().is_empty()
             || self.text.contains('\0')

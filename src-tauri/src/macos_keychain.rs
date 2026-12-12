@@ -14,6 +14,8 @@ const ENVELOPE_OVERHEAD: usize = MAGIC.len() + 32;
 pub(crate) struct SecretBytes(Vec<u8>);
 impl SecretBytes {
     pub(crate) fn new(value: Vec<u8>) -> Self { Self(value) }
+    pub(crate) fn as_mut_bytes(&mut self) -> &mut [u8] { &mut self.0 }
+    pub(crate) fn truncate(&mut self, len: usize) { self.0.truncate(len); }
     pub(crate) fn as_bytes(&self) -> &[u8] { &self.0 }
 }
 impl fmt::Debug for SecretBytes {
@@ -70,6 +72,11 @@ impl Address {
 pub(crate) trait Backend: Send + Sync {
     fn contains(&self, address: &Address) -> Result<bool>;
     fn get(&self, address: &Address, max_bytes: usize) -> Result<Option<SecretBytes>>;
+    // Only the host startup / explicit authorization path may request interaction.
+    fn get_for_unlock(&self, address: &Address, max_bytes: usize) -> Result<Option<SecretBytes>> {
+        self.get(address, max_bytes)
+    }
+    fn create(&self, _address: &Address, _value: &SecretBytes) -> Result<()> { Err(Error::PermissionDenied) }
     fn put(&self, address: &Address, value: &SecretBytes) -> Result<()>;
     fn delete(&self, address: &Address) -> Result<bool>;
 }
@@ -115,13 +122,49 @@ impl<B: Backend> Vault<B> {
         self.admitted(token, key, |address, _| self.backend.contains(&address))
     }
     pub(crate) fn read(&self, token: &Token, key: &str) -> Result<Option<SecretBytes>> {
+        self.read_record(token, key, false)
+    }
+    pub(crate) fn read_legacy_for_unlock(&self, service: HostService) -> Result<Option<SecretBytes>> {
+        let token = self.authorize(Owner::Host(service))?;
+        self.read_record(&token, "record", true)
+    }
+    fn read_record(&self, token: &Token, key: &str, interactive: bool) -> Result<Option<SecretBytes>> {
         self.admitted(token, key, |address, limit| {
-            let Some(record) = self.backend.get(&address, limit + ENVELOPE_OVERHEAD)? else { return Ok(None); };
+            let record = if interactive {
+                self.backend.get_for_unlock(&address, limit + ENVELOPE_OVERHEAD)?
+            } else {
+                self.backend.get(&address, limit + ENVELOPE_OVERHEAD)?
+            };
+            let Some(record) = record else { return Ok(None); };
             if record.0.len() > limit + ENVELOPE_OVERHEAD { return Err(Error::TooLarge); }
             if record.0.len() < ENVELOPE_OVERHEAD || !record.0.starts_with(MAGIC)
                 || record.0[MAGIC.len()..ENVELOPE_OVERHEAD] != address.binding() { return Err(Error::Corrupt); }
             Ok(Some(SecretBytes::new(record.0[ENVELOPE_OVERHEAD..].to_vec())))
         })
+    }
+    // Fixed host address, separate from every plugin and legacy provider record.
+    fn master_address() -> Address {
+        Address { service: HOST_SERVICE, account: "host-master-key-v1".into() }
+    }
+    pub(crate) fn unlock_master(&self, allow_create: bool) -> Result<SecretBytes> {
+        let address = Self::master_address();
+        let read = || self.backend.get_for_unlock(&address, 32);
+        if let Some(key) = read()? {
+            return if key.0.len() == 32 { Ok(key) } else { Err(Error::Corrupt) };
+        }
+        if !allow_create { return Err(Error::Corrupt); }
+        use ring::rand::{SecureRandom, SystemRandom};
+        let mut key = SecretBytes::new(vec![0; 32]);
+        SystemRandom::new().fill(&mut key.0).map_err(|_| Error::Unavailable)?;
+        // Never update an existing master, even if another process races creation.
+        self.backend.create(&address, &key)?;
+        let saved = read()?.ok_or(Error::MutationUnconfirmed)?;
+        if saved.0 != key.0 { return Err(Error::MutationUnconfirmed); }
+        Ok(saved)
+    }
+    #[cfg(test)]
+    pub(crate) fn remove_test_master(&self) -> Result<bool> {
+        self.backend.delete(&Self::master_address())
     }
     pub(crate) fn write(&self, token: &Token, key: &str, value: &SecretBytes) -> Result<()> {
         self.admitted(token, key, |address, limit| {

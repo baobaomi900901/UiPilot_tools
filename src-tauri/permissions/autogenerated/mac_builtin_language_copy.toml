@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mac-builtin-language-copy"
+description = "Enables the mac_builtin_language_copy command without any pre-configured scope."
+commands.allow = ["mac_builtin_language_copy"]
+
+[[permission]]
+identifier = "deny-mac-builtin-language-copy"
+description = "Denies the mac_builtin_language_copy command without any pre-configured scope."
+commands.deny = ["mac_builtin_language_copy"]

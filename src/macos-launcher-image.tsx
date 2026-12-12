@@ -13,6 +13,7 @@ export interface LauncherImagePreview {
 export type ImagePasteSource = { kind: 'bytes'; mimeType: string; bytes: number[] }
 
 export interface ImageCommand { panel?: boolean; pluginId: string; commandId: string; name: string; displayName?: string; disabledReason?: string | null; runnable?: boolean }
+const builtinOcrCommand: ImageCommand = { pluginId: '', commandId: 'ocr', name: 'ocr', displayName: '文字识别', runnable: true }
 export const canRunImageCommand = (command: ImageCommand) => command.runnable === true && !command.disabledReason
 export interface MacLauncherImageClient {
   commands?(invocationId: string, sequence: number): Promise<ImageCommand[]>
@@ -22,7 +23,10 @@ export interface MacLauncherImageClient {
 
 const types = new Set(['image/png', 'image/jpeg', 'image/bmp', 'image/x-ms-bmp'])
 
-export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: string, submit?: (displayId: string, command: ImageCommand, current: () => boolean) => Promise<number | undefined>, resetSearch?: () => void, initialQuery = '') {
+export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: string, submit?: (displayId: string, command: ImageCommand, current: () => boolean) => Promise<number | undefined>, resetSearch?: () => void, initialQuery = '', openBuiltinOcr?: (file: File) => void) {
+  const originalFile = useRef<File | undefined>(undefined)
+  const importing = useRef(false)
+  const [capturing, setCapturing] = useState(false)
   const sequence = useRef(0)
   const [image, setImage] = useState<LauncherImagePreview>()
   const [status, setStatus] = useState('')
@@ -39,6 +43,9 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
   const active = useRef(false)
   const displayed = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
+    importing.current = false
+    setCapturing(false)
+    originalFile.current = undefined
     displayed.current = undefined
     compositionDraft.current = null
     setComposingFilter(false)
@@ -63,6 +70,8 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
     event.preventDefault()
     const ticket = ++sequence.current
     recognizing.current = false
+    importing.current = Boolean(file)
+    setCapturing(Boolean(file))
     setResultsSequence(undefined)
     if (!file) {
       setStatus('当前粘贴未提供图片文件，请重新复制图片后粘贴。')
@@ -79,8 +88,11 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
       return client.import(owner, ticket, source, displayed.current)
     }).then(async result => {
       if (!result || ticket !== sequence.current) return
+      importing.current = false
+      setCapturing(false)
       if (!displayed.current) setQuery(launcherQuery.current)
       displayed.current = result.id
+      originalFile.current = file
       setCommands([])
       setImage(result)
       setStatus('正在查找图片插件命令')
@@ -94,11 +106,20 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
         if (ticket === sequence.current) setStatus('无法读取图片插件命令')
       }
     }).catch(() => {
-      if (ticket === sequence.current) setStatus('无法读取这张图片')
+      if (ticket === sequence.current) {
+        importing.current = false
+        setCapturing(false)
+        setStatus('无法读取这张图片')
+      }
     })
   }
 
   const run = async (command: ImageCommand) => {
+    if (importing.current || displayed.current !== image?.id) return
+    if (image && command === builtinOcrCommand && openBuiltinOcr && originalFile.current) {
+      openBuiltinOcr(originalFile.current)
+      return
+    }
     if (!image || !submit || recognizing.current || !canRunImageCommand(command) || !commands.includes(command)) return
     setPreferredCommand(command)
     const ticket = sequence.current
@@ -119,7 +140,8 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
     }
   }
   const filter = query.trim().replace(/^\//, '').toLowerCase()
-  const filtered = composingFilter ? [] : commands.filter(row => row.name.toLowerCase().startsWith(filter) ||
+  const available = openBuiltinOcr && image ? [builtinOcrCommand, ...commands] : commands
+  const filtered = composingFilter ? [] : available.filter(row => row.name.toLowerCase().startsWith(filter) ||
     row.displayName?.toLowerCase().includes(filter))
   const runnable = filtered.filter(canRunImageCommand)
   const selected = preferredCommand && runnable.includes(preferredCommand) ? preferredCommand : runnable[0]
@@ -161,6 +183,9 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
     setComposingFilter(false)
     if (searched.current && refreshSearch) resetSearch?.()
     searched.current = false
+    importing.current = false
+    setCapturing(false)
+    originalFile.current = undefined
     displayed.current = undefined
     setCommands([])
     setResultsSequence(undefined)
@@ -174,5 +199,5 @@ export function useMacLauncherImage(client?: MacLauncherImageClient, owner?: str
       if (ticket === sequence.current) setStatus('无法清除图片')
     })
   }
-  return { paste, image, status: composingFilter ? '' : status === '选择图片插件命令' && !filtered.length ? '没有匹配的图片插件命令' : status, clear, run, query, edit, composingFilter, commands: filtered, selected, move, returnToCommands, resultsSequence, capturing: status === '正在读取图片', busy: status === '正在识别图片' }
+  return { paste, image, status: composingFilter ? '' : openBuiltinOcr && image && (status === '当前没有可用的图片插件命令' || status === '无法读取图片插件命令') ? (filtered.length ? '选择图片操作' : '没有匹配的图片操作') : status === '选择图片插件命令' && !filtered.length ? '没有匹配的图片插件命令' : status, clear, run, query, edit, composingFilter, commands: filtered, selected, move, returnToCommands, resultsSequence, capturing, busy: status === '正在识别图片' }
 }

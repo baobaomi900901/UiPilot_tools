@@ -4,7 +4,9 @@ import type { ResultIconKind } from './protocol'
 export function BuiltInResultIcon({ kind }: { kind: ResultIconKind }) {
   if (kind === 'ocr' || kind === 'translate') {
     const Icon = kind === 'ocr' ? ScanText : Languages
-    return <span className="built-in-result-icon" data-result-icon-kind={kind}><Icon aria-hidden size={26} strokeWidth={1.8} /></span>
+    return <span className={`built-in-result-icon built-in-result-icon-${kind}`} data-result-icon-kind={kind}>
+      <Icon aria-hidden size={26} strokeWidth={1.8} />
+    </span>
   }
   if (kind === 'kill') return <span className="built-in-result-icon built-in-result-icon-kill" data-result-icon-kind={kind}>
     <SquareActivity aria-hidden size={26} strokeWidth={1.8} />

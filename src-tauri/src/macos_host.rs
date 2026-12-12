@@ -7,7 +7,6 @@ pub(crate) mod command_hotkeys;
 #[path = "macos_hotkey.rs"]
 pub(crate) mod hotkey;
 
-#[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
 #[path = "macos_selection_hotkey.rs"]
 pub(crate) mod selection_hotkey;
 
@@ -29,13 +28,25 @@ use crate::{
     settings::{SettingsStore, ThemePreference},
 };
 
+const OPEN_LAUNCHER_TITLE: &str = "打开主界面";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ShowTarget {
+    #[default]
+    Launcher,
+    Settings,
+}
+
 #[derive(Default)]
 struct Presentation {
     ready: bool,
     pending: bool,
+    target: ShowTarget,
     quitting: bool,
     invocation: u64,
     visible: Option<u64>,
+    preparing: Option<u64>,
     focused: Option<u64>,
     recording: Option<u64>,
     recording_epoch: u64,
@@ -45,7 +56,12 @@ struct Presentation {
 
 impl Presentation {
     fn request_show(&mut self) -> Option<u64> {
+        self.request_target(ShowTarget::Launcher)
+    }
+
+    fn request_target(&mut self, target: ShowTarget) -> Option<u64> {
         if self.quitting { return None; }
+        self.target = target;
         if !self.ready {
             self.pending = true;
             return None;
@@ -57,12 +73,13 @@ impl Presentation {
 
     fn mark_ready(&mut self) -> Option<u64> {
         self.ready = true;
-        if self.pending { self.request_show() } else { None }
+        if self.pending { self.request_target(self.target) } else { None }
     }
-    fn begin_present(&mut self, id: u64) -> bool {
+    fn begin_present(&mut self, id: u64, wait_for_paint: bool) -> bool {
         if self.quitting || self.invocation != id { return false; }
         self.settings_pin = None;
-        self.visible = Some(id);
+        self.visible = (!wait_for_paint).then_some(id);
+        self.preparing = wait_for_paint.then_some(id);
         self.focused = None;
         self.recording = None;
         true
@@ -70,6 +87,17 @@ impl Presentation {
 
     fn owns(&self, id: u64) -> bool {
         !self.quitting && self.visible == Some(id) && self.invocation == id
+    }
+
+    fn awaiting_paint(&self, id: u64) -> bool {
+        !self.quitting && self.invocation == id && self.preparing == Some(id)
+    }
+
+    fn finish_paint(&mut self, id: u64) -> bool {
+        if !self.awaiting_paint(id) { return false; }
+        self.preparing = None;
+        self.visible = Some(id);
+        true
     }
 
     fn set_recording(&mut self, id: u64, armed: bool) -> bool {
@@ -84,9 +112,13 @@ impl Presentation {
     }
 
     fn set_settings_pin(&mut self, id: u64, active: bool, pinned: bool) -> bool {
-        if !self.owns(id) { return false; }
+        if !(self.owns(id) || (active && self.target == ShowTarget::Settings && self.awaiting_paint(id))) { return false; }
         self.settings_pin = (active && pinned).then_some(id);
         true
+    }
+
+    fn launcher_on_top(&self, id: u64) -> bool {
+        self.target == ShowTarget::Launcher || self.settings_pin == Some(id)
     }
 
     fn should_hide_on_blur(&self, id: u64) -> bool {
@@ -100,14 +132,15 @@ impl Presentation {
     }
 
     fn just_dismissed(&self, id: u64) -> bool {
-        !self.quitting && self.invocation == id && self.visible.is_none()
+        !self.quitting && self.invocation == id && self.visible.is_none() && self.preparing.is_none()
     }
 
     fn retire(&mut self, id: u64) {
-        if self.visible == Some(id) {
+        if self.visible == Some(id) || self.preparing == Some(id) {
             self.return_application = None;
             self.settings_pin = None;
             self.visible = None;
+            self.preparing = None;
             self.focused = None;
             self.recording = None;
         }
@@ -116,10 +149,14 @@ impl Presentation {
 }
 
 pub(crate) fn show(app: &AppHandle) {
+    show_target(app, ShowTarget::Launcher);
+}
+
+fn show_target(app: &AppHandle, target: ShowTarget) {
     #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
     if crate::macos_screenshot::busy(app) { return; }
     let state = app.state::<Mutex<Presentation>>();
-    let id = state.lock().expect("presentation state").request_show();
+    let id = state.lock().expect("presentation state").request_target(target);
     if let Some(id) = id { schedule_show(app, id); }
 }
 
@@ -181,10 +218,14 @@ pub(crate) fn main_invocation_current(app: &AppHandle, id: u64) -> bool {
 // A queued blur or application completion can only hide its own presentation.
 pub(crate) fn hide_if_current(app: &AppHandle, id: u64) -> Result<(), ()> {
     let state = app.state::<Mutex<Presentation>>();
-    if !state.lock().expect("presentation state").owns(id) { return Ok(()); }
+    let preparing = {
+        let p = state.lock().expect("presentation state");
+        if !p.owns(id) && !p.awaiting_paint(id) { return Ok(()); }
+        p.awaiting_paint(id)
+    };
     let window = app.get_webview_window("main").ok_or(())?;
     crate::macos_plugin_management::hide_page(app);
-    window.hide().map_err(|_| ())?;
+    if !preparing { window.hide().map_err(|_| ())?; }
     finish_hidden(app, id, &window)
 }
 
@@ -244,7 +285,6 @@ fn history_paste_hide_runs_native_effect_under_grant_then_retires_without_reente
 
 fn finish_hidden(app: &AppHandle, id: u64, window: &tauri::WebviewWindow) -> Result<(), ()> {
     app.state::<Mutex<Presentation>>().lock().expect("presentation state").retire(id);
-    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     selection_hotkey::discard(app,id);
     crate::macos_apps::end_invocation(app);
     window.emit("launcher://hidden", ()).map_err(|_| ())
@@ -307,11 +347,25 @@ fn configure_launcher_spaces(window: &WebviewWindow) -> tauri::Result<()> {
 fn present(app: &AppHandle, id: u64) {
     let Some(window) = app.get_webview_window("main") else { return; };
     let state = app.state::<Mutex<Presentation>>();
+    let target = state.lock().expect("presentation state").target;
+    let mut event = serde_json::json!({
+        "invocationId": id.to_string(), "target": target, "notice": null
+    });
+    if let Some(feature) = command_hotkeys::language_entry_for(app, id) {
+        event["macLanguageEntry"] = feature.into();
+    } else if let Some(entry) = command_hotkeys::entry_for(app, id) {
+        event["commandEntry"] = serde_json::json!(entry);
+    } else if selection_hotkey::pending_for(app, id) {
+        event["macLanguageEntry"] = "translate".into();
+        event["macSelectionGesture"] = true.into();
+    }
+    let prepare = event.get("commandEntry").is_none()
+        && !window.is_visible().unwrap_or(true);
     let front = NSWorkspace::sharedWorkspace().frontmostApplication();
     let host = NSRunningApplication::currentApplication();
     {
         let mut presentation = state.lock().expect("presentation state");
-        if !presentation.begin_present(id) { return; }
+        if !presentation.begin_present(id, prepare) { return; }
         // A repeated invocation while we own focus keeps the external app from the first show.
         if front.as_deref() != Some(&*host) {
             presentation.return_application = front;
@@ -321,17 +375,81 @@ fn present(app: &AppHandle, id: u64) {
     if let Err(error) = position_on_active_display(&window) {
         eprintln!("UiPilot: could not position launcher: {error}");
     }
-    // Window level alone cannot cross into another application's full-screen
-    // Space. Configure participation before show/focus so activation stays there.
-    let result = configure_launcher_spaces(&window).and_then(|_| window.set_always_on_top(true)).and_then(|_| window.unminimize()).and_then(|_| window.show()).and_then(|_| window.set_focus()).and_then(|_| {
+    if prepare {
+        // Paint the translation page before revealing it. The AX capture can only
+        // be claimed by a visible invocation, so announce its availability in reveal.
+        if let Some(fields) = event.as_object_mut() { fields.remove("macSelectionGesture"); }
         crate::macos_apps::begin_invocation(app, id);
-        let mut event = serde_json::json!({
-            "invocationId": id.to_string(), "target": "launcher", "notice": null
+        if window.emit("launcher://prepare", event).is_err() {
+            let _ = hide_if_current(app, id);
+            return;
+        }
+        // A dead or reloading web process must not leave a pending reveal armed.
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if app.state::<Mutex<Presentation>>().lock().expect("presentation state").awaiting_paint(id) {
+                    let _ = hide_if_current(&app, id);
+                }
+            });
         });
-        if let Some(entry) = command_hotkeys::entry_for(app, id) { event["commandEntry"] = serde_json::json!(entry); }
-        #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
-        if let Some(label) = selection_hotkey::label_for(app,id) { event["macSelectionCommand"] = label.into(); }
-        window.emit("launcher://shown", event)
+    } else {
+        reveal(&window, id, Some(event));
+    }
+}
+
+// Only a prepared invocation can consume the WebKit completion. A superseding
+// activation, cancellation or close may have retired it while WebKit painted.
+#[tauri::command]
+fn launcher_hidden_painted(window: WebviewWindow, invocation_id: String) -> Result<(), &'static str> {
+    require_main(&window)?;
+    let id = invocation_id.parse::<u64>().map_err(|_| "staleRequest")?;
+    if id.to_string() != invocation_id { return Err("staleRequest"); }
+    let main = window.clone();
+    window.with_webview(move |native| {
+        let state = main.state::<Mutex<Presentation>>();
+        if !state.lock().expect("presentation state").awaiting_paint(id) { return; }
+        // Wry supplies the main thread's WKWebView. Its snapshot includes pending
+        // screen updates even when animation frames are suspended in a hidden window.
+        let mtm = MainThreadMarker::new().expect("WKWebView main thread");
+        let view = unsafe { &*native.inner().cast::<objc2_web_kit::WKWebView>() };
+        let config = unsafe { objc2_web_kit::WKSnapshotConfiguration::new(mtm) };
+        unsafe { config.setSnapshotWidth(Some(&objc2_foundation::NSNumber::numberWithInt(1))) };
+        let done = block2::RcBlock::new(move |image: *mut objc2_app_kit::NSImage, error: *mut objc2_foundation::NSError| {
+            let app = main.app_handle();
+            if !app.state::<Mutex<Presentation>>().lock().expect("presentation state").finish_paint(id) { return; }
+            if image.is_null() || !error.is_null() {
+                let _ = hide_if_current(app, id);
+                return;
+            }
+            #[cfg(all(feature = "macos-screenshot-preview", not(feature = "macos-g0-validator")))]
+            if crate::macos_screenshot::busy(app) {
+                let _ = hide_if_current(app, id);
+                return;
+            }
+            reveal(&main, id, None);
+        });
+        unsafe { view.takeSnapshotWithConfiguration_completionHandler(Some(&config), &done) };
+    }).map_err(|_| "windowFailed")
+}
+
+fn reveal(window: &WebviewWindow, id: u64, shown: Option<serde_json::Value>) {
+    let app = window.app_handle();
+    // Window level alone cannot cross into another application's full-screen Space.
+    let on_top = app.state::<Mutex<Presentation>>().lock().expect("presentation state").launcher_on_top(id);
+    let result = configure_launcher_spaces(window).and_then(|_| window.set_always_on_top(on_top)).and_then(|_| window.unminimize()).and_then(|_| window.show()).and_then(|_| window.set_focus()).and_then(|_| {
+        if let Some(event) = shown {
+            crate::macos_apps::begin_invocation(app, id);
+            window.emit_to(tauri::EventTarget::webview_window("main"), "launcher://shown", event)?;
+        } else if selection_hotkey::pending_for(app, id) {
+            window.emit_to(tauri::EventTarget::webview_window("main"), "launcher://shown", serde_json::json!({
+                "invocationId": id.to_string(), "target": "launcher", "notice": null,
+                "macLanguageEntry": "translate", "macSelectionGesture": true
+            }))?;
+        }
+        Ok(())
     });
     if let Err(error) = result {
         eprintln!("UiPilot: could not show launcher: {error}");
@@ -339,7 +457,7 @@ fn present(app: &AppHandle, id: u64) {
         return;
     }
     if window.is_focused().unwrap_or(false) {
-        state.lock().expect("presentation state").observe_focus();
+        app.state::<Mutex<Presentation>>().lock().expect("presentation state").observe_focus();
     }
     // set_focus can accept a request before AppKit reports the key window.
     recheck_focus(app, id, Duration::from_millis(600));
@@ -454,7 +572,14 @@ async fn set_settings_pinned(window: WebviewWindow, active: bool, pinned: bool, 
     window.run_on_main_thread(move || {
         let result = (|| {
             let state = app.state::<Mutex<Presentation>>();
-            if !state.lock().expect("presentation state").owns(id) { return Err("staleRequest"); }
+            {
+                let mut presentation = state.lock().expect("presentation state");
+                if presentation.awaiting_paint(id) {
+                    // The reveal applies this level immediately before showing the prepared page.
+                    return presentation.set_settings_pin(id, active, pinned).then_some(()).ok_or("staleRequest");
+                }
+                if !presentation.owns(id) { return Err("staleRequest"); }
+            }
             let window = app.get_webview_window("main").ok_or("windowFailed")?;
             window.set_always_on_top(!active || pinned).map_err(|_| "windowFailed")?;
             if !state.lock().expect("presentation state").set_settings_pin(id, active, pinned) { return Err("staleRequest"); }
@@ -524,7 +649,7 @@ fn set_builtin_feature_favorite(window: WebviewWindow, input: FavoriteInput) -> 
 
 fn favorite_feature_available(feature: crate::settings::BuiltinFeature) -> bool {
     use crate::settings::BuiltinFeature;
-    matches!(feature, BuiltinFeature::Kill | BuiltinFeature::WebSearch | BuiltinFeature::Quicklinks)
+    matches!(feature, BuiltinFeature::Kill | BuiltinFeature::WebSearch | BuiltinFeature::Quicklinks | BuiltinFeature::Ocr | BuiltinFeature::Translate)
         || (feature == BuiltinFeature::Find && crate::host_capabilities::mac_find_enabled())
         || (feature == BuiltinFeature::Screenshot && crate::host_capabilities::mac_screenshot_enabled())
 }
@@ -534,6 +659,30 @@ fn stop_services(app: &AppHandle) {
         if let Some(owner) = management.history_owner.get() { owner.stop(); }
     }
     hotkey::stop(app);
+}
+
+pub(crate) fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(app, "show", OPEN_LAUNCHER_TITLE, true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "打开设置", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &settings, &quit])?;
+    app.manage(hotkey::ShowMenu(open));
+    Ok(menu)
+}
+
+pub(crate) fn tray_menu_action(app: &AppHandle, id: &str) {
+    match id {
+        "show" => show(app),
+        "settings" => show_target(app, ShowTarget::Settings),
+        "quit" => {
+            app.state::<Mutex<Presentation>>().lock().expect("presentation state").quitting = true;
+            crate::macos_apps::end_invocation(app);
+            crate::macos_plugin_management::reset(app);
+            stop_services(app);
+            app.exit(0);
+        }
+        _ => {}
+    }
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -557,6 +706,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         &app.config().identifier,
     ));
     app.manage(credentials.clone());
+    let startup_credentials = credentials.clone();
     let ocr_credentials = credentials.clone();
     if !app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>()
         .register_baidu(std::sync::Arc::new(move |retire| ocr_credentials.prepare_baidu_ocr(retire))) {
@@ -578,7 +728,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             return Err("Panel status receiver already registered".into());
         }
     }
-    #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))]
     app.manage(selection_hotkey::Binding::default());
     crate::macos_apps::setup(app);
     let app_handle=app.handle().clone();
@@ -616,8 +765,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         crate::local_launcher_smoke::start(app.handle().clone());
         return Ok(());
     }
-    let open = MenuItem::with_id(app, "show", "显示 UiPilot", true, None::<&str>)?;
-    app.manage(hotkey::ShowMenu(open.clone()));
+    let menu = tray_menu(app.handle())?;
     if let Err(error) = app.handle().plugin(ShortcutBuilder::new().with_handler(|app, shortcut, event| {
         #[cfg(feature = "macos-screenshot-preview")]
         if hotkey::screenshot_shortcut::pressed(app, shortcut, event.state) { return; }
@@ -629,27 +777,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "macos-screenshot-preview")]
     hotkey::screenshot_shortcut::initialize(app.handle());
     command_hotkeys::setup(app.handle());
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
     let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-macos@2x.png"))?;
     TrayIconBuilder::with_id("launcher")
         .icon(tray_icon)
         .icon_as_template(true)
         .tooltip("UiPilot")
         .menu(&menu)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "show" => show(app),
-            "quit" => {
-                app.state::<Mutex<Presentation>>().lock().expect("presentation state").quitting = true;
-                crate::macos_apps::end_invocation(app);
-                crate::macos_plugin_management::reset(app);
-                stop_services(app);
-                app.exit(0);
-            }
-            _ => {}
-        })
+        .on_menu_event(|app, event| tray_menu_action(app, event.id().as_ref()))
         .build(app)?;
     show(app.handle());
+    // Never block the launcher on a login Keychain prompt. The user can retry from settings.
+    tauri::async_runtime::spawn_blocking(move || {
+        if startup_credentials.startup_unlock().is_err() {
+            eprintln!("UiPilot: service credentials require attention in settings");
+        }
+    });
     Ok(())
 }
 
@@ -717,6 +859,10 @@ pub fn run() {
         .manage(crate::macos_launcher_image_session::Images::default())
         .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::native()))
         .invoke_handler(tauri::generate_handler![
+            selection_hotkey::mac_builtin_take_selection,
+            #[cfg(not(feature = "macos-g0-validator"))] crate::macos_builtin_language_services::mac_builtin_language_copy,
+            #[cfg(not(feature = "macos-g0-validator"))] crate::macos_builtin_language_services::mac_builtin_ocr,
+            #[cfg(not(feature = "macos-g0-validator"))] crate::macos_builtin_language_services::mac_builtin_translate,
             #[cfg(not(feature = "macos-g0-validator"))] crate::macos_home_browser::mac_home_list,
             #[cfg(not(feature = "macos-g0-validator"))] crate::macos_home_browser::mac_home_artwork,
             #[cfg(not(feature = "macos-g0-validator"))] crate::macos_home_browser::mac_home_open,
@@ -741,6 +887,7 @@ pub fn run() {
             crate::macos_plugin_management::copy_macos_plugin_diagnostics,
             crate::macos_plugin_management::get_macos_plugin_secret_status,
             crate::macos_launcher_image_session::list_macos_launcher_image_commands,
+            crate::credentials::macos::unlock_macos_credentials,
             crate::credentials::macos::list_credentials,
             crate::credentials::macos::add_credential,
             crate::credentials::macos::delete_credential,
@@ -751,11 +898,13 @@ pub fn run() {
             crate::macos_plugin_management::save_macos_plugin_command,
             crate::macos_plugin_management::set_plugin_favorite,
             crate::macos_plugin_management::remove_macos_plugin,
-            crate::host_capabilities::get_host_capabilities, load_settings, set_theme_preference,
+            crate::host_capabilities::get_host_capabilities, load_settings, launcher_hidden_painted, set_theme_preference,
             command_hotkeys::resolve_public_plugin_command_entry,
             hide_launcher, set_settings_pinned, set_web_search_engine, hotkey::save_hotkey, hotkey::set_hotkey_recording, hotkey::get_launcher_hotkey_status, hotkey::get_translation_selection_settings, hotkey::set_translation_selection_hotkey,
             get_macos_login_item, set_macos_login_item, open_macos_login_item_settings,
             #[cfg(feature="macos-plugin-runtime-acceptance")] crate::macos_apps::launcher_panel::commit_plugin_window_transfer,
+            #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))] crate::macos_panel_sharing::mac_builtin_share_begin,
+            #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))] crate::macos_panel_sharing::mac_builtin_share_take_translation,
             #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))] crate::macos_panel_sharing::plugin_share_state,
             #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))] crate::macos_panel_sharing::plugin_share_select,
             #[cfg(any(feature="macos-plugin-local-qa",feature="macos-plugin-signed-presentation"))] crate::macos_panel_sharing::plugin_share_end,
@@ -825,7 +974,7 @@ pub fn run() {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     let guard = state.lock().expect("presentation state");
                     if guard.quitting { drop(guard); crate::macos_plugin_management::reset(window.app_handle()); return; }
-                    let visible = guard.visible;
+                    let visible = guard.visible.or(guard.preparing);
                     drop(guard);
                     api.prevent_close();
                     if let Some(id) = visible { let _ = hide_if_current(window.app_handle(), id); }
@@ -915,6 +1064,24 @@ mod platform_bootstrap {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn queued_tray_settings_survives_readiness_and_an_ordinary_show_returns_to_launcher() {
+        let mut state = Presentation::default();
+        assert_eq!(state.request_show(), None);
+        assert_eq!(state.request_target(ShowTarget::Settings), None);
+        let settings = state.mark_ready().unwrap();
+        assert_eq!(state.target, ShowTarget::Settings);
+        assert!(state.begin_present(settings, true));
+        assert!(state.set_settings_pin(settings, true, false));
+        assert!(!state.launcher_on_top(settings));
+        assert!(state.finish_paint(settings));
+        let launcher = state.request_show().unwrap();
+        assert!(state.begin_present(launcher, true));
+        assert_eq!(state.target, ShowTarget::Launcher);
+        assert!(state.launcher_on_top(launcher));
+        assert!(!state.set_settings_pin(settings, true, true));
+    }
+
+    #[test]
     fn startup_coalesces_early_show_and_quit_refuses_new_invocations() {
         let mut state = Presentation::default();
         assert_eq!(state.request_show(), None);
@@ -949,10 +1116,33 @@ mod platform_bootstrap {
 mod lifecycle_tests {
     use super::*;
     #[test]
+    fn hidden_reveal_only_accepts_the_latest_active_paint_once() {
+        let mut state = Presentation { ready: true, ..Presentation::default() };
+        let first = state.request_show().unwrap();
+        assert!(state.begin_present(first, true));
+        assert!(!state.owns(first));
+        let second = state.request_show().unwrap();
+        assert!(!state.finish_paint(first));
+        assert!(state.begin_present(second, true));
+        assert!(!state.finish_paint(first));
+        assert!(state.finish_paint(second));
+        assert!(state.owns(second));
+        assert!(!state.finish_paint(second));
+        let cancelled = state.request_show().unwrap();
+        assert!(state.begin_present(cancelled, true));
+        state.retire(cancelled);
+        assert!(!state.finish_paint(cancelled));
+        let last = state.request_show().unwrap();
+        assert!(state.begin_present(last, true));
+        state.quitting = true;
+        assert!(!state.finish_paint(last));
+    }
+
+    #[test]
     fn settings_pin_blocks_blur_until_unpinned_or_leaving_settings() {
         let mut state = Presentation { ready: true, ..Presentation::default() };
         let id = state.request_show().unwrap();
-        assert!(state.begin_present(id));
+        assert!(state.begin_present(id, false));
         state.observe_focus();
         assert!(state.should_hide_on_blur(id));
         assert!(state.set_settings_pin(id, true, true));
@@ -969,19 +1159,19 @@ mod lifecycle_tests {
     fn settings_pin_is_retired_and_old_updates_cannot_change_a_new_presentation() {
         let mut state = Presentation { ready: true, ..Presentation::default() };
         let old = state.request_show().unwrap();
-        assert!(state.begin_present(old));
+        assert!(state.begin_present(old, false));
         assert!(state.set_settings_pin(old, true, true));
         state.retire(old);
         assert_eq!(state.settings_pin, None);
         let new = state.request_show().unwrap();
-        assert!(state.begin_present(new));
+        assert!(state.begin_present(new, false));
         assert!(!state.set_settings_pin(old, true, true));
         assert!(state.should_hide_on_blur(new));
         assert!(state.set_settings_pin(new, true, true));
         assert!(!state.set_settings_pin(old, false, false));
         assert!(!state.should_hide_on_blur(new));
         let next = state.request_show().unwrap();
-        assert!(state.begin_present(next));
+        assert!(state.begin_present(next, false));
         assert_eq!(state.settings_pin, None);
         assert!(state.should_hide_on_blur(next));
         state.quitting = true;
@@ -993,18 +1183,18 @@ mod lifecycle_tests {
     fn older_blur_and_completion_cannot_hide_new_or_pending_invocation() {
         let mut state = Presentation { ready: true, ..Presentation::default() };
         let first = state.request_show().unwrap();
-        assert!(state.begin_present(first));
+        assert!(state.begin_present(first, false));
         state.observe_focus();
         let blur = state.focused.unwrap();
         let second = state.request_show().unwrap();
         assert!(!state.owns(blur));
-        assert!(!state.begin_present(first));
-        assert!(state.begin_present(second));
+        assert!(!state.begin_present(first, false));
+        assert!(state.begin_present(second, false));
         state.retire(first);
         assert!(state.owns(second));
         state.retire(second);
         let retry = state.request_show().unwrap();
-        assert!(state.begin_present(retry));
+        assert!(state.begin_present(retry, false));
         state.quitting = true;
         assert!(!state.owns(retry));
         assert_eq!(state.request_show(), None);
@@ -1013,13 +1203,13 @@ mod lifecycle_tests {
     fn focus_return_is_limited_to_the_invocation_that_just_closed() {
         let mut state = Presentation { ready: true, ..Presentation::default() };
         let first = state.request_show().unwrap();
-        assert!(state.begin_present(first));
+        assert!(state.begin_present(first, false));
         assert!(!state.just_dismissed(first));
         state.retire(first);
         assert!(state.just_dismissed(first));
         let second = state.request_show().unwrap();
         assert!(!state.just_dismissed(first));
-        assert!(state.begin_present(second));
+        assert!(state.begin_present(second, false));
         state.retire(first);
         assert!(!state.just_dismissed(second));
         state.retire(second);
@@ -1030,12 +1220,12 @@ mod lifecycle_tests {
     fn old_recording_arm_and_release_cannot_modify_a_later_session() {
         let mut state = Presentation { ready: true, ..Presentation::default() };
         let a = state.request_show().unwrap();
-        assert!(state.begin_present(a));
+        assert!(state.begin_present(a, false));
         assert!(state.set_recording(a, true));
         state.retire(a);
         assert!(!state.set_recording(a, true));
         let b = state.request_show().unwrap();
-        assert!(state.begin_present(b));
+        assert!(state.begin_present(b, false));
         assert!(!state.set_recording(a, true));
         assert_eq!(state.recording_owner(), None);
         assert!(state.set_recording(b, true));

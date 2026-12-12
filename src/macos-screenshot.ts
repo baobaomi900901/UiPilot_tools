@@ -119,6 +119,7 @@ function clear() {
   hover = undefined
   paintedFinder = null
   delete capture.dataset.selected
+  delete capture.dataset.selectedElsewhere
   delete capture.dataset.hover
   delete capture.dataset.preview
   hint.textContent = hintText
@@ -827,7 +828,11 @@ async function initialize() {
   setTheme(info.theme)
   const overlay = getCurrentWebviewWindow()
   await Promise.all([
-    overlay.listen('mac-shot://clear', () => { if (!drag && !exporting) clear() }),
+    overlay.listen('mac-shot://clear', () => {
+      if (drag || exporting) return
+      clear()
+      capture.setAttribute('data-selected-elsewhere', '')
+    }),
     overlay.listen<Region | null>('mac-shot://span-preview', ({ payload }) => {
       if (drag || editor || selecting || exporting) return
       if (payload) draw(payload)

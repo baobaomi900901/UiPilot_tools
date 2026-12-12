@@ -18,7 +18,7 @@ const services: Record<CredentialService, { name: string; fields: { key: string;
   deepseek: { name: 'DeepSeek', fields: [{ key: 'apiKey', label: 'API Key' }], hint: '使用 DeepSeek 官方 API（https://api.deepseek.com）模型列表接口验证认证，不验证余额或生成额度。' },
 }
 const errors: Record<string, string> = {
-  keychainLocked: '钥匙串已锁定，无法确认凭据状态。请解锁后重试。', keychainUnavailable: '钥匙串不可用，无法确认凭据状态。',
+  keychainLocked: '密钥未授权。请解锁登录钥匙串后，在密钥配置中点击「授权密钥」。', keychainUnavailable: '钥匙串不可用，无法确认凭据状态。',
   keychainMissingEntitlement: '当前 Mac 版缺少钥匙串签名授权，无法访问这项凭据。',
   validatedCredentialMissingEntitlement: '服务验证通过。当前 Mac 版缺少钥匙串签名授权，凭据未保存。',
   credentialWriteUnconfirmed: '无法确认凭据已保存，请重新验证或删除此配置。',
@@ -134,9 +134,9 @@ export function CredentialSettings({ client, mac = false, ref, onStatusChange }:
   }
   useImperativeHandle(ref, () => ({ requestLeave, back }))
 
-  const mutate = async (operation: () => Promise<CredentialInventory>, success: string, accepted?: (next: CredentialInventory) => void) => {
+  const mutate = async (operation: () => Promise<CredentialInventory>, success: string, accepted?: (next: CredentialInventory) => void, progress?: string) => {
     if (busy.current || !client || !current.current || loadError) return
-    busy.current = true; setPending(true); setNotice({ message: selected ? '正在验证并保存…' : '正在保存…', tone: 'default' })
+    busy.current = true; setPending(true); setNotice({ message: progress ?? (selected ? '正在验证并保存…' : '正在保存…'), tone: 'default' })
     const owner = epoch.current; readSequence.current++
     try {
       const next = await operation()
@@ -206,6 +206,7 @@ export function CredentialSettings({ client, mac = false, ref, onStatusChange }:
         </Form.Item>)}
         <p className="credential-hint">{services[selected].hint}</p>
         <p className="credential-hint">{storageChanged ? '切换存储位置需要重新填写全部凭据。' : item?.needsReview ? '上次更改的结果待确认。请重新填写后验证，或删除配置。' : canKeepSaved ? '已保存的凭据不会回填。留空保留原值，输入新值可替换。' : '验证通过后才保存到本机。'}此配置不会自动授予插件网络权限。</p>
+        {mac && storage === 'keychain' && <p className="credential-hint">密钥在本机加密保存，由钥匙串统一保护。取消授权后，可返回密钥配置点击「授权密钥」。</p>}
         {mac && storage === 'localFile' ? <p className="credential-hint">使用本机文件可避免钥匙串弹窗。同一 macOS 账号运行的其他程序可能读取此文件。</p> : null}
         {!item && !loading ? <p className="credential-error" role="alert">此配置已被删除，请返回列表。</p> : null}
         <div className="credential-save"><Button type="primary" loading={pending} disabled={locked || !canSave} onClick={save}>验证并保存</Button></div>
@@ -213,6 +214,8 @@ export function CredentialSettings({ client, mac = false, ref, onStatusChange }:
     </> : <>
       <header className="credential-heading"><h2>密钥配置</h2><div className="credential-heading-actions">
         <Tooltip title="刷新密钥配置"><Button type="text" aria-label="刷新密钥配置" icon={<RefreshCw size={16} aria-hidden />} disabled={pending || loading || !client} onClick={() => void reload()} /></Tooltip>
+        {mac && client?.unlock && <Button icon={<KeyRound size={15} aria-hidden />} disabled={locked || !inventory}
+          onClick={() => void mutate(() => client.unlock!(), '密钥已授权', undefined, '正在授权并迁移密钥…')}>授权密钥</Button>}
         <Dropdown trigger={['click']} disabled={locked || !inventory || !missing.length} menu={{ items: missing.map((service) => ({ key: service, label: services[service].name, onClick: () => {
           if (!client || !current.current) return
           void mutate(() => client.add({ service, expectedRevision: current.current!.revision }), '已添加配置', (next) => { const entry = next.items.find((item) => item.service === service); if (entry) open(entry) })

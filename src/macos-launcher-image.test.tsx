@@ -73,3 +73,26 @@ it('uses the current input after import and preserves an edited filter when repl
     expect(current.query).toBe('filter')
   } finally {await act(async () => root.unmount())}
 })
+
+it('cannot recognize the old image while its replacement is importing', async () => {
+  let finish!: (preview: LauncherImagePreview) => void
+  const client = { import: vi.fn(async () => image), clear: vi.fn(async () => {}) }
+  const open = vi.fn()
+  const root = createRoot(document.createElement('div'))
+  let current!: ReturnType<typeof useMacLauncherImage>
+  function View() { current = useMacLauncherImage(client, '1', undefined, undefined, '', open); return null }
+  try {
+    await act(async () => root.render(<View />))
+    await act(async () => current.paste(event('image/png', true)))
+    const previous = current.selected!
+    client.import.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const next = event('image/jpeg', true)
+    await act(async () => { current.paste(next); await current.run(previous) })
+    expect(current.capturing).toBe(true)
+    await act(async () => current.run(current.selected!))
+    expect(open).not.toHaveBeenCalled()
+    await act(async () => finish({ ...image, id: '2' }))
+    await act(async () => current.run(current.selected!))
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'image/jpeg' }))
+  } finally { await act(async () => root.unmount()) }
+})

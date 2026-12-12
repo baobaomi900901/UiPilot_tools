@@ -1,0 +1,45 @@
+.plugin-share-surface[data-macos] {
+  --result-scrollbar-thumb: var(--uipilot-ui-scrollbar);
+  app-region: no-drag;
+  min-height: 0;
+}
+.plugin-share-surface[data-macos] .plugin-share-toolbar { align-items: center; padding: 8px; }
+.plugin-share-surface[data-macos] input {
+  height: 44px;
+  border-color: var(--uipilot-ui-hairline-strong);
+  outline: none;
+}
+.plugin-share-surface[data-macos] input::placeholder { color: var(--uipilot-ui-muted-foreground); }
+.plugin-share-surface[data-macos] button:enabled { cursor: pointer; }
+.plugin-share-surface[data-macos] button:not([role=option]) { height: 32px; padding-block: 0; font-weight: 500; }
+.plugin-share-surface[data-macos] button:not([role=option]):hover {
+  background: var(--uipilot-ui-selection);
+  border-color: var(--uipilot-ui-hairline-strong);
+}
+.plugin-share-scroll { flex: 1; min-height: 0; }
+.plugin-share-scroll .plugin-share-receivers { overflow: visible; padding: 0 14px 0 8px; }
+.plugin-share-scroll button.result-row {
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+}
+.plugin-share-scroll button.result-row:focus-visible { outline: none; }
+.plugin-share-scroll button:enabled[aria-selected=false]:hover { background: var(--uipilot-ui-surface-elevated); }
+.plugin-share-scroll .result-title,
+.mac-share-meta small { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mac-share-meta { display: flex; align-items: center; gap: 8px; max-width: 45vw; }
+.plugin-share-empty { display: grid; justify-items: center; gap: 6px; padding: 24px 12px; }
+.plugin-share-empty svg { color: var(--uipilot-ui-muted-foreground); }
+.plugin-share-scroll .mac-share-kind {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--uipilot-ui-border);
+  border-radius: 6px;
+  color: var(--uipilot-ui-muted-foreground);
+  font-size: 12px;
+}

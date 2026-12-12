@@ -6,7 +6,7 @@ mod window_picker;
 mod storage_wire;
 #[path = "cef_share_macos.rs"]
 mod launcher_share;
-pub(crate) use launcher_share::{share_state, share_select, share_end};
+pub(crate) use launcher_share::{share_builtin_begin, share_take_translation, share_state, share_select, share_end};
 use super::window::WindowDestination;
 use super::*;
 use crate::macos_apps::launcher_panel::{Bounds, KeyOutcome, PanelPresentation, Presenter};
@@ -500,7 +500,11 @@ impl Active {
         if data.len() > Endpoint::limit(op) {
             return None;
         }
-        let (kind, out) = ep.route(op, data.as_bytes())?;
+        let (kind, out) = if op == 14 {
+            launcher_share::claim(self, ep, data.as_bytes())?
+        } else {
+            ep.route(op, data.as_bytes())?
+        };
         if op == 2 && kind == 1 && out.as_slice() == b"true" {
             let preference = self.app.state::<crate::settings::SettingsStore>().snapshot().theme;
             let system = self.app.get_webview_window("main").and_then(|w| w.theme().ok());

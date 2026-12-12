@@ -98,7 +98,7 @@ pub(super) fn drive(
         return Err("shareSourceLauncher");
     }
     let chooser = || {
-        evaluate(main, "const row=document.querySelector('.plugin-share-receivers [role=option]');return row?.textContent.includes('share-receiver') && !row.disabled && !document.querySelector('.plugin-share-surface').textContent.includes('QaShareEdited')")
+        evaluate(main, "const row=[...document.querySelectorAll('.plugin-share-receivers [role=option]')].find(r=>r.textContent.includes('share-receiver'));return row?.textContent.includes('share-receiver') && !row.disabled && !document.querySelector('.plugin-share-surface').textContent.includes('QaShareEdited')")
     };
     if !smoke_share_action(app) || !wait(chooser) {
         return Err("shareSourceMenu");
@@ -109,8 +109,39 @@ pub(super) fn drive(
         return Err("shareCancel");
     }
     stage("shareCancelAndRetry");
-    if !smoke_share_action(app) || !wait(chooser)
-        || !evaluate(main, "const receiver=document.querySelector('.plugin-share-receivers [role=option]');if(!receiver||receiver.disabled)return false;receiver.click();return true") {
+    if !smoke_share_action(app) || !wait(chooser) {
+        return Err("shareRetry");
+    }
+    if std::env::var("UIPILOT_SHARE_TO_TRANSLATION_SMOKE").as_deref() == Ok("1") {
+        if !evaluate(main, r#"
+            const item = [...document.querySelectorAll('.plugin-share-receivers [role=option]')]
+                .find(b=>b.querySelector('[data-result-icon-kind=translate]') && b.querySelector('.result-title')?.textContent==='/translate');
+            if (!item || item.disabled) return false;
+            item.click(); return true;
+        "#) || !translation_open(main) || share_state(app).is_some() {
+            return Err("sharePluginToTranslation");
+        }
+        stage("sharePluginToTranslation");
+        return Ok(());
+    }
+    select_plugin_receiver(app, main)
+}
+
+pub(super) fn translation_open(main: &WebviewWindow) -> bool {
+    wait(|| evaluate(main, r#"
+        return !document.querySelector('.plugin-share-surface') && !!document.querySelector('.mac-language-translate')
+            && document.querySelector('textarea[aria-label=翻译原文]')?.value==='QaShareEdited'
+            && document.querySelector('input[aria-label=翻译命令输入]')?.value==='';
+    "#))
+}
+
+pub(super) fn select_plugin_receiver(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'static str> {
+    if !evaluate(main, r#"
+        const receiver = [...document.querySelectorAll('.plugin-share-receivers [role=option]')]
+            .find(b=>b.textContent.includes('share-receiver'));
+        if (!receiver || receiver.disabled) return false;
+        receiver.click(); return true;
+    "#) {
         return Err("shareReceiverSelection");
     }
     if !wait(|| {

@@ -28,7 +28,7 @@ export interface MacPluginRow {
 export interface MacPluginSnapshot { revision: string; plugins: readonly MacPluginRow[] }
 export interface MacPluginPreview { token: string; expectedRevision: string; plugin: MacPluginRow; requiredPermissions: readonly MacPluginPermission[] }
 export interface MacPluginBatch { previews: MacPluginPreview[]; rejected: { file: string; reason: string }[] }
-export type MacBuiltinFeature = 'webSearch' | 'quicklinks' | 'screenshot' | 'kill'
+export type MacBuiltinFeature = 'webSearch' | 'quicklinks' | 'screenshot' | 'kill' | 'ocr' | 'translate'
 export interface MacBuiltinRow { feature: MacBuiltinFeature; name: string; command: string; enabled: boolean }
 export type FolderEffect = {action:'status'|'choose'|'revoke'} | {action:'confirm'|'discard';receipt:string}
 export type FolderReply = {kind:'active'|'inactive'|'unavailable'|'cancelled'} | {kind:'selected';receipt:string}
@@ -158,19 +158,19 @@ function parseInstallSelection(value: unknown): MacPluginPreview | MacPluginBatc
   throw 'pluginManagementUnavailable'
 }
 export function parseMacBuiltinRows(value: unknown): readonly MacBuiltinRow[] | null {
-  if (!Array.isArray(value) || (value.length !== 3 && value.length !== 4)) return null
+  if (!Array.isArray(value) || (value.length < 3 || value.length > 6)) return null
   const names = {
     webSearch: ['网页搜索', '/web-search'], quicklinks: ['快速链接', '/quicklinks'], screenshot: ['区域截图', '/screenshot'],
-    kill: ['终止进程', '/kill'],
+    kill: ['终止进程', '/kill'], ocr: ['文字识别', '/ocr'], translate: ['翻译', '/translate'],
   } as const
   const seen = new Set<string>()
   for (const item of value) {
     if (!record(item) || !exact(item, ['feature', 'name', 'command', 'enabled']) ||
-        (item.feature !== 'webSearch' && item.feature !== 'quicklinks' && item.feature !== 'screenshot' && item.feature !== 'kill') || seen.has(item.feature) ||
+        (item.feature !== 'webSearch' && item.feature !== 'quicklinks' && item.feature !== 'screenshot' && item.feature !== 'kill' && item.feature !== 'ocr' && item.feature !== 'translate') || seen.has(item.feature) ||
         item.name !== names[item.feature][0] || item.command !== names[item.feature][1] || typeof item.enabled !== 'boolean') return null
     seen.add(item.feature)
   }
-  return seen.has('webSearch') && seen.has('quicklinks') && seen.has('kill') ? value as MacBuiltinRow[] : null
+  return seen.has('webSearch') && seen.has('quicklinks') && seen.has('kill') && seen.has('ocr') === seen.has('translate') ? value as MacBuiltinRow[] : null
 }
 export function createMacPluginManagementClient(invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>): MacPluginManagementClient {
   // Shared by mounted pages. A new inventory read waits for an earlier write,

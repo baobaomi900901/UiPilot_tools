@@ -53,7 +53,7 @@ impl Write for CappedOutput {
     }
 }
 
-fn encode(pixels: &image::RgbaImage, limit: usize) -> Result<Vec<u8>, ImportError> {
+pub(crate) fn encode_png(pixels: &image::RgbaImage, limit: usize) -> Result<Vec<u8>, ImportError> {
     let mut output = CappedOutput::new(limit);
     let result = image::codecs::png::PngEncoder::new(&mut output).write_image(
         pixels.as_raw(),
@@ -148,13 +148,13 @@ pub(crate) fn decode_rgba(bytes: &[u8], format: ImageFormat) -> Result<image::Rg
 pub(super) fn normalize(bytes: &[u8], format: ImageFormat) -> Result<Snapshot, ImportError> {
     let rgba = decode_rgba(bytes, format)?;
     let (width, height) = rgba.dimensions();
-    let original = encode(&rgba, ORIGINAL)?;
+    let original = encode_png(&rgba, ORIGINAL)?;
     let mut edge = 512.min(width.max(height));
     let preview = loop {
         let pw = (width * edge / width.max(height)).max(1);
         let ph = (height * edge / width.max(height)).max(1);
         let preview = image::imageops::resize(&rgba, pw, ph, image::imageops::FilterType::Nearest);
-        match encode(&preview, PREVIEW) {
+        match encode_png(&preview, PREVIEW) {
             Err(ImportError::TooLarge) if edge > 1 => edge = (edge / 2).max(1),
             result => break result?,
         }

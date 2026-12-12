@@ -1113,7 +1113,10 @@ fn validate_inventory(document: &Inventory, #[cfg(test)] fixtures: Option<&BTree
                 .get(key)
                 .and_then(|p| p.name_override.as_deref())
                 .unwrap_or(&command.default_name);
-            if super::host_command_names::host_command_names().any(|reserved| reserved == name)
+            // Existing inventories may contain commands assigned before these names
+            // became built-ins. New installs and renames are checked by management.
+            if (!matches!(name, "ocr" | "translate")
+                && super::host_command_names::host_command_names().any(|reserved| reserved == name))
                 || !names.insert(name.to_lowercase())
             {
                 return Err(LifecycleError::CommandConflict);
