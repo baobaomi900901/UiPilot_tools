@@ -259,7 +259,7 @@ mod tests {
     fn released_ocr_archive_requires_panel_role_and_only_its_declared_baidu_contract() {
         use crate::public_plugins::{
             launcher_runtime_macos::LauncherRuntime,
-            management_macos::{ManagementState, SourceKind},
+            management_macos::{Error as ManagementError, ManagementState, OfficialPlugins, SourceKind},
             manifest::{PublicManifestV1, PublicPermission, PublicPlatform, PublicPluginHost},
             package_macos::{read_signed_surface_source, SIGNED_PANEL_ROLE, SIGNED_WINDOW_ROLE},
             PluginTestDirectory,
@@ -273,6 +273,7 @@ mod tests {
             assert!(read_signed_surface_source(&path, &platform, false, role).is_err());
         }
         let verified = read_signed_surface_source(&path, &platform, false, SIGNED_PANEL_ROLE).unwrap();
+        assert!(super::super::super::manifest::is_signed_ocr_panel(verified.manifest()));
         let original = serde_json::to_value(verified.manifest()).unwrap();
         for (pointer, value) in [
             ("/network/httpsHosts/0", serde_json::json!("example.com")),
@@ -287,24 +288,35 @@ mod tests {
         }
         let host = Arc::new(ManagementState::default());
         let roles = Arc::new(AtomicU8::new(SIGNED_PANEL_ROLE));
-        // Register the real local test engine and a known role verdict. This
-        // exercises installation, readiness and launcher resolution without
-        // conferring an Apple signing identity on the test executable.
+        // Even a valid legacy OCR package with a live Panel role must not
+        // replace the built-in feature through manual installation.
         let _runtime = LauncherRuntime::local_service_with_roles(
             host.clone(), crate::result_registry::ResultRegistries::default().main().clone(),
             Duration::from_secs(5), Some(roles.clone()),
         );
-        let preview = host.with(root, |manager| {
+        let service = OfficialPlugins::new(host.clone(), root.to_owned());
+        let attempt = host.with(root, |manager| {
             let revision = manager.list()?.revision;
             let selection = manager.reserve(SourceKind::Archive, &revision)?;
-            Ok(manager.selected(selection, Some(&path))?.unwrap())
+            manager.selected(selection, Some(&path))
+        });
+        assert!(matches!(attempt, Err(ManagementError::IncompatiblePlatform)));
+        let inventory = host.with(root, |manager| manager.list()).unwrap();
+        assert_eq!(inventory.revision, "0");
+        assert!(inventory.plugins.is_empty());
+        assert!(service.official_targets().is_empty());
+
+        // A package retained from an older installation may still have a
+        // grant, but must never reappear as a launcher or official update.
+        host.with(root, |manager| {
+            manager.seed_candidate_panel(verified);
+            assert!(manager.list()?.plugins.is_empty());
+            Ok(())
         }).unwrap();
+        assert!(service.official_targets().is_empty());
         let epoch = host.epoch().unwrap();
-        host.commit_install(root, epoch.clone(), &preview.token, &preview.expected_revision, preview.required_permissions).unwrap();
         let resolve = || host.launcher_panel_command(root, &epoch, "com.uipilot.ocr", "default").unwrap();
-        let command = resolve().expect("OCR is available from the installed launcher");
-        assert!(command.images && command.clipboard && command.runtime_actions && command.share_source);
-        assert!(!command.speech && !command.share_receiver);
+        assert!(resolve().is_none());
         roles.store(SIGNED_WINDOW_ROLE, Ordering::Release);
         assert!(resolve().is_none());
         roles.store(SIGNED_PANEL_ROLE, Ordering::Release);
