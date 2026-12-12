@@ -312,6 +312,56 @@ async fn read(
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn explicit_proxy_receives_the_https_tunnel_without_contacting_github() {
+        use std::{io::BufRead, net::TcpListener, process::Command};
+        // A subprocess keeps the environment local to this test even under
+        // parallel libtest. The destination and proxy are both loopback.
+        const CHILD: &str = "UIPILOT_TEST_PROXY_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let _ = client(Policy::none())
+                .unwrap()
+                .get("https://127.0.0.1:1/")
+                .timeout(Duration::from_secs(1))
+                .send()
+                .await;
+            return;
+        }
+        for proxy_var in ["HTTPS_PROXY", "all_proxy"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            for key in [
+                "HTTPS_PROXY",
+                "https_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+                "NO_PROXY",
+                "no_proxy",
+            ] {
+                cmd.env_remove(key);
+            }
+            let status = cmd
+                .env(CHILD, "1")
+                .env(
+                    proxy_var,
+                    format!("http://{}", listener.local_addr().unwrap()),
+                )
+                .arg("explicit_proxy_receives_the_https_tunnel_without_contacting_github")
+                .output()
+                .unwrap()
+                .status;
+            assert!(status.success());
+            let (stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            std::io::BufReader::new(stream)
+                .read_line(&mut request)
+                .unwrap();
+            assert!(request.starts_with("CONNECT 127.0.0.1:1 "));
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn select_only_https_or_shared_proxy_without_overriding_environment() {
