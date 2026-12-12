@@ -18,6 +18,9 @@ import uuid
 ROOT = Path(__file__).resolve().parent.parent
 OVERRIDES = {"CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "TAURI_CONFIG", "TAURI_CONFIG_PATH",
              "TAURI_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"}
+RELEASE_SECRETS = {"GH_TOKEN", "GITHUB_TOKEN", "TAURI_SIGNING_PRIVATE_KEY",
+                   "TAURI_SIGNING_PRIVATE_KEY_PATH", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
+                   "UIPILOT_PLUGIN_SIGNING_KEY_FILE"}
 VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?"
 
 
@@ -108,7 +111,7 @@ def log(req, text):
 
 
 def build_environment():
-    env = {key: value for key, value in os.environ.items() if key.upper() not in OVERRIDES}
+    env = {key: value for key, value in os.environ.items() if key.upper() not in OVERRIDES | RELEASE_SECRETS}
     env.setdefault("UIPILOT_SCREENSHOT_COMPONENT_MODE", "reuse")
     env["PYTHONIOENCODING"] = "utf-8"
     return env
@@ -225,6 +228,8 @@ def verify_result(req, result):
     artifact = Path(result["artifact"])
     if artifact.parent != Path(req["runDirectory"]) or not artifact.is_file() or is_reparse(artifact):
         raise ValueError("Unexpected artifact path")
+    if req["mode"] == "setup" and artifact.name != setup_candidate(req).name:
+        raise ValueError("Unexpected Setup version or name")
     if req["mode"] == "portable":
         from package_portable import archive_name
 

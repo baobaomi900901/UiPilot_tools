@@ -24,14 +24,15 @@ class PackLauncherTests(unittest.TestCase):
                         encoding="ascii")
                 env = dict(os.environ, PATH=str(root) + os.pathsep + str(Path(os.environ["SystemRoot"]) / "System32"),
                            PACK_CAPTURE=str(capture), PATHEXT=".COM;.EXE;.BAT;.CMD")
-                result = subprocess.run(
-                    f'"{os.environ.get("COMSPEC", "cmd.exe")}" /d /c call "{entry}" windows --edition release < NUL',
-                    cwd=root, env=env, capture_output=True)
-                self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
-                invocation = capture.read_text().strip()
-                self.assertTrue(invocation.startswith(f"{expected} {prefix} "), invocation)
-                self.assertIn("scripts\\build-desktop.py", invocation)
-                self.assertTrue(invocation.endswith("windows --edition release"), invocation)
+                for args in ("windows --edition release", "resume --batch plugins-20261212-01"):
+                    result = subprocess.run(
+                        f'"{os.environ.get("COMSPEC", "cmd.exe")}" /d /c call "{entry}" {args} < NUL',
+                        cwd=root, env=env, capture_output=True)
+                    self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
+                    invocation = capture.read_text().strip()
+                    self.assertTrue(invocation.startswith(f"{expected} {prefix} "), invocation)
+                    self.assertIn("scripts\\build-desktop.py", invocation)
+                    self.assertTrue(invocation.endswith(args), invocation)
 
 
 if __name__ == "__main__":

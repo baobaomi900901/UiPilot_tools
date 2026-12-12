@@ -17,10 +17,16 @@ with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
 
 class DesktopBuildTests(unittest.TestCase):
     def test_menu_maps_the_first_choice_to_the_local_host(self):
-        for host, expected in (("win32", ["windows", "plugins"]),
+        for host, expected in (("win32", ["windows", "plugins", "prepare-app", "prepare-plugins", "publish", "resume"]),
                                ("darwin", ["macos", "plugins"]), ("linux", ["plugins"])):
             with self.subTest(host=host):
                 self.assertEqual([key for key, _ in build["menu_targets"](host)], expected)
+
+    def test_release_actions_bypass_local_build(self):
+        with patch("release_batch.dispatch", return_value=0) as dispatch, patch("package.execute") as local:
+            self.assertEqual(build["main"](["resume", "--batch", "app-1.0.0"]), 0)
+            self.assertEqual(dispatch.call_args.args[0], ["resume", "--batch", "app-1.0.0"])
+            local.assert_not_called()
 
     def test_rebuild_choice_requires_the_current_platform_source(self):
         choices = build["screenshot_choices"]

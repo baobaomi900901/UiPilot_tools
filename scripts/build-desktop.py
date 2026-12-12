@@ -29,6 +29,7 @@ BUILD_OUTPUT = ContextVar("build_output", default=None)
 
 def run(*args, env=None, cwd=None, stage, capture=False):
     cwd = ROOT if cwd is None else cwd
+    env = without_secrets(env)
     output = BUILD_OUTPUT.get()
     if capture:
         if output is None:
@@ -192,7 +193,12 @@ def menu_targets(host):
         targets.append(("windows", "打包 Windows 程序主体"))
     elif host == "darwin":
         targets.append(("macos", "打包 Mac 程序主体"))
-    return targets + [("plugins", "打包插件")]
+    targets.append(("plugins", "打包插件"))
+    if host == "win32":
+        targets.extend([("prepare-app", "准备发布 Windows Setup"),
+                        ("prepare-plugins", "准备发布官方插件"),
+                        ("publish", "公开已准备的批次"), ("resume", "继续未完成的批次")])
+    return targets
 
 
 def mac_acc_source(root, saved):
@@ -219,9 +225,14 @@ def screenshot_choices(root, target, version, *, edition=None):
     return choices
 
 
+def without_secrets(env=None):
+    source = os.environ if env is None else env
+    return {k: v for k, v in source.items() if k.upper() not in package.RELEASE_SECRETS}
+
+
 def menu(mode, labels):
     result = subprocess.check_output(
-        ["node", "scripts/build-menu.mjs", mode, *labels], cwd=ROOT, text=True)
+        ["node", "scripts/build-menu.mjs", mode, *labels], cwd=ROOT, text=True, env=without_secrets())
     return json.loads(result)
 
 
@@ -311,7 +322,12 @@ def main(argv=None):
     if sys.platform == "win32":
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-    parser = argparse.ArgumentParser(description="构建 UiPilot 主程序或双平台插件")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ("prepare", "publish", "resume"):
+        from release_batch import dispatch
+        return dispatch(argv, ROOT, build_plugins, menu)
+    parser = argparse.ArgumentParser(description="构建 UiPilot 主程序或双平台插件",
+                                     epilog="Windows 发布操作：prepare、publish、resume，使用各命令 --help 查看参数")
     parser.add_argument("target", nargs="?", choices=("windows", "macos", "plugins"))
     parser.add_argument("--source", type=Path, help="仅打包此插件目录（包含 plugin.json）")
     parser.add_argument("--reviewed-g0-app", type=Path, help="从已审核的 Mac App 嵌入截图元素探测组件")
@@ -328,7 +344,8 @@ def main(argv=None):
 
     def check_node():
         node = shutil.which("node")
-        if not node or int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"])) < 22:
+        if not node or int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"],
+                                                   env=without_secrets())) < 22:
             parser.error("请先启用 Node.js 22 或更新版本")
 
     interactive = args.target is None
@@ -342,6 +359,11 @@ def main(argv=None):
         if choice is None:
             return 0
         args.target = targets[choice[0]][0]
+        if args.target not in ("windows", "macos", "plugins"):
+            if any(value for key, value in vars(args).items() if key != "target"):
+                parser.error("发布操作请使用独立命令，不接受本地构建选项")
+            from release_batch import dispatch
+            return dispatch(args.target, ROOT, build_plugins, menu)
     if args.target == "plugins" and any(value is not None for value in
                                          (args.edition, args.version, args.screenshot_components)):
         parser.error("--edition、--version 和 --screenshot-components 仅用于主程序")
@@ -441,7 +463,7 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, EOFError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f"构建失败：{error}")
     except KeyboardInterrupt:
         sys.exit(130)
