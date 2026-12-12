@@ -10,6 +10,9 @@ import { formatPublicPluginDiagnostics, parsePublicPluginDiagnostics, parseU64De
 import { HOST_CREDENTIALS, isHostCredentialPermission, installationPermissionGrants } from './host-credential-permissions'
 import { HostCredentialAccess } from './host-credential-access'
 import { PluginInstallDialog, type InstallOutcome } from './plugin-install-dialog'
+import { usePluginInstall } from './use-plugin-install'
+import { useUpdates } from './update-client'
+import './official-plugins.css'
 import { PublicPluginSettings } from './public-plugin-settings'
 import type {
   LauncherClient,
@@ -171,9 +174,16 @@ export function CredentialBindings({ credentials, settings = [], addedIds = [] }
 function PublicPluginConfirmation({ prepared, outcome, busy, onCommit, onCancel }: { prepared: PublicPluginPrepareSummary | null; outcome?: InstallOutcome | null; busy: boolean; onCommit: () => void; onCancel: () => void }) {
   return (
     <PluginInstallDialog operation={prepared?.operation} plugin={prepared ?? undefined} outcome={outcome} busy={busy} onCommit={onCommit} onCancel={onCancel}>
-      {prepared && <>
+      {prepared && <PluginPermissionPreview prepared={prepared} />}
+    </PluginInstallDialog>
+  )
+}
+
+function PluginPermissionPreview({ prepared }: { prepared: PublicPluginPrepareSummary }) {
+  return <>
+        {prepared.sourceVerified && <p>官方来源已验证。确认后，UiPilot 将按官方目录检查此插件的更新。</p>}
         {prepared.permissions.some((permission) => permission.startsWith('credentials.')) ? <p>主程序密钥授权默认关闭；已有授权保持原状态。安装后请在插件详情逐项确认开启，可能消耗 API 额度。</p> : null}
-        {prepared.isUpdate ? <p>插件包版本与保存的数据版本独立；替换或降级不会自动转换、恢复数据，请核对兼容性。</p> : null}
+        {prepared.isUpdate ? <p>插件包版本与保存的数据版本独立。替换或降级不会自动转换、恢复数据，请核对兼容性。</p> : null}
         {prepared.permissions.some(permission => permission !== 'network.https')
           ? <p>{prepared.permissions.filter(permission => permission !== 'network.https').map(permissionSummary).join('、')}</p>
           : !prepared.network && <p>无额外权限</p>}
@@ -195,9 +205,65 @@ function PublicPluginConfirmation({ prepared, outcome, busy, onCommit, onCancel 
             <p>仅允许由 UiPilot Host 代理访问以上 HTTPS 主机，不会开放插件 WebView 的通用网络访问。</p>
           </div>
         ) : null}
-      </>}
-    </PluginInstallDialog>
-  )
+      </>
+}
+
+function OfficialPluginUpdates({ client, inventory, reload, disabled }: {
+  client: LauncherClient
+  inventory: PublicPluginInventory
+  reload: (reportError: boolean) => Promise<void>
+  disabled: boolean
+}) {
+  const { state, act, error } = useUpdates(client)
+  const update = usePluginInstall(client, reload)
+  const candidates = (state?.plugins ?? []).filter(item => inventory.items.some(plugin =>
+    plugin.pluginId === item.pluginId && plugin.version === item.currentVersion))
+  const ready = candidates.filter(item => item.status === 'ready')
+  if (!candidates.length && !update.entries) return null
+  const locked = disabled || !!update.entries
+  return <section className="official-update-list" aria-label="官方插件更新">
+    <div className="official-update-line">
+      <strong>官方插件更新 · {ready.length} 个已就绪</strong>
+      <Button size="small" disabled={locked || state?.busy} onClick={() => void act('check')}>检查更新</Button>
+      <Button size="small" type="primary" disabled={locked || !ready.length}
+        onClick={event => void update.prepare(ready, inventory.revision, event.currentTarget)}>查看更新</Button>
+    </div>
+    {candidates.map(item => <div className="official-update-line" key={item.candidateId}>
+      <span>{inventory.items.find(plugin => plugin.pluginId === item.pluginId)?.name} · {item.currentVersion} → {item.version}</span>
+      {item.status === 'incompatible' ? <span>需要 UiPilot {item.minimumHostVersion} 或更高版本</span>
+        : item.status === 'downloading' ? <span>正在下载{item.progress == null ? '' : ' ' + item.progress + '%'}</span>
+        : item.status === 'ready' ? <>
+          <span>{item.switchSource ? '待确认切换来源' : '已就绪'}</span>
+          {!item.later && <Button size="small" type="text" disabled={locked} onClick={() => void act('later', item.candidateId)}>稍后</Button>}
+        </> : <Button disabled={locked} size="small" onClick={() => void act('download', item.candidateId)}>
+          {item.status === 'failed' ? '重试下载' : item.switchSource ? '切换到官方版本' : '下载更新'}
+        </Button>}
+    </div>)}
+    {error && <div role="alert">{error}</div>}
+    {update.entries && <PluginInstallDialog operation="official" outcome={update.outcome}
+      busy={update.busy} canConfirm={update.approved.length > 0} onCancel={update.close} onCommit={() => void update.commit()}>
+      {!update.entries.length && <span role="status">正在核对插件和权限…</span>}
+      {update.entries.map(({ candidate, preview, reason }) => {
+        if (!preview) return <p key={candidate.candidateId}>{candidate.pluginId} · {reason}</p>
+        const old = inventory.items.find(plugin => plugin.pluginId === candidate.pluginId)
+        const added = preview.permissions.filter(name => !old?.permissions.some(p => p.permission === name))
+        return <section className="official-update-entry" key={candidate.candidateId}>
+          <strong>{preview.name} · {preview.previousVersion} → {preview.version}</strong>
+          {candidate.switchSource && <p>将使用已验证的官方包替换当前安装，后续更新来自官方目录。</p>}
+          <p className="official-update-notes">{candidate.notes}</p>
+          {added.length > 0 && <p>新增权限 · {added.map(permissionSummary).join('、')}</p>}
+          <PluginPermissionPreview prepared={preview} />
+          <Checkbox disabled={update.busy} aria-label={`批准更新 ${preview.name}`} checked={update.approved.includes(preview.token)}
+            onChange={event => {
+              const checked = event.target.checked
+              update.setApproved(tokens => checked ? [...tokens, preview.token] : tokens.filter(token => token !== preview.token))
+            }}>
+            {candidate.switchSource ? '同意切换到官方版本并确认以上权限' : '同意更新并确认以上权限'}
+          </Checkbox>
+        </section>
+      })}
+    </PluginInstallDialog>}
+  </section>
 }
 
 export function publicPluginRecoveryError(error: unknown): string {
@@ -276,7 +342,7 @@ export function PublicPluginRecovery({ client, plugin, inventoryRevision, reload
   const commit = () => {
     if (!prepared) return
     const confirmation = prepared
-    void mutate(() => client.commitPublicPlugin({ input: { token: confirmation.token, permissionGrants: installationPermissionGrants(confirmation.permissions) } }), '开发目录快照已重新载入；请重新运行命令查看新代码。')
+    void mutate(async () => { await client.commitPublicPlugin({ input: { token: confirmation.token, permissionGrants: installationPermissionGrants(confirmation.permissions) } }) }, '开发目录快照已重新载入；请重新运行命令查看新代码。')
   }
   const diagnose = async () => {
     if (!begin()) return
@@ -807,6 +873,8 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
       {prepared || outcome ? (
         <PublicPluginConfirmation prepared={prepared} outcome={outcome} busy={busy} onCommit={() => void commitPrepared()} onCancel={outcome ? () => setOutcome(null) : () => void cancelPrepared()} />
       ) : null}
+      {inventory && client.prepareOfficialPluginUpdate && <OfficialPluginUpdates client={client} inventory={inventory}
+        reload={reload} disabled={busy || loading || !!prepared || !!outcome} />}
       {error ? <div className="plugin-list-state plugin-list-error" role="alert">{error}</div> : null}
       {removalOutcome ? <div className="plugin-list-state" role="status">{removalMessage(removalOutcome)}</div> : null}
       {loading && !inventory ? <div className="plugin-list-state"><Spin size="small" /></div> : null}

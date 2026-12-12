@@ -20,6 +20,119 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.append(host); root=createRoot(host)
 })
 afterEach(async () => { await act(async () => root.unmount()); host.remove() })
+describe('official plugin updates', () => {
+  function fixture() {
+    const items = ['notes', 'pomodoro', 'clipboard-history'].map(name => ({ ...plugin, name, pluginId: 'com.uipilot.' + name }))
+    const plugins = items.map(item => ({
+      pluginId: item.pluginId, candidateId: item.name, version: '2.0.0', currentVersion: item.version,
+      notes: '<b>更新说明</b>', status: 'ready', switchSource: false, minimumHostVersion: '0.2.0',
+    }))
+    return {
+      ...clientFixture(), listPublicPlugins: vi.fn(async () => ({ items, revision: '7', hotkeyRevision: '0' })),
+      updateStatus: vi.fn(async () => ({ plugins, revision: 1 })),
+      prepareOfficialPluginUpdate: vi.fn(async ({ pluginId, candidateId }: {pluginId: string; candidateId: string}): Promise<PublicPluginPrepareSummary> => ({
+        ...prepared, pluginId, name: candidateId, token: candidateId, sourceVerified: true, operation: 'replace',
+        version: '2.0.0', permissions: ['network.https'],
+        network: { httpsHosts: ['api.example.com'], addedHttpsHosts: ['api.example.com'], requiresNetworkConsent: true,
+          credentials: [{ id: 'access', settingKey: 'token', type: 'bearer', host: 'api.example.com' }], addedCredentialIds: ['access'] },
+      })),
+      commitPublicPlugin: vi.fn(async () => '8'),
+    }
+  }
+  const render = async (client: ReturnType<typeof fixture>) => {
+    await act(async () => root.render(<PublicPluginPanel client={client as unknown as LauncherClient} />))
+    await click('查看更新')
+  }
+  const approve = async (...ids: string[]) => {
+    for (const id of ids) await act(async () => document.querySelector<HTMLInputElement>(`[aria-label="批准更新 ${id}"]`)!.click())
+  }
+  it('requires individual scope approval, uses the preceding revision and stops on unknown outcomes', async () => {
+    const client = fixture()
+    client.commitPublicPlugin.mockResolvedValueOnce('8').mockRejectedValueOnce(new Error('network'))
+    await render(client)
+    expect(buttons('确认更新')[0].disabled).toBe(true)
+    const dialog = document.querySelector('[role=dialog]')!
+    expect(dialog.textContent).toContain('<b>更新说明</b>')
+    expect(dialog.textContent).toContain('api.example.com')
+    expect(dialog.textContent).toContain('token')
+    await approve('notes', 'pomodoro', 'clipboard-history')
+    await click('确认更新')
+    expect(client.commitPublicPlugin).toHaveBeenNthCalledWith(1, { input: { token: 'notes', permissionGrants: ['network.https'], expectedInventoryRevision: '7' } })
+    expect(client.commitPublicPlugin).toHaveBeenNthCalledWith(2, { input: { token: 'pomodoro', permissionGrants: ['network.https'], expectedInventoryRevision: '8' } })
+    expect(client.commitPublicPlugin).toHaveBeenCalledTimes(2)
+    expect(dialog.textContent).toContain('待核对')
+    expect(dialog.textContent).toContain('未执行')
+    expect(client.cancelPublicPlugin).toHaveBeenCalledWith({ token: 'clipboard-history' })
+  })
+  it('skips unapproved items and continues after a deferral', async () => {
+    const client = fixture()
+    client.commitPublicPlugin.mockRejectedValueOnce({code: 'pluginInUse'})
+    await render(client)
+    await approve('notes', 'clipboard-history')
+    await click('确认更新')
+    expect(client.commitPublicPlugin).toHaveBeenCalledTimes(2)
+    expect(client.cancelPublicPlugin).toHaveBeenCalledWith({token: 'pomodoro'})
+    expect(document.querySelector('[role=dialog]')!.textContent).toContain('延期')
+  })
+  it('requires an explicit switch for an unbound same-version installation', async () => {
+    const client = fixture()
+    const { plugins } = await client.updateStatus()
+    client.updateStatus.mockResolvedValue({ plugins: [{ ...plugins[0], version: '1.0.0', switchSource: true }], revision: 2 })
+    client.prepareOfficialPluginUpdate.mockResolvedValue({ ...prepared, pluginId: plugins[0].pluginId,
+      name: 'notes', token: 'notes', sourceVerified: true, operation: 'replace' })
+    await render(client)
+    expect(client.prepareOfficialPluginUpdate).toHaveBeenCalledWith({
+      pluginId: plugins[0].pluginId, candidateId: 'notes', switchSource: true, expectedInventoryRevision: '7',
+    })
+    expect(document.querySelector('[role=dialog]')!.textContent).toContain('同意切换到官方版本')
+    expect(client.commitPublicPlugin).not.toHaveBeenCalled()
+    await click('取消')
+    expect(client.cancelPublicPlugin).toHaveBeenCalledWith({ token: 'notes' })
+    expect(client.commitPublicPlugin).not.toHaveBeenCalled()
+  })
+  it('does not dispatch the next item after leaving during commit', async () => {
+    const client = fixture()
+    const first = deferred<string>()
+    client.commitPublicPlugin.mockReturnValueOnce(first.promise)
+    await render(client)
+    await approve('notes', 'pomodoro', 'clipboard-history')
+    await act(async () => {
+      const confirm = buttons('确认更新')[0]
+      confirm.click()
+      confirm.click()
+    })
+    await act(async () => root.render(null))
+    await act(async () => first.resolve('8'))
+    expect(client.commitPublicPlugin).toHaveBeenCalledOnce()
+    expect(client.cancelPublicPlugin).toHaveBeenCalledTimes(2)
+    expect(client.cancelPublicPlugin).not.toHaveBeenCalledWith({token: 'notes'})
+  })
+  it('preserves the committed item when a stale revision stops the batch and refresh fails', async () => {
+    const client = fixture()
+    await render(client)
+    await approve('notes', 'pomodoro', 'clipboard-history')
+    client.commitPublicPlugin.mockResolvedValueOnce('8').mockRejectedValueOnce({code: 'staleInventory'})
+    client.listPublicPlugins.mockRejectedValueOnce(new Error('inventory'))
+    await click('确认更新')
+    expect(client.commitPublicPlugin).toHaveBeenCalledTimes(2)
+    const text = document.querySelector('[role=dialog]')!.textContent
+    expect(text).toContain('notes · 已更新')
+    expect(text).toContain('清单已改变')
+    expect(text).toContain('未执行')
+    expect(text).toContain('无法刷新当前列表')
+  })
+  it('releases previews returned after cancellation', async () => {
+    const client = fixture()
+    const late = deferred<PublicPluginPrepareSummary>()
+    client.prepareOfficialPluginUpdate.mockReturnValueOnce(late.promise)
+    await render(client)
+    await click('取消')
+    await act(async () => late.resolve(prepared))
+    expect(client.cancelPublicPlugin).toHaveBeenCalledWith({ token: prepared.token })
+    expect(client.prepareOfficialPluginUpdate).toHaveBeenCalledOnce()
+  })
+})
+
 describe('public plugin list commit feedback', () => {
   it('holds the same dialog across commit, ignores repeated confirmation and restores focus on dismissal', async () => {
     const client = { ...clientFixture(), listPublicPlugins: vi.fn(async () => ({ revision: '2', hotkeyRevision: '0', items: [] })) }
