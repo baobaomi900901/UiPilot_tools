@@ -27,10 +27,12 @@ macos-find-preview = [
 ]
 # For an isolated macOS permission-validation account; never implied by a normal build.
 macos-login-item-preview = []
+# Local-only feed, separate bundle identity and disposable signing keys.
+macos-update-fixture = []
 # Requires an explicit process flag and a validated product/service signature pair.
-macos-plugin-renderer-acceptance = ["dep:tempfile"]
+macos-plugin-renderer-acceptance = []
 macos-plugin-signed-installed-acceptance = ["macos-plugin-renderer-acceptance", "macos-plugin-runtime-acceptance"]
-macos-plugin-runtime-acceptance = ["dep:tiff", "dep:tempfile", "objc2-app-kit/NSColorSpace"]
+macos-plugin-runtime-acceptance = ["dep:tiff", "objc2-app-kit/NSColorSpace"]
 # Opt-in normal startup for Apple-signed MainResult packages and same-team XPC.
 macos-plugin-signed-mainresult = ["macos-plugin-runtime-acceptance"]
 macos-plugin-signed-presentation = ["macos-plugin-signed-mainresult", "macos-plugin-signed-installed-acceptance"]
@@ -110,7 +112,10 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tempfile = { version = "=3.27.0", optional = true }
+tempfile = "=3.27.0"
+tar = "=0.4.46"
+flate2 = "=1.1.9"
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls"] }
 tiff = { version = "=0.11.3", optional = true, default-features = false, features = ["lzw", "deflate"] }
 objc2-core-graphics = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "CGImage"] }
 objc2-quartz-core = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }

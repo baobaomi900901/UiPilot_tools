@@ -35,6 +35,8 @@ pub(crate) struct Entry {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Catalog {
     schema_version: u32,
+    #[cfg(target_os = "macos")]
+    platform: String,
     pub sequence: u64,
     batch_id: String,
     generated_at: String,
@@ -119,7 +121,16 @@ pub(super) fn verify(bytes: &[u8], key: &str, repo: &str) -> Result<Catalog> {
         .verify(&raw, &decode(&envelope.signature)?)
         .map_err(|_| "插件目录签名无效")?;
     let mut catalog: Catalog = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
-    if catalog.schema_version != 1
+    #[cfg(windows)]
+    let (schema, platform) = (1, "windows");
+    #[cfg(target_os = "macos")]
+    let (schema, platform) = {
+        if catalog.platform != super::PLATFORM {
+            return Err(INVALID);
+        }
+        (2, "macos")
+    };
+    if catalog.schema_version != schema
         || !(1..=9_007_199_254_740_991).contains(&catalog.sequence)
         || !batch_tag(&catalog.batch_id)
         || !catalog.generated_at.ends_with('Z')
@@ -142,7 +153,7 @@ pub(super) fn verify(bytes: &[u8], key: &str, repo: &str) -> Result<Catalog> {
                 .sha256
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            || !entry.supported_platforms.iter().any(|p| p == "windows")
+            || !entry.supported_platforms.iter().any(|p| p == platform)
             || entry
                 .supported_platforms
                 .iter()
@@ -174,10 +185,21 @@ mod tests {
 
     #[test]
     fn accepts_publisher_bytes_and_rejects_substitution() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/updates/catalog-v1.json"
-        ))
-        .unwrap();
+        let win = include_str!("../../../tests/fixtures/updates/catalog-v1.json");
+        let mac = include_str!("../../../tests/fixtures/updates/catalog-macos-v2.json");
+        let (own, foreign) = if cfg!(windows) {
+            (win, mac)
+        } else {
+            (mac, win)
+        };
+        let other: serde_json::Value = serde_json::from_str(foreign).unwrap();
+        assert!(verify(
+            &serde_json::to_vec(&other["envelope"]).unwrap(),
+            other["publicKey"].as_str().unwrap(),
+            other["repo"].as_str().unwrap()
+        )
+        .is_err());
+        let fixture: serde_json::Value = serde_json::from_str(own).unwrap();
         let repo = fixture["repo"].as_str().unwrap();
         let key = fixture["publicKey"].as_str().unwrap();
         let mut envelope = fixture["envelope"].clone();

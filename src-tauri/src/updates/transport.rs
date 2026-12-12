@@ -30,6 +30,14 @@ fn no_release(repo: &str, status: reqwest::StatusCode, location: Option<&str>) -
         && location == Some(format!("https://github.com/{repo}/releases").as_str())
 }
 
+#[cfg(target_os = "macos")]
+fn unpublished_mac_feed(repo: &str, status: reqwest::StatusCode, location: Option<&str>) -> bool {
+    status == reqwest::StatusCode::FOUND
+        && location
+            .and_then(|s| s.strip_prefix(&format!("https://github.com/{repo}/releases/tag/")))
+            .is_some_and(|tag| valid_repo(&format!("tag/{tag}")))
+}
+
 // WinINet's manual proxy can be shared or mapped per protocol. Only HTTPS
 // destinations are allowed here. Never override an explicit process proxy.
 #[cfg(windows)]
@@ -106,6 +114,8 @@ fn client(redirect: Policy) -> Result<reqwest::Client> {
         Some(proxy) => builder.proxy(proxy),
         None => builder,
     };
+    #[cfg(target_os = "macos")]
+    let builder = super::macos::with_system_proxy(builder)?;
     builder.build().map_err(|_| CHECK)
 }
 
@@ -169,7 +179,7 @@ async fn send(
 }
 
 pub(super) async fn manifest(repo: &str, name: &str) -> Result<Option<Vec<u8>>> {
-    if !valid_repo(repo) || !matches!(name, "latest.json" | "plugins.json") {
+    if !valid_repo(repo) || !matches!(name, super::APP_FEED | super::PLUGIN_FEED) {
         return Err(CHECK);
     }
     let latest = format!("https://github.com/{repo}/releases/latest");
@@ -188,6 +198,12 @@ pub(super) async fn manifest(repo: &str, name: &str) -> Result<Option<Vec<u8>>> 
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok());
+            // An existing Windows Latest need not have a Mac attachment yet.
+            // Only suppress a missing Mac feed on a valid redirect for this repository.
+            #[cfg(target_os = "macos")]
+            if unpublished_mac_feed(repo, probe.status(), target) {
+                return Ok(None);
+            }
             if no_release(repo, probe.status(), target) {
                 return Ok(None);
             }
@@ -394,6 +410,21 @@ mod tests {
         ] {
             assert!(!super::no_release(repo, StatusCode::FOUND, Some(target)));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn windows_only_latest_is_not_a_mac_network_error() {
+        use reqwest::StatusCode;
+        let repo = "test/releases";
+        let target = Some("https://github.com/test/releases/releases/tag/v0.23.4");
+        assert!(unpublished_mac_feed(repo, StatusCode::FOUND, target));
+        assert!(!unpublished_mac_feed(repo, StatusCode::NOT_FOUND, target));
+        assert!(!unpublished_mac_feed(
+            "wrong/repo",
+            StatusCode::FOUND,
+            target
+        ));
     }
 
     #[test]

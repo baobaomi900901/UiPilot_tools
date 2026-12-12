@@ -8,6 +8,9 @@ unsafe extern "C" {}
 
 mod host_capabilities;
 
+#[cfg(target_os = "macos")]
+mod updates;
+
 #[cfg(windows)]
 include!("lib.rs");
 

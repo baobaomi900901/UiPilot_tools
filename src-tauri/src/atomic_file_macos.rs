@@ -88,6 +88,10 @@ impl AtomicPaths {
     }
 
     fn replace(&self, name: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.replace_parts_if(name, &[bytes], || true)
+    }
+
+    fn replace_parts_if(&self, name: &Path, parts: &[&[u8]], publish: impl FnOnce() -> bool) -> io::Result<()> {
         match statat(&self.directory, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile => {
                 return Err(io::Error::other("expected regular settings file"));
@@ -99,8 +103,9 @@ impl AtomicPaths {
         let fd = openat(&self.directory, &temp, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC, SETTINGS_MODE)?;
         let result = (|| -> io::Result<()> {
             let mut file = File::from(fd);
-            file.write_all(bytes)?;
+            for part in parts { file.write_all(part)?; }
             file.sync_all()?;
+            if !publish() { return Err(io::Error::other("write cancelled")); }
             renameat(&self.directory, &temp, &self.directory, name)?;
             Ok(())
         })();
@@ -161,6 +166,17 @@ mod tests {
 
 // Compatibility for shared host stores. Keep directory-relative no-follow IO.
 pub(crate) fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    read_optional_bounded(path, usize::MAX)
+}
+
+pub(crate) fn replace_parts_if(path: &Path, parts: &[&[u8]], publish: impl FnOnce() -> bool) -> io::Result<()> {
+    let parent = path.parent().ok_or_else(|| io::Error::other("missing parent"))?;
+    let name = path.file_name().and_then(|s| s.to_str()).ok_or_else(|| io::Error::other("missing name"))?;
+    let paths = AtomicPaths::open(parent, name)?;
+    paths.replace_parts_if(paths.current(), parts, publish)
+}
+
+pub(crate) fn read_optional_bounded(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
     let parent = path.parent().ok_or_else(|| io::Error::other("missing parent"))?;
     let directory = match open_data_directory(parent, false) {
         Ok(fd) => fd,
@@ -168,7 +184,7 @@ pub(crate) fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Err(error) => return Err(error),
     };
     let name = path.file_name().ok_or_else(|| io::Error::other("missing name"))?;
-    AtomicPaths { directory, current: name.into(), backup: PathBuf::new() }.read_optional(Path::new(name))
+    AtomicPaths { directory, current: name.into(), backup: PathBuf::new() }.read_optional_bounded(Path::new(name), limit)
 }
 pub(crate) fn replace_current(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::other("missing parent"))?;

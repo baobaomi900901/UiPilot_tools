@@ -765,6 +765,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         crate::local_launcher_smoke::start(app.handle().clone());
         return Ok(());
     }
+    let official = std::sync::Arc::new(crate::public_plugins::management_macos::OfficialPlugins::new(
+        app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().inner().clone(),
+        app.path().app_data_dir()?,
+    ));
+    crate::updates::UpdateService::start(app.handle(), &official);
     let menu = tray_menu(app.handle())?;
     if let Err(error) = app.handle().plugin(ShortcutBuilder::new().with_handler(|app, shortcut, event| {
         #[cfg(feature = "macos-screenshot-preview")]
@@ -850,6 +855,7 @@ pub fn run() {
         });
     builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(crate::webview_reload_guard::init())
         .plugin(local_navigation_plugin())
         .manage(command_hotkeys::Registry::default())
@@ -859,6 +865,9 @@ pub fn run() {
         .manage(crate::macos_launcher_image_session::Images::default())
         .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::native()))
         .invoke_handler(tauri::generate_handler![
+            crate::updates::service::update_status,
+            crate::updates::service::update_action,
+            crate::macos_plugin_management::prepare_official_plugin_update,
             selection_hotkey::mac_builtin_take_selection,
             #[cfg(not(feature = "macos-g0-validator"))] crate::macos_builtin_language_services::mac_builtin_language_copy,
             #[cfg(not(feature = "macos-g0-validator"))] crate::macos_builtin_language_services::mac_builtin_ocr,
