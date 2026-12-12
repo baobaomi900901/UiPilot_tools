@@ -96,6 +96,16 @@ impl Status {
         self.candidates()
             .any(|c| c.status == "ready" && c.candidate_id == id)
     }
+    fn checked_without_offers(&mut self, app_published: bool) {
+        if self.app.is_none() && self.plugins.is_empty() {
+            self.message = if app_published {
+                "当前已是最新版本"
+            } else {
+                "暂无可用更新"
+            }
+            .into();
+        }
+    }
     fn cancel_downloads(&mut self) {
         for item in self.app.iter_mut().chain(&mut self.plugins) {
             if item.status == "downloading" {
@@ -415,22 +425,27 @@ impl UpdateService {
         self.change(|s| s.plugins.retain(|p| valid.contains(&p.candidate_id)));
     }
     async fn check(&self) -> Result<Vec<Offer>> {
-        let app = format!("https://github.com/{APP_REPO}/releases/latest/download/latest.json");
-        let plugins =
-            format!("https://github.com/{PLUGIN_REPO}/releases/latest/download/plugins.json");
-        let get = |url: String| async move {
-            transport::fetch(&url, MAX_MANIFEST as u64, None, |_| Ok(())).await
-        };
-        let (a, p) = tokio::join!(get(app), get(plugins));
+        let (a, p) = tokio::join!(
+            transport::manifest(APP_REPO, "latest.json"),
+            transport::manifest(PLUGIN_REPO, "plugins.json")
+        );
+        let app_published = matches!(a, Ok(Some(_)));
         let mut offers = vec![];
         let mut error = None;
-        match a.and_then(|raw| Offer::app(Arc::new(raw))) {
+        match a.and_then(|raw| raw.map_or(Ok(None), |bytes| Offer::app(Arc::new(bytes)))) {
             Ok(Some(offer)) => offers.push(offer),
             Ok(None) => {}
             Err(e) => error = Some(e),
         }
-        match p.and_then(|raw| Ok((self.accept_catalog(&raw)?, Arc::new(raw)))) {
-            Ok((entries, manifest)) => {
+        match p.and_then(|raw| {
+            raw.map(|bytes| {
+                self.accept_catalog(&bytes)
+                    .map(|entries| (entries, Arc::new(bytes)))
+            })
+            .transpose()
+        }) {
+            Ok(None) => {}
+            Ok(Some((entries, manifest))) => {
                 for target in self.plugins.official_targets() {
                     if let Some(entry) = entries.iter().find(|e| e.plugin_id == target.id) {
                         if let Some(offer) = Offer::plugin(manifest.clone(), entry, target)? {
@@ -446,6 +461,8 @@ impl UpdateService {
             if offers.is_empty() {
                 return Err(e);
             }
+        } else if offers.is_empty() {
+            self.change(|s| s.checked_without_offers(app_published));
         }
         Ok(offers)
     }
@@ -464,7 +481,7 @@ impl UpdateService {
             } else {
                 MAX_SETUP
             },
-            Some(offer.size),
+            offer.size,
             |n| {
                 if epoch.is_some_and(|e| self.status.lock().unwrap().epoch != e) {
                     return Err("已停止自动下载");
@@ -556,8 +573,6 @@ impl UpdateService {
             s.busy = false;
             if let Err(e) = result {
                 s.message = e.into()
-            } else if s.message.is_empty() && s.app.is_none() && s.plugins.is_empty() {
-                s.message = "已是最新版本".into()
             }
         });
         result
@@ -739,6 +754,22 @@ pub(crate) async fn update_action(window: tauri::WebviewWindow, input: Action) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_channel_and_current_release_have_distinct_feedback() {
+        let mut status = Status::default();
+        status.checked_without_offers(false);
+        assert_eq!(status.message, "暂无可用更新");
+        status.checked_without_offers(true);
+        assert_eq!(status.message, "当前已是最新版本");
+        status.message.clear();
+        status.app = Some(Candidate {
+            status: "ready",
+            ..Default::default()
+        });
+        status.checked_without_offers(false);
+        assert!(status.message.is_empty());
+    }
+
     #[test]
     fn update_ipc_rejects_authority_and_limits_capabilities_to_main() {
         for field in ["url", "path", "publicKey", "installerArgs", "version"] {

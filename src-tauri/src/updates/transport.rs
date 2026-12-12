@@ -1,7 +1,9 @@
-use super::catalog::Result;
+use super::catalog::{valid_repo, Result, MAX_MANIFEST};
 use reqwest::redirect::Policy;
 use std::time::Duration;
 
+const CHECK: &str = "检查更新失败，请检查网络后重试";
+const MISSING: &str = "未找到更新清单，请稍后重试";
 const ERROR: &str = "下载更新失败，请检查网络后重试";
 const SIZE: &str = "更新文件大小不符";
 
@@ -21,23 +23,66 @@ fn allowed(url: &url::Url) -> bool {
         )
 }
 
+// Only the exact empty-repository redirect counts as no public release.
+// Other 404s (including missing release assets) remain visible errors.
+fn no_release(repo: &str, status: reqwest::StatusCode, location: Option<&str>) -> bool {
+    status == reqwest::StatusCode::FOUND
+        && location == Some(format!("https://github.com/{repo}/releases").as_str())
+}
+
+pub(super) async fn manifest(repo: &str, name: &str) -> Result<Option<Vec<u8>>> {
+    if !valid_repo(repo) || !matches!(name, "latest.json" | "plugins.json") {
+        return Err(CHECK);
+    }
+    let latest = format!("https://github.com/{repo}/releases/latest");
+    let url = format!("{latest}/download/{name}");
+    let response = request(&url, false).await.map_err(|_| CHECK)?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND && response.url().as_str() == url {
+        let probe = reqwest::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .redirect(Policy::none())
+            .build()
+            .map_err(|_| CHECK)?
+            .get(latest)
+            .send()
+            .await
+            .map_err(|_| CHECK)?;
+        let target = probe
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok());
+        if no_release(repo, probe.status(), target) {
+            return Ok(None);
+        }
+        return Err(if probe.status().is_redirection() {
+            MISSING
+        } else {
+            CHECK
+        });
+    }
+    read(response, MAX_MANIFEST as u64, None, |_| Ok(()))
+        .await
+        .map(Some)
+        .map_err(|e| if e == ERROR { CHECK } else { e })
+}
+
 pub(super) async fn fetch(
     url: &str,
     max: u64,
-    expected: Option<u64>,
-    mut progress: impl FnMut(u64) -> Result<()>,
+    expected: u64,
+    progress: impl FnMut(u64) -> Result<()>,
 ) -> Result<Vec<u8>> {
+    read(request(url, true).await?, max, Some(expected), progress).await
+}
+
+async fn request(url: &str, asset: bool) -> Result<reqwest::Response> {
     let url = url::Url::parse(url).map_err(|_| ERROR)?;
     if !allowed(&url) {
         return Err(ERROR);
     }
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(if expected.is_some() {
-            1800
-        } else {
-            30
-        }))
+        .timeout(Duration::from_secs(if asset { 1800 } else { 30 }))
         .redirect(Policy::custom(|a| {
             if a.previous().len() < 5 && allowed(a.url()) {
                 a.follow()
@@ -47,7 +92,15 @@ pub(super) async fn fetch(
         }))
         .build()
         .map_err(|_| ERROR)?;
-    let mut response = client.get(url).send().await.map_err(|_| ERROR)?;
+    client.get(url).send().await.map_err(|_| ERROR)
+}
+
+async fn read(
+    mut response: reqwest::Response,
+    max: u64,
+    expected: Option<u64>,
+    mut progress: impl FnMut(u64) -> Result<()>,
+) -> Result<Vec<u8>> {
     if response.status() != reqwest::StatusCode::OK {
         return Err(ERROR);
     }
@@ -73,6 +126,23 @@ pub(super) async fn fetch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_confirmed_empty_release_list_suppresses_manifest_not_found() {
+        use reqwest::StatusCode;
+        let repo = "owner/app";
+        let list = Some("https://github.com/owner/app/releases");
+        assert!(super::no_release(repo, StatusCode::FOUND, list));
+        assert!(!super::no_release(repo, StatusCode::NOT_FOUND, list));
+        assert!(!super::no_release(repo, StatusCode::FOUND, None));
+        for target in [
+            "https://github.com/owner/app/releases/tag/v1",
+            "https://github.com/owner/other/releases",
+            "https://github.com.example.org/owner/app/releases",
+        ] {
+            assert!(!super::no_release(repo, StatusCode::FOUND, Some(target)));
+        }
+    }
+
     #[test]
     fn restrict_redirects() {
         for url in [
