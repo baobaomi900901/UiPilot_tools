@@ -1,5 +1,7 @@
 # 终端交互打包
 
+Mac 双击 `Pack.command`，Windows 运行 `Pack.cmd`。普通本地打包沿用已有菜单。使用双平台正式发布工具前请阅读 [Mac 签名与发布手册](releases/macos-update-publishing.md)、[Windows 手册](releases/windows-update-publishing.md)和[两端协同发版](releases/cross-platform-publishing.md)。同一仓库的新 Release 保留另一端的更新清单。应用正式发布仅限 Apple Silicon 和 Windows x64 Setup。
+
 ## 从同一提交构建双端候选
 
 宿主版本取自仓库根目录的 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json`。每个业务插件保留自己的 `package/plugin.json` 版本和最低宿主版本。同一宿主版本可以搭配不同版本的插件。
