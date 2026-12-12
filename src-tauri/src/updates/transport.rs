@@ -31,11 +31,23 @@ fn no_release(repo: &str, status: reqwest::StatusCode, location: Option<&str>) -
 }
 
 #[cfg(target_os = "macos")]
-fn unpublished_mac_feed(repo: &str, status: reqwest::StatusCode, location: Option<&str>) -> bool {
-    status == reqwest::StatusCode::FOUND
-        && location
-            .and_then(|s| s.strip_prefix(&format!("https://github.com/{repo}/releases/tag/")))
-            .is_some_and(|tag| valid_repo(&format!("tag/{tag}")))
+fn unpublished_mac_feed(
+    repo: &str,
+    name: &str,
+    missing: &str,
+    status: reqwest::StatusCode,
+    location: Option<&str>,
+) -> bool {
+    if status != reqwest::StatusCode::FOUND {
+        return false;
+    }
+    let releases = format!("https://github.com/{repo}/releases");
+    let Some(tag) = location.and_then(|s| s.strip_prefix(&format!("{releases}/tag/"))) else {
+        return false;
+    };
+    valid_repo(&format!("tag/{tag}"))
+        && (missing == format!("{releases}/latest/download/{name}")
+            || missing == format!("{releases}/download/{tag}/{name}"))
 }
 
 // WinINet's manual proxy can be shared or mapped per protocol. Only HTTPS
@@ -186,7 +198,10 @@ pub(super) async fn manifest(repo: &str, name: &str) -> Result<Option<Vec<u8>>> 
     let url = format!("{latest}/download/{name}");
     retry(CHECK, Duration::from_secs(45), |_| async {
         let response = request(&url, false).await?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND && response.url().as_str() == url {
+        let missing = response.url().as_str();
+        if response.status() == reqwest::StatusCode::NOT_FOUND
+            && (missing == url || cfg!(target_os = "macos"))
+        {
             let probe = send(
                 client(Policy::none())?
                     .get(&latest)
@@ -201,10 +216,10 @@ pub(super) async fn manifest(repo: &str, name: &str) -> Result<Option<Vec<u8>>> 
             // An existing Windows Latest need not have a Mac attachment yet.
             // Only suppress a missing Mac feed on a valid redirect for this repository.
             #[cfg(target_os = "macos")]
-            if unpublished_mac_feed(repo, probe.status(), target) {
+            if unpublished_mac_feed(repo, name, missing, probe.status(), target) {
                 return Ok(None);
             }
-            if no_release(repo, probe.status(), target) {
+            if missing == url && no_release(repo, probe.status(), target) {
                 return Ok(None);
             }
             return Err(Failure::Permanent(if probe.status().is_redirection() {
@@ -418,13 +433,24 @@ mod tests {
         use reqwest::StatusCode;
         let repo = "test/releases";
         let target = Some("https://github.com/test/releases/releases/tag/v0.23.4");
-        assert!(unpublished_mac_feed(repo, StatusCode::FOUND, target));
-        assert!(!unpublished_mac_feed(repo, StatusCode::NOT_FOUND, target));
-        assert!(!unpublished_mac_feed(
-            "wrong/repo",
-            StatusCode::FOUND,
-            target
-        ));
+        let missing = |path: &str, status| {
+            unpublished_mac_feed(repo, "plugins-macos.json", path, status, target)
+        };
+        for path in [
+            "https://github.com/test/releases/releases/latest/download/plugins-macos.json",
+            "https://github.com/test/releases/releases/download/v0.23.4/plugins-macos.json",
+        ] {
+            assert!(missing(path, StatusCode::FOUND));
+            assert!(!missing(path, StatusCode::NOT_FOUND));
+        }
+        for path in [
+            "https://github.com/wrong/repo/releases/download/v0.23.4/plugins-macos.json",
+            "https://github.com/test/releases/releases/download/v0.23.3/plugins-macos.json",
+            "https://github.com/test/releases/releases/download/v0.23.4/plugins.json",
+            "https://release-assets.githubusercontent.com/path/plugins-macos.json",
+        ] {
+            assert!(!missing(path, StatusCode::FOUND));
+        }
     }
 
     #[test]
