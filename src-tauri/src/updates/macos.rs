@@ -98,7 +98,7 @@ fn real_local_install(path: &Path) -> bool {
         && !mount.windows(16).any(|w| w == b"AppTranslocation")
 }
 
-fn apple_identity(path: &Path, installed: bool) -> bool {
+pub(super) fn apple_identity(path: &Path, installed: bool) -> bool {
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
@@ -106,7 +106,7 @@ fn apple_identity(path: &Path, installed: bool) -> bool {
     unsafe { uipilot_update_identity(path.as_ptr(), installed) }
 }
 
-fn binary(root: &Path, id: &str, version: &str) -> Result<PathBuf> {
+pub(super) fn checked_binary(root: &Path, id: &str, version: &str) -> Result<PathBuf> {
     let info = plist::Value::from_file(root.join("Contents/Info.plist")).map_err(|_| BAD_APP)?;
     let dict = info.as_dictionary().ok_or(BAD_APP)?;
     let value = |k: &str| dict.get(k).and_then(plist::Value::as_string);
@@ -133,7 +133,7 @@ fn binary(root: &Path, id: &str, version: &str) -> Result<PathBuf> {
     Ok(exe)
 }
 
-fn installed(app: &AppHandle) -> Result<PathBuf> {
+pub(super) fn installed(app: &AppHandle) -> Result<PathBuf> {
     let exe = tauri::utils::platform::current_exe().map_err(|_| BAD_PATH)?;
     let root = app_path(&exe).ok_or(BAD_PATH)?;
     let id = app.config().identifier.as_str();
@@ -149,7 +149,7 @@ fn installed(app: &AppHandle) -> Result<PathBuf> {
         || !version.build.is_empty()
         || !real_local_install(root)
         || root.canonicalize().as_deref().ok() != Some(root)
-        || binary(root, id, &version.to_string())? != exe
+        || checked_binary(root, id, &version.to_string())? != exe
         || !apple_identity(root, true)
     {
         return Err(BAD_PATH);
@@ -250,7 +250,7 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<PathBuf> {
 pub(super) fn preflight(app: &AppHandle, version: &str, bytes: &[u8]) -> Result<()> {
     let temp = tempfile::tempdir().map_err(|_| "无法创建更新暂存目录，请检查可用空间")?;
     let stage = unpack(bytes, &temp.path().canonicalize().map_err(|_| BAD_APP)?)?;
-    binary(&stage, &app.config().identifier, version)?;
+    checked_binary(&stage, &app.config().identifier, version)?;
     if !apple_identity(&stage, false) {
         return Err(BAD_APP);
     }
@@ -271,7 +271,15 @@ pub(super) fn install(
     if installed(app)? != current {
         return Err(BAD_PATH);
     }
-    update.install(bytes).map_err(|err| match err {
+    finish_install(update.install(bytes), || app.restart())
+}
+
+// Only a completed swap can trigger the normal shutdown hooks and LaunchServices.
+fn finish_install(
+    result: std::result::Result<(), tauri_plugin_updater::Error>,
+    restart: impl FnOnce(),
+) -> Result<()> {
+    result.map_err(|err| match err {
         tauri_plugin_updater::Error::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             "未获安装授权，请检查应用目录权限后重试"
         }
@@ -280,15 +288,35 @@ pub(super) fn install(
         }
         _ => "安装未完成，请检查可用空间和应用占用后重试",
     })?;
-    // Called on the blocking worker. Tauri dispatches ExitRequested, runs the normal
-    // shutdown hooks and relaunches this same bundle through LaunchServices.
-    app.restart()
+    restart();
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use flate2::{write::GzEncoder, Compression};
+
+    #[test]
+    fn denied_authorization_or_swap_failure_never_restarts_the_app() {
+        use std::io::ErrorKind;
+        use tauri_plugin_updater::Error;
+        let mut count = 0;
+        for (failure, expected) in [
+            (Error::Io(ErrorKind::PermissionDenied.into()), "安装授权"),
+            (Error::Io(ErrorKind::Other.into()), "安装未完成"),
+            (
+                Error::PreviousAppNotRestored(PathBuf::from("backup")),
+                "已备份",
+            ),
+        ] {
+            let message = finish_install(Err(failure), || count += 1).unwrap_err();
+            assert!(message.contains(expected));
+        }
+        assert_eq!(count, 0);
+        finish_install(Ok(()), || count += 1).unwrap();
+        assert_eq!(count, 1);
+    }
 
     #[test]
     fn preserves_custom_bundle_path_and_rejects_images_and_translocation() {
@@ -348,16 +376,16 @@ mod tests {
         }
         plist::to_file_xml(app.join("Contents/Info.plist"), &info).unwrap();
         fs::write(&bin, [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]).unwrap();
-        assert!(binary(&app, "org.test", "1.0.0").is_err());
+        assert!(checked_binary(&app, "org.test", "1.0.0").is_err());
         fs::write(&bin, [0xcf, 0xfa, 0xed, 0xfe, 12, 0, 0, 1]).unwrap();
-        assert_eq!(binary(&app, "org.test", "1.0.0").unwrap(), bin);
-        assert!(binary(&app, "org.other", "1.0.0").is_err());
-        assert!(binary(&app, "org.test", "2.0.0").is_err());
+        assert_eq!(checked_binary(&app, "org.test", "1.0.0").unwrap(), bin);
+        assert!(checked_binary(&app, "org.other", "1.0.0").is_err());
+        assert!(checked_binary(&app, "org.test", "2.0.0").is_err());
         assert!(!apple_identity(&app, false));
         let other = dir.path().join("other");
         fs::rename(&bin, &other).unwrap();
         std::os::unix::fs::symlink(other, &bin).unwrap();
-        assert!(binary(&app, "org.test", "1.0.0").is_err());
+        assert!(checked_binary(&app, "org.test", "1.0.0").is_err());
     }
 
     fn archive(entries: &[(&str, Option<&str>)]) -> Vec<u8> {

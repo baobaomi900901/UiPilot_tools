@@ -287,37 +287,13 @@ impl UpdateService {
             return;
         };
         let cache = Cache(path.join("updates"));
-        let automatic =
-            match crate::atomic_file::read_optional_bounded(&cache.0.join("automatic"), 1) {
-                Ok(Some(b)) => b == b"1",
-                Ok(None) => true,
-                Err(_) => false,
-            };
-        let enabled = !tauri::is_dev()
-            && super::SUPPORTED
-            && catalog::valid_repo(APP_REPO)
-            && catalog::valid_repo(PLUGIN_REPO)
-            && !APP_KEY.is_empty()
-            && !PLUGIN_KEY.is_empty()
-            && eligibility::eligible(app);
-        let service = Arc::new(Self {
-            app: app.clone(),
-            plugins: plugins.clone(),
-            cache,
-            enabled,
-            status: Mutex::new(Status {
-                automatic,
-                current_version: CURRENT.into(),
-                ..Default::default()
-            }),
-            offers: Default::default(),
-            work: Default::default(),
-            policy: tokio::sync::watch::channel(()).0,
-            interrupt: tokio::sync::watch::channel(()).0,
-            installing: Default::default(),
-        });
+        // Each offline rehearsal has its own ephemeral trust roots. Never reuse
+        // another rehearsal's anti-rollback history or verified installers.
+        #[cfg(all(target_os = "macos", feature = "macos-update-fixture"))]
+        let cache = Cache(cache.0.join(digest(PLUGIN_KEY.as_bytes())));
+        let service = Self::create(app, plugins, cache);
         app.manage(service.clone());
-        if !enabled {
+        if !service.enabled {
             return;
         }
         tauri::async_runtime::spawn(async move {
@@ -333,6 +309,37 @@ impl UpdateService {
                 tokio::time::sleep(Duration::from_secs(if failed { 1800 } else { 21600 })).await;
             }
         });
+    }
+    fn create(app: &AppHandle, plugins: &Arc<PublicPluginService>, cache: Cache) -> Arc<Self> {
+        let automatic =
+            match crate::atomic_file::read_optional_bounded(&cache.0.join("automatic"), 1) {
+                Ok(Some(b)) => b == b"1",
+                Ok(None) => true,
+                Err(_) => false,
+            };
+        let enabled = !tauri::is_dev()
+            && super::SUPPORTED
+            && catalog::valid_repo(APP_REPO)
+            && catalog::valid_repo(PLUGIN_REPO)
+            && !APP_KEY.is_empty()
+            && !PLUGIN_KEY.is_empty()
+            && eligibility::eligible(app);
+        Arc::new(Self {
+            app: app.clone(),
+            plugins: plugins.clone(),
+            cache,
+            enabled,
+            status: Mutex::new(Status {
+                automatic,
+                current_version: CURRENT.into(),
+                ..Default::default()
+            }),
+            offers: Default::default(),
+            work: Default::default(),
+            policy: tokio::sync::watch::channel(()).0,
+            interrupt: tokio::sync::watch::channel(()).0,
+            installing: Default::default(),
+        })
     }
     pub(crate) fn enabled(&self) -> bool {
         self.enabled
@@ -445,7 +452,15 @@ impl UpdateService {
             }
         }
         match self.read_app() {
-            Ok((offer, _, _, _)) => self.remember(offer),
+            Ok((offer, _, _bytes, _)) => {
+                #[cfg(target_os = "macos")]
+                // Keep the package on disk if staging fails temporarily (e.g. low space).
+                if super::macos::preflight(&self.app, &offer.view.version, &_bytes).is_ok() {
+                    self.remember(offer);
+                }
+                #[cfg(windows)]
+                self.remember(offer);
+            }
             Err(_) => self.cache.remove(APP),
         }
         for target in self.targets().unwrap_or_default() {
@@ -997,4 +1012,43 @@ mod tests {
         drop(lease);
         assert!(crate::updates::commit_guard().is_ok());
     }
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-update-fixture"))]
+#[path = "fixture_plugins.rs"]
+mod fixture_plugins;
+
+#[cfg(all(target_os = "macos", feature = "macos-update-fixture"))]
+pub(super) async fn verify_fixture(app: &AppHandle, root: std::path::PathBuf) -> Result<()> {
+    use crate::public_plugins::management_macos::ManagementState;
+    let state = Arc::new(ManagementState::default());
+    let plugins = Arc::new(PublicPluginService::new(state, root.clone()));
+    let fresh = || UpdateService::create(app, &plugins, Cache(root.join("isolated")));
+    let service = fresh();
+    if !service.enabled() {
+        return Err("隔离应用未通过签名、架构、安装位置或更新配置预检");
+    }
+    service.run(None).await?;
+    let state = service.snapshot().ok_or(INVALID)?;
+    if let Some(error) = state.app_error.or(state.plugin_error) {
+        return Err(error);
+    }
+    if CURRENT == "1.0.1" && state.app.is_none() && state.message == "当前已是最新版本" {
+        return Ok(());
+    }
+    let ready = state
+        .app
+        .filter(|c| c.status == "ready" && c.version == "1.0.1")
+        .ok_or("未找到已下载的测试更新")?;
+    fixture_plugins::verify(app).await?;
+    let recovered = fresh();
+    recovered.recover();
+    if !recovered
+        .snapshot()
+        .is_some_and(|s| s.ready(&ready.candidate_id))
+    {
+        return Err("离线恢复失败");
+    }
+    let (_, _, bytes, manifest) = recovered.read_app()?;
+    super::fixture::install_copy(app, APP_KEY, manifest, &bytes)
 }

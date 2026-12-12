@@ -786,10 +786,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     TrayIconBuilder::with_id("launcher")
         .icon(tray_icon)
         .icon_as_template(true)
-        .tooltip("UiPilot")
+        .tooltip(if cfg!(feature="macos-update-fixture") { "UiPilot 更新验收" } else { "UiPilot" })
         .menu(&menu)
         .on_menu_event(|app, event| tray_menu_action(app, event.id().as_ref()))
         .build(app)?;
+    if cfg!(feature="macos-update-fixture") {
+        show_target(app.handle(), ShowTarget::Settings);
+        return Ok(());
+    }
     show(app.handle());
     // Never block the launcher on a login Keychain prompt. The user can retry from settings.
     tauri::async_runtime::spawn_blocking(move || {
@@ -825,6 +829,10 @@ pub(crate) fn local_navigation_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry
 #[cfg(not(feature = "macos-g0-validator"))]
 pub fn run() {
     let context = tauri::generate_context!();
+    #[cfg(feature="macos-update-fixture")]
+    if std::env::args_os().skip(1).eq([std::ffi::OsString::from(crate::updates::fixture::FLAG)]) {
+        crate::updates::fixture::run(context);
+    }
     #[cfg(feature = "macos-plugin-local-qa")]
     let context = {
         let mut context = context;
