@@ -10,10 +10,11 @@ Mac 双击 `Pack.command`，Windows 运行 `Pack.cmd`。普通本地打包沿用
 | --- | --- | --- |
 | Windows x64 程序 ZIP / 安装包 | Windows 上运行 `.\Pack.cmd`，选择主程序，再选测试版、正式版或正式版 Setup 包 | 使用 MSVC 和该版本的 Provider 构建输入，核对产物清单与 SHA-256 |
 | Mac arm64 普通内部包 | Mac 上运行 `npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos-internal.conf.json -- --locked` | `node scripts/verify-macos-bundle.mjs` 核对签名、架构和包内容 |
+| Mac 离线更新验收 DMG | `python3 scripts/build-macos-update-fixture.py` | [验收说明](releases/macos-update-acceptance.md)。使用独立应用标识和临时签名，内含两版主程序及三份插件样例。 |
 | Mac 插件运行验收包 | 启用 `macos-plugin-local-qa`，使用固定路径组装宿主、XPC 和 CEF | 分别跑身份预检和启动器验收。[操作说明](testing/macos-local-plugin-qa.md) |
 | 五个业务插件 | `node scripts/desktop-business-archives.mjs pack <新目录>` 从业务源码打包，使用已构建的插件 CLI | 两端核对五份归档的 SHA-256，再按清单声明的平台运行 CLI 校验 |
 
-Windows 主程序编译时嵌入 OCR 与翻译的业务资源，ZIP 与 Setup 都包含这两项内置功能。Mac 继续使用对应的插件归档。
+Windows 主程序编译时嵌入 OCR 与翻译的业务资源，ZIP 与 Setup 都包含这两项内置功能。Mac 也已内置 OCR 和翻译。旧版语言插件归档保留用于兼容性和迁移测试，不纳入自动更新目录。
 
 五个业务插件直接从仓库中各自的 `package/` 目录生成，清单同时声明 Windows 和 macOS。[桌面验证工作流](../.github/workflows/desktop-port.yml) 发布对应宿主源码提交的候选归档及校验值。Windows 和 Mac 的原生任务下载同一份候选，Windows 使用 x64 runner，Mac 使用 Apple Silicon runner。
 

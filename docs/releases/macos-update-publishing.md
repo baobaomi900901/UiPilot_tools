@@ -2,6 +2,8 @@
 
 适用原生 Apple Silicon，系统最低 macOS 15.7.4。正式分发采用 Developer ID Application 身份、Apple 公证、版本绑定的 Tauri 更新签名。运行时与渲染器沿用项目的同 Team 校验。Intel、Universal、临时签名、本地 QA 身份和从磁盘映像直接运行的 App 均不进入生产自动更新。
 
+如需在没有正式凭据的本机先验证更新流程，使用[隔离验收包与测试步骤](macos-update-acceptance.md)。验收包的模板插件和临时签名仅在本机使用。
+
 ## 日常从哪里开始
 
 仓库根目录双击 `Pack.command`，或从终端运行 `./Pack.command`。使用方向键和回车，Esc 返回。前两项只创建本地产物。发版前先阅读[两台机器如何协作](cross-platform-publishing.md)，两端都要使用支持双清单的同版工具。
