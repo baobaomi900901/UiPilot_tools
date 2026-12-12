@@ -12,6 +12,10 @@ pub(crate) enum PublicPluginManagementError {
     UnsupportedPermission,
     PermissionDenied,
     RuntimeNotReady,
+    #[cfg(target_os = "windows")]
+    InstallNotCommitted,
+    #[cfg(target_os = "windows")]
+    PluginInUse,
     NameConflict,
     InvalidToken,
     ExpiredToken,

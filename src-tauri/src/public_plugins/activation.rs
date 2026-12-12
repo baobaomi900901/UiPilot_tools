@@ -1,4 +1,7 @@
 mod share_catalog;
+mod official;
+use official::OfficialRequest;
+use super::state::InstallOrigin;
 mod windows_builtins;
 use windows_builtins::WindowsBuiltins;
 use std::{
@@ -383,6 +386,8 @@ impl PublicPluginManagementError {
             Self::UnsupportedPermission => "unsupportedPermission",
             Self::PermissionDenied => "permissionDenied",
             Self::RuntimeNotReady => "runtimeNotReady",
+            Self::InstallNotCommitted => "installNotCommitted",
+            Self::PluginInUse => "pluginInUse",
             Self::NameConflict => "nameConflict",
             Self::InvalidToken => "invalidToken",
             Self::ExpiredToken => "expiredToken",
@@ -515,6 +520,8 @@ pub(crate) struct PublicIconAsset {
 }
 
 struct PendingActivation {
+    origin: InstallOrigin,
+    official_revision: Option<String>,
     operation: Operation,
     refresh_target: Option<PublicPluginRefreshTarget>,
     caller_label: String,
@@ -1725,6 +1732,17 @@ impl PublicPluginManager {
         refresh_target: Option<PublicPluginRefreshTarget>,
         now: Instant,
     ) -> Result<PublicPluginPrepareSummary, PublicPluginManagementError> {
+        self.prepare_source(caller_label, source.into_package_source(), refresh_target, None, now)
+    }
+
+    fn prepare_source(
+        &self,
+        caller_label: &str,
+        source: PublicPackageSource,
+        refresh_target: Option<PublicPluginRefreshTarget>,
+        official: Option<OfficialRequest>,
+        now: Instant,
+    ) -> Result<PublicPluginPrepareSummary, PublicPluginManagementError> {
         if caller_label != "main" {
             return Err(PublicPluginManagementError::InvalidCaller);
         }
@@ -1744,7 +1762,7 @@ impl PublicPluginManager {
                 if !valid_plugin_id(&target.plugin_id)
                     || !matches!(
                         source,
-                        PublicPluginInstallSource::DevelopmentDirectory { .. }
+                        PublicPackageSource::DevelopmentDirectory(_)
                     )
                 {
                     return Err(PublicPluginManagementError::RefreshTargetMismatch);
@@ -1767,8 +1785,10 @@ impl PublicPluginManager {
                 }
             }
             self.cleanup_expired(now)?;
-            let prepared =
-                stage_public_package(source.into_package_source(), &self.staging_root, &self.host)?;
+            let (prepared, origin) = self.stage_install(source, official.as_ref())?;
+            if let Some(request) = &official {
+                self.validate_target(request, &prepared.manifest)?;
+            }
             if self.windows_builtins.reserved_for_install(&prepared.manifest.plugin_id) {
                 return Err(PublicPluginManagementError::PermissionDenied);
             }
@@ -1890,7 +1910,7 @@ impl PublicPluginManager {
                     .as_ref()
                     .filter(|c| c.installed)
                     .map(|c| c.version.clone()),
-                source_verified: false,
+                source_verified: matches!(origin, InstallOrigin::Official { .. }),
                 icon_url: icon.as_ref().map(|_| icon::prepared_url(&token)),
                 network,
             };
@@ -1900,6 +1920,8 @@ impl PublicPluginManager {
             self.lock_data()?.pending.insert(
                 token,
                 PendingActivation {
+                    origin,
+                    official_revision: official.map(|request| request.revision),
                     operation,
                     refresh_target,
                     caller_label: caller_label.into(),
@@ -1964,6 +1986,7 @@ impl PublicPluginManager {
             caller_label,
             token,
             permission_grants,
+            None,
             now,
             readiness,
             &mut ManagementEffects::default(),
@@ -1975,6 +1998,7 @@ impl PublicPluginManager {
         caller_label: &str,
         token: &str,
         permission_grants: BTreeSet<PublicPermission>,
+        expected_inventory_revision: Option<&str>,
         now: Instant,
         readiness: F,
         effects: &mut ManagementEffects,
@@ -2018,6 +2042,12 @@ impl PublicPluginManager {
                 observation = self
                     .observations
                     .start(&pending.prepared.manifest.plugin_id, pending.operation);
+                self.check_install_revision(expected_inventory_revision)?;
+                if pending.official_revision.is_some()
+                    && pending.official_revision.as_deref() != expected_inventory_revision
+                {
+                    return Err(PublicPluginManagementError::StaleInventory);
+                }
                 if let Some(target) = &pending.refresh_target {
                     if target.plugin_id != pending.prepared.manifest.plugin_id
                         || !pending.previous_config.as_ref().is_some_and(|c| {
@@ -2124,7 +2154,8 @@ impl PublicPluginManager {
                     }
                 }
                 if pending.prepared.manifest.network.is_some()
-                    && !pending.requires_network_consent
+                    && (!pending.requires_network_consent
+                        || (pending.official_revision.is_some() && !pending.previous_declared_https_hosts.is_empty()))
                     && !previous_network_granted
                 {
                     effective_permission_grants.remove(&PublicPermission::NetworkHttps);
@@ -2163,13 +2194,7 @@ impl PublicPluginManager {
                     .map(|bundle| bundle.runtime.label.clone());
                 let previous_activation_id =
                     previous_bundle.as_ref().map(|bundle| bundle.activation_id);
-                let replaced = self
-                    .lock_data()?
-                    .staged_by_label
-                    .insert(runtime.label.clone(), Arc::clone(&candidate));
-                if replaced.is_some() {
-                    return Err(PublicPluginManagementError::Unavailable);
-                }
+                self.stage(&candidate)?;
                 (
                     pending,
                     previous_config,
@@ -2191,8 +2216,9 @@ impl PublicPluginManager {
                 return Err(PublicPluginManagementError::RuntimeNotReady);
             }
 
-            let (reservation, prepared_state) = {
+            let (reservation, prepared_state) = (|| {
                 let _mutation = self.lock_mutation()?;
+                self.check_install_revision(expected_inventory_revision)?;
                 if self.state.config(&runtime.plugin_id)? != previous_config
                     || self
                         .bundles
@@ -2201,24 +2227,34 @@ impl PublicPluginManager {
                         .map(|bundle| bundle.activation_id)
                         != previous_activation_id
                 {
-                    self.unstage(&runtime.label);
                     return Err(PublicPluginManagementError::Unavailable);
                 }
-                let reservation = self.bundles.reserve(&runtime.plugin_id)?;
-                let prepared_state = match self.state.prepare_activation(
+                // Inventory writers can persist outside the mutation mutex. Keep
+                // an exclusive reservation through publication for a conditional install.
+                let reservation = if expected_inventory_revision.is_some() {
+                    self.bundles
+                        .reserve_inventory(&runtime.plugin_id)
+                        .map_err(|error| {
+                            if error == ReservationError::Busy {
+                                PublicPluginManagementError::StaleInventory
+                            } else {
+                                error.into()
+                            }
+                        })
+                } else {
+                    self.bundles
+                        .reserve(&runtime.plugin_id)
+                        .map_err(PublicPluginManagementError::from)
+                }?;
+                let prepared_state = self.state.prepare_activation(
                     &candidate.runtime.manifest,
                     effective_permission_grants,
                     runtime.generation,
                     Some(candidate.runtime.digest.clone()),
-                ) {
-                    Ok(prepared) => prepared,
-                    Err(error) => {
-                        self.unstage(&runtime.label);
-                        return Err(error.into());
-                    }
-                };
-                (reservation, prepared_state)
-            };
+                )?.with_origin(pending.origin.clone())?;
+                Ok((reservation, prepared_state))
+            })()
+            .inspect_err(|_| self.unstage(&runtime.label))?;
             let destination = package_destination(
                 &self.packages_root,
                 &runtime.plugin_id,
@@ -2265,7 +2301,11 @@ impl PublicPluginManager {
                         package::remove_package_tree(destination);
                     }
                     self.unstage(&runtime.label);
-                    return Err(PublicPluginManagementError::Unavailable);
+                    return Err(if expected_inventory_revision.is_some() {
+                        PublicPluginManagementError::InstallNotCommitted
+                    } else {
+                        PublicPluginManagementError::Unavailable
+                    });
                 }
                 DurableStateOutcome::Unknown => {
                     self.close_network_authority_with_effects(&runtime.plugin_id, Some(effects));
@@ -2328,6 +2368,15 @@ impl PublicPluginManager {
                 let config = self.state.publish_prepared(prepared_state)?;
                 let runtime_active = config.enabled && config.fault.is_none();
                 reservation.publish(runtime_active.then(|| candidate.bundle(config.clone())))?;
+                // Advance only siblings from the same official inventory snapshot.
+                // An unrelated inventory edit must invalidate all of them.
+                if let Some(revision) = &pending.official_revision {
+                    for sibling in data.pending.values_mut() {
+                        if sibling.official_revision.as_ref() == Some(revision) {
+                            sibling.official_revision = Some(config.inventory_revision.to_string());
+                        }
+                    }
+                }
                 let staged = data
                     .staged_by_label
                     .remove(&runtime.label)
@@ -2478,18 +2527,12 @@ impl PublicPluginManager {
                     candidate.admission_epoch,
                     candidate.runtime_recovery_needed,
                 );
-                let replaced = self
-                    .lock_data()?
-                    .staged_by_label
-                    .insert(runtime.label.clone(), Arc::clone(&candidate));
-                if replaced.is_some() {
-                    return Err(PublicPluginManagementError::Unavailable);
-                }
                 let previous_runtime_label = self
                     .lock_data()?
                     .active_by_plugin
                     .get(plugin_id)
                     .map(|snapshot| snapshot.label.clone());
+                self.stage(&candidate)?;
                 (before, candidate, runtime, previous_runtime_label)
             };
 
@@ -2503,12 +2546,11 @@ impl PublicPluginManager {
                 return Err(PublicPluginManagementError::RuntimeNotReady);
             }
 
-            let (reservation, prepared_state) = {
+            let (reservation, prepared_state) = (|| {
                 let _mutation = self.lock_mutation()?;
                 if self.state.config(plugin_id)? != Some(before.clone())
                     || self.bundles.bundle(plugin_id)?.is_some()
                 {
-                    self.unstage(&runtime.label);
                     return Err(PublicPluginManagementError::Unavailable);
                 }
                 let staged_matches = self
@@ -2523,8 +2565,8 @@ impl PublicPluginManager {
                 let prepared_state = self
                     .state
                     .prepare_enable_with_generation(plugin_id, runtime.generation)?;
-                (reservation, prepared_state)
-            };
+                Ok((reservation, prepared_state))
+            })().inspect_err(|_| self.unstage(&runtime.label))?;
 
             self.make_state_durable_observed(
                 &reservation,
@@ -6334,6 +6376,19 @@ impl PublicPluginManager {
         Ok(())
     }
 
+    fn stage(
+        &self,
+        candidate: &Arc<ActivationCandidate>,
+    ) -> Result<(), PublicPluginManagementError> {
+        let mut data = self.lock_data()?;
+        let entry = data.staged_by_label.entry(candidate.runtime.label.clone());
+        let std::collections::hash_map::Entry::Vacant(entry) = entry else {
+            return Err(PublicPluginManagementError::Unavailable);
+        };
+        entry.insert(Arc::clone(candidate));
+        Ok(())
+    }
+
     fn unstage(&self, label: &str) {
         if let Ok(mut data) = self.data.lock() {
             data.staged_by_label.remove(label);
@@ -6474,6 +6529,18 @@ impl PublicPluginManager {
         self.data_gate
             .close(&identity)
             .map_err(|_| PublicPluginManagementError::Unavailable)
+    }
+
+    fn check_install_revision(
+        &self,
+        expected: Option<&str>,
+    ) -> Result<(), PublicPluginManagementError> {
+        if let Some(expected) = expected {
+            if expected != self.state.inventory_revision()?.to_string() {
+                return Err(PublicPluginManagementError::StaleInventory);
+            }
+        }
+        Ok(())
     }
 
     fn lock_mutation(&self) -> Result<std::sync::MutexGuard<'_, ()>, PublicPluginManagementError> {
@@ -6908,6 +6975,7 @@ mod tests {
     }
 
     include!("activation/windows_builtins_tests.rs");
+    include!("activation/official_tests.rs");
 
     #[test]
     #[ignore = "requires the exact archives from scripts/verify-macos-plugin-archives.mjs"]
@@ -9927,6 +9995,173 @@ mod tests {
                 failure == "readiness" || failure == "notCommitted"
             );
         }
+    }
+
+    #[test]
+    fn batch_install_reports_revalidated_rollback_and_preserves_revision() {
+        let dir = TestDir::new("batch-rollback");
+        write_package(&dir.source(), "1.0.0", "one");
+        let manager = manager(&dir);
+        let now = Instant::now();
+        let first = manager.prepare("main", source(&dir.source()), now).unwrap();
+        manager
+            .commit_with_readiness("main", &first.token, BTreeSet::new(), now, |_| true)
+            .unwrap();
+        let revision = manager.inventory().unwrap().revision;
+        write_package(&dir.source(), "2.0.0", "two");
+        let update = manager.prepare("main", source(&dir.source()), now).unwrap();
+        let backup = dir
+            .path()
+            .join("public-plugins/state/com.example.activation/state.json.backup");
+        if backup.exists() {
+            fs::remove_file(&backup).unwrap();
+        }
+        fs::create_dir(backup).unwrap();
+        let error = manager
+            .commit_with_readiness_with_effects(
+                "main",
+                &update.token,
+                BTreeSet::new(),
+                Some(&revision),
+                now,
+                |_| true,
+                &mut ManagementEffects::default(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "installNotCommitted");
+        assert_eq!(manager.inventory().unwrap().revision, revision);
+        assert!(runtime_staging_is_empty(&manager));
+    }
+
+    #[test]
+    fn batch_install_stale_revision_consumes_token_before_readiness() {
+        let dir = TestDir::new("batch-admission");
+        write_package(&dir.source(), "1.0.0", "one");
+        let manager = manager(&dir);
+        let now = Instant::now();
+        for stale in ["1", "00", "18446744073709551616"] {
+            let prepared = manager.prepare("main", source(&dir.source()), now).unwrap();
+            assert_eq!(
+                manager.commit_with_readiness_with_effects(
+                    "main",
+                    &prepared.token,
+                    BTreeSet::new(),
+                    Some(stale),
+                    now,
+                    |_| panic!("stale package reached runtime readiness"),
+                    &mut ManagementEffects::default(),
+                ),
+                Err(PublicPluginManagementError::StaleInventory)
+            );
+            assert!(staging_is_empty(&manager));
+            assert!(runtime_staging_is_empty(&manager));
+        }
+        assert_eq!(manager.inventory().unwrap().revision, "0");
+    }
+
+    #[test]
+    fn batch_install_preserves_candidate_when_another_install_targets_same_generation() {
+        let dir = TestDir::new("batch-competing-install");
+        write_package(&dir.source(), "1.0.0", "one");
+        let manager = manager(&dir);
+        let now = Instant::now();
+        let first = manager.prepare("main", source(&dir.source()), now).unwrap();
+        let competing = manager.prepare("main", source(&dir.source()), now).unwrap();
+        let installed = manager
+            .commit_with_readiness_with_effects(
+                "main",
+                &first.token,
+                BTreeSet::new(),
+                Some("0"),
+                now,
+                |_| {
+                    let result = manager.commit_with_readiness(
+                        "main",
+                        &competing.token,
+                        BTreeSet::new(),
+                        now,
+                        |_| panic!("competing installer replaced a staged generation"),
+                    );
+                    assert!(result.is_err());
+                    true
+                },
+                &mut ManagementEffects::default(),
+            )
+            .unwrap();
+        assert_eq!(installed.mutation.inventory_revision, 1);
+        assert!(runtime_staging_is_empty(&manager));
+    }
+
+    #[test]
+    fn batch_install_reservation_leaves_a_competing_enable_retryable() {
+        let dir = TestDir::new("batch-enable");
+        write_package(&dir.source(), "1.0.0", "one");
+        let manager = manager(&dir);
+        let now = Instant::now();
+        let first = manager.prepare("main", source(&dir.source()), now).unwrap();
+        manager
+            .commit_with_readiness("main", &first.token, BTreeSet::new(), now, |_| true)
+            .unwrap();
+        let plugin_id = "com.example.activation";
+        manager
+            .set_enabled_with_readiness(plugin_id, false, |_| true)
+            .unwrap();
+        let reserved = manager
+            .bundles
+            .reserve_inventory("com.example.other")
+            .unwrap();
+        assert!(manager
+            .set_enabled_with_readiness(plugin_id, true, |_| true)
+            .is_err());
+        assert!(runtime_staging_is_empty(&manager));
+        drop(reserved);
+        assert!(
+            manager
+                .set_enabled_with_readiness(plugin_id, true, |_| true)
+                .unwrap()
+                .mutation
+                .enabled
+        );
+    }
+
+    #[test]
+    fn batch_install_rechecks_after_readiness_against_another_plugin() {
+        let dir = TestDir::new("batch-readiness");
+        write_package(&dir.source(), "1.0.0", "one");
+        let manager = manager(&dir);
+        let now = Instant::now();
+        let first = manager.prepare("main", source(&dir.source()), now).unwrap();
+        write_discovery_package(
+            &dir.source(),
+            "com.example.other",
+            "Other",
+            "other",
+            "Other",
+        );
+        let other = manager.prepare("main", source(&dir.source()), now).unwrap();
+        let outcome = manager.commit_with_readiness_with_effects(
+            "main",
+            &first.token,
+            BTreeSet::new(),
+            Some("0"),
+            now,
+            |_| {
+                manager
+                    .commit_with_readiness("main", &other.token, BTreeSet::new(), now, |_| true)
+                    .unwrap();
+                true
+            },
+            &mut ManagementEffects::default(),
+        );
+        assert_eq!(outcome, Err(PublicPluginManagementError::StaleInventory));
+        assert!(manager
+            .state
+            .config("com.example.activation")
+            .unwrap()
+            .is_none());
+        assert_eq!(manager.inventory().unwrap().revision, "1");
+        assert!(staging_is_empty(&manager));
+        assert!(runtime_staging_is_empty(&manager));
     }
 
     #[test]
@@ -13169,6 +13404,7 @@ mod tests {
                             "main",
                             &update.as_ref().unwrap().token,
                             BTreeSet::from([PublicPermission::NetworkHttps]),
+                            None,
                             now,
                             |_| true,
                             effects,
@@ -13671,6 +13907,8 @@ mod tests {
                 let mut wire: Value = serde_json::from_slice(&fs::read(&current).unwrap()).unwrap();
                 let command =
                     wire.as_object_mut().unwrap().remove("commands").unwrap()["default"].clone();
+                // Schema 1 predates installation source metadata.
+                wire.as_object_mut().unwrap().remove("origin");
                 wire["schema"] = json!(1);
                 wire["defaultName"] = command["defaultName"].clone();
                 wire["nameOverride"] = command["nameOverride"].clone();
@@ -14354,6 +14592,8 @@ mod tests {
         let current = root.join("com.example.network/state.json");
         let mut wire: Value = serde_json::from_slice(&fs::read(&current).unwrap()).unwrap();
         let command = wire.as_object_mut().unwrap().remove("commands").unwrap()["default"].clone();
+        // Keep the historical document strict, including its original set of fields.
+        wire.as_object_mut().unwrap().remove("origin");
         wire["schema"] = json!(1);
         wire["defaultName"] = command["defaultName"].clone();
         wire["nameOverride"] = command["nameOverride"].clone();

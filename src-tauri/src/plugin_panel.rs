@@ -4,7 +4,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{
     webview::{NewWindowResponse, WebviewBuilder},
@@ -1157,6 +1156,12 @@ impl PluginPanelController {
         Some(show_generation)
     }
 
+    pub(crate) fn blocks_replacement(&self, id: &str) -> bool {
+        self.core.lock().map_or(true, |core| {
+            core.session.as_ref().is_some_and(|session| session.identity.plugin_id == id)
+        })
+    }
+
     pub(crate) fn live_identity(&self) -> Option<PanelSessionIdentity> {
         self.core
             .lock()
@@ -1234,6 +1239,7 @@ impl PluginPanelController {
     }
     fn replace_session(&self, owner: PanelOwner, share_id: Option<&str>) -> Option<(PanelSessionIdentity, Option<PanelSessionIdentity>)> {
         let mut core = self.core.lock().ok()?;
+        if crate::public_plugins::replacement_pending(&owner.plugin_id) { return None; }
         if share_id.is_none() { core.share = None; }
         if let Some(id) = share_id {
             let current = core.session.as_ref()?.identity.clone();
@@ -3908,6 +3914,23 @@ mod tests {
         )
         .is_none());
         assert!(plugin_id_from_panel_content_label("plugin-panel-content-636f6d-s1").is_none());
+    }
+
+    #[test]
+    fn official_replace_preserves_live_panel_and_rejects_late_open() {
+        let controller = PluginPanelController::default();
+        let mut request = owner("test");
+        request.plugin_id = "com.example.panel-replace".into();
+        let id = &request.plugin_id;
+        let session = controller.open_session(request.clone()).unwrap();
+        assert!(controller.blocks_replacement(id));
+        assert_eq!(controller.live_identity(), Some(session.clone()));
+        controller.teardown_session(Some(session.session_epoch));
+        let guard = crate::public_plugins::claim_replacement_for_test(id);
+        assert!(controller.open_session(request.clone()).is_none());
+        assert!(!controller.blocks_replacement(id));
+        drop(guard);
+        assert!(controller.open_session(request).is_some());
     }
 
     #[test]

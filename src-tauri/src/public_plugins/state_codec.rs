@@ -58,6 +58,7 @@ pub(super) fn decode_document(bytes: &[u8]) -> Option<PluginStateDocument> {
                 inventory_revision: old.inventory_revision,
                 active_generation: old.active_generation,
                 package_digest: old.package_digest,
+                origin: InstallOrigin::Legacy,
                 settings: old.settings,
             })
         }

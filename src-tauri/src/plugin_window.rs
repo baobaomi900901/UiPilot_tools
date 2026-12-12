@@ -109,6 +109,7 @@ struct WindowState {
     generation: u64,
     pinned: bool,
     focused: bool,
+    hidden: bool,
     phase: PluginWindowPhase,
     owner: PluginWindowOwner,
     timer_session: TimerSessionState,
@@ -288,6 +289,7 @@ impl PluginWindowController {
         let shell_label = plugin_shell_label(&owner.plugin_id)?;
         let content_label = plugin_content_label(&owner.plugin_id)?;
         let mut core = self.core.lock().ok()?;
+        if crate::public_plugins::replacement_pending(&owner.plugin_id) { return None; }
         if let Some(window) = core.windows.get_mut(&owner.plugin_id) {
             window.runtime_request.take();
             window.timer_session.phase = TimerSessionPhase::Closing;
@@ -299,6 +301,7 @@ impl PluginWindowController {
         {
             core = self.changed.wait(core).ok()?;
         }
+        if crate::public_plugins::replacement_pending(&owner.plugin_id) { return None; }
         let existing = core.windows.get(&owner.plugin_id).filter(|window| {
             window.generation == owner.plugin_generation && !window.document_revoked
         });
@@ -332,6 +335,7 @@ impl PluginWindowController {
                 generation: owner.plugin_generation,
                 pinned,
                 focused: false,
+                hidden: false,
                 phase,
                 owner: owner.clone(),
                 document_generation,
@@ -637,6 +641,7 @@ impl PluginWindowController {
         window.timer_session.phase = TimerSessionPhase::Revoked;
         if hidden {
             window.focused = false;
+            window.hidden = true;
         }
         self.changed.notify_all();
         true
@@ -857,6 +862,13 @@ impl PluginWindowController {
         drop(core);
         self.changed.notify_all();
         true
+    }
+
+    pub(crate) fn blocks_replacement(&self, id: &str) -> bool {
+        self.core.lock().map_or(true, |core| {
+            core.windows.get(id).is_some_and(|window| !window.hidden)
+                || core.file_picker.as_ref().is_some_and(|(_, owner, _)| owner == id)
+        })
     }
 
     pub(crate) fn owns_plugin(&self, plugin_id: &str) -> bool {
@@ -2199,6 +2211,22 @@ mod tests {
 
     use super::*;
     static FILE_PICKER_TEST: Mutex<()> = Mutex::new(());
+    #[test]
+    fn official_replace_window_rejects_new_admission_and_allows_hidden_idle_document() {
+        let controller = PluginWindowController::default();
+        let mut candidate = owner("preview", 1, "open");
+        candidate.plugin_id = "com.example.window-replace".into();
+        let id = &candidate.plugin_id;
+        let guard = crate::public_plugins::claim_replacement_for_test(id);
+        assert!(controller.submit(candidate.clone()).is_none());
+        drop(guard);
+        controller.submit(candidate.clone()).unwrap();
+        assert!(controller.blocks_replacement(id));
+        assert!(controller.begin_timer_session_close(id));
+        assert!(controller.finish_timer_session_hide(id, true));
+        assert!(!controller.blocks_replacement(id));
+    }
+
     fn owner(token: &str, generation: u64, request: &str) -> PluginWindowOwner {
         PluginWindowOwner {
             ui_intent_epoch: generation,

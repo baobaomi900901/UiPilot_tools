@@ -38,6 +38,7 @@ pub(crate) struct EffectivePluginConfig {
     pub(crate) inventory_revision: u64,
     pub(crate) active_generation: u64,
     pub(crate) package_digest: Option<String>,
+    pub(crate) origin: InstallOrigin,
     pub(crate) settings: BTreeMap<String, Value>,
 }
 
@@ -139,6 +140,28 @@ impl fmt::Display for PluginStateError {
 
 impl std::error::Error for PluginStateError {}
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum InstallOrigin {
+    #[default]
+    Legacy,
+    Development,
+    Archive { instance: String },
+    Official {
+        instance: String,
+        id: String,
+        version: String,
+        archive: String,
+        snapshot: String,
+    },
+}
+
+impl InstallOrigin {
+    fn legacy(&self) -> bool {
+        matches!(self, Self::Legacy)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PluginStateDocument {
@@ -160,6 +183,8 @@ struct PluginStateDocument {
     active_generation: u64,
     #[serde(default)]
     package_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "InstallOrigin::legacy")]
+    origin: InstallOrigin,
     settings: BTreeMap<String, Value>,
 }
 
@@ -192,6 +217,7 @@ impl PluginStateDocument {
             inventory_revision: self.inventory_revision,
             active_generation: self.active_generation,
             package_digest: self.package_digest.clone(),
+            origin: self.origin.clone(),
             settings: self.settings.clone(),
         }
     }
@@ -457,6 +483,7 @@ impl PluginStateStore {
             inventory_revision: revision,
             active_generation: generation,
             package_digest,
+            origin: InstallOrigin::Legacy,
             settings,
         };
         let raw = serde_json::to_vec(&document).map_err(|_| PluginStateError::Storage)?;
@@ -888,6 +915,7 @@ impl PluginStateStore {
             let revision = next_revision(state.revision)?;
             let mut document = previous.document.clone();
             document.installed = false;
+            document.origin = InstallOrigin::Legacy;
             document.enabled = false;
             for command in document.commands.values_mut() {
                 command.favorite = false;
@@ -925,6 +953,7 @@ impl PluginStateStore {
         };
         let mut document = previous.document.clone();
         document.installed = false;
+        document.origin = InstallOrigin::Legacy;
         document.enabled = false;
         for command in document.commands.values_mut() {
             command.favorite = false;
@@ -1234,6 +1263,15 @@ fn load_owner(owner: &Path, plugin_id: &str) -> Result<Option<StoredState>, Plug
     })
 }
 
+impl PreparedStateCommit {
+    pub(crate) fn with_origin(mut self, origin: InstallOrigin) -> Result<Self, PluginStateError> {
+        self.candidate.document.origin = origin;
+        self.candidate.raw = serde_json::to_vec(&self.candidate.document)
+            .map_err(|_| PluginStateError::Storage)?;
+        Ok(self)
+    }
+}
+
 fn load_owner_with_recovery(
     owner: &Path,
     plugin_id: &str,
@@ -1252,6 +1290,7 @@ fn load_owner_with_recovery(
                 // A backup predates the latest user revocations. Recover data
                 // and preferences, but never recover stale capability authority.
                 document.permission_grants.clear();
+                document.origin = InstallOrigin::Legacy;
                 document.network_https_hosts_grant.clear();
                 document.network_credentials_grant.clear();
             }

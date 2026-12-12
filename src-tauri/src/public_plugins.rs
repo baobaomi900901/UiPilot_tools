@@ -1,4 +1,11 @@
 mod activation;
+mod replacement;
+pub(crate) use replacement::replacement_pending;
+
+#[cfg(test)]
+pub(crate) fn claim_replacement_for_test(id: &str) -> impl Drop {
+    replacement::Replacement::claim(id).unwrap()
+}
 mod activation_bundle;
 mod alarm_asset;
 pub(crate) mod baidu_ocr;
@@ -310,6 +317,14 @@ impl PreparedPublicSubmission {
     }
 }
 impl PublicPluginService {
+    pub(crate) fn official_targets(&self) -> Vec<crate::updates::OfficialTarget> {
+        self.manager().map(|manager| manager.official_targets()).unwrap_or_default()
+    }
+
+    pub(crate) fn validate_official_archive(&self, bytes: &[u8], entry: &crate::updates::catalog::Entry) -> bool {
+        self.manager().is_ok_and(|manager| manager.validate_official_archive(bytes, entry))
+    }
+
     pub(crate) fn initialize(
         &self,
         app: &AppHandle,
@@ -2289,6 +2304,7 @@ use data_scope::{authorize_plugin_scope, valid_json_value};
 #[derive(Clone, Debug)]
 pub(crate) enum PublicPackageSource {
     Archive(PathBuf),
+    ArchiveBytes(Vec<u8>),
     DevelopmentDirectory(PathBuf),
 }
 

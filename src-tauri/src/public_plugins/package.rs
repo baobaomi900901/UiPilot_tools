@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive};
 
 use super::{
-    alarm_asset::{self, PreparedAlarmAsset, ALARM_MIME, ALARM_PATH},
+    alarm_asset::{self, PreparedAlarmAsset, ALARM_PATH},
     icon::{self, ICON_MIME, ICON_PATH, MAX_ICON_BYTES},
     manifest::{parse_manifest, PublicManifestV1, PublicPermission},
     PreparedPublicPlugin, PublicPackageError, PublicPackageSource, PublicPluginHost,
@@ -68,7 +68,10 @@ pub(super) fn stage(
 
     match source {
         PublicPackageSource::Archive(source) => {
-            copy_archive_snapshot(&source, guard.path(), &package_root)?;
+            extract_archive(&read_archive(&source)?, &package_root)?;
+        }
+        PublicPackageSource::ArchiveBytes(bytes) => {
+            extract_archive(&bytes, &package_root)?;
         }
         PublicPackageSource::DevelopmentDirectory(source) => {
             copy_development_snapshot(&source, &package_root)?;
@@ -117,11 +120,7 @@ fn create_transaction(staging_root: &Path) -> Result<PathBuf, PublicPackageError
     Err(PublicPackageError::InvalidPackage)
 }
 
-fn copy_archive_snapshot(
-    source: &Path,
-    transaction_root: &Path,
-    package_root: &Path,
-) -> Result<(), PublicPackageError> {
+pub(super) fn read_archive(source: &Path) -> Result<Vec<u8>, PublicPackageError> {
     if source.extension().and_then(|value| value.to_str()) != Some("uipilot-plugin")
         || !ordinary_file(source)
     {
@@ -133,17 +132,21 @@ fn copy_archive_snapshot(
     if source_length > MAX_TOTAL_BYTES {
         return Err(PublicPackageError::InvalidPackage);
     }
-    let archive_path = transaction_root.join("candidate.uipilot-plugin");
-    let copied = fs::copy(source, &archive_path).map_err(|_| PublicPackageError::InvalidPackage)?;
-    if copied != source_length || !ordinary_file(&archive_path) {
+    let mut bytes = Vec::with_capacity(source_length as usize);
+    File::open(source).and_then(|file| file.take(MAX_TOTAL_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| PublicPackageError::InvalidPackage)?;
+    if bytes.len() as u64 != source_length {
+        return Err(PublicPackageError::InvalidPackage);
+    }
+    Ok(bytes)
+}
+
+fn extract_archive(bytes: &[u8], package_root: &Path) -> Result<(), PublicPackageError> {
+    if bytes.len() as u64 > MAX_TOTAL_BYTES {
         return Err(PublicPackageError::InvalidPackage);
     }
     fs::create_dir(package_root).map_err(|_| PublicPackageError::InvalidPackage)?;
-    extract_archive(&archive_path, package_root)
-}
-
-fn extract_archive(archive_path: &Path, package_root: &Path) -> Result<(), PublicPackageError> {
-    let file = File::open(archive_path).map_err(|_| PublicPackageError::InvalidPackage)?;
+    let file = io::Cursor::new(bytes);
     let mut archive = ZipArchive::new(file).map_err(|_| PublicPackageError::InvalidPackage)?;
     if archive.len() > MAX_FILES + MAX_DIRECTORIES {
         return Err(PublicPackageError::InvalidPackage);

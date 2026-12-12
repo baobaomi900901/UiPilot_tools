@@ -331,6 +331,14 @@ impl PluginTimerService {
         Ok(())
     }
 
+    #[cfg(target_os = "windows")]
+    pub(super) fn blocks_replacement(&self, id: &str) -> bool {
+        self.lock_state().map_or(true, |state| state.terminal || state.records.iter().any(|(key, record)| {
+            key.plugin_id == id && (matches!(record.phase, InternalPhase::Running | InternalPhase::Paused | InternalPhase::Claiming)
+                || record.audio.is_some())
+        }))
+    }
+
     pub(crate) fn get_state(&self, key: &TimerKey) -> Result<PluginTimerState, TimerError> {
         let state = self.lock_state()?;
         if state.terminal {
@@ -377,6 +385,10 @@ impl PluginTimerService {
     ) -> Result<TimerMutation, TimerError> {
         let now = self.clock.now_ms();
         let mut state = self.lock_state()?;
+        #[cfg(target_os = "windows")]
+        if super::replacement_pending(&key.plugin_id) {
+            return Err(TimerError::TimerUnavailable);
+        }
         ensure_available(&state, key)?;
         let phase = state
             .records
@@ -1051,6 +1063,24 @@ mod tests {
         fn unwrap(self) -> T {
             self.result.unwrap()
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn official_replace_timer_admission_has_one_winner() {
+        let (service, _, _) = fixture();
+        let key = TimerKey::new("com.example.official-timer", 1, 1).unwrap();
+        let start = || service.start(&key, "Timer", Some(input(1_000)), true, &alarm(&key, 1)).result;
+        let claim = super::super::replacement::Replacement::claim(&key.plugin_id).unwrap();
+        assert!(matches!(start(), Err(TimerError::TimerUnavailable)));
+        assert!(!service.blocks_replacement(&key.plugin_id));
+        drop(claim);
+        start().unwrap();
+        assert!(service.blocks_replacement(&key.plugin_id));
+        service.stop(&key).unwrap();
+        assert!(service.blocks_replacement(&key.plugin_id));
+        service.reset(&key).unwrap();
+        assert!(!service.blocks_replacement(&key.plugin_id));
     }
 
     fn complete_fired_round(

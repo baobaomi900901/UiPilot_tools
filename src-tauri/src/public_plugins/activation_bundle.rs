@@ -153,6 +153,7 @@ pub(super) struct ActivationReservationBook {
 #[derive(Default)]
 struct ActivationStoreState {
     slots: HashMap<String, ActivationSlot>,
+    inventory_reservation: Option<u64>,
 }
 
 #[derive(Default)]
@@ -177,6 +178,21 @@ impl ActivationReservationBook {
         self: &Arc<Self>,
         plugin_id: &str,
     ) -> Result<ActivationReservation, ReservationError> {
+        self.reserve_with_scope(plugin_id, false)
+    }
+
+    pub(super) fn reserve_inventory(
+        self: &Arc<Self>,
+        plugin_id: &str,
+    ) -> Result<ActivationReservation, ReservationError> {
+        self.reserve_with_scope(plugin_id, true)
+    }
+
+    fn reserve_with_scope(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        inventory: bool,
+    ) -> Result<ActivationReservation, ReservationError> {
         if self.is_terminal() {
             return Err(ReservationError::Terminal);
         }
@@ -193,6 +209,11 @@ impl ActivationReservationBook {
         if self.is_terminal() {
             return Err(ReservationError::Terminal);
         }
+        if state.inventory_reservation.is_some()
+            || (inventory && state.slots.values().any(|slot| slot.reservation.is_some()))
+        {
+            return Err(ReservationError::Busy);
+        }
         let slot = state.slots.entry(plugin_id.to_owned()).or_default();
         if slot.reservation.is_some() {
             return Err(ReservationError::Busy);
@@ -200,6 +221,9 @@ impl ActivationReservationBook {
         if let Some(lease) = slot.speech_lease.take() { lease.revoke(); }
         let phase = Arc::new(AtomicU8::new(RESERVED));
         slot.reservation = Some((id, Arc::clone(&phase)));
+        if inventory {
+            state.inventory_reservation = Some(id);
+        }
         Ok(ActivationReservation {
             book: Arc::clone(self),
             plugin_id: plugin_id.to_owned(),
@@ -366,6 +390,9 @@ impl ActivationReservation {
         slot.bundle = bundle;
         self.phase.store(PUBLISHED, Ordering::Release);
         slot.reservation = None;
+        if state.inventory_reservation == Some(self.id) {
+            state.inventory_reservation = None;
+        }
         Ok(())
     }
 }
@@ -391,6 +418,9 @@ impl Drop for ActivationReservation {
             {
                 slot.reservation = None;
             }
+        }
+        if state.inventory_reservation == Some(self.id) {
+            state.inventory_reservation = None;
         }
     }
 }
@@ -459,6 +489,32 @@ mod tests {
     use super::{
         ActivationIdAllocator, ActivationReservationBook, AdmissionEpochAllocator, ReservationError,
     };
+
+    #[test]
+    fn batch_install_inventory_reservation_excludes_writers_until_cleanup() {
+        let book = Arc::new(ActivationReservationBook::default());
+        let other = book.reserve("com.example.other").unwrap();
+        assert!(matches!(
+            book.reserve_inventory("com.example.batch"),
+            Err(ReservationError::Busy)
+        ));
+        drop(other);
+        for publish in [false, true] {
+            let batch = book.reserve_inventory("com.example.batch").unwrap();
+            assert!(matches!(
+                book.reserve("com.example.other"),
+                Err(ReservationError::Busy)
+            ));
+            if publish {
+                batch.begin_committing().unwrap();
+                batch.mark_durable().unwrap();
+                batch.mark_published().unwrap();
+                assert!(book.reserve("com.example.other").is_ok());
+            }
+            drop(batch);
+            assert!(book.reserve("com.example.other").is_ok());
+        }
+    }
 
     #[test]
     fn speech_reservation_cancellation_never_resurrects_old_authorization() {

@@ -37,6 +37,29 @@ impl Drop for TestDir {
     }
 }
 
+#[test]
+fn official_state_legacy_and_unverified_installs_are_unbound() {
+    let dir = TestDir::new("official-origin");
+    let store = PluginStateStore::load(dir.path(), Vec::<String>::new()).unwrap();
+    let plugin = manifest("com.uipilot.notes", "notes", json!([]));
+    let old = store.activate(&plugin, BTreeSet::new(), 1, Some("b".repeat(64))).unwrap();
+    assert_eq!(old.origin, InstallOrigin::Legacy);
+    let origin = InstallOrigin::Official {
+        instance: "a".repeat(32), id: plugin.plugin_id.clone(), version: plugin.version.clone(),
+        archive: "c".repeat(64), snapshot: "b".repeat(64),
+    };
+    let prepared = store.prepare_activation(&plugin, BTreeSet::new(), 2, Some("b".repeat(64)))
+        .unwrap().with_origin(origin.clone()).unwrap();
+    assert_eq!(store.config(&plugin.plugin_id).unwrap().unwrap().origin, InstallOrigin::Legacy);
+    assert_eq!(store.persist_prepared(&prepared), DurableStateOutcome::Committed);
+    store.publish_prepared(prepared).unwrap();
+    drop(store);
+    let store = PluginStateStore::load(dir.path(), Vec::<String>::new()).unwrap();
+    assert_eq!(store.config(&plugin.plugin_id).unwrap().unwrap().origin, origin);
+    store.uninstall(&plugin.plugin_id, true).unwrap();
+    assert_eq!(store.config(&plugin.plugin_id).unwrap().unwrap().origin, InstallOrigin::Legacy);
+}
+
 fn manifest(plugin_id: &str, default_name: &str, settings: Value) -> PublicManifestV1 {
     serde_json::from_value(json!({
         "schemaVersion": 1,
