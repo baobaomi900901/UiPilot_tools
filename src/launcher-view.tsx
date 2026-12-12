@@ -1210,7 +1210,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
     const settingsButton = input.closest('.launcher-surface')?.querySelector<HTMLElement>('.launcher-settings-button') ?? null
     const imageRemove = input.closest('.launcher-surface')?.querySelector<HTMLElement>('.launcher-image-remove') ?? null
     const imageDetail = input.closest('.launcher-surface')?.querySelector<HTMLElement>('.launcher-image-result-detail') ?? null
-    const controls = [input, imageRemove, imageDetail, actionsButtonRef.current, rerunButtonRef.current, settingsButton]
+    const updateButtons = input.closest('.launcher-surface')?.querySelectorAll<HTMLButtonElement>('.update-notice button') ?? []
+    const controls = [input, imageRemove, imageDetail, ...updateButtons, actionsButtonRef.current, rerunButtonRef.current, settingsButton]
       .filter((element): element is HTMLElement => element !== null && !element.hasAttribute('disabled') && element.getAttribute('aria-disabled') !== 'true')
     event.preventDefault()
     event.stopPropagation()
@@ -2358,7 +2359,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
                 onChange={(value: WebSearchEngine) => core.setWebSearchEngine(value)}
               />
             </Form.Item>}
-            {core.capabilities.platform === 'windows' && <UpdateSettings updates={updates} />}
+            {core.capabilities.officialUpdates && <UpdateSettings platform={core.capabilities.platform} updates={updates} />}
             {(core.capabilities.platform === 'windows' || settings.loadStatus === 'error') && <div className="settings-actions">
               {core.capabilities.platform === 'windows' && <Popconfirm
                 title="恢复初始化设置？"
@@ -2421,7 +2422,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const pluginSettingsPanel = (
     <OverlayScrollbarsComponent className="settings-tab-panel settings-plugin-panel" options={launcherScrollbarOptions}>
       <div className="settings-scroll-content">
-        {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement onDetailChange={setMacPluginDetailName} headerActions={macDetailActions} selectionClient={core.capabilities.macSelectionShortcutSettings ? core.client : undefined} commandShortcuts={core.capabilities.macPluginCommandShortcutSettings} onRecordingPhase={handleHotkeyRecordingPhase} mainResults={core.capabilities.macPluginMainResults} panels={core.capabilities.macPluginPanels} windows={core.capabilities.macPluginWindows} ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} onStatusChange={setPluginStatus} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={showPublicPluginDetails} />}
+        {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement updateClient={core.capabilities.officialUpdates ? core.client : undefined} onDetailChange={setMacPluginDetailName} headerActions={macDetailActions} selectionClient={core.capabilities.macSelectionShortcutSettings ? core.client : undefined} commandShortcuts={core.capabilities.macPluginCommandShortcutSettings} onRecordingPhase={handleHotkeyRecordingPhase} mainResults={core.capabilities.macPluginMainResults} panels={core.capabilities.macPluginPanels} windows={core.capabilities.macPluginWindows} ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} onStatusChange={setPluginStatus} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={showPublicPluginDetails} />}
         {showLegacyPluginInventory ? (
         <section className="plugin-inventory" aria-labelledby="plugin-inventory-title">
         <div className="plugin-inventory-header">
@@ -2781,7 +2782,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
               </div>
               <div className="launcher-status-actions">
               {snapshot.view === 'launcher' && snapshot.invocationId && !panel && !shareLocked &&
-                <UpdateNotice updates={updates} open={tab => { core.navigate('settings'); applySettingsTab(tab) }} />}
+                <UpdateNotice platform={core.capabilities.platform} updates={updates} open={tab => { core.navigate('settings'); applySettingsTab(tab) }} />}
               {snapshot.view === 'settings' ? <AppVersion /> : null}
               <button ref={actionsButtonRef} className="launcher-operations-trigger" type="button" aria-label={`操作 ${primaryShortcutLabel(core.capabilities.platform, 'K')}`}
                 disabled={shareLocked} aria-haspopup="dialog" aria-expanded={panel ? undefined : operationsOpen} aria-keyshortcuts={core.capabilities.platform === 'macos' ? 'Meta+k' : 'Control+k'} onPointerDown={(event) => event.preventDefault()} onClick={openOperations}>

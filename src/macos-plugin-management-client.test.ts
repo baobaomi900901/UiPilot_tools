@@ -225,3 +225,27 @@ it('shows the installed OCR MainResult in import and inventory with its approved
   expect(parse({availableOutput:'window'})).toBeNull()
   expect(parse({httpsHosts:['unlisted.example']})).toBeNull()
 })
+
+it('accepts an explicit Mac update capability only for the managed Mac inventory', () => {
+  const mac = { ...previewCapabilities, platform: 'macos', plugins: false, pluginManagement: true }
+  expect(parseHostCapabilities({ ...mac, officialUpdates: true })?.officialUpdates).toBe(true)
+  expect(parseHostCapabilities({ ...previewCapabilities, officialUpdates: true })?.officialUpdates).toBe(true)
+  expect(parseHostCapabilities(mac)?.officialUpdates).toBeUndefined()
+  for (const input of [{ ...mac, officialUpdates: 'true' }, { ...mac, officialUpdates: true, pluginManagement: false },
+    { ...mac, officialUpdates: true, plugins: true }]) expect(parseHostCapabilities(input)).toBeNull()
+})
+
+it('uses the Mac preview contract for official updates and cancels malformed or substituted previews', async () => {
+  const input = { pluginId: plugin.pluginId, candidateId: 'candidate', expectedInventoryRevision: snapshot.revision, switchSource: true }
+  const preview = { token: 'receipt', expectedRevision: snapshot.revision, plugin, requiredPermissions: ['clipboard.write'] }
+  const invoke = vi.fn().mockResolvedValue(undefined).mockResolvedValueOnce(preview)
+  const client = createMacPluginManagementClient(invoke)
+  expect(await client.prepareOfficialUpdate!(input)).toEqual(preview)
+  expect(invoke).toHaveBeenCalledWith('prepare_official_plugin_update', { input })
+  for (const invalid of [{ ...preview, expectedRevision: '1' }, { ...preview, plugin: { ...plugin, pluginId: 'other' } },
+    { ...preview, requiredPermissions: ['network.https'] }]) {
+    invoke.mockResolvedValueOnce(invalid)
+    await expect(client.prepareOfficialUpdate!(input)).rejects.toBe('pluginManagementStale')
+    expect(invoke).toHaveBeenLastCalledWith('cancel_macos_plugin_install', { input: { token: preview.token } })
+  }
+})

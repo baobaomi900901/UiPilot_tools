@@ -1034,3 +1034,127 @@ it.each([
   expect(client.commit).toHaveBeenCalledTimes(calls as number)
   expect(document.querySelector('[role=dialog]')?.textContent).toContain(result)
 })
+
+function macUpdatesFixture() {
+  const plugins = ['notes', 'pomodoro', 'clipboard-history'].map(name => ({...row, pluginId:'com.uipilot.' + name, name}))
+  const inventory = {revision:'12', plugins}
+  const state = {
+    revision:1, automatic:true, busy:false, currentVersion:'1.0.0', app:null, message:'', pluginError:'', appError:'',
+    plugins: plugins.map(({pluginId,name,version}) => ({
+      pluginId, candidateId:name, currentVersion:version, version:name === 'notes' ? version : '1.0.1',
+      switchSource:name === 'notes', minimumHostVersion:'0.1.0', status:'ready' as const, notes:'<b>安装说明</b>', progress:null, later:false,
+    })),
+  }
+  const prepareOfficialUpdate = vi.fn<NonNullable<MacPluginManagementClient['prepareOfficialUpdate']>>(async input => ({
+    plugin:{...plugins.find(p => p.pluginId === input.pluginId)!, version:state.plugins.find(p => p.pluginId === input.pluginId)!.version},
+    expectedRevision:input.expectedInventoryRevision, token:input.candidateId,
+    requiredPermissions:input.switchSource ? [] : ['clipboard.write'],
+  }))
+  const commit = vi.fn<MacPluginManagementClient['commit']>(async ({expectedRevision}) => ({...inventory, revision:String(Number(expectedRevision) + 1)}))
+  const client = {...fixture(), list:vi.fn(async () => inventory), prepareOfficialUpdate, commit}
+  const updateClient = {updateStatus:vi.fn(async () => state), updateAction:vi.fn(async () => {})} as unknown as import('./protocol').LauncherClient
+  const onStatusChange = vi.fn()
+  const ref = createRef<MacPluginManagementHandle>()
+  const mount = () => act(async () => root.render(<MacPluginManagement client={client} ref={ref} updateClient={updateClient} onStatusChange={onStatusChange} />))
+  const approve = (name: string) => act(async () => document.querySelector<HTMLInputElement>(`[aria-label="批准更新 ${name}"]`)!.click())
+  return {client, state, updateClient, onStatusChange, ref, mount, approve}
+}
+
+it('reviews official Mac permissions, handles same-version binding and defers busy plugins without dropping later approvals', async () => {
+  const {client, ref, mount, approve} = macUpdatesFixture()
+  client.commit.mockResolvedValueOnce({...snapshot, revision:'13'}).mockRejectedValueOnce('pluginInUse')
+  await mount()
+  expect(host.textContent).not.toContain('1.0.0 → 1.0.0')
+  await click('查看更新')
+  expect(client.prepareOfficialUpdate).toHaveBeenNthCalledWith(1, {
+    pluginId:'com.uipilot.notes', candidateId:'notes', expectedInventoryRevision:'12', switchSource:true,
+  })
+  expect(client.prepare).not.toHaveBeenCalled()
+  expect(button('确认更新').disabled).toBe(true)
+  const dialog = document.querySelector('[role=dialog]')!
+  expect(dialog.textContent).toContain('<b>安装说明</b>')
+  expect(dialog.textContent).toContain('同意切换到官方版本')
+  expect(dialog.textContent).toContain('确认后开启')
+  expect(dialog.querySelector('.official-update-scroll')).not.toBeNull()
+  const leave = vi.fn()
+  await act(async () => ref.current!.requestLeave(leave))
+  expect(leave).not.toHaveBeenCalled()
+  await approve('notes')
+  await approve('pomodoro')
+  await approve('clipboard-history')
+  await click('确认更新')
+  expect(client.commit.mock.calls.map(([args]) => args)).toEqual([
+    {token:'notes', expectedRevision:'12', approvedPermissions:[]},
+    {token:'pomodoro', expectedRevision:'13', approvedPermissions:['clipboard.write']},
+    {token:'clipboard-history', expectedRevision:'13', approvedPermissions:['clipboard.write']},
+  ])
+  expect(client.cancel).toHaveBeenCalledWith({ token:'pomodoro' })
+  expect(client.list).toHaveBeenCalledTimes(2)
+  expect(dialog.textContent).toContain('已切换到官方来源')
+  expect(dialog.textContent).toContain('延期')
+  expect(dialog.textContent).toContain('已更新 2 个插件')
+  await click('完成')
+  await vi.waitFor(() => expect(document.activeElement).toBe(button('查看更新')))
+})
+
+it('skips unchecked Mac entries and stops on a stale revision before applying later approvals', async () => {
+  const {client, mount, approve} = macUpdatesFixture()
+  client.commit.mockRejectedValueOnce('pluginManagementStale')
+  await mount()
+  await click('查看更新')
+  await approve('pomodoro')
+  await approve('clipboard-history')
+  await click('确认更新')
+  expect(client.commit).toHaveBeenCalledOnce()
+  expect(client.cancel.mock.calls).toHaveLength(3)
+  const text = document.querySelector('[role=dialog]')!.textContent
+  expect(text).toContain('未批准，已跳过')
+  expect(text).toContain('清单已改变')
+  expect(text).toContain('未执行')
+})
+
+it('keeps the Mac plugin check available without candidates and reports plugin failures in the footer only', async () => {
+  const {state, updateClient, mount, onStatusChange} = macUpdatesFixture()
+  state.plugins = []
+  state.appError = '检查主程序失败'
+  state.pluginError = '下载失败'
+  await mount()
+  await click('检查更新')
+  expect(updateClient.updateAction).toHaveBeenCalledWith(expect.objectContaining({action:'check'}))
+  expect(onStatusChange).toHaveBeenLastCalledWith({message:'官方插件下载失败', tone:'error'})
+  expect(host.textContent).not.toContain('下载失败')
+})
+
+it('cancels a late Mac preview after Escape without starting the next plugin and restores focus', async () => {
+  const {client, mount} = macUpdatesFixture()
+  let resolve!: (value: import('./macos-plugin-management-client').MacPluginPreview) => void
+  client.prepareOfficialUpdate.mockReturnValueOnce(new Promise(done => { resolve = done }))
+  await mount()
+  await click('查看更新')
+  const dialog = document.querySelector('[role=dialog]')!
+  await act(async () => {
+    dialog.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}))
+  })
+  await act(async () => resolve({token:'late', expectedRevision:'12', plugin:row, requiredPermissions:[]}))
+  expect(client.cancel).toHaveBeenCalledExactlyOnceWith({token:'late'})
+  expect(client.prepareOfficialUpdate).toHaveBeenCalledOnce()
+  expect(client.commit).not.toHaveBeenCalled()
+  await vi.waitFor(() => expect(document.activeElement === button('查看更新')).toBe(true))
+})
+
+it('keeps the other Mac plugin approvals available after a platform failure and rejects a changed target', async () => {
+  const {client, mount, approve} = macUpdatesFixture()
+  client.prepareOfficialUpdate.mockRejectedValueOnce('incompatiblePlatform').mockResolvedValueOnce({
+    token:'substitution', expectedRevision:'12', plugin:row, requiredPermissions:[],
+  })
+  await mount()
+  await click('查看更新')
+  const text = document.querySelector('[role=dialog]')!.textContent
+  expect(text).toContain('不支持当前平台')
+  expect(text).toContain('目标已变化')
+  expect(client.cancel).toHaveBeenCalledWith({token:'substitution'})
+  expect(document.querySelectorAll('[aria-label^="批准更新"]')).toHaveLength(1)
+  await approve('clipboard-history')
+  await click('确认更新')
+  expect(client.commit).toHaveBeenCalledExactlyOnceWith({token:'clipboard-history', expectedRevision:'12', approvedPermissions:['clipboard.write']})
+})

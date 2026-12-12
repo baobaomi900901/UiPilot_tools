@@ -103,6 +103,7 @@ it('only confirms the displayed ready package, treating notes as plain text', as
   expect(document.body.textContent).toContain('<b>修复</b>')
   await click('稍后')
   expect(updateAction).toHaveBeenCalledWith(expect.objectContaining({action:'later',candidateId:'one'}))
+  await vi.waitFor(() => expect(document.activeElement?.textContent === '安装并重启').toBe(true), {timeout:300})
   await act(async () => root.unmount())
   vi.unstubAllGlobals()
 })
@@ -144,4 +145,65 @@ it('ignores stale snapshots and only offers verified packages without stealing i
   await act(async () => root.unmount())
   expect(stop).toHaveBeenCalledOnce()
   vi.unstubAllGlobals()
+})
+
+it('confirms the displayed Mac installer only once, with offline notes and no Windows instructions', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('matchMedia', () => ({matches:false, addEventListener() {}, removeEventListener() {}}))
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const action = vi.fn().mockResolvedValue(undefined)
+  const state: UpdateState = {
+    revision: 1, automatic: true, busy: false, currentVersion: '1.0.0', plugins: [], message: '',
+    app: { version: '1.2.0', candidateId: 'mac-local', notes: '离线安装\n<b>新版</b>', status: 'ready', progress: null, later: false },
+  }
+  const updates = { state, act: action, error: '' }
+  try {
+    await act(async () => root.render(<UpdateSettings platform="macos" updates={updates} />))
+    await act(async () => container.querySelector<HTMLButtonElement>('.update-row .ant-btn-primary')!.click())
+    expect(action).not.toHaveBeenCalled()
+    const dialog = document.querySelector('[role=dialog]')!
+    expect(dialog.textContent).toContain('macOS')
+    expect(dialog.textContent).not.toContain('Windows')
+    expect(dialog.querySelector('.update-notes')!.textContent).toContain('<b>新版</b>')
+    expect(dialog.querySelector('.update-notes b')).toBeNull()
+    const confirm = dialog.querySelector<HTMLButtonElement>('.ant-btn-primary')!
+    await act(async () => { confirm.click(); confirm.click() })
+    expect(action).toHaveBeenCalledExactlyOnceWith('install', 'mac-local')
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('invalidates the open Mac confirmation when a higher ready version takes its place', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('matchMedia', () => ({matches:false, addEventListener() {}, removeEventListener() {}}))
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const action = vi.fn().mockResolvedValue(undefined)
+  const state: UpdateState = {
+    revision: 1, automatic: true, busy: false, currentVersion: '1.0.0', plugins: [], message: '',
+    app: { version: '1.2.0', candidateId: 'mac-local', notes: '', status: 'ready', progress: null, later: false },
+  }
+  const render = () => act(async () => root.render(<UpdateNotice platform="macos" updates={{state, act:action, error:''}} open={vi.fn()} />))
+  try {
+    await render()
+    await act(async () => container.querySelector<HTMLButtonElement>('.update-notice button')!.click())
+    const staleConfirmation = document.querySelector<HTMLButtonElement>('[role=dialog] .ant-btn-primary')!
+    expect(staleConfirmation).not.toBeNull()
+    state.app = { ...state.app!, version:'1.3.0', candidateId:'mac-newer' }
+    await render()
+    expect(container.textContent).toContain('v1.3.0')
+    expect(document.querySelector('[role=dialog]')).toBeNull()
+    await act(async () => staleConfirmation.click())
+    expect(action).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    vi.unstubAllGlobals()
+  }
 })

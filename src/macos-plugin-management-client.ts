@@ -1,6 +1,6 @@
 import { installedMacPluginIcon } from './plugin-icon-url'
 import { parsePublicPluginDiagnostics, parseNetworkCredentials, parsePublicSettingView, parseU64Decimal } from './protocol'
-import type { PublicPluginDiagnosticReport, PluginNetworkCredential, PublicSettingDefinition } from './protocol'
+import type { OfficialPluginUpdateInput, PublicPluginDiagnosticReport, PluginNetworkCredential, PublicSettingDefinition } from './protocol'
 
 export type MacPluginPermission = 'process.list' | 'process.terminate' | 'selection.read' | 'speech.speak' | 'credentials.baiduOcr' | 'credentials.deepseek' | 'ui.window' | 'timer.control' | 'notifications.publish' | 'files.openText' | 'clipboard.paste' | 'clipboard.history.paste' | 'clipboard.history.copy' | 'ui.panel' | 'clipboard.history.read' | 'url.open' | 'clipboard.write' | 'network.https' | 'credentials.youdaoTranslation'
 export function macProviderPermissions(id: unknown, names: readonly string[]): boolean {
@@ -42,6 +42,7 @@ export interface MacPluginManagementClient {
   changeSecret?(input: { pluginId: string; key: string; expectedRevision: string; change: { operation: 'set'; value: string } | { operation: 'clear' } }): Promise<MacPluginSnapshot>
   secretStatus?(input: { pluginId: string; key: string; expectedRevision: string }): Promise<boolean>
   list(): Promise<MacPluginSnapshot>
+  prepareOfficialUpdate?(input: OfficialPluginUpdateInput): Promise<MacPluginPreview>
   prepare(input: { kind: 'archive' | 'directory'; expectedRevision: string; refreshTarget?: string }): Promise<MacPluginPreview | MacPluginBatch | null>
   commit(input: { token: string; expectedRevision: string; approvedPermissions: readonly MacPluginPermission[] }): Promise<MacPluginSnapshot>
   cancel(input: { token: string }): Promise<void>
@@ -176,7 +177,7 @@ export function createMacPluginManagementClient(invoke: (command: string, args?:
   // Shared by mounted pages. A new inventory read waits for an earlier write,
   // including a write whose initiating page has already unmounted.
   let tail: Promise<unknown> = Promise.resolve()
-  function call<T>(command: string, input: unknown, parse: (value: unknown) => T): Promise<T> {
+  function call<T>(command: string, input: unknown, parse: (value: unknown) => T | Promise<T>): Promise<T> {
     const next = tail.then(() => invoke(command, input === undefined ? undefined : { input })).then(parse)
     tail = next.catch(() => undefined)
     return next
@@ -212,6 +213,15 @@ export function createMacPluginManagementClient(invoke: (command: string, args?:
     }),
     list: () => call('list_macos_plugins', undefined, snapshot),
     prepare: input => call('prepare_macos_plugin_install', input, parseInstallSelection),
+    prepareOfficialUpdate: input => call('prepare_official_plugin_update', input, async value => {
+      const preview = parseMacPluginPreview(value)
+      if (preview && preview.expectedRevision === input.expectedInventoryRevision && preview.plugin.pluginId === input.pluginId) return preview
+      // Still inside this client's serialized operation. Do not queue behind ourselves.
+      if (record(value) && text(value.token)) {
+        await invoke('cancel_macos_plugin_install', { input: { token: value.token } }).catch(() => {})
+      }
+      throw 'pluginManagementStale'
+    }),
     commit: input => call('commit_macos_plugin_install', input, snapshot),
     cancel: input => call('cancel_macos_plugin_install', input, () => undefined),
     enabled: input => call('set_macos_plugin_enabled', input, snapshot),
