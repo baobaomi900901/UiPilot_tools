@@ -29,8 +29,14 @@ BUILD_OUTPUT = ContextVar("build_output", default=None)
 
 def run(*args, env=None, cwd=None, stage, capture=False):
     cwd = ROOT if cwd is None else cwd
-    env = without_secrets(env)
     output = BUILD_OUTPUT.get()
+    if sys.platform == "win32" and output is not None and env is None:
+        # The Windows job runner requires inherited stdio and environment.
+        # Strip release credentials for the lifetime of that child, too.
+        from release_batch import build_scope
+        with build_scope():
+            return (output.capture if capture else output.run)(args, cwd=cwd, stage=stage)
+    env = without_secrets(env)
     if capture:
         if output is None:
             return subprocess.check_output(args, cwd=cwd, env=env, text=True)

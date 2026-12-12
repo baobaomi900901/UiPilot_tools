@@ -22,6 +22,25 @@ class DesktopBuildTests(unittest.TestCase):
             with self.subTest(host=host):
                 self.assertEqual([key for key, _ in build["menu_targets"](host)], expected)
 
+    def test_windows_local_plugin_worker_inherits_only_sanitized_environment(self):
+        def child(*args, **kwargs):
+            self.assertTrue(kwargs.get("env") is None)
+            self.assertFalse("GH_TOKEN" in os.environ or "TAURI_SIGNING_PRIVATE_KEY" in os.environ)
+            return "captured"
+        output = Mock()
+        output.run.side_effect = output.capture.side_effect = child
+        with patch.object(sys, "platform", "win32"), patch.dict(os.environ, {
+            "GH_TOKEN": "test", "TAURI_SIGNING_PRIVATE_KEY": "test"
+        }):
+            token = build["BUILD_OUTPUT"].set(output)
+            try:
+                build["run"]("node", "cli", stage="test")
+                self.assertEqual(build["run"]("node", "cli", stage="test", capture=True), "captured")
+            finally:
+                build["BUILD_OUTPUT"].reset(token)
+            self.assertEqual(os.environ["GH_TOKEN"], "test")
+            self.assertEqual(os.environ["TAURI_SIGNING_PRIVATE_KEY"], "test")
+
     def test_release_actions_bypass_local_build(self):
         with patch("release_batch.dispatch", return_value=0) as dispatch, patch("package.execute") as local:
             self.assertEqual(build["main"](["resume", "--batch", "app-1.0.0"]), 0)
