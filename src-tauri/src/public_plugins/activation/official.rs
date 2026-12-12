@@ -79,7 +79,91 @@ fn manifest_matches(manifest: &PublicManifestV1, entry: &Entry) -> bool {
         })
 }
 
+impl PendingActivation {
+    // Only a reviewed official switch can reuse an active installation. A matching
+    // version alone says nothing about the bytes currently installed.
+    pub(super) fn source_only(&self) -> bool {
+        self.official_revision.is_some()
+            && matches!(self.origin, InstallOrigin::Official { .. })
+            && self.previous_config.as_ref().is_some_and(|config| {
+                config.enabled
+                    && config.fault.is_none()
+                    && config.version == self.prepared.manifest.version
+                    && config.package_digest.as_deref() == Some(self.prepared.digest.as_str())
+                    && target(config).is_some_and(|installed| !installed.bound)
+            })
+    }
+}
+
+impl ActivationData {
+    // Only approvals from the same batch can follow our own inventory edits.
+    pub(super) fn advance_official_revision(&mut self, previous: Option<&str>, next: u64) {
+        if let Some(previous) = previous {
+            for sibling in self.pending.values_mut() {
+                if sibling.official_revision.as_deref() == Some(previous) {
+                    sibling.official_revision = Some(next.to_string());
+                }
+            }
+        }
+    }
+}
+
 impl PublicPluginManager {
+    pub(super) fn bind_official_source(
+        &self,
+        pending: &PendingActivation,
+        mutation: std::sync::MutexGuard<'_, ()>,
+        effects: &mut ManagementEffects,
+        observation: &mut Option<diagnostics::Attempt<'_>>,
+    ) -> Result<PublicActivationCommit, Error> {
+        let id = &pending.prepared.manifest.plugin_id;
+        let bundle = self
+            .bundles
+            .confirmed_bundle(id)?
+            .ok_or(Error::Unavailable)?;
+        if Some(&bundle.config) != pending.previous_config.as_ref()
+            || bundle.runtime.digest != pending.prepared.digest
+        {
+            return Err(Error::StaleInventory);
+        }
+        let reservation = self
+            .bundles
+            .reserve_inventory(id)
+            .map_err(|error| match error {
+                ReservationError::Busy => Error::StaleInventory,
+                other => other.into(),
+            })?;
+        let prepared = self.state.prepare_origin(id, pending.origin.clone())?;
+        drop(mutation);
+        self.make_state_durable_observed(&reservation, &prepared, Some(effects), observation)?;
+        let result = (|| {
+            let _mutation = self.lock_mutation()?;
+            let mut data = self.lock_data()?;
+            let config = self.state.publish_prepared(prepared)?;
+            reservation.publish(Some(bundle.with_config(config.clone())))?;
+            data.advance_official_revision(
+                pending.official_revision.as_deref(),
+                config.inventory_revision,
+            );
+            Ok(PublicActivationCommit {
+                mutation: mutation_from_config(&config),
+                runtime: bundle.runtime.candidate(
+                    bundle.activation_id,
+                    bundle.admission_epoch,
+                    bundle.runtime_recovery_needed,
+                ),
+                previous_runtime_label: None,
+                source_only: true,
+            })
+        })();
+        if result.is_err() {
+            self.close_network_authority_with_effects(id, Some(effects));
+        } else {
+            diagnostics::phase(observation, Phase::Complete, CommitOutcome::Committed);
+        }
+        result
+    }
+
     pub(crate) fn official_targets(&self) -> Vec<OfficialTarget> {
         self.state
             .configs()
@@ -213,7 +297,7 @@ impl PublicPluginManager {
         token: &str,
         active: impl FnOnce(&str) -> bool,
     ) -> Result<Option<Replacement>, Error> {
-        let (id, revision) = {
+        let (id, revision, source_only) = {
             let data = self.lock_data()?;
             let pending = data.pending.get(token).ok_or(Error::InvalidToken)?;
             let Some(revision) = &pending.official_revision else {
@@ -225,9 +309,13 @@ impl PublicPluginManager {
             (
                 pending.prepared.manifest.plugin_id.clone(),
                 revision.clone(),
+                pending.source_only(),
             )
         };
         self.check_install_revision(Some(&revision))?;
+        if source_only {
+            return Ok(None);
+        }
         let guard = Replacement::claim(&id).ok_or(Error::PluginInUse)?;
         if active(&id) || self.timer_service().blocks_replacement(&id) {
             return Err(Error::PluginInUse);

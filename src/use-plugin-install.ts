@@ -108,7 +108,9 @@ export function usePluginInstall(client: LauncherClient, reload: (reportError: b
         if (!parsed || BigInt(parsed) <= BigInt(revision.current)) throw new Error('invalid revision')
         revision.current = parsed
         success++
-        details.push(name + ' · 已更新至 ' + preview.version)
+        details.push(name + (candidate.switchSource && preview.previousVersion === preview.version
+          ? ' · 已切换到官方来源'
+          : ' · 已更新至 ' + preview.version))
       } catch (failure) {
         cancel(token)
         const error = code(failure)

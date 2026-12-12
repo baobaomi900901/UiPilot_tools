@@ -2366,20 +2366,22 @@ pub(crate) async fn commit_public_plugin_install(
     );
     match result {
         Ok(commit) => {
-            PublicPluginService::destroy_runtime(&app, commit.previous_runtime_label.as_deref());
-            if !commit.mutation.enabled {
-                PublicPluginService::destroy_runtime(&app, Some(&commit.runtime.label));
+            if !commit.source_only {
+                PublicPluginService::destroy_runtime(&app, commit.previous_runtime_label.as_deref());
+                if !commit.mutation.enabled {
+                    PublicPluginService::destroy_runtime(&app, Some(&commit.runtime.label));
+                }
+                plugin_window::teardown_current(
+                    &app,
+                    window_controller.inner().as_ref(),
+                    &commit.mutation.plugin_id,
+                );
+                reset_plugin_panel(
+                    &app,
+                    panel_controller.inner().as_ref(),
+                    &commit.mutation.plugin_id,
+                );
             }
-            plugin_window::teardown_current(
-                &app,
-                window_controller.inner().as_ref(),
-                &commit.mutation.plugin_id,
-            );
-            reset_plugin_panel(
-                &app,
-                panel_controller.inner().as_ref(),
-                &commit.mutation.plugin_id,
-            );
             let _ = focus_main_window_content_now(&app);
             if let Some(updates) = app.try_state::<Arc<crate::updates::UpdateService>>() {
                 updates.refresh_installed();

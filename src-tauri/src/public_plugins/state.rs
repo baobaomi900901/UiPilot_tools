@@ -661,6 +661,23 @@ impl PluginStateStore {
         self.prepare_document(&state, plugin_id, document, false)
     }
 
+    pub(super) fn prepare_origin(
+        &self,
+        plugin_id: &str,
+        origin: InstallOrigin,
+    ) -> Result<PreparedStateCommit, PluginStateError> {
+        let state = self.lock()?;
+        let previous = state
+            .by_plugin
+            .get(plugin_id)
+            .filter(|stored| stored.document.installed)
+            .ok_or(PluginStateError::InvalidPlugin)?;
+        let mut document = previous.document.clone();
+        document.origin = origin;
+        document.inventory_revision = next_revision(state.revision)?;
+        self.prepare_document(&state, plugin_id, document, false)
+    }
+
     pub(crate) fn prepare_set_favorite(
         &self,
         plugin_id: &str,

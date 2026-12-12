@@ -229,7 +229,9 @@ function OfficialPluginUpdates({ client, inventory, reload, disabled }: {
         onClick={event => void update.prepare(ready, inventory.revision, event.currentTarget)}>查看更新</Button>
     </div>
     {candidates.map(item => <div className="official-update-line" key={item.candidateId}>
-      <span>{inventory.items.find(plugin => plugin.pluginId === item.pluginId)?.name} · {item.currentVersion} → {item.version}</span>
+      <span>{inventory.items.find(plugin => plugin.pluginId === item.pluginId)?.name} · {item.switchSource && item.currentVersion === item.version
+        ? 'v' + item.version
+        : item.currentVersion + ' → ' + item.version}</span>
       {item.status === 'incompatible' ? <span>需要 UiPilot {item.minimumHostVersion} 或更高版本</span>
         : item.status === 'downloading' ? <span>正在下载{item.progress == null ? '' : ' ' + item.progress + '%'}</span>
         : item.status === 'ready' ? <>
@@ -248,8 +250,10 @@ function OfficialPluginUpdates({ client, inventory, reload, disabled }: {
         const old = inventory.items.find(plugin => plugin.pluginId === candidate.pluginId)
         const added = preview.permissions.filter(name => !old?.permissions.some(p => p.permission === name))
         return <section className="official-update-entry" key={candidate.candidateId}>
-          <strong>{preview.name} · {preview.previousVersion} → {preview.version}</strong>
-          {candidate.switchSource && <p>将使用已验证的官方包替换当前安装，后续更新来自官方目录。</p>}
+          <strong>{preview.name} · {candidate.switchSource && preview.previousVersion === preview.version
+            ? 'v' + preview.version + ' · 切换到官方来源'
+            : preview.previousVersion + ' → ' + preview.version}</strong>
+          {candidate.switchSource && <p>确认后，后续更新将来自官方目录。若插件内容不同，将替换为已验证的官方包。</p>}
           <p className="official-update-notes">{candidate.notes}</p>
           {added.length > 0 && <p>新增权限 · {added.map(permissionSummary).join('、')}</p>}
           <PluginPermissionPreview prepared={preview} />

@@ -866,7 +866,9 @@ impl PluginWindowController {
 
     pub(crate) fn blocks_replacement(&self, id: &str) -> bool {
         self.core.lock().map_or(true, |core| {
-            core.windows.get(id).is_some_and(|window| !window.hidden)
+            core.windows.get(id).is_some_and(|window| {
+                window.timer_session.in_flight > 0 || (!window.hidden && !window.document_revoked)
+            })
                 || core.file_picker.as_ref().is_some_and(|(_, owner, _)| owner == id)
         })
     }
@@ -2224,6 +2226,18 @@ mod tests {
         assert!(controller.blocks_replacement(id));
         assert!(controller.begin_timer_session_close(id));
         assert!(controller.finish_timer_session_hide(id, true));
+        assert!(!controller.blocks_replacement(id));
+    }
+
+    #[test]
+    fn official_replace_ignores_destroyed_document() {
+        let controller = PluginWindowController::default();
+        let mut candidate = owner("preview", 1, "open");
+        candidate.plugin_id = "com.example.destroyed-window".into();
+        let id = &candidate.plugin_id;
+        let tx = controller.submit(candidate.clone()).unwrap();
+        assert!(controller.blocks_replacement(id));
+        assert!(controller.revoke_document(id, tx.document_generation));
         assert!(!controller.blocks_replacement(id));
     }
 

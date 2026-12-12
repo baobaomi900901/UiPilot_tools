@@ -74,13 +74,26 @@ describe('official plugin updates', () => {
     expect(client.cancelPublicPlugin).toHaveBeenCalledWith({token: 'pomodoro'})
     expect(document.querySelector('[role=dialog]')!.textContent).toContain('延期')
   })
-  it('requires an explicit switch for an unbound same-version installation', async () => {
+  function sameVersionFixture() {
     const client = fixture()
-    const { plugins } = await client.updateStatus()
-    client.updateStatus.mockResolvedValue({ plugins: [{ ...plugins[0], version: '1.0.0', switchSource: true }], revision: 2 })
+    const plugins = [{ pluginId: 'com.uipilot.notes', candidateId: 'notes', currentVersion: '1.0.0', version: '1.0.0',
+      switchSource: true, notes: '', status: 'ready', minimumHostVersion: '0.2.0' }]
+    client.updateStatus.mockResolvedValue({ plugins, revision: 2 })
     client.prepareOfficialPluginUpdate.mockResolvedValue({ ...prepared, pluginId: plugins[0].pluginId,
-      name: 'notes', token: 'notes', sourceVerified: true, operation: 'replace' })
+      name: 'notes', token: 'notes', sourceVerified: true, operation: 'replace', previousVersion: '1.0.0', version: '1.0.0' })
+    return { client, plugins }
+  }
+  it('reports the new official source after an approved same-version switch', async () => {
+    const { client } = sameVersionFixture()
     await render(client)
+    await approve('notes')
+    await click('确认更新')
+    expect(document.querySelector('[role=dialog]')!.textContent).toContain('已切换到官方来源')
+  })
+  it('requires an explicit switch for an unbound same-version installation', async () => {
+    const { client, plugins } = sameVersionFixture()
+    await render(client)
+    expect(document.body.textContent).not.toContain('1.0.0 → 1.0.0')
     expect(client.prepareOfficialPluginUpdate).toHaveBeenCalledWith({
       pluginId: plugins[0].pluginId, candidateId: 'notes', switchSource: true, expectedInventoryRevision: '7',
     })

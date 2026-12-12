@@ -283,6 +283,7 @@ pub(crate) struct PublicActivationCommit {
     pub(crate) mutation: PublicPluginMutation,
     pub(crate) runtime: PublicRuntimeCandidate,
     pub(crate) previous_runtime_label: Option<String>,
+    pub(crate) source_only: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2160,6 +2161,9 @@ impl PublicPluginManager {
                 {
                     effective_permission_grants.remove(&PublicPermission::NetworkHttps);
                 }
+                if pending.source_only() {
+                    return self.bind_official_source(&pending, _mutation, effects, &mut observation);
+                }
                 let generation = previous_config
                     .as_ref()
                     .map_or(Some(1), |config| config.active_generation.checked_add(1))
@@ -2368,15 +2372,10 @@ impl PublicPluginManager {
                 let config = self.state.publish_prepared(prepared_state)?;
                 let runtime_active = config.enabled && config.fault.is_none();
                 reservation.publish(runtime_active.then(|| candidate.bundle(config.clone())))?;
-                // Advance only siblings from the same official inventory snapshot.
-                // An unrelated inventory edit must invalidate all of them.
-                if let Some(revision) = &pending.official_revision {
-                    for sibling in data.pending.values_mut() {
-                        if sibling.official_revision.as_ref() == Some(revision) {
-                            sibling.official_revision = Some(config.inventory_revision.to_string());
-                        }
-                    }
-                }
+                data.advance_official_revision(
+                    pending.official_revision.as_deref(),
+                    config.inventory_revision,
+                );
                 let staged = data
                     .staged_by_label
                     .remove(&runtime.label)
@@ -2403,6 +2402,7 @@ impl PublicPluginManager {
                     mutation: mutation_from_config(&config),
                     runtime,
                     previous_runtime_label,
+                    source_only: false,
                 };
                 drop(_mutation);
                 self.apply_timer_post_lock_effects(timer_effects);

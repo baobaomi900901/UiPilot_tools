@@ -333,10 +333,17 @@ impl PluginTimerService {
 
     #[cfg(target_os = "windows")]
     pub(super) fn blocks_replacement(&self, id: &str) -> bool {
-        self.lock_state().map_or(true, |state| state.terminal || state.records.iter().any(|(key, record)| {
-            key.plugin_id == id && (matches!(record.phase, InternalPhase::Running | InternalPhase::Paused | InternalPhase::Claiming)
-                || record.audio.is_some())
-        }))
+        self.lock_state().map_or(true, |state| {
+            state.terminal || state.records.iter().any(|(key, record)| {
+                key.plugin_id == id && (matches!(
+                    record.phase,
+                    InternalPhase::Running | InternalPhase::Paused | InternalPhase::Claiming
+                ) || matches!(
+                    record.audio,
+                    Some(TimerAudioState::Issued(_) | TimerAudioState::Admitted(_))
+                ))
+            })
+        })
     }
 
     pub(crate) fn get_state(&self, key: &TimerKey) -> Result<PluginTimerState, TimerError> {
@@ -1127,6 +1134,18 @@ mod tests {
 
         assert_eq!(audio.alarm.identity, old_alarm.identity);
         assert!(Arc::ptr_eq(&audio.alarm.bytes, &old_alarm.bytes));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn official_replace_waits_for_audio_but_not_a_confirmed_alarm() {
+        let (service, clock, key) = fixture();
+        let ticket = complete_fired_round(&service, &clock, &key);
+        assert!(service.blocks_replacement(&key.plugin_id));
+        assert!(service.admit_audio_start(&ticket).unwrap());
+        assert!(service.blocks_replacement(&key.plugin_id));
+        assert!(service.confirm_audio_after_play_failure(&ticket).unwrap());
+        assert!(!service.blocks_replacement(&key.plugin_id));
     }
 
     #[test]
