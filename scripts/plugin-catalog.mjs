@@ -1,4 +1,5 @@
 import { createPublicKey, sign, verify } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -93,8 +94,8 @@ export function verifyCatalog(wire, { repo, publicKey, platform }) {
   return validate(strictJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), repo, platform);
 }
 
-export function createCatalog(options) {
-  const { repo, batchId, changes, privateKey, baseline, seed, platform = 'windows' } = options;
+function updatedCatalog(options, generatedAt) {
+  const { repo, batchId, changes, baseline, seed, platform = 'windows' } = options;
   const mac = platform === 'macos';
   const previous = baseline == null ? { sequence: 0, plugins: [] } : verifyCatalog(baseline, options);
   const plugins = new Map(previous.plugins.map(item => [item.pluginId, item]));
@@ -111,8 +112,13 @@ export function createCatalog(options) {
     requireValid(!old || (seed && change.version === old.version) || newer(change.version, old.version), 'version must increase');
     plugins.set(change.pluginId, { ...change, url: asset(repo, batchId, change) });
   }
-  const bytes = Buffer.from(JSON.stringify(validate({ schemaVersion: mac ? 2 : 1, ...(mac && { platform: 'darwin-aarch64' }), sequence: previous.sequence + 1,
-    batchId, generatedAt: new Date().toISOString(), plugins: [...plugins.values()] }, repo, platform)));
+  return validate({ schemaVersion: mac ? 2 : 1, ...(mac && { platform: 'darwin-aarch64' }), sequence: previous.sequence + 1,
+    batchId, generatedAt, plugins: [...plugins.values()] }, repo, platform);
+}
+
+export function createCatalog(options) {
+  const { privateKey } = options;
+  const bytes = Buffer.from(JSON.stringify(updatedCatalog(options, new Date().toISOString())));
   const wire = JSON.stringify({ keyId, payload: bytes.toString('base64'),
     signature: sign(null, bytes, privateKey).toString('base64') });
   verifyCatalog(wire, options);
@@ -122,7 +128,10 @@ export function createCatalog(options) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const options = JSON.parse(readFileSync(0, 'utf8'));
-    if (options.changes) {
+    if (options.next != null) {
+      const next = verifyCatalog(options.next, options);
+      requireValid(isDeepStrictEqual(next, updatedCatalog(options, next.generatedAt)), 'changed baseline');
+    } else if (options.changes) {
       options.privateKey = readFileSync(options.keyFile);
       process.stdout.write(createCatalog(options));
     } else {

@@ -1,4 +1,5 @@
 """Assemble and independently check a production Apple Silicon update and its installer."""
+import hashlib
 import json
 import mmap
 import os
@@ -54,12 +55,15 @@ def verify_app(root, app, version, team):
     config = package.read_json(root / "src-tauri/tauri.conf.json")
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     require(info.get("CFBundleIdentifier") == config["identifier"]
+            and info.get("CFBundlePackageType") == "APPL"
             and info.get("CFBundleExecutable") == config["mainBinaryName"]
             and info.get("CFBundleShortVersionString") == version, "App 标识、版本或入口不一致")
     exe = app / "Contents/MacOS" / config["mainBinaryName"]
     require(external("/usr/bin/lipo", "-archs", exe) == "arm64", "更新仅支持原生 arm64")
     external("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
     signing = external("/usr/bin/codesign", "-dvvv", app, stderr=True).splitlines()
+    flags = re.search(r"\bflags=0x([a-f0-9]+)\b", "\n".join(signing), re.IGNORECASE)
+    require(flags and int(flags[1], 16) & 0x10000, "主程序未启用 Hardened Runtime")
     require(f"TeamIdentifier={team}" in signing and any(line.startswith("Authority=Developer ID Application:")
             for line in signing), "Developer ID Application 或 Team 不匹配")
     # Guard against a stale incremental build compiled without a feed or with another trust root.
@@ -149,6 +153,11 @@ def verify_distribution(root, directory, version):
     image = directory / f"UiPilot_{version}_aarch64.dmg"
     external("/usr/bin/hdiutil", "verify", image)
     external("/usr/bin/codesign", "--verify", "--strict", image)
+    with tempfile.TemporaryDirectory() as temp:
+        prefix = Path(temp) / "cert"
+        external("/usr/bin/codesign", "-d", f"--extract-certificates={prefix}", image)
+        require(hashlib.sha1((Path(temp) / "cert0").read_bytes()).hexdigest().upper() == identity,
+                "安装映像签名证书与指定身份不一致")
     external("/usr/bin/xcrun", "stapler", "validate", image)
     external("/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature", image)
     with tempfile.TemporaryDirectory(dir=directory.parent) as temp:

@@ -31,14 +31,14 @@ class Delivery(TestCase):
                 patch.object(release, "build_setup", fixtures.DeliveryTests.setup_sample):
             directory = release.prepare(self.root, self.store, hub, args, self.pack)
         batch = github.load(directory)
-        self.assertEqual(github.advance(hub, directory, batch), "draft")
+        self.assertEqual(release.advance(hub, directory, batch), "draft")
         release.verify_batch(directory, batch, hub=hub)
         return directory
 
     def publish(self, version=None, ids=None, platform="windows"):
         directory = self.prepare(version, ids, platform)
         hub = self.app if version else self.plugins
-        self.assertEqual(github.advance(hub, directory, github.load(directory), True), "latest")
+        self.assertEqual(release.advance(hub, directory, github.load(directory), True), "latest")
         return directory
 
     def test_equal_then_independent_versions_preserve_windows_0234_wire(self):
@@ -82,10 +82,41 @@ class Delivery(TestCase):
         old = next(item for item in self.app.current["assets"] if item["name"].endswith(".exe"))
         with patch.dict(old, data=b"tampered"), self.assertRaises(ValueError):
             release.verify_batch(a, github.load(a), hub=self.app)
-        github.advance(self.app, a, github.load(a), True)
+        release.advance(self.app, a, github.load(a), True)
         with self.assertRaises(ValueError):
-            github.advance(self.app, b, github.load(b), True)
+            release.advance(self.app, b, github.load(b), True)
         self.assertTrue(self.app.get(github.load(b)["releaseId"])["draft"])
+
+    def test_retargeted_signed_plugin_draft_cannot_revert_a_competing_entry(self):
+        self.publish(ids=list(release.OFFICIAL))
+        other = next(pid for pid in release.OFFICIAL if pid != self.notes)
+        for pid in (self.notes, other):
+            self.source(pid, "1.1.0", "1.0.0")
+        stale = self.prepare(ids=[other])
+        self.publish(ids=[self.notes])
+        batch = github.load(stale)
+        batch["baseline"] = github.paired_baseline(self.plugins, "plugins.json", False)[0]
+        release.verify_batch(stale, batch, hub=self.plugins)
+        for confirm in (False, True):
+            with self.subTest(confirm=confirm), self.assertRaises(ValueError):
+                release.advance(self.plugins, stale, batch, confirm)
+        self.assertTrue(self.plugins.get(batch["releaseId"])["draft"])
+        self.assertEqual(self.plugins.owner, self.plugins.current["id"])
+
+    def test_retargeted_signed_app_draft_cannot_downgrade_latest(self):
+        self.publish("0.23.4")
+        stale = self.prepare("0.23.5")
+        self.publish("0.23.6")
+        batch = github.load(stale)
+        batch["baseline"] = github.paired_baseline(self.app, "latest.json", False)[0]
+        release.verify_batch(stale, batch, hub=self.app)
+        with self.assertRaises(ValueError):
+            release.advance(self.app, stale, batch, True)
+        self.assertTrue(self.app.get(batch["releaseId"])["draft"])
+        self.assertEqual(self.app.owner, self.app.current["id"])
+        with self.assertRaisesRegex(ValueError, "更高版本"):
+            self.prepare("0.23.5")
+        self.publish("0.23.7")
 
     def test_separate_builds_same_id_then_universal_partial_and_windows_only(self):
         win = self.publish(ids=list(release.OFFICIAL))
@@ -108,6 +139,14 @@ class Delivery(TestCase):
 
 
 class Reservation(TestCase):
+    def test_reject_bad_tokens_before_building_request_without_echo(self):
+        for token in ("secret\r\nTest", "secret value", "secret\x00", "secret\t", "secret秘密"):
+            with self.subTest():
+                with self.assertRaises(ValueError) as error:
+                    github.GitHub("test/repo", token)
+                self.assertNotIn("secret", str(error.exception))
+
+
     def test_competing_claims_and_lost_fast_forward_response(self):
         hub = github.GitHub("test/repo", "fake")
         commits = {"a"*40: {"tree": {"sha":"b"*40}}}

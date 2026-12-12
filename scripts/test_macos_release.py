@@ -76,10 +76,11 @@ class MacRelease(unittest.TestCase):
     def test_preflight_rejects_wrong_version_team_and_app_identity(self):
         (self.root / "src-tauri").mkdir()
         package.write_json(self.root / "src-tauri/tauri.conf.json", {"mainBinaryName":self.exe.name, "identifier":"com.sample"})
-        valid = dict(CFBundleShortVersionString="1.2.3", CFBundleIdentifier="com.sample", CFBundleExecutable=self.exe.name)
+        valid = dict(CFBundleShortVersionString="1.2.3", CFBundlePackageType="APPL", CFBundleIdentifier="com.sample", CFBundleExecutable=self.exe.name)
         for change in (dict(CFBundleIdentifier="other"), dict(CFBundleShortVersionString="1.2.2"), {}):
             (self.contents / "Info.plist").write_bytes(plistlib.dumps({**valid, **change}))
-            with patch.object(mac, "external", return_value="arm64"), self.assertRaises(ValueError):
+            other_team = "TeamIdentifier=OTHER\nAuthority=Developer ID Application: Test\nflags=0x10000(runtime)"
+            with patch.object(mac, "external", side_effect=["arm64", "", other_team]), self.assertRaises(ValueError):
                 mac.verify_app(self.root, self.app, "1.2.3", "0123456789")
 
     def test_distribution_build_checks_markers_and_notarization_at_each_stage(self):
@@ -87,24 +88,43 @@ class MacRelease(unittest.TestCase):
         (self.root / "src-tauri").mkdir()
         package.write_json(self.root / "src-tauri/tauri.conf.json", config)
         attrs = dict(CFBundleExecutable=self.exe.name, CFBundleIdentifier=config["identifier"],
-                     CFBundleShortVersionString="1.0.0")
+                     CFBundleShortVersionString="1.0.0", CFBundlePackageType="APPL")
         (self.contents / "Info.plist").write_bytes(plistlib.dumps(attrs))
         env = dict(UIPILOT_APP_UPDATE_PUBKEY="public-app", UIPILOT_PLUGIN_UPDATE_PUBKEY="public-plugin",
                    UIPILOT_APP_RELEASE_REPO="example/app", UIPILOT_PLUGIN_RELEASE_REPO="example/plugins")
         self.exe.write_bytes((" host ".join(env.values())).encode())
+        flag = "CodeDirectory v=20500 size=123 flags=0x10000(runtime) hashes=1+2"
         def output(*cmd, **kwargs):
             if "-archs" in cmd:
                 return "arm64"
             if "-dvvv" in cmd:
-                return "TeamIdentifier=TEST\nAuthority=Developer ID Application: Test"
+                return "TeamIdentifier=TEST\nAuthority=Developer ID Application: Test\n" + flag
             return ""
         with patch.object(mac, "external", side_effect=output) as calls, patch.dict(os.environ, env):
             mac.verify_app(self.root, self.app, "1.0.0", "TEST")
             self.assertIn("stapler", calls.call_args_list[-2].args)
             self.assertIn("--assess", calls.call_args_list[-1].args)
+            for flag in ("flags=0x0(none)", "flags=0x10000(runtime)"):
+                (self.contents / "Info.plist").write_bytes(plistlib.dumps(
+                    {**attrs, "CFBundlePackageType": "APPL" if "none" in flag else "BNDL"}))
+                with self.assertRaises(ValueError):
+                    mac.verify_app(self.root, self.app, "1.0.0", "TEST")
+            (self.contents / "Info.plist").write_bytes(plistlib.dumps(attrs))
             self.exe.write_bytes(b"stale binary")
             with self.assertRaisesRegex(ValueError, "UIPILOT_APP_RELEASE_REPO"):
                 mac.verify_app(self.root, self.app, "1.0.0", "TEST")
+
+    def test_wrong_image_signer_is_rejected_before_mounting(self):
+        def output(*cmd, **kwargs):
+            for arg in cmd:
+                if str(arg).startswith("--extract-certificates="):
+                    Path(arg.split("=", 1)[1] + "0").write_bytes(b"another signing certificate")
+            return ""
+        with patch.object(mac, "signing_identity", return_value=(self.identity, "TEST")), \
+                patch.object(mac, "external", side_effect=output) as commands, \
+                self.assertRaisesRegex(ValueError, "映像签名"):
+            mac.verify_distribution(self.root, self.root, "1.0.0")
+        self.assertFalse(any("attach" in c.args for c in commands.call_args_list))
 
     def test_notary_submission_and_stapling_use_different_targets(self):
         payload = self.root / "payload.zip"

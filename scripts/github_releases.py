@@ -30,7 +30,8 @@ class SafeRedirect(HTTPRedirectHandler):
 
 class GitHub:
     def __init__(self, repo, token):
-        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repo) or not token:
+        if (not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repo)
+                or not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token)):
             raise ValueError("请配置发布仓库和 GH_TOKEN")
         self.repo, self.token = repo, token
         self.opener = build_opener(SafeRedirect())
@@ -293,7 +294,7 @@ def validate_local(directory, batch):
             raise ValueError("本地批次内容已被修改")
 
 
-def advance(hub, directory, batch, confirm=False):
+def advance(hub, directory, batch, confirm=False, *, validate_transition=None):
     """Reconcile the remote release before any write. Never edit public assets."""
     if hub.repo != batch["repo"]:
         raise ValueError("批次目标仓库已改变")
@@ -303,11 +304,22 @@ def advance(hub, directory, batch, confirm=False):
         batch.update(phase=phase, **fields)
         save(directory, batch)
 
+    checked = False
+
     def unchanged(own=None):
-        read = paired_baseline if batch.get("protocol") == 2 else baseline
-        current = read(hub, batch["manifest"], batch["baseline"] is None, own=own)[0]
+        nonlocal checked
+        paired = batch.get("protocol") == 2
+        read = paired_baseline if paired else baseline
+        current, *feeds = read(hub, batch["manifest"], batch["baseline"] is None, own=own)
         if current != batch["baseline"]:
             raise ValueError("发布基线已改变，请基于最新清单重新准备批次")
+        # Validate against the actual immutable bytes once per invocation. All
+        # later comparisons include both feed digests before either public write.
+        if paired and not checked:
+            if validate_transition is None:
+                raise ValueError("缺少双平台发布校验")
+            validate_transition(directory, batch, *feeds)
+            checked = True
 
     if "releaseId" not in batch:
         unchanged()

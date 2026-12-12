@@ -350,6 +350,36 @@ def verify_batch(directory, batch, *, hub=None):
             github.check_asset(hub, {"tag_name": tag}, name, item, public=True)
 
 
+def verify_transition(directory, batch, raw, mac_raw):
+    """Never trust an edited local baseline to authorize a stale, still-signed draft."""
+    channel, repo = batch["channel"], batch["repo"]
+    entries = {e.get("pluginId"): e for e in batch["entries"]}
+    for platform, previous in (("windows", raw), ("macos", mac_raw)):
+        selected = batch["changes"].get(platform)
+        name = feed(channel, platform)
+        if not selected:
+            preserved = (directory / name).read_bytes() if name in batch["assets"] else None
+            if previous != preserved:
+                raise ValueError("未变更平台必须原样保留当前线上清单")
+            continue
+        new = (directory / name).read_bytes()
+        if hashlib.sha256(new).hexdigest() != batch["assets"][name]["sha256"]:
+            raise ValueError("发布校验期间清单内容已改变")
+        if channel == "app":
+            old = app_metadata(previous, platform, repo)[0] if previous else None
+            check_version(old, app_metadata(new, platform, repo)[0], platform)
+        else:
+            # Recompute the merge and sequence with the signing tool's pure merge
+            # function, without a signing key, including the one-time Mac seed.
+            seed = raw.decode() if platform == "macos" and not mac_raw and raw else None
+            catalog(repo, previous, platform=platform, batchId=batch["tag"], seed=seed,
+                    changes=[entries[pid] for pid in selected], next=new.decode())
+
+
+def advance(hub, directory, batch, confirm=False):
+    return github.advance(hub, directory, batch, confirm, validate_transition=verify_transition)
+
+
 def prepare(root, store, hub, args, build_plugins):
     source = clean_commit(root)
     manifest = MANIFESTS[args.channel]
@@ -375,7 +405,7 @@ def prepare(root, store, hub, args, build_plugins):
         name = tag = f"{prefix}{index:02d}"
     destination = batch_path(store, name)
     if tag in used or destination.exists():
-        raise ValueError("批次已存在，请使用 resume 或升版")
+        raise ValueError("批次已存在，请使用 resume。若另一批次已改变基线，请用更高版本重新准备")
     with tempfile.TemporaryDirectory(dir=store) as temp:
         directory = Path(temp) / name
         directory.mkdir()
@@ -564,7 +594,7 @@ def run_release(args, root, store, build_plugins):
             if not sys.stdin.isatty() or input("将公开全部附件。请输入完整批次号确认：").strip() != directory.name:
                 raise ValueError("未确认，不公开发布。非交互发布需显式指定 --confirm")
         try:
-            phase = github.advance(hub, directory, batch, confirm)
+            phase = advance(hub, directory, batch, confirm)
         except (OSError, ValueError):
             if batch["phase"] in {"public", "switching", "latest"}:
                 print(f"版本已公开，本次核验未完成。请勿重复发布。运行 python scripts/build-desktop.py resume --batch {directory.name}")
