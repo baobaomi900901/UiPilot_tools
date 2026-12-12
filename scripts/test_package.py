@@ -186,7 +186,7 @@ class PackagingTests(unittest.TestCase):
     def test_cli_help_uses_utf8_even_with_legacy_redirected_encoding(self):
         env = dict(os.environ, PYTHONIOENCODING='gbk')
         result = subprocess.run([sys.executable, str(Path(pack.__file__)), '--help'],
-                                capture_output=True, env=env, creationflags=0x08000000)
+                                capture_output=True, env=env, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         self.assertEqual(result.returncode, 0)
         self.assertIn('终端交互打包工具', result.stdout.decode('utf-8'))
 

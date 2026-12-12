@@ -383,14 +383,14 @@ def main():
     if sys.version_info < (3, 10):
         print("请安装 Python 3.10 或更新版本。")
         return 1
-    if os.name != "nt":
-        print("当前 Setup 打包流程需要 Windows。")
-        return 1
-    if len(sys.argv) == 3 and sys.argv[1] == "--worker":
+    if os.name == "nt" and len(sys.argv) == 3 and sys.argv[1] == "--worker":
         return worker(Path(sys.argv[2]).absolute())
     parser = argparse.ArgumentParser(description='UiPilot 终端交互打包工具')
     parser.add_argument('--verbose', action='store_true', help='同时显示完整构建输出')
     args = parser.parse_args()
+    if os.name != "nt":
+        print("当前 Setup 打包流程需要 Windows。")
+        return 1
     try:
         selected = choose_package(ROOT)
         return execute(new_run(ROOT, *selected), verbose=args.verbose) if selected else 0
