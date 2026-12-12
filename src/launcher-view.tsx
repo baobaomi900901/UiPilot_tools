@@ -6,7 +6,7 @@ import { TranslationSelectionHotkey } from './translation-selection-hotkey'
 import { canRunImageCommand, useMacLauncherImage } from './macos-launcher-image'
 import { bindMacTextNavigation } from './macos-text-navigation'
 import { isPrimaryShortcut, primaryModifierPressed, primaryShortcutLabel } from './platform-shortcuts'
-import { MacPluginManagement, type MacPluginManagementHandle, type MacPluginManagementStatus, type MacPluginCommandTarget } from './macos-plugin-management'
+import { MacPluginManagement, type MacPluginManagementHandle, type MacPluginCommandTarget } from './macos-plugin-management'
 import { MacHotkeyStatusNotice } from './macos-hotkey-status'
 import { bindCompositionKeys, isCompositionKey } from './ime-keyboard'
 import { MacLoginItemControl } from './macos-login-item-control'
@@ -57,7 +57,7 @@ import { CredentialSettings, type CredentialSettingsHandle, type CredentialSetti
 import { MessageCenterPanel } from './message-center-panel'
 import { bindNativeImagePaste, bindNativeTextInput } from './native-input'
 import { PluginIcon } from './plugin-icon'
-import { PublicPluginDetail, PublicPluginPanel, type PublicPluginRemovalOutcome } from './public-plugin-panel'
+import { PublicPluginDetail, PublicPluginPanel, type PluginManagementStatus, type PublicPluginRemovalOutcome } from './public-plugin-panel'
 import { PluginPermissionsPanel } from './plugin-permissions-panel'
 import type {
   ControlKey,
@@ -408,7 +408,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   useLayoutEffect(() => {
     if (macPluginDetailName) macDetailTitle.current?.focus()
   }, [macPluginDetailName])
-  const [macPluginStatus, setMacPluginStatus] = useState<MacPluginManagementStatus>({ message: '', tone: 'default' })
+  const [pluginStatus, setPluginStatus] = useState<PluginManagementStatus>({ message: '', tone: 'default' })
   const credentialSettingsRef = useRef<CredentialSettingsHandle | null>(null)
   const [credentialStatus, setCredentialStatus] = useState<CredentialSettingsStatus>({ message: '', tone: 'default', detail: false })
   const [settingsPinned, setSettingsPin] = useState(false)
@@ -983,14 +983,14 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
       ? statusResult.defaultActionTitle ?? (statusResult.actions.length ? '选择动作' : '')
       : statusResult.hasDefaultAction === false ? '' : snapshot.mainResultCommand || snapshot.image?.phase === 'result' ? '复制' : '执行'
     : ''
-  const macPluginFeedback = snapshot.view === 'settings' && activeSettingsTab === 'plugins' && core.capabilities.pluginManagement && !core.capabilities.plugins ? macPluginStatus : undefined
+  const pluginFeedback = snapshot.view === 'settings' && activeSettingsTab === 'plugins' ? pluginStatus : undefined
   const macQuicklinksFeedback = snapshot.view === 'launcher' && quicklinks && !quicklinksCreateOpen && core.capabilities.platform === 'macos'
     ? quicklinks.error ? { message: quicklinks.error, tone: 'error' } : quicklinksStatus : undefined
   const status =
     operationsError ||
     (processControl && processStatus?.message) ||
     (homeBrowser && homeStatus) ||
-    macPluginFeedback?.message ||
+    pluginFeedback?.message ||
     macQuicklinksFeedback?.message ||
     (snapshot.view === 'settings' && activeSettingsTab === 'credentials'
       ? credentialStatus.message : '') ||
@@ -2449,7 +2449,7 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
   const pluginSettingsPanel = (
     <OverlayScrollbarsComponent className="settings-tab-panel settings-plugin-panel" options={launcherScrollbarOptions}>
       <div className="settings-scroll-content">
-        {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement onDetailChange={setMacPluginDetailName} headerActions={macDetailActions} selectionClient={core.capabilities.macSelectionShortcutSettings ? core.client : undefined} commandShortcuts={core.capabilities.macPluginCommandShortcutSettings} onRecordingPhase={handleHotkeyRecordingPhase} mainResults={core.capabilities.macPluginMainResults} panels={core.capabilities.macPluginPanels} windows={core.capabilities.macPluginWindows} ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setMacPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={showPublicPluginDetails} />}
+        {core.capabilities.pluginManagement && !core.capabilities.plugins ? <MacPluginManagement onDetailChange={setMacPluginDetailName} headerActions={macDetailActions} selectionClient={core.capabilities.macSelectionShortcutSettings ? core.client : undefined} commandShortcuts={core.capabilities.macPluginCommandShortcutSettings} onRecordingPhase={handleHotkeyRecordingPhase} mainResults={core.capabilities.macPluginMainResults} panels={core.capabilities.macPluginPanels} windows={core.capabilities.macPluginWindows} ref={macPluginManagementRef} client={core.client.macPluginManagement} onStatusChange={setPluginStatus} initialTarget={macPluginTarget?.invocationId === snapshot.invocationId && macPluginTarget?.viewEpoch === snapshot.viewEpoch ? macPluginTarget : undefined} onTargetHandled={clearMacPluginTarget} /> : <PublicPluginPanel client={core.client} onStatusChange={setPluginStatus} removalOutcome={publicPluginRemovalOutcome} onOpenBuiltinDetails={setBuiltinFeatureDetail} onOpenDetails={showPublicPluginDetails} />}
         {showLegacyPluginInventory ? (
         <section className="plugin-inventory" aria-labelledby="plugin-inventory-title">
         <div className="plugin-inventory-header">
@@ -2788,8 +2788,8 @@ export function LauncherView({ core, onReady, setSettingsPinned }: LauncherViewP
             <div className={`launcher-region launcher-status-region${snapshot.view === 'settings' ? ' settings-status-region' : ''}`}>
               <div className={`status-region${processControl && processStatus?.tone && !operationsError
                 ? processStatus.tone === 'error' ? ' is-action-error' : ' is-action-success'
-                : macPluginFeedback?.message && !operationsError
-                ? macPluginFeedback.tone === 'error' ? ' is-action-error' : macPluginFeedback.tone === 'success' ? ' is-action-success' : ''
+                : pluginFeedback?.message && !operationsError
+                ? pluginFeedback.tone === 'error' ? ' is-action-error' : pluginFeedback.tone === 'success' ? ' is-action-success' : ''
                 : macQuicklinksFeedback?.message && !operationsError
                 ? macQuicklinksFeedback.tone === 'error' ? ' is-action-error' : ' is-action-success'
                 : snapshot.view === 'settings' && activeSettingsTab === 'credentials' && credentialStatus.message

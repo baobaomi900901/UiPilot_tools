@@ -6,6 +6,54 @@ import { UpdateSettings, UpdateNotice } from './update-settings'
 import { useUpdates, type UpdateState } from './update-client'
 import type { LauncherClient } from './protocol'
 
+it('keeps the verified installer available while downloading or retrying a newer version', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const action = vi.fn().mockResolvedValue(undefined)
+  const open = vi.fn()
+  const state: UpdateState = {
+    revision: 1, automatic: false, busy: false, currentVersion: '1.0.0', plugins: [], message: '',
+    app: { version: '1.2.3', candidateId: 'one', notes: '', status: 'ready', progress: null, later: false },
+    newer: [{
+      version: '1.3.0', candidateId: 'two', notes: '', status: 'available', progress: null, later: false,
+      pluginId: '', currentVersion: '', minimumHostVersion: '', switchSource: false,
+    }],
+  }
+  const updates = {state, act: action, error: ''}
+  const render = () => act(async () => root.render(<>
+    <UpdateSettings updates={updates} /><UpdateNotice updates={updates} open={open} />
+  </>))
+  const button = (label: string) => [...container.querySelectorAll('button')].find(b => b.textContent === label)
+  try {
+    await render()
+    expect(button('安装并重启')?.disabled).toBe(false)
+    expect(container.textContent).toContain('v1.3.0')
+    await act(async () => button('下载更新')!.click())
+    expect(action).toHaveBeenCalledWith('download', 'two')
+    state.busy = true
+    state.newer![0].status = 'downloading'
+    state.newer![0].progress = 41
+    await render()
+    expect(container.textContent).toContain('v1.3.0 · 41%')
+    expect(button('安装并重启')?.disabled).toBe(false)
+    state.busy = false
+    state.newer![0].status = 'failed'
+    updates.error = '下载失败'
+    await render()
+    expect(button('安装并重启')?.disabled).toBe(false)
+    expect(button('查看更新错误')!.hasAttribute('role')).toBe(false)
+    await act(async () => button('查看更新错误')!.click())
+    expect(open).toHaveBeenCalledWith('general')
+    await act(async () => button('重试下载')!.click())
+    expect(action).toHaveBeenLastCalledWith('download', 'two')
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('only confirms the displayed ready package, treating notes as plain text', async () => {
   const state: UpdateState = {
     revision: 1, automatic: true, busy: false, currentVersion: '1.0.0', plugins: [], message: '',

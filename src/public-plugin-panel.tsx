@@ -10,8 +10,8 @@ import { formatPublicPluginDiagnostics, parsePublicPluginDiagnostics, parseU64De
 import { HOST_CREDENTIALS, isHostCredentialPermission, installationPermissionGrants } from './host-credential-permissions'
 import { HostCredentialAccess } from './host-credential-access'
 import { PluginInstallDialog, type InstallOutcome } from './plugin-install-dialog'
-import { usePluginInstall } from './use-plugin-install'
-import { useUpdates } from './update-client'
+import { useOfficialPluginUpdate } from './use-official-plugin-update'
+import { useUpdates, type PluginUpdate } from './update-client'
 import './official-plugins.css'
 import { PublicPluginSettings } from './public-plugin-settings'
 import type {
@@ -36,8 +36,14 @@ function removalMessage(outcome: PublicPluginRemovalOutcome): string {
   return `${outcome.pluginName}：${outcome.dataCleanupPending ? '插件已删除，但部分插件数据尚未清理。请核对残留数据，不会自动重试删除。' : '插件已删除。'}`
 }
 
+export interface PluginManagementStatus {
+  message: string
+  tone: 'default' | 'success' | 'error'
+}
+
 interface PublicPluginPanelProps {
   client: LauncherClient
+  onStatusChange?: (status: PluginManagementStatus) => void
   removalOutcome?: PublicPluginRemovalOutcome | null
   onOpenBuiltinDetails?: (feature: ManagedBuiltinFeatureView) => void
   onOpenDetails?: (plugin: PublicPluginInventoryItem, revision: string, hotkeyRevision: string) => void
@@ -208,40 +214,75 @@ function PluginPermissionPreview({ prepared }: { prepared: PublicPluginPrepareSu
       </>
 }
 
-function OfficialPluginUpdates({ client, inventory, reload, disabled }: {
+function PluginDownload({ item, newer, disabled, onDownload }: {
+  item: PluginUpdate
+  newer: boolean
+  disabled: boolean
+  onDownload: (candidateId: string) => void
+}) {
+  const version = newer ? ' v' + item.version : ''
+  if (item.status === 'incompatible') return <span>{newer && 'v' + item.version + ' '}需要 UiPilot {item.minimumHostVersion} 或更高版本</span>
+  if (item.status === 'downloading') return <span>正在下载{version}{item.progress == null ? '' : ' · ' + item.progress + '%'}</span>
+  const label = item.status === 'failed' ? '重试下载' : newer ? '下载' : item.switchSource ? '切换到官方版本' : '下载更新'
+  return <Button disabled={disabled} size="small" onClick={() => onDownload(item.candidateId)}>{label}{version}</Button>
+}
+
+const updateFeedback = {
+  check: { pending: '正在检查更新', done: '已检查更新' },
+  download: { pending: '正在下载插件更新', done: '已下载插件更新' },
+  later: { pending: '正在推迟更新提醒', done: '已推迟更新提醒' },
+}
+
+function OfficialPluginUpdates({ client, inventory, reload, disabled, onStatusChange }: {
   client: LauncherClient
   inventory: PublicPluginInventory
   reload: (reportError: boolean) => Promise<void>
   disabled: boolean
+  onStatusChange?: PublicPluginPanelProps['onStatusChange']
 }) {
   const { state, act, error } = useUpdates(client)
-  const update = usePluginInstall(client, reload)
+  const update = useOfficialPluginUpdate(client, reload)
+  const [activity, setActivity] = useState<{ action: keyof typeof updateFeedback; pending: boolean }>()
+  const feedback = activity && updateFeedback[activity.action]
+  const report = !activity?.pending && activity?.action === 'check' && state?.message
+  const message = error || report || (activity?.pending ? feedback?.pending : feedback?.done) || ''
+  const tone = error ? 'error' : report || activity?.pending || !activity ? 'default' : 'success'
+  useEffect(() => {
+    onStatusChange?.({ message, tone })
+  }, [onStatusChange, message, tone])
+  useEffect(() => () => onStatusChange?.({ message: '', tone: 'default' }), [onStatusChange])
+  const run = async (action: keyof typeof updateFeedback, candidateId?: string) => {
+    setActivity({ action, pending: true })
+    await act(action, candidateId)
+    setActivity({ action, pending: false })
+  }
+  const download = (id: string) => void run('download', id)
   const candidates = (state?.plugins ?? []).filter(item => inventory.items.some(plugin =>
     plugin.pluginId === item.pluginId && plugin.version === item.currentVersion))
   const ready = candidates.filter(item => item.status === 'ready')
   if (!candidates.length && !update.entries) return null
   const locked = disabled || !!update.entries
+  const networkBusy = locked || activity?.pending || !!state?.busy
   return <section className="official-update-list" aria-label="官方插件更新">
     <div className="official-update-line">
       <strong>官方插件更新 · {ready.length} 个已就绪</strong>
-      <Button size="small" disabled={locked || state?.busy} onClick={() => void act('check')}>检查更新</Button>
+      <Button size="small" disabled={networkBusy} onClick={() => void run('check')}>检查更新</Button>
       <Button size="small" type="primary" disabled={locked || !ready.length}
         onClick={event => void update.prepare(ready, inventory.revision, event.currentTarget)}>查看更新</Button>
     </div>
-    {candidates.map(item => <div className="official-update-line" key={item.candidateId}>
-      <span>{inventory.items.find(plugin => plugin.pluginId === item.pluginId)?.name} · {item.switchSource && item.currentVersion === item.version
-        ? 'v' + item.version
-        : item.currentVersion + ' → ' + item.version}</span>
-      {item.status === 'incompatible' ? <span>需要 UiPilot {item.minimumHostVersion} 或更高版本</span>
-        : item.status === 'downloading' ? <span>正在下载{item.progress == null ? '' : ' ' + item.progress + '%'}</span>
-        : item.status === 'ready' ? <>
+    {candidates.map(item => {
+      const newer = item.status === 'ready' && state?.newer?.find(next => next.pluginId === item.pluginId)
+      return <div className="official-update-line" key={item.candidateId}>
+        <span>{inventory.items.find(plugin => plugin.pluginId === item.pluginId)?.name} · {item.switchSource && item.currentVersion === item.version
+          ? 'v' + item.version
+          : item.currentVersion + ' → ' + item.version}</span>
+        {item.status === 'ready' ? <>
           <span>{item.switchSource ? '待确认切换来源' : '已就绪'}</span>
-          {!item.later && <Button size="small" type="text" disabled={locked} onClick={() => void act('later', item.candidateId)}>稍后</Button>}
-        </> : <Button disabled={locked} size="small" onClick={() => void act('download', item.candidateId)}>
-          {item.status === 'failed' ? '重试下载' : item.switchSource ? '切换到官方版本' : '下载更新'}
-        </Button>}
-    </div>)}
-    {error && <div role="alert">{error}</div>}
+          {!item.later && <Button size="small" type="text" disabled={locked || activity?.pending} onClick={() => void run('later', item.candidateId)}>稍后</Button>}
+          {newer && <PluginDownload item={newer} newer disabled={networkBusy} onDownload={download} />}
+        </> : <PluginDownload item={item} newer={false} disabled={networkBusy} onDownload={download} />}
+      </div>
+    })}
     {update.entries && <PluginInstallDialog operation="official" outcome={update.outcome}
       busy={update.busy} canConfirm={update.approved.length > 0} onCancel={update.close} onCommit={() => void update.commit()}>
       {!update.entries.length && <span role="status">正在核对插件和权限…</span>}
@@ -727,7 +768,7 @@ export function PublicPluginDetail({ client, plugin, initialCommandId, inventory
   )
 }
 
-export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails, removalOutcome }: PublicPluginPanelProps) {
+export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails, removalOutcome, onStatusChange }: PublicPluginPanelProps) {
   const builtins = useBuiltinFeatures(client)
   const epoch = useRef(0)
   const [inventory, setInventory] = useState<PublicPluginInventory | null>(null)
@@ -877,7 +918,7 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
       {prepared || outcome ? (
         <PublicPluginConfirmation prepared={prepared} outcome={outcome} busy={busy} onCommit={() => void commitPrepared()} onCancel={outcome ? () => setOutcome(null) : () => void cancelPrepared()} />
       ) : null}
-      {inventory && client.prepareOfficialPluginUpdate && <OfficialPluginUpdates client={client} inventory={inventory}
+      {inventory && client.prepareOfficialPluginUpdate && <OfficialPluginUpdates client={client} inventory={inventory} onStatusChange={onStatusChange}
         reload={reload} disabled={busy || loading || !!prepared || !!outcome} />}
       {error ? <div className="plugin-list-state plugin-list-error" role="alert">{error}</div> : null}
       {removalOutcome ? <div className="plugin-list-state" role="status">{removalMessage(removalOutcome)}</div> : null}

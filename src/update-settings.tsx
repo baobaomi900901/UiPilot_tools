@@ -7,8 +7,7 @@ type Updates = ReturnType<typeof useUpdates>
 export function UpdateSettings({updates}: {updates: Updates}) {
   const { state, act, error } = updates
   if (!state) return null
-  const app = state.app
-  const ready = app?.status === 'ready'
+  const newer = state.newer?.find(item => !item.pluginId)
   return <section className="update-settings" aria-label="软件更新">
     <div className="update-row">
       <strong>UiPilot v{state.currentVersion}</strong>
@@ -16,13 +15,17 @@ export function UpdateSettings({updates}: {updates: Updates}) {
     </div>
     <Checkbox checked={state.automatic}
       onChange={event => void act('automatic', undefined, event.target.checked)}>自动下载主程序和官方插件更新</Checkbox>
-    {app && <div className="update-row">
-      <span>{ready ? '已下载' : app.status === 'downloading' ? '正在下载' : '发现新版本'} v{app.version}
+    {[state.app, newer].map(app => app && <div className="update-row" key={app.candidateId}>
+      <span>{app.status === 'ready' ? '已下载' : app.status === 'downloading' ? '正在下载' :
+        app.status === 'failed' ? '下载失败' : '发现新版本'} v{app.version}
         {app.status === 'downloading' && app.progress !== null && ' · ' + app.progress + '%'}
       </span>
-      {ready ? <InstallAction key={app.candidateId} updates={updates} />
-        : app.status !== 'downloading' && <Button size="small" disabled={state.busy} onClick={() => void act('download', app.candidateId)}>下载更新</Button>}
-    </div>}
+      {app.status === 'ready' ? <InstallAction updates={updates} />
+        : (app.status === 'available' || app.status === 'failed') &&
+          <Button size="small" disabled={state.busy} onClick={() => void act('download', app.candidateId)}>
+            {app.status === 'failed' ? '重试下载' : '下载更新'}
+          </Button>}
+    </div>)}
     {(error || state.message) && <div role="status">{error || state.message}</div>}
   </section>
 }
@@ -69,7 +72,7 @@ export function UpdateNotice({updates, open}: {updates: Updates; open: (tab:'gen
   const plugins = state.plugins.filter(p => p.status === 'ready' && !p.later)
   if (!app && !plugins.length) return null
   return <span className="update-notice">
-    {updates.error && <button type="button" role="status" onClick={() => open('general')}>查看更新错误</button>}
+    {updates.error && <button type="button" onClick={() => open('general')}>查看更新错误</button>}
     {app && <InstallAction key={app.candidateId} updates={updates} notice />}
     {plugins.length > 0 && <button type="button" onClick={() => open('plugins')}>
       {plugins.length} 个插件可更新

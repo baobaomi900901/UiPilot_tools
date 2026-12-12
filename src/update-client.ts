@@ -23,6 +23,8 @@ export interface UpdateState {
   message: string
   app: UpdateCandidate | null
   plugins: PluginUpdate[]
+  /** Higher versions offered alongside a ready package. Empty pluginId denotes UiPilot. */
+  newer?: PluginUpdate[]
 }
 export interface UpdateAction {
   action: 'check' | 'download' | 'later' | 'install' | 'automatic'

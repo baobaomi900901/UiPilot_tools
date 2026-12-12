@@ -82,6 +82,7 @@ pub(crate) struct Status {
     current_version: String,
     plugins: Vec<Candidate>,
     app: Option<Candidate>,
+    newer: Vec<Candidate>,
     message: String,
     #[serde(skip)]
     dismissed: HashSet<String>,
@@ -90,7 +91,13 @@ pub(crate) struct Status {
 }
 impl Status {
     fn candidates(&self) -> impl Iterator<Item = &Candidate> {
-        self.app.iter().chain(self.plugins.iter())
+        self.app.iter().chain(&self.plugins).chain(&self.newer)
+    }
+    fn candidates_mut(&mut self) -> impl Iterator<Item = &mut Candidate> {
+        self.app
+            .iter_mut()
+            .chain(&mut self.plugins)
+            .chain(&mut self.newer)
     }
     fn ready(&self, id: &str) -> bool {
         self.candidates()
@@ -107,7 +114,7 @@ impl Status {
         }
     }
     fn cancel_downloads(&mut self) {
-        for item in self.app.iter_mut().chain(&mut self.plugins) {
+        for item in self.candidates_mut() {
             if item.status == "downloading" {
                 item.status = "available";
                 item.progress = None;
@@ -116,6 +123,16 @@ impl Status {
     }
     fn publish(&mut self, mut c: Candidate) {
         c.later = self.dismissed.contains(&c.candidate_id);
+        self.newer.retain(|item| item.plugin_id != c.plugin_id);
+        // Only a verified replacement can take the install action away from the old package.
+        if c.status != "ready"
+            && self
+                .candidates()
+                .any(|item| item.plugin_id == c.plugin_id && item.status == "ready")
+        {
+            self.newer.push(c);
+            return;
+        }
         if c.plugin_id.is_empty() {
             self.app = Some(c);
             return;
@@ -378,6 +395,7 @@ impl UpdateService {
         Ok((offer, record, bytes, json))
     }
     fn recover(&self) {
+        self.cache.clean_abandoned(super::cache::owner_exited);
         if let Ok(Some(bytes)) = crate::atomic_file::read_optional_bounded(
             &self.cache.0.join("catalog.json"),
             MAX_MANIFEST,
@@ -387,7 +405,7 @@ impl UpdateService {
             }
         }
         match self.read_app() {
-            Ok((offer, _, _, _)) => self.change(|s| s.publish(offer.view)),
+            Ok((offer, _, _, _)) => self.remember(offer),
             Err(_) => self.cache.remove(APP),
         }
         for target in self.plugins.official_targets() {
@@ -400,7 +418,10 @@ impl UpdateService {
     }
     fn remember(&self, offer: Offer) {
         let mut offers = self.offers.lock().unwrap();
-        offers.retain(|_, previous| previous.key() != offer.key());
+        offers.retain(|_, previous| {
+            previous.key() != offer.key()
+                || (previous.view.status == "ready" && offer.view.status != "ready")
+        });
         offers.insert(offer.view.candidate_id.clone(), offer.clone());
         drop(offers);
         self.change(|s| s.publish(offer.view));
@@ -422,22 +443,25 @@ impl UpdateService {
         });
         let valid: HashSet<_> = offers.keys().cloned().collect();
         drop(offers);
-        self.change(|s| s.plugins.retain(|p| valid.contains(&p.candidate_id)));
+        self.change(|s| {
+            s.plugins.retain(|p| valid.contains(&p.candidate_id));
+            s.newer.retain(|p| valid.contains(&p.candidate_id));
+        });
     }
     async fn check(&self) -> Result<Vec<Offer>> {
-        let (a, p) = tokio::join!(
+        let (app_feed, plugin_feed) = tokio::join!(
             transport::manifest(APP_REPO, "latest.json"),
             transport::manifest(PLUGIN_REPO, "plugins.json")
         );
-        let app_published = matches!(a, Ok(Some(_)));
+        let app_published = matches!(app_feed, Ok(Some(_)));
         let mut offers = vec![];
         let mut error = None;
-        match a.and_then(|raw| raw.map_or(Ok(None), |bytes| Offer::app(Arc::new(bytes)))) {
+        match app_feed.and_then(|raw| raw.map_or(Ok(None), |bytes| Offer::app(Arc::new(bytes)))) {
             Ok(Some(offer)) => offers.push(offer),
             Ok(None) => {}
             Err(e) => error = Some(e),
         }
-        match p.and_then(|raw| {
+        match plugin_feed.and_then(|raw| {
             raw.map(|bytes| {
                 self.accept_catalog(&bytes)
                     .map(|entries| (entries, Arc::new(bytes)))
@@ -491,9 +515,7 @@ impl UpdateService {
                     last = Some(pct);
                     self.change(|s| {
                         if let Some(c) = s
-                            .app
-                            .iter_mut()
-                            .chain(&mut s.plugins)
+                            .candidates_mut()
                             .find(|c| c.candidate_id == offer.view.candidate_id)
                         {
                             c.progress = Some(pct)
@@ -607,9 +629,7 @@ impl UpdateService {
             if keep.is_some_and(|old| version(&old.version) >= version(&c.version)) {
                 continue;
             }
-            if keep.is_none() {
-                self.remember(offer.clone())
-            }
+            self.remember(offer.clone());
             let (auto, epoch) = {
                 let s = self.status.lock().unwrap();
                 (s.automatic, s.epoch)
@@ -617,30 +637,26 @@ impl UpdateService {
             if c.status == "incompatible" || (requested.is_none() && (!auto || c.switch_source)) {
                 continue;
             }
-            if keep.is_none() {
-                self.change(|s| {
-                    s.publish(Candidate {
-                        status: "downloading",
-                        ..c.clone()
-                    })
+            self.change(|s| {
+                s.publish(Candidate {
+                    status: "downloading",
+                    ..c.clone()
                 })
-            }
+            });
             if let Err(e) = self
                 .download(&offer, requested.is_none().then_some(epoch))
                 .await
             {
-                if keep.is_none() {
-                    self.change(|s| {
-                        s.publish(Candidate {
-                            status: if s.epoch != epoch {
-                                "available"
-                            } else {
-                                "failed"
-                            },
-                            ..c.clone()
-                        })
+                self.change(|s| {
+                    s.publish(Candidate {
+                        status: if s.epoch != epoch {
+                            "available"
+                        } else {
+                            "failed"
+                        },
+                        ..c.clone()
                     })
-                }
+                });
                 error = Some(e);
             }
         }
@@ -680,7 +696,14 @@ impl UpdateService {
         }
         let (offer, mut meta, bytes, json) = self.read_app().inspect_err(|_| {
             self.cache.remove(APP);
-            self.change(|s| s.app = None);
+            self.offers.lock().unwrap().remove(id);
+            self.change(|s| {
+                s.app = s
+                    .newer
+                    .iter()
+                    .position(|c| c.plugin_id.is_empty())
+                    .map(|i| s.newer.remove(i));
+            });
         })?;
         if offer.view.candidate_id != id {
             return Err(STALE);
@@ -737,7 +760,7 @@ pub(crate) async fn update_action(window: tauri::WebviewWindow, input: Action) -
             updates.change(|s| {
                 if s.ready(&id) {
                     s.dismissed.insert(id.clone());
-                    for c in s.app.iter_mut().chain(&mut s.plugins) {
+                    for c in s.candidates_mut() {
                         if c.candidate_id == id {
                             c.later = true
                         }
@@ -754,6 +777,40 @@ pub(crate) async fn update_action(window: tauri::WebviewWindow, input: Action) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn newer_download_preserves_ready_app_or_plugin_until_verified() {
+        for plugin_id in ["", "plugin"] {
+            let mut state = Status::default();
+            let mut first = Candidate::app("1.2.3", "", "old");
+            first.plugin_id = plugin_id.into();
+            first.status = "ready";
+            state.dismissed.insert("old".into());
+            state.publish(first);
+            let mut next = Candidate::app("1.3.0", "", "new");
+            next.plugin_id = plugin_id.into();
+            for phase in ["available", "downloading", "failed"] {
+                next.status = phase;
+                state.publish(next.clone());
+                assert!(state.ready("old"));
+                assert!(state.candidates().next().unwrap().later);
+                assert!(!state.ready("new"));
+                assert_eq!(state.newer.len(), 1);
+                assert_eq!(state.newer[0].status, phase);
+                assert!(state.candidates().any(|item| item.candidate_id == "new"));
+                if phase == "downloading" {
+                    state.cancel_downloads();
+                    assert_eq!(state.newer[0].status, "available");
+                }
+            }
+            next.status = "ready";
+            state.publish(next);
+            assert!(state.newer.is_empty());
+            assert!(!state.ready("old"));
+            assert!(state.ready("new"));
+            assert!(!state.candidates().next().unwrap().later);
+        }
+    }
+
     #[test]
     fn empty_channel_and_current_release_have_distinct_feedback() {
         let mut status = Status::default();

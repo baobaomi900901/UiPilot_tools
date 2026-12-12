@@ -46,6 +46,65 @@ describe('official plugin updates', () => {
   const approve = async (...ids: string[]) => {
     for (const id of ids) await act(async () => document.querySelector<HTMLInputElement>(`[aria-label="批准更新 ${id}"]`)!.click())
   }
+  it('reports checks and failures only in the host footer and clears it when leaving', async () => {
+    const check = deferred<void>()
+    const client = { ...fixture(), updateAction: vi.fn(() => check.promise) }
+    const onStatusChange = vi.fn()
+    await act(async () => root.render(<PublicPluginPanel client={client as unknown as LauncherClient} onStatusChange={onStatusChange} />))
+    await click('检查更新')
+    expect(onStatusChange).toHaveBeenLastCalledWith({ message: '正在检查更新', tone: 'default' })
+    await act(async () => check.reject('无法连接更新服务'))
+    expect(onStatusChange).toHaveBeenLastCalledWith({ message: '无法连接更新服务', tone: 'error' })
+    expect(host.textContent).not.toContain('无法连接更新服务')
+    await act(async () => root.render(null))
+    expect(onStatusChange).toHaveBeenLastCalledWith({ message: '', tone: 'default' })
+  })
+  it('surfaces a partial check result in the footer without replaying earlier background notices', async () => {
+    const { client, plugins } = sameVersionFixture()
+    const onStatusChange = vi.fn()
+    const result = { plugins, revision: 4, message: '主程序清单不可用' }
+    client.updateStatus.mockResolvedValue(result)
+    await act(async () => root.render(<PublicPluginPanel client={{ ...client, updateAction: vi.fn(async () => {}) } as unknown as LauncherClient} onStatusChange={onStatusChange} />))
+    expect(onStatusChange).toHaveBeenLastCalledWith({ message: '', tone: 'default' })
+    await click('检查更新')
+    expect(onStatusChange).toHaveBeenLastCalledWith({ message: result.message, tone: 'default' })
+    expect(host.textContent).not.toContain(result.message)
+  })
+  it('downloads the newer candidate explicitly and keeps the previous verified preview on failure', async () => {
+    const { client, plugins } = sameVersionFixture()
+    const newer = [{ ...plugins[0], candidateId: 'notes-next', version: '2.1.0', status: 'available' }]
+    const status = { plugins, newer, revision: 3 }
+    client.updateStatus.mockResolvedValue(status)
+    const updateAction = vi.fn(async () => {
+      newer[0].status = 'failed'
+      throw '下载失败'
+    })
+    const onStatusChange = vi.fn()
+    await act(async () => root.render(<PublicPluginPanel client={{ ...client, updateAction } as unknown as LauncherClient} onStatusChange={onStatusChange} />))
+    expect(updateAction).not.toHaveBeenCalled()
+    await click('下载v2.1.0')
+    expect(updateAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'download', candidateId: 'notes-next' }))
+    expect(onStatusChange).toHaveBeenLastCalledWith({ message: '下载失败', tone: 'error' })
+    expect(host.textContent).not.toContain('下载失败')
+    expect(buttons('重试下载v2.1.0')).toHaveLength(1)
+    await click('查看更新')
+    expect(client.prepareOfficialPluginUpdate).toHaveBeenCalledWith(expect.objectContaining({ candidateId: 'notes' }))
+    expect(client.commitPublicPlugin).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['downloading', '正在下载 v2.1.0 · 36%'],
+    ['incompatible', 'v2.1.0 需要 UiPilot 1.2.0 或更高版本'],
+  ])('keeps the ready package visible while a newer version is %s', async (status, message) => {
+    const { client, plugins } = sameVersionFixture()
+    const newer = [{ ...plugins[0], candidateId: 'notes-next', version: '2.1.0', status, progress: 36, minimumHostVersion: '1.2.0' }]
+    const next = { plugins, newer, revision: 3 }
+    client.updateStatus.mockResolvedValue(next)
+    await act(async () => root.render(<PublicPluginPanel client={client as unknown as LauncherClient} />))
+    expect(host.textContent).toContain(message)
+    expect(buttons('下载v2.1.0')).toHaveLength(0)
+    expect(buttons('稍后')).toHaveLength(1)
+    expect(buttons('查看更新')[0].disabled).toBe(false)
+  })
   it('requires individual scope approval, uses the preceding revision and stops on unknown outcomes', async () => {
     const client = fixture()
     client.commitPublicPlugin.mockResolvedValueOnce('8').mockRejectedValueOnce(new Error('network'))

@@ -16,7 +16,7 @@ function code(error: unknown) {
 }
 
 // Tokens belong to one invocation of the dialog, never to a cached offer.
-export function usePluginInstall(client: LauncherClient, reload: (reportError: boolean) => Promise<void>) {
+export function useOfficialPluginUpdate(client: LauncherClient, reload: (reportError: boolean) => Promise<void>) {
   const [entries, setEntries] = useState<Entry[] | null>(null)
   const [approved, setApproved] = useState<string[]>([])
   const [outcome, setOutcome] = useState<InstallOutcome | null>(null)

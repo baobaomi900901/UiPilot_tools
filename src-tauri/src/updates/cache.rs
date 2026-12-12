@@ -60,6 +60,43 @@ fn decode(frame: &[u8], limit: u64) -> Result<(Record, &[u8])> {
 // One atomic replacement publishes the manifest and package together.
 pub(super) struct Cache(pub PathBuf);
 impl Cache {
+    // Atomic writes name their sibling files <target>.temp-<pid>-<sequence>.
+    // Other installed copies may share the cache. Leave live or unknown owners alone.
+    pub(super) fn clean_abandoned(&self, exited: impl Fn(u32) -> bool) {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if !self.0.symlink_metadata().is_ok_and(|dir| {
+            dir.is_dir() && dir.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+        }) {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&self.0) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some((base, suffix)) = name.to_str().and_then(|s| s.split_once(".temp-")) else {
+                continue;
+            };
+            if !matches!(base, "automatic" | "catalog.json")
+                && !base.strip_suffix(".ready").is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            {
+                continue;
+            }
+            let Some((pid, sequence)) = suffix.split_once('-') else {
+                continue;
+            };
+            let (Ok(pid), Ok(_)) = (pid.parse::<u32>(), sequence.parse::<u64>()) else {
+                continue;
+            };
+            if pid > 0 && entry.file_type().is_ok_and(|ty| ty.is_file()) && exited(pid) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
     fn file(&self, key: &str) -> PathBuf {
         self.0.join(format!("{}.ready", digest(key.as_bytes())))
     }
@@ -94,6 +131,20 @@ impl Cache {
         let _ = std::fs::remove_file(self.file(key));
     }
 }
+pub(super) fn owner_exited(pid: u32) -> bool {
+    use windows::Win32::{
+        Foundation::{CloseHandle, ERROR_INVALID_PARAMETER},
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(process) => {
+            let _ = unsafe { CloseHandle(process) };
+            false
+        }
+        Err(err) => err.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+    }
+}
+
 pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::create_dir_all(path.parent().ok_or(IO)?).map_err(|_| IO)?;
     atomic_file::replace_current(path, bytes).map_err(|_| IO)
@@ -102,6 +153,30 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clean_only_abandoned_atomic_update_files() {
+        let path = std::env::temp_dir().join(format!("uipilot-orphans-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let cache = Cache(path.clone());
+        let interrupted = cache.file("app").with_extension("ready.temp-8102-1");
+        let keep = [
+            cache.file("app"),
+            path.join("catalog.json.temp-8103-2"),
+            path.join("automatic.temp-8102-3.old"),
+            path.join("unrelated.temp-8102-1"),
+        ];
+        for file in keep.iter().chain([&interrupted]) {
+            std::fs::write(file, b"test").unwrap();
+        }
+        cache.clean_abandoned(|pid| pid == 8102);
+        assert!(!interrupted.exists());
+        for file in keep {
+            assert!(file.is_file());
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(path).unwrap();
+    }
+
     #[test]
     fn truncated_or_modified_package_never_becomes_ready() {
         let bytes = b"signed package";
