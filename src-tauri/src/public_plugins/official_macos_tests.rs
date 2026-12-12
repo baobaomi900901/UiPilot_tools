@@ -497,3 +497,42 @@ fn all_three_tracked_packages_upgrade_through_mac_signed_role_validation() {
         3
     );
 }
+
+#[test]
+fn retired_page_and_uncertain_writes_reconcile_offers_without_retrying_the_commit() {
+    use crate::macos_plugin_management::reconcile_offers;
+    use crate::public_plugins::private_file_macos::Failure;
+
+    for expected in [Error::Stale, Error::CommitUncertain] {
+        let host = Host::new();
+        host.install(NOTES);
+        let mut offers = host.service.official_targets();
+        let preview = host.preview(NOTES, "1.1.0", "new");
+        if expected == Error::Stale {
+            // Hotkey refresh is called after persistence but before the final
+            // page check. Retire the IPC owner at this exact point.
+            let page = Arc::downgrade(&host.state);
+            assert!(host
+                .state
+                .hotkeys_changed
+                .set(Arc::new(move || {
+                    page.upgrade().unwrap().reset_page();
+                }))
+                .is_ok());
+        } else {
+            host.with(|m| {
+                m.host.inject_commit_failure(Failure::AfterRename);
+                Ok(())
+            });
+        }
+        let result = host.commit(&preview, &preview.expected_revision);
+        let result = reconcile_offers(result, || {
+            let installed = host.service.checked_official_targets().unwrap();
+            assert_eq!(installed[0].version, "1.1.0");
+            assert!(installed[0].bound);
+            offers.retain(|target| installed.contains(target));
+        });
+        assert!(matches!(result, Err(error) if error == expected));
+        assert!(offers.is_empty());
+    }
+}

@@ -304,6 +304,18 @@ pub(crate) async fn prepare_official_plugin_update(
     }).await
 }
 
+// Closing the page can retire the caller after the atomic write. Keep the
+// original IPC result, but reconcile offers against the durable inventory.
+pub(crate) fn reconcile_offers(
+    result: Result<Snapshot, Error>,
+    refresh: impl FnOnce(),
+) -> Result<Snapshot, Error> {
+    if matches!(result, Ok(_) | Err(Error::Stale | Error::CommitUncertain)) {
+        refresh();
+    }
+    result
+}
+
 #[tauri::command]
 pub(crate) async fn commit_macos_plugin_install(
     window: WebviewWindow,
@@ -314,10 +326,9 @@ pub(crate) async fn commit_macos_plugin_install(
     state_work(&window, move |state, root, epoch| {
         let _commit = crate::updates::commit_guard().map_err(|_| Error::PluginInUse)?;
         let result = state.commit_install(root, epoch, &input.token, &input.expected_revision, input.approved_permissions);
-        if result.is_ok() {
+        reconcile_offers(result, || {
             if let Some(service) = updates { service.refresh_installed(); }
-        }
-        result
+        })
     }).await
 }
 #[tauri::command]
@@ -374,9 +385,10 @@ pub(crate) async fn remove_macos_plugin(
     require_main(&window)?;
     let updates = window.try_state::<Arc<crate::updates::UpdateService>>().map(|s| s.inner().clone());
     state_work(&window, move |state, root, epoch| {
-        let snapshot = state.with_epoch(root,epoch,|m|m.remove(&input.plugin_id, &input.expected_revision))?;
-        if let Some(service) = updates { service.refresh_installed(); }
-        Ok(snapshot)
+        let result = state.with_epoch(root, epoch, |m| m.remove(&input.plugin_id, &input.expected_revision));
+        reconcile_offers(result, || {
+            if let Some(service) = updates { service.refresh_installed(); }
+        })
     }).await
 }
 
