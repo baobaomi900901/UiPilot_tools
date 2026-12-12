@@ -52,6 +52,8 @@ python3 scripts/package-macos-plugin-dmg.py UiPilot-Combined.app UiPilot-0.22.0-
 
 ## Windows 终端打包
 
+前两个菜单项仅生成本地产物。面向用户分发时，选择「准备发布 Windows Setup」或「准备发布官方插件」。这两项会访问 GitHub 并上传草稿。核对后用「公开已准备的批次」确认，中断时用「继续未完成的批次」核对进度。首次配置、公钥、私钥保管和命令参数见[Windows 更新发布手册](releases/windows-update-publishing.md)。
+
 在项目根目录运行 `uv run scripts/build-desktop.py`，也可以运行或双击 `.\Pack.cmd`。两者进入相同的方向键菜单。Pack.cmd 优先使用 uv，兼容 py / python，并在结束后暂停；直接 Python/uv 入口没有结束暂停。
 
 ```text
