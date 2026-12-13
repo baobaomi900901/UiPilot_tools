@@ -3110,13 +3110,6 @@ label,
   opacity: 0.6;
 }
 
-.public-plugin-builtin-description {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--uipilot-ui-muted-foreground);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .builtin-feature-label {
   color: var(--uipilot-ui-muted-foreground);
   border: 1px solid var(--uipilot-ui-border);

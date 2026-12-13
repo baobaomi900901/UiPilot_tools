@@ -405,8 +405,8 @@ it('manages supported Mac builtins separately, filters them, and keeps toggle fo
   const toggle = button('启用内置功能：网页搜索')
   for (const item of items) {
     const entry = host.querySelector(`[data-builtin-feature="${item.feature}"]`)!
-    expect(entry.querySelector('h3')?.textContent).toBe(item.command)
-    expect(entry.querySelector('.public-plugin-builtin-description')?.textContent).toBe(item.name)
+    expect(entry.querySelector('h3')?.textContent).toBe(item.name)
+    expect(entry.querySelector('.public-plugin-command')?.textContent).toBe(item.command)
     expect(entry.querySelector(`[data-result-icon-kind="${item.feature}"]`)).not.toBeNull()
     expect(entry.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true')
   }
@@ -423,7 +423,7 @@ it('manages supported Mac builtins separately, filters them, and keeps toggle fo
   expect(button('启用内置功能：快速链接')).toBeDefined()
   expect(host.querySelector('[data-builtin-feature="kill"]')).toBeNull()
   await input('搜索插件名称或启动命令', '/KILL')
-  expect(host.querySelector('[data-builtin-feature="kill"] h3')?.textContent).toBe('/kill')
+  expect(host.querySelector('[data-builtin-feature="kill"] h3')?.textContent).toBe('终止进程')
   await click('启用内置功能：终止进程')
   expect(client.builtinEnabled).toHaveBeenLastCalledWith({ feature: 'kill', enabled: false })
   expect(button('启用内置功能：终止进程').getAttribute('aria-checked')).toBe('false')

@@ -28,6 +28,7 @@ import {
   parsePluginPanelCommandResult,
   parsePluginPanelHostKeyEnqueueResult,
   parsePublicPluginInventory,
+  parseU64Decimal,
   parseBuiltinFeatures,
   parsePublicPluginPrepareSummary,
   parsePublicPluginWindowIdentity,
@@ -217,14 +218,18 @@ export const client: LauncherClient = {
     return inventory
   },
   selectPublicPluginArchive: async () => {
-    const selected = await open({ multiple: false, directory: false, filters: [{ name: 'UiPilot Plugin', extensions: ['uipilot-plugin'] }] })
-    return typeof selected === 'string' ? selected : null
+    return open({ multiple: true, directory: false, filters: [{ name: 'UiPilot Plugin', extensions: ['uipilot-plugin'] }] })
   },
   selectPublicPluginDirectory: () => invoke<string | null>('select_public_plugin_directory'),
   preparePublicPlugin: async (input) => {
     const value = await invoke<unknown>('prepare_public_plugin_install', input)
     const prepared = parsePublicPluginPrepareSummary(value)
-    if (!prepared) throw { code: 'pluginInstallFailed', message: 'public plugin prepare failed' }
+    if (!prepared) {
+      if (value && typeof value === 'object' && 'token' in value && typeof value.token === 'string' && value.token) {
+        await invoke('cancel_public_plugin_install', { token: value.token }).catch(() => {})
+      }
+      throw { code: 'pluginInstallFailed', message: 'public plugin prepare failed' }
+    }
     return prepared
   },
   getPublicPluginDiagnostics: async (input) => {
@@ -238,10 +243,9 @@ export const client: LauncherClient = {
     await invoke('copy_public_plugin_diagnostics', { report })
   },
   commitPublicPlugin: async (input) => {
-    const result = await invoke<{revision?: unknown}>('commit_public_plugin_install', input)
-    if (input.input.expectedInventoryRevision === undefined) return
-    const revision = result?.revision
-    if (typeof revision !== 'string' || !/^(0|[1-9]\d*)$/.test(revision)) throw {code:'commitOutcomeUnknown'}
+    const result = await invoke<{ revision: string }>('commit_public_plugin_install', input)
+    const revision = parseU64Decimal(result?.revision)
+    if (revision === null) throw { code: 'unknownInstallOutcome' }
     return revision
   },
   cancelPublicPlugin: async (input) => { await invoke('cancel_public_plugin_install', input) },

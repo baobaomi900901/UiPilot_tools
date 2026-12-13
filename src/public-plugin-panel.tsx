@@ -9,6 +9,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { formatPublicPluginDiagnostics, parsePublicPluginDiagnostics, parseU64Decimal } from './protocol'
 import { HOST_CREDENTIALS, isHostCredentialPermission, installationPermissionGrants } from './host-credential-permissions'
 import { HostCredentialAccess } from './host-credential-access'
+import { usePluginInstall, publicPluginRecoveryError } from './use-plugin-install'
+import { usePluginEnable } from './use-plugin-enable'
 import { PluginInstallDialog, type InstallOutcome } from './plugin-install-dialog'
 import { useOfficialPluginUpdate } from './use-official-plugin-update'
 import { useUpdates, type PluginUpdate } from './update-client'
@@ -103,46 +105,30 @@ function hasClipboardHistoryRead(permissions: readonly PublicPermission[]) {
 }
 
 function PublicPluginRow({
-  client,
   plugin,
-  reload,
+  requested,
+  failed,
+  onToggle,
   onDetails,
 }: {
-  client: LauncherClient
   plugin: PublicPluginInventoryItem
-  reload: () => Promise<void>
+  requested?: boolean
+  failed: boolean
+  onToggle: (enabled: boolean) => void
   onDetails: () => void
 }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  const mutate = async (operation: () => Promise<void>) => {
-    if (busy) return
-    setBusy(true)
-    setError('')
-    try {
-      await operation()
-      await reload()
-    } catch {
-      setError('操作不可用，请重试。')
-    } finally {
-      setBusy(false)
-    }
-  }
-
+  const busy = requested !== undefined
   return (
     <PluginInventoryRow name={plugin.name} iconUrl={plugin.iconUrl}
       commands={plugin.commands.map(c => ({ id: c.commandId, name: c.effectiveName }))}
-      status={plugin.fault ? '运行故障' : undefined} error={error}
+      status={plugin.fault ? '运行故障' : undefined} error={failed && !busy ? '操作不可用，请重试。' : undefined}
       toggle={<Switch
           size="small"
           aria-label={`启用 ${plugin.name}`}
-          checked={plugin.enabled}
-          disabled={busy}
-          onChange={(enabled) => void mutate(() => client.setPublicPluginEnabled({
-            pluginId: plugin.pluginId,
-            enabled,
-          }))}
+          checked={requested ?? plugin.enabled}
+          aria-busy={busy}
+          loading={busy}
+          onChange={onToggle}
         />}
       details={<Button className="public-plugin-detail-link" type="link" size="small" aria-label="查看插件详情" onClick={onDetails}>详情</Button>} />
   )
@@ -313,21 +299,6 @@ function OfficialPluginUpdates({ client, inventory, reload, disabled, onStatusCh
   </section>
 }
 
-export function publicPluginRecoveryError(error: unknown): string {
-  const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null
-  switch (code) {
-    case 'refreshTargetMismatch': return '所选目录不属于当前已安装插件，请重新选择。'
-    case 'refreshVersionMismatch': return '版本不同；请返回列表使用选择开发目录或选择插件包更新。'
-    case 'staleInventory': return '插件列表已改变，请刷新后重新选择。'
-    case 'runtimeNotReady': return '插件未能就绪；请修复开发目录后重新选择。'
-    case 'invalidToken': case 'expiredToken': return '本次确认已失效，请重新选择并确认。'
-    case 'permissionDenied': case 'unsupportedPermission': return '无法确认插件权限，请核对后重新选择。'
-    case 'nameConflict': return '插件启动键冲突，请核对当前命令后重试。'
-    case 'invalidPackage': case 'incompatibleApi': case 'incompatiblePlatform': return '插件包无效或与当前宿主不兼容，请检查后重新选择。'
-    default: return '操作未完成，请刷新状态并查看诊断；状态未确认时请重启宿主后核对。'
-  }
-}
-
 export function PublicPluginRecovery({ client, plugin, inventoryRevision, reload, detailBusy = false, onBusy = () => {}, acquire = () => true, onRemoved }: {
   client: LauncherClient; plugin: PublicPluginInventoryItem; inventoryRevision: string; reload: () => Promise<void>; detailBusy?: boolean; onBusy?: (busy: boolean) => void; acquire?: () => boolean; onRemoved?: (outcome: PublicPluginRemovalOutcome) => void
 }) {
@@ -375,7 +346,7 @@ export function PublicPluginRecovery({ client, plugin, inventoryRevision, reload
     try { await client.cancelPublicPlugin({ token }) } catch { if (live.current) setError('无法取消确认；请重新选择，旧确认不会自动执行。') }
     finally { if (live.current) setPrepared(null); restore.current = true; end() }
   }
-  const mutate = async (operation: () => Promise<void>, success: string) => {
+  const mutate = async (operation: () => Promise<unknown>, success: string) => {
     if (!begin()) return
     request.current += 1; setReport(null)
     let committed = false
@@ -776,23 +747,8 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
   const [inventory, setInventory] = useState<PublicPluginInventory | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [outcome, setOutcome] = useState<InstallOutcome | null>(null)
-  const tokenToCancel = useRef<string | null>(null)
-  const [prepared, setPrepared] = useState<PublicPluginPrepareSummary | null>(null)
-  const [busy, setBusy] = useState(false)
   const [pluginFilterDraft, setPluginFilterDraft] = useState('')
   const [pluginFilter, setPluginFilter] = useState('')
-  const mutationPending = useRef(false)
-  const preparedOrigin = useRef<HTMLElement | null>(null)
-  const restorePreparedOrigin = useRef(false)
-
-  useEffect(() => {
-    if (busy || prepared || outcome || !restorePreparedOrigin.current) return
-    restorePreparedOrigin.current = false
-    const origin = preparedOrigin.current
-    if (origin?.isConnected) origin.focus()
-  }, [busy, prepared, outcome])
-
   const reload = useCallback(async (reportError = true) => {
     const owner = ++epoch.current
     setLoading(true)
@@ -810,12 +766,18 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
     }
   }, [client])
 
+  const install = usePluginInstall(client, reload)
+  const enableSettled = useCallback(({ pluginId, enabled, ok }: { pluginId: string; enabled: boolean; ok: boolean }) => {
+    if (ok) setInventory(current => current && { ...current, items: current.items.map(item =>
+      item.pluginId === pluginId ? { ...item, enabled } : item) })
+    void reload().catch(() => {})
+  }, [reload])
+  const enables = usePluginEnable(client, enableSettled)
+  const installOpen = !!(install.selection || install.outcome)
   useEffect(() => {
     void reload().catch(() => {})
     return () => {
       epoch.current += 1
-      if (tokenToCancel.current) void client.cancelPublicPlugin({ token: tokenToCancel.current }).catch(() => {})
-      tokenToCancel.current = null
     }
   }, [reload])
 
@@ -826,74 +788,6 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
     return () => clearTimeout(timer)
   }, [pluginFilterDraft])
 
-  const prepare = async (kind: 'archive' | 'developmentDirectory', origin: HTMLElement) => {
-    if (mutationPending.current || prepared || outcome || loading) return
-    mutationPending.current = true
-    const owner = epoch.current
-    preparedOrigin.current = origin
-    setBusy(true)
-    setError('')
-    try {
-      const path = kind === 'archive' ? await client.selectPublicPluginArchive() : await client.selectPublicPluginDirectory()
-      if (owner !== epoch.current) return
-      if (!path) {
-        restorePreparedOrigin.current = true
-        return
-      }
-      const next = await client.preparePublicPlugin({ source: { kind, path } })
-      if (owner !== epoch.current) { void client.cancelPublicPlugin({ token: next.token }).catch(() => {}); return }
-      tokenToCancel.current = next.token
-      setPrepared(next)
-    } catch (failure) {
-      if (owner !== epoch.current) return
-      setOutcome({ title: '无法导入插件', message: publicPluginRecoveryError(failure), tone: 'error' })
-      restorePreparedOrigin.current = true
-    } finally {
-      mutationPending.current = false
-      if (owner === epoch.current) setBusy(false)
-    }
-  }
-
-  const cancelPrepared = async () => {
-    if (!prepared || mutationPending.current) return
-    mutationPending.current = true
-    setBusy(true)
-    tokenToCancel.current = null
-    try { await client.cancelPublicPlugin({ token: prepared.token }) }
-    catch { setOutcome({ title: '无法取消确认', message: '请重新选择插件。旧确认不会自动执行。', tone: 'error' }) }
-    finally {
-      mutationPending.current = false
-      restorePreparedOrigin.current = true
-      setPrepared(null)
-      setBusy(false)
-    }
-  }
-
-  const commitPrepared = async () => {
-    if (!prepared || mutationPending.current) return
-    mutationPending.current = true
-    const confirmation = prepared
-    tokenToCancel.current = null
-    setBusy(true)
-    setError('')
-    let result: InstallOutcome
-    try {
-      await client.commitPublicPlugin({ input: { token: confirmation.token, permissionGrants: installationPermissionGrants(confirmation.permissions) } })
-      result = { title: confirmation.isUpdate ? '插件已替换' : '插件已安装', message: `${confirmation.name} ${confirmation.version}。`, tone: 'success' }
-    } catch (failure) {
-      result = { title: confirmation.isUpdate ? '替换未完成' : '安装未完成', message: publicPluginRecoveryError(failure), tone: 'error' }
-    }
-    try {
-      await reload(false)
-    } catch {
-      result.message += ' 无法刷新当前列表，请手动刷新后核对。'
-    }
-    restorePreparedOrigin.current = true
-    setOutcome(result)
-    setPrepared(null)
-    mutationPending.current = false
-    setBusy(false)
-  }
   const filteredPlugins = pluginFilter && inventory
     ? inventory.items.filter((plugin) => [plugin.name, ...plugin.commands.map((command) => `/${command.effectiveName}`)].join(' ').toLocaleLowerCase().includes(pluginFilter))
     : inventory?.items ?? []
@@ -901,11 +795,16 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
   const filteredBuiltins = builtins.items.filter((item) => !pluginFilter || [item.name, item.command].join(' ').toLocaleLowerCase().includes(pluginFilter))
   const hasMatches = filteredBuiltins.length > 0 || filteredPlugins.length > 0
 
+  const batch = install.selection && install.selection.entries.length > 1 ? install.selection : null
+  const first = install.selection?.entries[0]
+  const single = !batch && first && 'preview' in first ? first.preview : undefined
+  const skipped = batch?.entries.filter(entry => 'reason' in entry) ?? []
+
   return (
     <section className="public-plugin-inventory" aria-labelledby="public-plugin-title">
-      <PluginInventoryHeader disabled={busy || loading || !!prepared || !!outcome} refreshDisabled={busy || loading || builtins.busy || !!prepared || !!outcome}
-        choosePackage={trigger => void prepare('archive', trigger)}
-        chooseDirectory={trigger => void prepare('developmentDirectory', trigger)}
+      <PluginInventoryHeader disabled={install.busy || loading || installOpen} refreshDisabled={install.busy || loading || builtins.busy || installOpen}
+        choosePackage={trigger => void install.choose('archive', trigger)}
+        chooseDirectory={trigger => void install.choose('developmentDirectory', trigger)}
         refresh={() => { void reload().catch(() => {}); void builtins.reload() }} />
       <div className="public-plugin-filter">
         <Input
@@ -917,11 +816,19 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
           onChange={(event) => setPluginFilterDraft(event.target.value)}
         />
       </div>
-      {prepared || outcome ? (
-        <PublicPluginConfirmation prepared={prepared} outcome={outcome} busy={busy} onCommit={() => void commitPrepared()} onCancel={outcome ? () => setOutcome(null) : () => void cancelPrepared()} />
-      ) : null}
+      {installOpen && <PluginInstallDialog operation={batch ? 'batch' : single?.operation} plugin={single} outcome={install.outcome}
+        busy={install.busy} onCommit={() => void install.confirm()} onCancel={() => void install.cancel()}>
+        {single && <PluginPermissionPreview prepared={single} />}
+        {batch && <div aria-busy={install.busy}>
+          {batch.entries.flatMap(entry => 'preview' in entry ? [<section key={entry.preview.token}>
+            <h4>{entry.preview.name} · {entry.preview.isUpdate ? `替换 ${entry.preview.previousVersion} → ` : '安装 '}{entry.preview.version}</h4>
+            <PluginPermissionPreview prepared={entry.preview} />
+          </section>] : [])}
+          {skipped.length > 0 && <><h4>将跳过</h4><ul>{skipped.map((entry, index) => <li key={index}>{entry.file}：{entry.reason}</li>)}</ul></>}
+        </div>}
+      </PluginInstallDialog>}
       {inventory && client.prepareOfficialPluginUpdate && <OfficialPluginUpdates client={client} inventory={inventory} onStatusChange={onStatusChange}
-        reload={reload} disabled={busy || loading || !!prepared || !!outcome} />}
+        reload={reload} disabled={install.busy || loading || installOpen} />}
       {error ? <div className="plugin-list-state plugin-list-error" role="alert">{error}</div> : null}
       {removalOutcome ? <div className="plugin-list-state" role="status">{removalMessage(removalOutcome)}</div> : null}
       {loading && !inventory ? <div className="plugin-list-state"><Spin size="small" /></div> : null}
@@ -936,9 +843,10 @@ export function PublicPluginPanel({ client, onOpenDetails, onOpenBuiltinDetails,
           {filteredPlugins.map((plugin) => (
             <PublicPluginRow
               key={`${plugin.pluginId}:${plugin.generation}`}
-              client={client}
               plugin={plugin}
-              reload={reload}
+              requested={enables.pending.get(plugin.pluginId)}
+              failed={!!enables.errors[plugin.pluginId]}
+              onToggle={enabled => void enables.toggle(plugin.pluginId, enabled)}
               onDetails={() => onOpenDetails?.(plugin, inventory!.revision, inventory!.hotkeyRevision)}
             />
           ))}

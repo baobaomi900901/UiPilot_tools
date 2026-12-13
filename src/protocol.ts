@@ -593,10 +593,10 @@ export interface LauncherClient {
   setBuiltinFeatureHotkey(input: { feature: ManagedBuiltinFeature; hotkey: string | null }): Promise<void>
   getBuiltinFeatureAccess?(feature: 'ocr' | 'translate'): Promise<PublicPluginInventory>
   listPublicPlugins(): Promise<PublicPluginInventory>
-  selectPublicPluginArchive(): Promise<string | null>
+  selectPublicPluginArchive(): Promise<string[] | null>
   selectPublicPluginDirectory(): Promise<string | null>
   preparePublicPlugin(input: { source: { kind: 'archive' | 'developmentDirectory'; path: string }; refreshTarget?: { pluginId: string; expectedInventoryRevision: string } }): Promise<PublicPluginPrepareSummary>
-  commitPublicPlugin(input: { input: { token: string; permissionGrants: readonly PublicPermission[]; expectedInventoryRevision?: string } }): Promise<string | void>
+  commitPublicPlugin(input: { input: { token: string; permissionGrants: readonly PublicPermission[]; expectedInventoryRevision?: string } }): Promise<string>
   getPublicPluginDiagnostics(input: { pluginId: string }): Promise<PublicPluginDiagnosticReport>
   copyPublicPluginDiagnostics(input: { report: PublicPluginDiagnosticReport }): Promise<void>
   cancelPublicPlugin(input: { token: string }): Promise<void>
