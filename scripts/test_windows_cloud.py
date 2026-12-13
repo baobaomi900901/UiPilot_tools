@@ -107,6 +107,24 @@ class CloudTests(unittest.TestCase):
                 cloud.build(self.root, self.store, VERSION)
             api.assert_called_once_with("commits/main")
 
+    def test_pending_run_metadata_must_converge_before_download(self):
+        inputs = cloud.request_fields(VERSION, SHA, "a"*32)
+        self.actions("actions/workflows/windows-setup.yml/dispatches",
+                     body={"ref": "main", "inputs": inputs})
+        ready = self.actions("actions/runs/20")
+        pending = dict(ready, display_title="UiPilot Windows Setup", status="queued", conclusion=None)
+        with patch.object(cloud.time, "sleep"), patch.object(cloud, "api", side_effect=[pending, ready]) as api:
+            cloud.wait_for_run(20, inputs)
+            self.assertEqual(api.call_count, 2)
+        with patch.object(cloud.time, "sleep"), patch.object(cloud, "api", return_value=pending) as api:
+            with self.assertRaisesRegex(ValueError, "display_title"):
+                cloud.wait_for_run(20, inputs)
+            self.assertEqual(api.call_count, 4)
+        with patch.object(cloud, "api", return_value=dict(pending, head_sha="f"*40)) as api:
+            with self.assertRaisesRegex(ValueError, "head_sha"):
+                cloud.wait_for_run(20, inputs)
+            api.assert_called_once()
+
     def test_run_and_digest_must_match(self):
         for change in (dict(id=100), dict(event="push"), dict(head_sha="f"*40), dict(head_branch="fork"),
                        dict(path="other.yml"), dict(run_attempt=2), dict(conclusion="failure"),

@@ -94,6 +94,7 @@ def api(path, *, body=None, binary=False):
 def wait_for_run(run_id, inputs):
     deadline = time.monotonic() + 70 * 60
     failures = 0
+    title_retries = 3
     while time.monotonic() < deadline:
         try:
             run = api(f"actions/runs/{run_id}")
@@ -107,9 +108,17 @@ def wait_for_run(run_id, inputs):
         expected = dict(id=run_id, path=WORKFLOW, head_branch="main", head_sha=inputs["source"],
                         event="workflow_dispatch", run_attempt=1,
                         display_title=f"Setup {inputs['version']} · {inputs['request_id']}")
-        require(all(run.get(k) == v for k, v in expected.items())
-                and all((run.get(k) or {}).get("full_name") == REPO for k in ("head_repository", "repository")),
-                "工作流来源、提交或运行身份不匹配")
+        mismatches = [k for k, v in expected.items() if run.get(k) != v]
+        mismatches.extend(k for k in ("head_repository", "repository")
+                          if (run.get(k) or {}).get("full_name") != REPO)
+        # GitHub can return a queued run before expanding its run-name inputs.
+        # Never accept a placeholder title, or retry a different source or run.
+        if (mismatches == ["display_title"] and title_retries
+                and run.get("status") in ("requested", "waiting", "pending", "queued", "in_progress")):
+            title_retries -= 1
+            time.sleep(5)
+            continue
+        require(not mismatches, "工作流来源、提交或运行身份不匹配：" + ", ".join(mismatches))
         if run["status"] == "completed":
             require(run["conclusion"] == "success", "Windows 构建未成功，请检查 Actions 日志")
             return
