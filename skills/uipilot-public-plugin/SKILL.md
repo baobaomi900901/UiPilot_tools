@@ -7,6 +7,8 @@ description: Create, update, test, package, or diagnose UiPilot public plugins u
 
 这是随 UiPilot 仓库维护的开发 skill，项目 `AGENTS.md` 指向此文件。路径和命令以下均以仓库根目录为基准；入口相对仓库根为 `skills/uipilot-public-plugin/`。它依赖仓库 SDK 与示例，不是可脱离仓库单独复制使用的 SDK。
 
+Windows 插件任务继续使用 [Windows 开发技能](../uipilot-public-plugin-windows/SKILL.md)。选型查[能力表](../uipilot-public-plugin-windows/references/capabilities.md)，设计菜单和键盘时按 [Ctrl+K 操作规范](../uipilot-public-plugin-windows/references/actions.md) 区分主结果、Panel 与 Window，发布前执行[交付检查](../uipilot-public-plugin-windows/references/delivery.md)。对外提供完整 ZIP 的方法见[仓库说明](../../README.md#windows-插件开发技能)。
+
 ## 确定实现边界
 
 先读 [AGENTS.md](../../AGENTS.md)、[开发教程](../../docs/plugin-sdk/public-plugin-developer-guide.md) 和 [UI 规范](../../docs/ui-guidelines.md)。使用[插件与开发示例索引](../../docs/plugin-sdk/plugin-examples.md)选最接近的参考包，并阅读该包的 README、Manifest、Runtime 和相关测试。

@@ -1,0 +1,4 @@
+interface:
+  display_name: "UiPilot Windows 插件开发"
+  short_description: "选择 Windows 插件能力，设计 Ctrl+K 操作并验证交付包"
+  default_prompt: "使用 $uipilot-public-plugin-windows 为 Windows 开发一个 UiPilot 插件，按焦点设计操作菜单并完成离线交付校验。"
