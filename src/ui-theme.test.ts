@@ -96,6 +96,8 @@ describe('shared UiPilot visual theme', () => {
       colorPrimary: '#59d499',
       colorPrimaryHover: '#59d499',
     })
+    expect(light.components?.Radio).toMatchObject({ colorPrimary: '#168c59', colorPrimaryHover: '#168c59' })
+    expect(dark.components?.Radio).toMatchObject({ colorPrimary: '#59d499', colorPrimaryHover: '#59d499' })
     expect(dark.components?.Checkbox).toMatchObject({
       colorPrimary: '#59d499',
       colorPrimaryHover: '#59d499',

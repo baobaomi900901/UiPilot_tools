@@ -1292,6 +1292,11 @@ label,
   overflow: hidden;
 }
 
+.settings-detail-active .settings-tabs > .ant-tabs > .ant-tabs-nav { display: none; }
+.settings-detail-active .public-plugin-detail-title:focus { outline: none; }
+.settings-detail-active .settings-tabs .ant-tabs-body-holder { border-inline-start: 0; }
+.settings-detail-active .ant-tabs-tabpane { padding-inline-start: 0; }
+
 .settings-tabs > .ant-tabs {
   min-width: 0;
   min-height: 0;

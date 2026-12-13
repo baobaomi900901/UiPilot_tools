@@ -152,7 +152,7 @@ describe('CredentialSettings', () => {
     await act(async () => button('取消').focus()); await click(button('取消'))
     await act(async () => new Promise<void>((resolve) => window.setTimeout(resolve, 100)))
     expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(document.activeElement).toBe(button('返回密钥配置'))
+    expect(document.activeElement).toBe(document.querySelector('input[aria-label="名称"]'))
     expect(document.querySelector<HTMLInputElement>('input[aria-label="App Key"]')!.value).toBe('synthetic-unsaved')
     expect(leave).not.toHaveBeenCalled()
   })
@@ -194,7 +194,7 @@ describe('CredentialSettings', () => {
   })
   it('Escape cancels discard without losing input, then returns focus to the list', async () => {
     const { ref } = await setup(); button('有道翻译').focus(); await click(button('有道翻译')); await input('名称', '未保存')
-    await click(button('返回密钥配置'))
+    await act(async () => { expect(ref.current!.back()).toBe(true) })
     const cancel = button('取消'); cancel.focus()
     await act(async () => cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true })))
     expect(document.querySelector('[role="dialog"]')).toBeNull()

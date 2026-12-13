@@ -137,6 +137,7 @@ export function uiThemeConfig(scheme: UiColorScheme): ThemeConfig {
         selectorBg: tokens.secondary,
       },
       Checkbox: scheme === 'dark' ? { ...enabledColors, colorWhite: tokens.primaryForeground } : {},
+      Radio: { ...enabledColors, colorWhite: tokens.primaryForeground },
       Switch: enabledColors,
       Tabs: {
         itemColor: tokens.mutedForeground,

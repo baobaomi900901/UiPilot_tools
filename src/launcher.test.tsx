@@ -27,6 +27,7 @@ import * as nativeInput from './native-input'
 // @ts-expect-error Vite supplies the raw source module in Vitest.
 import nativeInputSource from './native-input.ts?raw'
 import { LauncherView } from './launcher-view'
+import { createPreviewCredentialClient } from './credential-preview'
 import type { MacHomeBrowserClient } from './macos-home-browser-client'
 import { HotkeyRecorderInput } from './hotkey-recorder-input'
 // @ts-expect-error Vite supplies the raw source module in Vitest.
@@ -8379,6 +8380,52 @@ describe('React view and accessibility', () => {
       await mounted.unmount()
       core.destroy()
     }
+  })
+
+  it.each(['windows', 'macos'] as const)('opens a full-width credential detail and returns to the filtered list on %s', async (platform) => {
+    installMatchMedia(true)
+    const fake = fakeClient()
+    const core = createLauncherCore({ ...fake.client, credentials: createPreviewCredentialClient() }, undefined, { ...previewCapabilities, platform })
+    await core.start()
+    const { host, unmount } = await mountLauncherView(core)
+    const field = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    const edit = async (label: string, value: string) => {
+      const input = field(label)
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const row = () => host.querySelector<HTMLButtonElement>('[data-credential-service="youdaoTranslation"]')!
+    const back = () => host.querySelector<HTMLButtonElement>('.settings-header [aria-label="返回密钥配置"]')!
+    try {
+      await act(async () => fake.emit(shown('credential-page', 'settings')))
+      await activateSettingsTab(host, '密钥配置')
+      await edit('搜索配置名称或服务商', '有道')
+      await act(async () => row().click())
+      const page = host.querySelector<HTMLElement>('.settings-view.settings-detail-active')!
+      expect(page).not.toBeNull()
+      expect(page.querySelector('.settings-header h1')?.textContent).toBe('有道翻译')
+      expect(page.querySelectorAll('[aria-label="返回密钥配置"]')).toHaveLength(1)
+      expect(page.querySelector('.credential-settings header')).toBeNull()
+      expect(page.querySelectorAll('input[type="radio"]')).toHaveLength(platform === 'macos' ? 2 : 0)
+      await edit('名称', '未保存名称')
+      await act(async () => back().click())
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain('放弃未保存的修改')
+      const cancel = document.querySelector<HTMLButtonElement>('.ant-modal-footer button')!
+      await act(async () => cancel.click())
+      expect(field('名称').value).toBe('未保存名称')
+      await edit('名称', '有道翻译')
+      await act(async () => field('名称').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+      await vi.waitFor(() => expect(document.activeElement).toBe(row()))
+      expect(field('搜索配置名称或服务商').value).toBe('有道')
+      expect(host.querySelector('.settings-detail-active')).toBeNull()
+      expect(host.querySelector('.settings-header h1')?.textContent).toBe('设置')
+      await act(async () => row().click())
+      await act(async () => back().click())
+      expect(core.getSnapshot().settingsTab).toBe('credentials')
+      expect(row()).not.toBeNull()
+    } finally { await unmount(); core.destroy() }
   })
 
   it('renders ordered snapshot-owned settings tabs, keeps the title unfocusable, and returns on Escape', async () => {

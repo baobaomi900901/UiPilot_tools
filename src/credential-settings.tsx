@@ -1,9 +1,10 @@
 import { Button, Dropdown, Form, Input, Modal, Radio, Spin, Switch, Tooltip } from 'antd'
 import type { InputRef } from 'antd'
-import { ArrowLeft, BrainCircuit, KeyRound, Languages, Plus, RefreshCw, ScanText, Search, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { BrainCircuit, KeyRound, Languages, Plus, RefreshCw, ScanText, Search, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import type { Ref } from 'react'
 import type { CredentialClient, CredentialEntry, CredentialInventory, CredentialService, CredentialStorage } from './credential-protocol'
+import { isPrimaryShortcut } from './platform-shortcuts'
 import './credential-settings.css'
 
 const groups = [
@@ -30,7 +31,7 @@ const errors: Record<string, string> = {
 function errorCode(error: unknown): string {
   return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : ''
 }
-export interface CredentialSettingsStatus { message: string; tone: 'default' | 'success' | 'error'; detail: boolean }
+export interface CredentialSettingsStatus { message: string; tone: 'default' | 'success' | 'error'; detailTitle: string | null }
 export interface CredentialSettingsHandle { requestLeave: (action: () => void) => void; back: () => boolean }
 
 export function CredentialSettings({ client, mac = false, ref, onStatusChange }: {
@@ -58,9 +59,8 @@ export function CredentialSettings({ client, mac = false, ref, onStatusChange }:
   const [removing, setRemoving] = useState<CredentialEntry | null>(null)
   const [leaveAction, setLeaveAction] = useState<{ action: () => void; origin: HTMLElement | null } | null>(null)
   const leaveFocusReturn = useRef<HTMLElement | null>(null)
-  const listOrigin = useRef<HTMLElement | null>(null)
   const search = useRef<InputRef>(null)
-  const detailBack = useRef<HTMLButtonElement | null>(null)
+  const nameInput = useRef<InputRef>(null)
   const item = inventory?.items.find((candidate) => candidate.service === selected)
   const savedStorage = item?.storage ?? 'keychain'
   const storage = draftStorage ?? savedStorage
@@ -94,26 +94,29 @@ export function CredentialSettings({ client, mac = false, ref, onStatusChange }:
     void reload()
     return () => { live.current = false; epoch.current++; readSequence.current++ }
   }, [reload])
-  useEffect(() => { onStatusChange?.({ message: loadError || notice.message, tone: loadError ? 'error' : notice.tone, detail: selected !== null }) }, [notice, loadError, selected, onStatusChange])
-  useEffect(() => { if (selected) detailBack.current?.focus() }, [selected])
+  const detailTitle = selected ? item?.name ?? services[selected].name : null
+  useLayoutEffect(() => {
+    onStatusChange?.({ message: loadError || notice.message, tone: loadError ? 'error' : notice.tone, detailTitle })
+  }, [notice, loadError, detailTitle, onStatusChange])
   useEffect(() => {
     const handleFind = (event: KeyboardEvent) => {
-      if (!selected && !removing && !leaveAction && event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && !event.isComposing && event.key.toLowerCase() === 'f') {
+      if (!selected && !removing && !leaveAction && isPrimaryShortcut(event, 'f', mac ? 'macos' : 'windows')) {
         event.preventDefault(); event.stopPropagation(); search.current?.focus()
       }
     }
     document.addEventListener('keydown', handleFind)
     return () => document.removeEventListener('keydown', handleFind)
-  }, [selected, removing, leaveAction])
+  }, [selected, removing, leaveAction, mac])
 
   const closeDetail = () => {
     setSelected(null); setName(''); setOriginalName(''); setValues({}); setNotice({ message: '', tone: 'default' })
     setDraftStorage(undefined)
     const service = selected
     requestAnimationFrame(() => {
-      const origin = listOrigin.current
-      if (origin?.isConnected) origin.focus()
-      else document.querySelector<HTMLButtonElement>(`[data-credential-service="${service}"]`)?.focus()
+      if (!live.current) return
+      const row = document.querySelector<HTMLButtonElement>(`[data-credential-service="${service}"]`)
+      if (row) row.focus()
+      else search.current?.focus()
     })
   }
   const requestLeave = (action: () => void) => {
@@ -121,7 +124,7 @@ export function CredentialSettings({ client, mac = false, ref, onStatusChange }:
     if (leaveAction || removing) return
     if (dirty) {
       const focused = document.activeElement
-      const origin = focused instanceof HTMLElement && focused.closest('.credential-settings') ? focused : detailBack.current
+      const origin = focused instanceof HTMLElement && focused.closest('.credential-settings, .settings-header') ? focused : nameInput.current?.input ?? null
       setLeaveAction({ action, origin }); return
     }
     action()
@@ -154,7 +157,6 @@ export function CredentialSettings({ client, mac = false, ref, onStatusChange }:
     }
   }
   const open = (entry: CredentialEntry) => {
-    listOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setSelected(entry.service); setName(entry.name); setOriginalName(entry.name); setValues({}); setNotice({ message: '', tone: 'default' })
     setDraftStorage(undefined)
   }
@@ -187,12 +189,8 @@ export function CredentialSettings({ client, mac = false, ref, onStatusChange }:
     }
   }}>
     {selected ? <>
-      <header className="credential-detail-heading">
-        <Tooltip title="返回密钥配置"><Button ref={detailBack} type="text" size="small" icon={<ArrowLeft size={17} aria-hidden />} aria-label="返回密钥配置" onClick={() => requestLeave(closeDetail)} /></Tooltip>
-        <h2 title={item?.name ?? services[selected].name}>{item?.name ?? services[selected].name}</h2>
-      </header>
       <Form component="div" layout="horizontal" className="credential-form">
-        <Form.Item label="名称" htmlFor="credential-name"><Input id="credential-name" aria-label="名称" value={name} placeholder="请输入配置名称" disabled={locked || !item} onChange={(event) => { setName(event.target.value); setNotice({ message: '', tone: 'default' }) }} /></Form.Item>
+        <Form.Item label="名称" htmlFor="credential-name"><Input ref={nameInput} id="credential-name" aria-label="名称" value={name} placeholder="请输入配置名称" disabled={locked || !item} onChange={(event) => { setName(event.target.value); setNotice({ message: '', tone: 'default' }) }} /></Form.Item>
         {mac ? <Form.Item label="存储位置">
           <Radio.Group value={storage} role="radiogroup" aria-label="存储位置" disabled={locked || !item}
             onChange={(event) => { setDraftStorage(event.target.value); setNotice({ message: '', tone: 'default' }) }}>
@@ -245,7 +243,7 @@ export function CredentialSettings({ client, mac = false, ref, onStatusChange }:
       const entry = removing; setRemoving(null)
       if (entry && client && current.current) void mutate(() => client.remove({ service: entry.service, expectedRevision: current.current!.revision }), '已删除配置')
     }}><p>将删除本机保存的此项配置及凭据。删除后可以重新添加。</p></Modal>
-    <Modal destroyOnHidden focusTriggerAfterClose={false} open={!!leaveAction} title="放弃未保存的修改？" okText="放弃修改" cancelText="取消" okButtonProps={{ danger: true }} onCancel={cancelLeave} afterClose={() => {
+    <Modal destroyOnHidden focusable={{ focusTriggerAfterClose: false }} open={!!leaveAction} title="放弃未保存的修改？" okText="放弃修改" cancelText="取消" okButtonProps={{ danger: true }} onCancel={cancelLeave} afterClose={() => {
       // The trigger may be a focus-activated settings tab; restoring it would reopen this guard.
       const origin = leaveFocusReturn.current; leaveFocusReturn.current = null
       if (live.current && origin?.isConnected) origin.focus()
