@@ -7,7 +7,6 @@ use super::PublicPackageError;
 use super::PublicResource;
 
 pub(crate) const ALARM_PATH: &str = "assets/sounds/timer-alarm.wav";
-pub(crate) const ALARM_MIME: &str = "audio/wav";
 const MAX_ALARM_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ALARM_SECONDS: u64 = 15;
 

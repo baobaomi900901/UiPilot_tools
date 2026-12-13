@@ -69,6 +69,7 @@ impl PixelBudget {
             used: Arc::new(AtomicUsize::new(0)),
         }
     }
+    #[cfg(test)]
     pub fn used(&self) -> usize {
         self.used.load(Ordering::Acquire)
     }

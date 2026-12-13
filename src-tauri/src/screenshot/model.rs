@@ -49,8 +49,6 @@ pub enum ScreenshotError {
     ResourceLimit,
     AllocationFailed,
     EncodingFailed,
-    ClipboardBusy,
-    ClipboardWriteFailed,
     SaveFailed,
 }
 impl std::fmt::Display for ScreenshotError {

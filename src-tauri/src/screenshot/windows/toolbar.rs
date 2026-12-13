@@ -195,6 +195,7 @@ pub(super) unsafe fn draw(
         pin,
     )
 }
+#[cfg(test)]
 pub(super) unsafe fn draw_at_dpi(
     palette: OverlayPalette,
     outputting: bool,

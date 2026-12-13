@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "pluginId": "com.example.lettercase",
+  "version": "1.0.0",
+  "minimumHostVersion": "0.10.0",
+  "supportedPlatforms": ["windows"],
+  "name": "demo 转大写",
+  "description": "将输入文本转成大写，可复制转换结果或原文。",
+  "command": {
+    "defaultName": "lettercase",
+    "summary": "将文本转换为大写",
+    "activationMode": "submit",
+    "outputMode": "mainResult",
+    "inputRequired": true,
+    "inputPlaceholder": "输入要转换的文本"
+  },
+  "runtime": { "entry": "runtime.js", "resultActions": true },
+  "permissions": ["clipboard.write"]
+}

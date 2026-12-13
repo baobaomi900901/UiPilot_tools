@@ -1324,6 +1324,7 @@ impl PublicPluginManager {
         Arc::clone(&self.clipboard_history)
     }
 
+    #[cfg(test)]
     pub(crate) fn clipboard_history_snapshot_for_panel(
         &self,
         plugin_id: &str,
@@ -2086,7 +2087,7 @@ impl PublicPluginManager {
                                     **p,
                                     PublicPermission::SelectionRead
                                         | PublicPermission::ClipboardHistoryCopy
-                                    | PublicPermission::SpeechSpeak
+                                        | PublicPermission::SpeechSpeak
                                 )
                         })
                         .copied()
@@ -2135,7 +2136,7 @@ impl PublicPluginManager {
                             *p,
                             PublicPermission::SelectionRead
                                 | PublicPermission::ClipboardHistoryCopy
-                                    | PublicPermission::SpeechSpeak
+                                | PublicPermission::SpeechSpeak
                         ))
                         || previous_config
                             .as_ref()

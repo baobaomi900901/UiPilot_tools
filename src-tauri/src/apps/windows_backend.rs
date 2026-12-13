@@ -1,4 +1,4 @@
-use std::{ffi::OsStr, fmt, mem::size_of, os::windows::ffi::OsStrExt, path::Path};
+use std::{collections::HashSet, ffi::OsStr, fmt, mem::size_of, os::windows::ffi::OsStrExt, path::Path};
 
 use windows::{
     core::{BOOL, HRESULT, PCWSTR, PWSTR},
@@ -8,6 +8,7 @@ use windows::{
             HWND, LPARAM, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
         },
         Globalization::{CompareStringOrdinal, CSTR_EQUAL},
+        Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
         System::{
             Com::{
                 CoAllowSetForegroundWindow, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -27,7 +28,7 @@ use windows::{
                 ApplicationActivationManager, IApplicationActivationManager, ShellExecuteW, AO_NONE,
             },
             WindowsAndMessaging::{
-                EnumWindows, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
+                EnumWindows, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
                 IsWindowVisible, SetForegroundWindow, GWL_EXSTYLE, GW_OWNER, SW_SHOWNORMAL,
                 WS_EX_TOOLWINDOW,
             },
@@ -446,6 +447,36 @@ fn window_is_tool(hwnd: HWND) -> Result<bool, ()> {
         }
         Ok(style & WS_EX_TOOLWINDOW.0 as isize != 0)
     }
+}
+
+pub(crate) fn visible_application_pids() -> HashSet<u32> {
+    unsafe extern "system" fn collect(hwnd: HWND, state: LPARAM) -> BOOL {
+        if !unsafe { IsWindowVisible(hwnd).as_bool() }
+            || window_is_owned(hwnd) != Ok(false)
+            || window_is_tool(hwnd) != Ok(false)
+            || unsafe { GetWindowTextLengthW(hwnd) } == 0
+        {
+            return true.into();
+        }
+        let mut cloaked = 0_u32;
+        if unsafe {
+            DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4)
+        }
+        .is_ok() && cloaked != 0
+        {
+            return true.into();
+        }
+        let mut pid = 0;
+        if unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } != 0 && pid != 0 {
+            let pids = unsafe { &mut *(state.0 as *mut HashSet<u32>) };
+            pids.insert(pid);
+        }
+        true.into()
+    }
+
+    let mut pids = HashSet::new();
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM((&mut pids as *mut HashSet<u32>) as isize)) };
+    pids
 }
 
 fn query_process_path(pid: u32) -> Result<(OwnedHandle, Vec<u16>), ()> {

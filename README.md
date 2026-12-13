@@ -124,6 +124,24 @@ npm exec tsc -- --ignoreConfig --noEmit --strict examples/public-plugins/com.uip
 | `docs/ui-guidelines.md` | 宿主及插件 UI 规范 |
 | `scripts/` | 验证、开发和安装器辅助入口 |
 
+## Windows 插件开发技能
+
+从 [Windows 插件开发技能](skills/uipilot-public-plugin-windows/SKILL.md) 开始，按[基座能力表](skills/uipilot-public-plugin-windows/references/capabilities.md)选型，用 [Ctrl+K 操作规范](skills/uipilot-public-plugin-windows/references/actions.md)设计交互，按[功能交付规范](skills/uipilot-public-plugin-windows/references/delivery.md)验收。
+
+**给第三方开发者**　解压技能 ZIP，保留整个 `uipilot-public-plugin-windows` 目录。把该目录放入 Codex 的 `$HOME\.codex\skills\`，或直接让 AI 读取解压目录的 `SKILL.md`。运行示例和打包只需要 Node.js 20+。ZIP 包含公开 SDK、示例源码和离线 CLI，生成的 `.uipilot-plugin` 才用于安装到 UiPilot。
+
+> 示例请求　使用 `$uipilot-public-plugin-windows` 开发一个搜索术语的面板插件。搜索框回车查询，选中条目后回车看详情，Ctrl+K 可以复制释义。请交付源码、离线测试和安装包。
+
+**给仓库维护者**　安装仓库开发依赖后，在 Git 工作区用 Python 3.9+ 和当前 CLI 生成分发包。输出使用新文件名，避免覆盖以前的交付。
+
+```powershell
+npm.cmd run build --workspace @uipilot/plugin-cli
+if ($LASTEXITCODE -ne 0) { throw 'CLI 构建失败' }
+python scripts/test-windows-plugin-skill.py -v
+if ($LASTEXITCODE -ne 0) { throw '离线分发验证失败' }
+python scripts/package-windows-plugin-skill.py artifacts/packages/uipilot-public-plugin-windows.zip
+```
+
 ## 本地插件流程
 
 先读[公开插件教程](docs/plugin-sdk/public-plugin-developer-guide.md)和 [UI 规范](docs/ui-guidelines.md)，选择最接近的参考示例，保持 `tests/` 与实际安装的 `package/` 分离。API 合同见 [v1 规范](docs/plugin-sdk/public-plugin-v1.md)、[类型定义](docs/plugin-sdk/uipilot-plugin-api-v1.d.ts)和 [Schema](docs/plugin-sdk/uipilot-plugin-v1.schema.json)。

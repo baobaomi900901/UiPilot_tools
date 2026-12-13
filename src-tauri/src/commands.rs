@@ -2071,13 +2071,25 @@ pub(crate) async fn set_builtin_feature_enabled(
 }
 
 #[tauri::command]
-pub(crate) fn list_public_plugins(
+pub(crate) async fn list_public_plugins(
     window: WebviewWindow,
     service: State<'_, Arc<PublicPluginService>>,
 ) -> Result<PublicPluginInventory, CommandError> {
     require_main_window(&window)?;
+    let app = window.app_handle().clone();
+    let service = Arc::clone(service.inner());
+    // Inventory validates disabled packages on disk and can wait for an enable
+    // operation. Keep both off the window thread that also hosts WebView2.
+    tauri::async_runtime::spawn_blocking(move || public_plugin_inventory(&app, &service))
+        .await
+        .map_err(|_| CommandError::from(PublicPluginManagementError::Unavailable))?
+}
+
+fn public_plugin_inventory(
+    app: &AppHandle,
+    service: &PublicPluginService,
+) -> Result<PublicPluginInventory, CommandError> {
     let mut inventory = service.manager()?.public_inventory()?;
-    let app = window.app_handle();
     let coordinator = app.state::<Arc<LifecycleCoordinator>>();
     let settings = app.state::<SettingsStore>().snapshot();
     populate_command_hotkey_views(&mut inventory, &settings, &coordinator);
@@ -11004,7 +11016,7 @@ mod tests {
                 "pub(crate) {}fn {command}(",
                 if matches!(
                     command,
-                    "commit_public_plugin_install" | "set_plugin_enabled"
+                    "list_public_plugins" | "commit_public_plugin_install" | "set_plugin_enabled"
                 ) {
                     "async "
                 } else {
@@ -13695,7 +13707,7 @@ mod tests",
             .find("if result.is_ok()")
             .expect("successful hide branch is missing");
         let hidden = body
-            .find("window.emit(\"launcher://hidden\", ())")
+            .find(".emit(\"launcher://hidden\",")
             .expect("frontend hidden notification is missing");
 
         assert!(result < hidden);
