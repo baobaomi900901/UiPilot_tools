@@ -216,9 +216,25 @@ export interface QuicklinkDraftSnapshot {
   iconToken?: string
 }
 
+export type LauncherProcessCategory = 'application' | 'background' | 'windows'
+
 export interface LauncherProcessList {
   revision: string
-  rows: readonly { id: number; pid: number; name: string; displayName?: string; path: string | null }[]
+  rows: readonly {
+    id: number
+    pid: number
+    name: string
+    displayName?: string
+    path: string | null
+    groupId?: number
+    category?: LauncherProcessCategory
+  }[]
+}
+
+export interface LauncherProcessStopReport {
+  stopped: number
+  failed: number
+  remaining: number
 }
 
 export interface LauncherProcessIcons {
@@ -560,7 +576,7 @@ export interface LauncherClient {
   searchApps(input: SearchAppsInput): Promise<SearchResponse | null>
   listLauncherProcesses?(input: { requestId: string; resultId: string }): Promise<LauncherProcessList>
   listLauncherProcessIcons?(input: { revision: string }): Promise<LauncherProcessIcons>
-  stopLauncherProcess?(input: { revision: string; id: number; force: boolean }): Promise<void>
+  stopLauncherProcess?(input: { revision: string; id: number; force: boolean; group?: true }): Promise<LauncherProcessStopReport | null | void>
   listQuicklinks(): Promise<QuicklinkListResponse>
   saveQuicklink(input: { input: QuicklinkSaveInput }): Promise<QuicklinkView>
   deleteQuicklink(input: { id: string }): Promise<void>

@@ -1,5 +1,5 @@
 import { Button, Input, Tooltip, type InputRef } from 'antd'
-import { RefreshCw, SquareActivity } from 'lucide-react'
+import { ArrowLeft, ChevronDown, ChevronRight, ChevronUp, RefreshCw, SquareActivity } from 'lucide-react'
 import { OverlayScrollbarsComponent } from 'overlayscrollbars-react'
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import type { ContextAction } from './context-actions-ui'
@@ -9,10 +9,10 @@ import { bindMacTextNavigation, macTextNavigationKey } from './macos-text-naviga
 import { launcherScrollbarOptions } from './launcher-scrollbar'
 import { isPrimaryShortcut, primaryShortcutLabel } from './platform-shortcuts'
 import { ProcessStopDialog } from './process-control-dialog'
-import type { LauncherClient, LauncherProcessList, ProcessControlSource } from './protocol'
+import type { LauncherClient, LauncherProcessCategory, LauncherProcessList, ProcessControlSource } from './protocol'
 
 type Row = LauncherProcessList['rows'][number]
-type StopRequest = { row: Row; force: boolean }
+type StopRequest = { row: Row; force: boolean; members?: readonly Row[] }
 export type ProcessStatus = { message: string; tone?: 'success' | 'error' }
 
 export interface ProcessControlPageHandle {
@@ -32,6 +32,13 @@ const errors: Record<string, string> = {
 const han = /\p{Script=Han}/u
 const pinyin = new Intl.Collator('zh-Hans-u-co-pinyin', { sensitivity: 'base' })
 const alphabet = new Intl.Collator('en', { sensitivity: 'base' })
+const windowsNames = new Intl.Collator('zh-Hans-u-co-pinyin', { sensitivity: 'base', numeric: true })
+const categoryOrder: readonly LauncherProcessCategory[] = ['application', 'background', 'windows']
+const categoryLabels: Record<LauncherProcessCategory, string> = {
+  application: '应用',
+  background: '后台进程',
+  windows: 'Windows 进程',
+}
 
 function displayName(row: Row): string {
   return row.displayName ?? row.name
@@ -98,6 +105,7 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
   const filter = useRef<InputRef>(null)
   const list = useRef<HTMLDivElement>(null)
   const focusList = useRef<() => void>(() => {})
+  const navigationFocus = useRef<{ path: string; pid?: number } | null>(null)
   const [query, setQuery] = useState(source.query)
   const [catalog, setCatalog] = useState<LauncherProcessList>()
   const [icons, setIcons] = useState<{ catalog: LauncherProcessList; byId: Map<number, string> }>()
@@ -107,8 +115,49 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
   const [stopping, setStopping] = useState(false)
   const [selected, setSelected] = useState<number>()
   const [confirmation, setConfirmation] = useState<StopRequest>()
-  const rows = useMemo(() => matchingRows(catalog?.rows ?? [], query), [catalog, query])
-  const active = rows.find(row => row.id === selected) ?? (query.trim() ? rows[0] : undefined)
+  const [expanded, setExpanded] = useState<{ path: string; outerQuery: string }>()
+  const [descending, setDescending] = useState(true)
+  const categorized = platform === 'windows' && !expanded && Boolean(catalog?.rows.some(row => row.category))
+  const groups = useMemo(() => {
+    const result = new Map<number, Row[]>()
+    if (platform === 'windows') for (const row of catalog?.rows ?? []) {
+      if (row.groupId === undefined) continue
+      const group = result.get(row.groupId)
+      if (group) group.push(row)
+      else result.set(row.groupId, [row])
+    }
+    return result
+  }, [catalog, platform])
+  const matched = useMemo(() => {
+    const sourceRows = catalog?.rows ?? []
+    const scope = expanded ? sourceRows.filter(row => row.path === expanded.path) : sourceRows
+    const matches = matchingRows(scope, query)
+    const exact = matches.find(row => String(row.pid) === query.trim())
+    if (expanded) return { rows: matches, preferredId: exact?.id }
+    const seen = new Set<number>()
+    const rows = matches.flatMap(row => {
+      const id = row.groupId
+      if (id === undefined) return [row]
+      const members = groups.get(id)
+      if (!members || members.length < 2) return [row]
+      if (seen.has(id)) return []
+      seen.add(id)
+      return [members.find(member => member.id === id) ?? row]
+    })
+    return { rows, preferredId: exact?.groupId ?? exact?.id }
+  }, [catalog, expanded, groups, query])
+  const sections = useMemo((): readonly { category?: LauncherProcessCategory; rows: readonly Row[] }[] => {
+    if (!categorized) return [{ rows: matched.rows }]
+    const ordered = [...matched.rows].sort((a, b) =>
+      (descending ? -1 : 1) * windowsNames.compare(displayName(a), displayName(b)) || a.pid - b.pid)
+    return categoryOrder.map(category => ({
+      category,
+      rows: ordered.filter(row => (row.category ?? 'background') === category),
+    })).filter(section => section.rows.length > 0)
+  }, [categorized, descending, matched])
+  const rows = useMemo(() => sections.flatMap(section => section.rows), [sections])
+  const active = rows.find(row => row.id === selected) ??
+    (query.trim() ? rows.find(row => row.id === matched.preferredId) ?? rows[0] : undefined)
   const busy = loading || stopping
 
   useLayoutEffect(() => {
@@ -130,7 +179,18 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
   }, [platform])
   useLayoutEffect(() => {
     if (active) rowElement(active.id)?.scrollIntoView?.({ block: 'nearest' })
-  }, [active])
+    if (navigationFocus.current && !busy) {
+      const { path, pid } = navigationFocus.current
+      navigationFocus.current = null
+      const row = rows.find(item => item.path === path && item.pid === pid)
+        ?? rows.find(item => item.path === path) ?? rows[0]
+      if (row) {
+        setSelected(row.id)
+        rowElement(row.id)?.focus()
+      }
+      else filter.current?.focus()
+    }
+  }, [active, busy, rows])
 
   useEffect(() => {
     let current = true
@@ -169,15 +229,40 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
 
   useEffect(() => () => onStatus(undefined), [onStatus])
   useEffect(() => {
-    onStatus(message ?? { message: loading ? '正在读取进程…' : `${rows.length} 个进程` })
-  }, [message, loading, rows.length, onStatus])
+    const unit = expanded || groups.size === 0 ? '进程' : '结果'
+    onStatus(message ?? { message: loading ? '正在读取进程…' : `${rows.length} 个${unit}` })
+  }, [message, loading, rows.length, onStatus, expanded, groups.size])
 
   function rowElement(id: number) {
     return list.current?.querySelector<HTMLElement>(`#kill-process-${id}`)
   }
 
+  function groupMembers(row: Row): readonly Row[] | undefined {
+    if (expanded || row.groupId === undefined) return undefined
+    const members = groups.get(row.groupId)
+    return members && members.length > 1 ? members : undefined
+  }
+
+  function enterGroup(row: Row) {
+    const members = groupMembers(row)
+    if (busy || confirmation || !row.path || !members) return
+    const matchedPid = members.find(member => String(member.pid) === query.trim())?.pid
+    navigationFocus.current = { path: row.path, pid: matchedPid }
+    setExpanded({ path: row.path, outerQuery: query })
+    setQuery('')
+    setSelected(undefined)
+  }
+
+  function leaveGroup() {
+    if (!expanded || busy || confirmation) return
+    navigationFocus.current = { path: expanded.path }
+    setQuery(expanded.outerQuery)
+    setExpanded(undefined)
+    setSelected(undefined)
+  }
+
   function startConfirmation(row: Row, force: boolean) {
-    if (!busy && !confirmation) setConfirmation({ row, force })
+    if (!busy && !confirmation) setConfirmation({ row, force, members: groupMembers(row) })
   }
 
   function reload() {
@@ -202,8 +287,20 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
     if (!confirmation || !catalog || !client.stopLauncherProcess || busy) return
     setStopping(true)
     try {
-      await client.stopLauncherProcess({ revision: catalog.revision, id: confirmation.row.id, force: confirmation.force })
-      setMessage({ message: `已终止 ${displayName(confirmation.row)}（PID ${confirmation.row.pid}）。`, tone: 'success' })
+      const report = await client.stopLauncherProcess({
+        revision: catalog.revision, id: confirmation.row.id, force: confirmation.force,
+        ...(confirmation.members && { group: true as const }),
+      })
+      if (confirmation.members) {
+        if (!report) throw 'unavailable'
+        const { stopped, failed, remaining } = report
+        setMessage({
+          message: `已终止 ${stopped} 个，未能终止 ${failed} 个，未处理 ${remaining} 个。`,
+          tone: failed || remaining ? 'error' : 'success',
+        })
+      } else {
+        setMessage({ message: `已终止 ${displayName(confirmation.row)}（PID ${confirmation.row.pid}）。`, tone: 'success' })
+      }
     } catch (error) {
       setMessage({ message: errors[String(error)] ?? '无法终止此进程。', tone: 'error' })
     } finally {
@@ -215,14 +312,16 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
   }
 
   useImperativeHandle(ref, () => ({
-    back: () => { if (!stopping && !confirmation) close() },
+    back: () => { if (!stopping && !confirmation) { if (expanded) leaveGroup(); else close() } },
     actions: () => {
       const row = active && document.activeElement === rowElement(active.id) ? active : undefined
+      const grouped = row && groupMembers(row)
       const disabledReason = busy ? '正在处理' : undefined
       return {
         context: row ? [
-          { id: 'kill-stop', title: '终止进程', shortcut: 'Enter', icon: 'close', disabledReason, run: () => startConfirmation(row, false) },
-          { id: 'kill-force', title: '强制终止进程', icon: 'close', disabledReason, run: () => startConfirmation(row, true) },
+          { id: 'kill-stop', title: grouped ? '终止整组进程' : '终止进程', shortcut: 'Enter', icon: 'close', disabledReason, run: () => startConfirmation(row, false) },
+          { id: 'kill-force', title: grouped ? '强制终止整组进程' : '强制终止进程', icon: 'close', disabledReason, run: () => startConfirmation(row, true) },
+          ...(grouped ? [{ id: 'kill-open-group', title: '查看组内进程', shortcut: '→', icon: 'arrow' as const, disabledReason, run: () => enterGroup(row) }] : []),
         ] : [
           { id: 'kill-search', title: '搜索进程', shortcut: 'Enter', icon: 'search', disabledReason, run: () => { filter.current?.focus(); refresh() } },
         ],
@@ -231,7 +330,7 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
         ] : [],
       }
     },
-  }), [active, busy, close, confirmation, platform, stopping])
+  }), [active, busy, close, confirmation, expanded, groups, platform, query, stopping])
 
   return <section className="panel-launcher process-control-page" aria-label="终止进程" onKeyDown={event => {
     if (isCompositionKey(event.nativeEvent)) return
@@ -249,12 +348,24 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
       if (input?.selectionStart !== 0 || input.selectionEnd !== 0) return
       event.preventDefault()
       event.stopPropagation()
-      close()
+      if (expanded) leaveGroup()
+      else close()
     } else if (key === 'Enter') {
       event.preventDefault()
       if (busy || event.repeat) return
       if (fromSearch) refresh()
       else if (focusedRow) startConfirmation(focusedRow, false)
+    } else if (!busy && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+      && key === 'ArrowLeft' && expanded
+      && (focusedRow || (fromSearch && input?.selectionStart === 0 && input.selectionEnd === 0))) {
+      event.preventDefault()
+      event.stopPropagation()
+      leaveGroup()
+    } else if (!busy && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+      && key === 'ArrowRight' && focusedRow && groupMembers(focusedRow)) {
+      event.preventDefault()
+      event.stopPropagation()
+      enterGroup(focusedRow)
     } else if (!busy && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
         (key === 'ArrowDown' || (key === 'ArrowUp' && focusedRow))) {
       event.preventDefault()
@@ -269,6 +380,8 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
     <div className="panel-input-region">
       <div className="panel-input-row panel-input-shell">
         {commandTag}
+        {expanded && <Button type="text" size="small" aria-label="返回进程分组"
+          icon={<ArrowLeft aria-hidden size={16} />} disabled={busy} onClick={leaveGroup} />}
         <Input ref={filter} id="kill-filter" className="panel-suffix-input" aria-label="搜索进程 PID、名称或路径"
           placeholder="搜索 PID、名称或程序路径" autoComplete="off" spellCheck={false}
           value={query} onChange={event => {
@@ -284,19 +397,41 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
     </div>
     <div className="panel-content-divider" />
     <div className="process-control-content">
-      <div className="process-control-columns" aria-hidden="true"><span>名称</span><span>PID</span><span>程序路径</span></div>
+      <div className="process-control-columns">
+        {categorized ? <button type="button" className="process-control-sort" disabled={busy}
+          aria-label={descending ? '名称降序' : '名称升序'}
+          title={descending ? '切换为名称升序' : '切换为名称降序'}
+          onClick={() => setDescending(value => !value)}>
+          名称 {descending ? <ChevronDown aria-hidden size={14} /> : <ChevronUp aria-hidden size={14} />}
+        </button> : <span>名称</span>}
+        <span>{!expanded && groups.size ? '进程 / PID' : 'PID'}</span>
+        <span>程序路径</span>
+      </div>
       <OverlayScrollbarsComponent className="process-control-scroll" options={launcherScrollbarOptions}>
         <div className="process-control-list" ref={list} role="listbox" aria-label="进程列表" aria-busy={loading}>
-          {rows.map(row => <div id={`kill-process-${row.id}`} key={row.id} role="option" aria-selected={row.id === active?.id}
-            tabIndex={row === (active ?? rows[0]) ? 0 : -1} onFocus={() => setSelected(row.id)}
-            aria-label={`${displayName(row)}，PID ${row.pid}，${row.path ?? '路径不可用'}`}
-            onClick={event => { if (!busy) event.currentTarget.focus() }}>
-            <span className="process-control-name">
-              <ProcessIcon icon={icons?.catalog === catalog ? icons?.byId.get(row.id) : undefined} />
-              <bdi title={row.name}>{displayName(row)}</bdi>
-            </span>
-            <span>{row.pid}</span>
-            <bdi title={row.path ?? undefined} dir="ltr">{row.path ?? '路径不可用'}</bdi>
+          {sections.map(section => <div key={section.category ?? 'all'}
+            role={section.category ? 'group' : undefined}
+            aria-label={section.category ? categoryLabels[section.category] : undefined}>
+            {section.category && <div className="process-control-section-heading" aria-hidden="true">
+              {categoryLabels[section.category]} ({section.rows.length})
+            </div>}
+            {section.rows.map(row => {
+            const members = groupMembers(row)
+            return <div id={`kill-process-${row.id}`} key={row.id} role="option" aria-selected={row.id === active?.id}
+              tabIndex={row === (active ?? rows[0]) ? 0 : -1} onFocus={() => setSelected(row.id)}
+              aria-label={`${displayName(row)}，${members ? `${members.length} 个进程` : `PID ${row.pid}`}，${row.path ?? '路径不可用'}`}
+              aria-keyshortcuts={members ? 'ArrowRight Enter' : expanded ? 'ArrowLeft Enter' : undefined}
+              onDoubleClick={() => enterGroup(row)}
+              onClick={event => { if (!busy) event.currentTarget.focus() }}>
+              <span className="process-control-name">
+                <ProcessIcon icon={icons?.catalog === catalog ? icons?.byId.get(row.id) : undefined} />
+                <bdi title={row.name}>{displayName(row)}</bdi>
+              </span>
+              <span>{members ? `${members.length} 个进程` : row.pid}</span>
+              <bdi title={row.path ?? undefined} dir="ltr">{row.path ?? '路径不可用'}</bdi>
+              {members && <ChevronRight aria-hidden size={14} className="process-control-group-chevron" />}
+            </div>
+            })}
           </div>)}
         </div>
       </OverlayScrollbarsComponent>
@@ -306,6 +441,7 @@ export function ProcessControlPage({ client, source, platform, ref, commandTag, 
       </div>}
     </div>
     {confirmation && <ProcessStopDialog target={{ ...confirmation.row, name: displayName(confirmation.row) }} force={confirmation.force}
+      members={confirmation.members}
       stopping={stopping} cancel={dismissConfirmation} confirm={() => void stop()} />}
   </section>
 }

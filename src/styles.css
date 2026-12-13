@@ -3248,6 +3248,29 @@ label,
   font-size: 12px;
 }
 
+.process-control-sort {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+
+.process-control-sort:focus-visible {
+  outline: 2px solid var(--uipilot-ui-ring);
+}
+
+.process-control-section-heading {
+  padding: 8px 10px 4px;
+  color: var(--uipilot-ui-foreground);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .process-control-scroll {
   min-height: 0;
   --result-scrollbar-thumb: var(--uipilot-ui-scrollbar);
@@ -3259,9 +3282,19 @@ label,
 }
 
 .process-control-list [role="option"] {
+  position: relative;
   min-height: 53px;
   border-radius: 6px;
   cursor: default;
+}
+
+.process-control-list [role="option"]:has(.process-control-group-chevron) {
+  padding-inline-end: 32px;
+}
+
+.process-control-group-chevron {
+  position: absolute;
+  inset-inline-end: 10px;
 }
 
 .process-control-list [role="option"] > * {
@@ -3328,6 +3361,7 @@ label,
 }
 
 .process-stop-path { color: var(--uipilot-ui-muted-foreground); overflow-wrap: anywhere; }
+.process-stop-members { max-height: 140px; overflow: auto; margin-block: 8px; padding-inline-start: 24px; }
 .process-control-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 
 .mac-home-body {
