@@ -76,6 +76,10 @@ impl Timers {
         }
         op.result
     }
+    // Called while the matching notification authority serializes new timer calls.
+    pub(super) fn blocks_update(&self, notices: &Arc<Notifications>, id: Option<&str>) -> bool {
+        !Arc::ptr_eq(&self.messages, notices) || self.engine.blocks_update(id)
+    }
     pub(crate) fn focus(&self, focused: bool) {
         if let Some(audio) = self.audio.get() {
             audio.focus(focused);

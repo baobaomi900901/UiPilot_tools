@@ -180,7 +180,9 @@ label,
 .update-notice button { border: 0; background: transparent; color: var(--uipilot-ui-body); font: inherit; cursor: pointer; padding: 3px 6px; border-radius: 6px; }
 .update-notice button:hover { color: var(--uipilot-ui-foreground); background: var(--uipilot-ui-selection); }
 .update-notice button:focus-visible { outline: 2px solid var(--uipilot-ui-primary); }
-.update-notes { max-height: 160px; padding-right: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.update-confirmation .ant-modal-body > p { margin: 8px 0; }
+.update-notes, .official-update-scroll { --result-scrollbar-thumb: var(--uipilot-ui-scrollbar); }
+.update-notes { max-height: min(160px, 36dvh); padding-right: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .launcher-view {
   display: grid;
@@ -2912,18 +2914,21 @@ label,
   color: var(--uipilot-ui-destructive);
 }
 
-.public-plugin-confirmation .ant-modal-container {
+.public-plugin-confirmation .ant-modal-container,
+.update-confirmation .ant-modal-container {
   border: 1px solid var(--uipilot-ui-border);
   border-radius: 10px;
   background: var(--uipilot-ui-surface);
   box-shadow: none;
 }
 
-.public-plugin-confirmation .ant-modal-header {
+.public-plugin-confirmation .ant-modal-header,
+.update-confirmation .ant-modal-header {
   background: transparent;
 }
 
-.public-plugin-confirmation .ant-modal-title {
+.public-plugin-confirmation .ant-modal-title,
+.update-confirmation .ant-modal-title {
   font-size: 16px;
   font-weight: 500;
 }

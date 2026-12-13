@@ -390,7 +390,11 @@ function mountMain(host: HTMLElement, capabilities: HostCapabilities) {
     ...client,
     listenShown: listenPreparedShown(capabilities.platform),
     ...(!capabilities.officialUpdates && {
-      updateStatus: undefined, listenUpdates: undefined, updateAction: undefined, prepareOfficialPluginUpdate: undefined,
+      updateStatus: undefined, listenUpdates: undefined, updateAction: undefined,
+    }),
+    ...(!capabilities.officialUpdates || capabilities.platform !== 'windows' ? { prepareOfficialPluginUpdate: undefined } : {}),
+    ...(!capabilities.officialUpdates && client.macPluginManagement && {
+      macPluginManagement: { ...client.macPluginManagement, prepareOfficialUpdate: undefined },
     }),
   }
   const core = createLauncherCore(launcherClient, undefined, capabilities)

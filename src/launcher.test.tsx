@@ -9737,6 +9737,45 @@ describe('real adapter and startup', () => {
     await act(async () => window.dispatchEvent(new Event('pagehide')))
   }
 
+  it.each([false, true])('exposes keyboard-accessible Mac update notices, plugin management and settings, dark=%s', async dark => {
+    installMatchMedia(dark)
+    const { client, emit } = fakeClient()
+    vi.mocked(client.loadSettings).mockResolvedValue(settingsFixture)
+    const app = { candidateId: 'mac', version: '1.1.0', notes: '修复问题', progress: null, later: false, status: 'ready' as const }
+    const inventory = { revision: '1', plugins: [{ pluginId: 'com.uipilot.notes', name: '笔记', description: null,
+      version: '1.0.0', enabled: true, commands: [{ id: 'default', name: 'notes', defaultName: 'notes',
+        nameOverride: null, favorite: true }], permissions: [], settings: [], values: {} }] }
+    const management = { list: vi.fn(async () => inventory), prepareOfficialUpdate: vi.fn() } as unknown as import('./macos-plugin-management-client').MacPluginManagementClient
+    const updateStatus = vi.fn(async () => ({ revision: 1, currentVersion:'1.0.0', app, automatic:true, message:'', busy:false,
+      plugins:[{...app, candidateId:'notes', pluginId:'com.uipilot.notes', currentVersion:'1.0.0', minimumHostVersion:'0.1.0', switchSource:false}] }))
+    const updateAction = vi.fn(async () => {})
+    const core = createLauncherCore({ ...client, macPluginManagement: management, updateStatus, updateAction },
+      undefined, { ...hostSnapshot('macos'), pluginManagement: true, officialUpdates: true })
+    const view = await mountLauncherView(core)
+    try {
+      await act(async () => { await core.start(); emit(shown('mac-updates')) })
+      expect(view.host.querySelector('.launcher-surface')?.getAttribute('data-color-scheme')).toBe(dark ? 'dark' : 'light')
+      const notices = view.host.querySelectorAll<HTMLButtonElement>('.update-notice button')
+      expect(notices).toHaveLength(3)
+      const input = view.host.querySelector<HTMLInputElement>('input[role=combobox]')!
+      input.focus()
+      const tab = async (element: HTMLElement) => act(async () => {
+        element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      })
+      await tab(input)
+      expect(document.activeElement === notices[0]).toBe(true)
+      await tab(notices[0])
+      expect(document.activeElement === notices[1]).toBe(true)
+      await act(async () => notices[1].click())
+      await vi.waitFor(() => expect(view.host.querySelector('.official-update-list')?.textContent).toContain('笔记'))
+      expect(settingsTab(view.host, '插件').getAttribute('aria-selected')).toBe('true')
+      await activateSettingsTab(view.host, '通用')
+      expect(view.host.querySelector('.update-settings')?.textContent).toContain('UiPilot v1.0.0')
+      expect(updateAction).not.toHaveBeenCalled()
+      expect(client.listPublicPlugins).not.toHaveBeenCalled()
+    } finally { await view.unmount(); core.destroy() }
+  })
+
   it.each(['settings home', 'plugin list'])('drops Mac plugin detail on blur-hide and reentry to %s', async destination => {
     installMatchMedia(false)
     const { client, emit, emitHidden } = fakeClient()

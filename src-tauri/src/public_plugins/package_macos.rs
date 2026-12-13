@@ -542,6 +542,11 @@ pub(super) fn read_archive_profile(path: &Path, host: &PublicPluginHost, mac_htt
     archive_tree(path)?.finish(host, mac_https_candidate)
 }
 fn archive_tree(path: &Path) -> Result<Tree> {
+    archive_tree_bytes(&read_archive_bytes(path)?)
+}
+
+// Read once. Signature matching and ZIP validation both consume this same buffer.
+pub(super) fn read_archive_bytes(path: &Path) -> Result<Vec<u8>> {
     if path.extension().and_then(|s| s.to_str()) != Some("uipilot-plugin") {
         return Err(PublicPackageError::InvalidPackage);
     }
@@ -570,7 +575,18 @@ fn archive_tree(path: &Path) -> Result<Tree> {
     {
         return Err(PublicPackageError::InvalidPackage);
     }
-    let (count, central_start) = zip_preflight::standard_directory(&bytes)?;
+    Ok(bytes)
+}
+pub(super) fn archive_package(
+    bytes: &[u8], host: &PublicPluginHost, candidate: bool, roles: Option<u8>,
+) -> Result<VerifiedPackage> {
+    archive_tree_bytes(bytes)?.finish_with_surfaces(host, candidate && roles.is_none(), roles)
+}
+fn archive_tree_bytes(bytes: &[u8]) -> Result<Tree> {
+    if bytes.len() as u64 > MAX_TOTAL_BYTES {
+        return Err(PublicPackageError::InvalidPackage);
+    }
+    let (count, central_start) = zip_preflight::standard_directory(bytes)?;
     let mut archive = checked(ZipArchive::new(Cursor::new(bytes)))?;
     if archive.len() != count
         || archive.central_directory_start() != central_start as u64

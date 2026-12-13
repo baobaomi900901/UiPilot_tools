@@ -535,11 +535,18 @@ export type ClassifiedTextRecord =
   | { kind: 'ordinaryInput'; control: ControlKey; value: string; inputType: string }
   | { kind: 'compositionBoundary'; control: ControlKey }
 
+export interface OfficialPluginUpdateInput {
+  pluginId: string
+  candidateId: string
+  switchSource: boolean
+  expectedInventoryRevision: string
+}
+
 export interface LauncherClient {
   updateStatus?(): Promise<import('./update-client').UpdateState | null>
   updateAction?(input: import('./update-client').UpdateAction): Promise<void>
   listenUpdates?(handler: () => void): Promise<() => void>
-  prepareOfficialPluginUpdate?(input: {pluginId:string; candidateId:string; switchSource:boolean; expectedInventoryRevision:string}): Promise<PublicPluginPrepareSummary>
+  prepareOfficialPluginUpdate?(input: OfficialPluginUpdateInput): Promise<PublicPluginPrepareSummary>
   macHomeBrowser?: import('./macos-home-browser-client').MacHomeBrowserClient
   beginMacShare?(input: { invocationId: string; feature: MacLanguageFeature; text: string; dark: boolean }): Promise<PluginShareView>
   takeMacShareTranslation?(input: { transferId: string; invocationId: string }): Promise<string>

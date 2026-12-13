@@ -1,5 +1,8 @@
 //! Shared installed-inventory authority for trusted management and runtime binding.
 //! No source evaluation or OS grant; transport execution occurs outside its lock.
+#[path = "official_macos.rs"]
+mod official;
+pub(crate) use official::OfficialPlugins;
 pub(crate) use super::lifecycle_macos::CommandPreference;
 use super::{
     lifecycle_macos::{
@@ -10,7 +13,8 @@ use super::{
         PublicActivationMode, PublicManifestV1, PublicOutputMode, PublicPermission, PublicPlatform,
         PublicPluginHost, PublicSettingV1,
     },
-    package_macos::{read_archive_profile, read_directory_profile, signed_package_surface},
+    official_origin::InstallOrigin,
+    package_macos::{read_directory_profile, signed_package_surface, VerifiedPackage},
     private_file_macos::{ensure_management_root, ensure_private_child},
     settings_values::reconcile_settings,
     share_macos::Source as ShareSource,
@@ -54,6 +58,8 @@ pub(crate) enum Error {
     Conflict,
     Capacity,
     CommitUncertain,
+    PluginInUse,
+    InstallNotCommitted,
     Busy,
 }
 impl Error {
@@ -84,6 +90,8 @@ impl Error {
             Self::Capacity => "pluginManagementCapacity",
             Self::CommitUncertain => "pluginManagementCommitUncertain",
             Self::Busy => "pluginManagementBusy",
+            Self::PluginInUse => "pluginInUse",
+            Self::InstallNotCommitted => "installNotCommitted",
         }
     }
 }
@@ -287,6 +295,7 @@ fn preview_icon_token(token: &str) -> String {
     format!("public-prepare-{}-{}", &token[..16], &token[16..32])
 }
 struct Pending {
+    official: bool,
     refresh: bool,
     readiness: Option<PendingReadiness>,
     token: String,
@@ -633,31 +642,38 @@ impl Management {
             return Ok(None);
         };
         let host = PublicPluginHost::current(PublicPlatform::Macos);
-        let package = match self.signed_surfaces.or(self.main_results_only.then_some(0)) {
-            Some(roles) => super::package_macos::read_signed_surface_source(
-                path, &host, matches!(selection.kind, SourceKind::Directory), roles,
-            ),
-            None => match selection.kind {
-                SourceKind::Archive => read_archive_profile(path, &host, self.network_candidate),
-                SourceKind::Directory => read_directory_profile(path, &host, self.network_candidate),
-            },
-        }
-        .map_err(|error| match error {
-            super::manifest::PublicPackageError::InvalidPackage => Error::InvalidPackage,
-            super::manifest::PublicPackageError::IncompatiblePlatform => Error::IncompatiblePlatform,
-            super::manifest::PublicPackageError::IncompatibleApi => Error::IncompatibleApi,
-            super::manifest::PublicPackageError::UnsupportedPermission => Error::UnsupportedPermission,
-        })?;
+        let (package, origin) = match selection.kind {
+            SourceKind::Archive => {
+                let bytes = super::package_macos::read_archive_bytes(path)
+                    .map_err(|_| Error::InvalidPackage)?;
+                let verified = crate::updates::verified_manual_entry(&bytes);
+                self.archive(&bytes, verified.as_ref())?
+            }
+            SourceKind::Directory => {
+                let package = match self.signed_surfaces.or(self.main_results_only.then_some(0)) {
+                    Some(roles) => super::package_macos::read_signed_surface_source(path, &host, true, roles),
+                    None => read_directory_profile(path, &host, self.network_candidate),
+                }.map_err(official::package_error)?;
+                (package, InstallOrigin::Development)
+            }
+        };
+        self.preview_package(current, package, origin, selection.refresh_target.as_deref(), false).map(Some)
+    }
+    fn preview_package(
+        &mut self, current: Snapshot, package: VerifiedPackage, origin: InstallOrigin,
+        refresh_target: Option<&str>, official: bool,
+    ) -> Result<Preview> {
         if crate::settings::ManagedBuiltinFeature::from_legacy_language_plugin(&package.manifest().plugin_id).is_some() {
             return Err(Error::IncompatiblePlatform);
         }
-        let prepared = self.host.prepare_install(package)?;
+        let mut prepared = self.host.prepare_install(package)?;
+        prepared.origin = origin;
         let manifest = prepared.package().manifest();
         let old = current
             .plugins
             .iter()
             .find(|p| p.plugin_id == manifest.plugin_id);
-        if let Some(target) = &selection.refresh_target {
+        if let Some(target) = refresh_target {
             use super::diagnostics::{Operation, Phase, CommitOutcome};
             let failure = if &manifest.plugin_id != target {
                 Some((Error::RefreshTargetMismatch, super::PublicPluginManagementError::RefreshTargetMismatch))
@@ -713,13 +729,14 @@ impl Management {
             required_permissions: prepared.required_permissions().iter().copied().collect(),
         };
         self.pending = Some(Pending {
-            refresh: selection.refresh_target.is_some(),
+            official,
+            refresh: refresh_target.is_some(),
             readiness: None,
             token,
             expires: Instant::now() + Duration::from_secs(300),
             prepared,
         });
-        Ok(Some(preview))
+        Ok(preview)
     }
     pub(crate) fn selected_archives(&mut self, selection: Selection, paths: &[PathBuf]) -> Result<ArchiveBatch> {
         let revision = selection.revision.to_string();
@@ -759,7 +776,8 @@ impl Management {
         if self.batch.revision != revision { return Err(Error::Stale); }
         let mut item = self.batch.items.remove(token).ok_or(Error::Stale)?;
         if Instant::now() >= item.expires { return Err(Error::Stale); }
-        let fresh = self.host.prepare_install(item.prepared.package().clone())?;
+        let mut fresh = self.host.prepare_install(item.prepared.package().clone())?;
+        fresh.origin = item.prepared.origin.clone();
         if fresh.required_permissions() != item.prepared.required_permissions() { return Err(Error::Stale); }
         item.prepared = fresh;
         self.pending = Some(item);
@@ -826,6 +844,12 @@ impl Management {
         let mut attempt = self.observations.start(&manifest.plugin_id, operation);
         let result = self.host.commit_prepared(pending.prepared, &unique, pending.refresh);
         record_persistence(attempt.take(), &result);
+        // A proven pre-rename failure is local to this item. Keep sibling
+        // consent, windows and active timers only if the pinned file is intact.
+        if pending.official && matches!(result, Err(LifecycleError::Storage | LifecycleError::FavoriteNotSaved))
+            && self.host.management_snapshot().is_ok() {
+            return Err(Error::InstallNotCommitted);
+        }
         result?;
         let snapshot = self.list()?;
         self.batch.revision = snapshot.revision.clone();
@@ -1044,6 +1068,7 @@ pub(crate) struct ManagementState {
     pub(super) panels: Mutex<super::panel_document_macos::PanelDocuments>,
     pub(super) shares: Arc<Mutex<super::share_macos::Shares>>,
     inner: Mutex<Option<Management>>,
+    updating: Arc<AtomicBool>,
     secret_presence: Option<super::runtime_data_macos::SecretPresence>,
     secret_write: Option<SecretWrite>,
     read_bearer: Option<super::network::macos::ReadBearer>,
@@ -1250,11 +1275,16 @@ impl ManagementState {
         let admission = self.with_epoch(root, epoch.clone(), |m| {
             m.expected(revision)?;
             m.activate_batch_item(token, revision)?;
+            let _hold = self.hold_replacement(m, token)?;
+            if m.pending.as_ref().is_some_and(|p| p.token == token && m.host.source_only(&p.prepared)) {
+                return m.finish_commit(token, revision, approved.clone(), None, || true).map(Admission::Complete);
+            }
             let pending = m.pending.as_mut().filter(|p| p.token == token && Instant::now() < p.expires).ok_or(Error::Stale)?;
             let runtime = self.panel_runtime.get().and_then(Weak::upgrade).filter(|r| r.available());
             let manifest = pending.prepared.package().manifest();
             let signed_surface = m.signed_surfaces.and_then(|roles| signed_package_surface(manifest, roles));
             if (m.main_results_only || m.signed_surfaces.is_some()) && signed_surface.is_none() && !manifest.signed_main_result_package() {
+                if pending.official { m.pending = None; }
                 return Err(Error::RuntimeNotReady);
             }
             if pending.refresh || m.network_candidate || signed_surface.is_some() {
@@ -1277,12 +1307,16 @@ impl ManagementState {
                 let ready = runtime.zip(graph).is_some_and(|(runtime, graph)| {
                     runtime.check_staged(token, &graph, profile, &active)
                 });
-                self.with_epoch(root, epoch.clone(), |m| m.finish_commit(token, revision, approved, Some((&active,ready)), || {
-                    // Admission linearizes with page close after all pre-commit checks.
-                    self.epoch.lock().is_ok_and(|page| {
-                        Arc::ptr_eq(&page, &epoch.0) && active.swap(false, Ordering::AcqRel)
+                self.with_epoch(root, epoch.clone(), |m| {
+                    // A window or background task could have started during the unlocked probe.
+                    let _hold = self.hold_replacement(m, token)?;
+                    m.finish_commit(token, revision, approved, Some((&active,ready)), || {
+                        // Admission linearizes with page close after all pre-commit checks.
+                        self.epoch.lock().is_ok_and(|page| {
+                            Arc::ptr_eq(&page, &epoch.0) && active.swap(false, Ordering::AcqRel)
+                        })
                     })
-                }))
+                })
             }
         }
     }
@@ -1378,6 +1412,7 @@ impl ManagementState {
         operation: impl FnOnce(&mut Management) -> Result<T>,
     ) -> Result<T> {
         let mut state = self.inner.lock().map_err(|_| Error::Storage)?;
+        if self.updating.load(Ordering::Acquire) { return Err(Error::Busy); }
         if !self.current_epoch(&epoch.0) {
             return Err(Error::Stale);
         }
@@ -1906,6 +1941,7 @@ impl ManagementState {
         deadline:Instant, current:impl FnOnce() -> bool, attach:impl FnOnce(&InstalledRequest) -> std::result::Result<Retirement, LifecycleError>) -> Result<InstalledRequest> {
         let epoch = self.epoch()?;
         let mut state = self.inner.lock().map_err(|_| Error::Storage)?;
+        if self.updating.load(Ordering::Acquire) { return Err(Error::Busy); }
         let manager = state.as_mut().ok_or(Error::Stale)?;
         if !window && (!self.current_epoch(&epoch.0) || !Arc::ptr_eq(&manager.epoch,&epoch.0) || manager.host.authority_revision() != revision) { return Err(Error::Stale); }
         manager.available_for_change()?;

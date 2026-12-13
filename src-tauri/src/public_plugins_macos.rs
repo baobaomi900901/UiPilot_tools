@@ -184,6 +184,8 @@ pub(crate) mod panel_document_macos;
 #[path = "public_plugins/share_macos.rs"]
 pub(crate) mod share_macos;
 
+#[path = "public_plugins/official_origin.rs"]
+mod official_origin;
 #[path = "public_plugins/management_macos.rs"]
 pub(crate) mod management_macos;
 

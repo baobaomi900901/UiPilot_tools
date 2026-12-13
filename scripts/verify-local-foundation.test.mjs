@@ -251,6 +251,12 @@ test('Host release versions agree while the CLI package version stays independen
   assert.equal(lock.version, root.version);
   assert.equal(lock.packages[''].version, root.version);
   assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, root.version);
+  for (const platform of ['macos', 'windows']) {
+    const override = JSON.parse(read(`src-tauri/tauri.${platform}.conf.json`));
+    assert.equal(override.version ?? root.version, root.version);
+  }
+  assert.equal(read('packages/plugin-cli/src/contracts.ts').match(/PLUGIN_CLI_HOST_VERSION = '([^']+)'/)?.[1], root.version);
+  assert.ok(read(`docs/releases/desktop-business-${root.version}.SHA256SUMS`).trim());
   assert.equal(read('src-tauri/Cargo.toml').match(/\[package\][\s\S]*?\nversion = "([^"]+)"/)?.[1], root.version);
   assert.equal(read('src-tauri/Cargo.lock').match(/name = "uipilot"\nversion = "([^"]+)"/)?.[1], root.version);
   assert.equal(JSON.parse(read('packages/plugin-cli/package.json')).version, '0.1.0');

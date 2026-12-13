@@ -4,6 +4,9 @@ use super::{
     catalog::{self, asset, digest, version, Result, INVALID, MAX_MANIFEST, MAX_PLUGIN, MAX_SETUP},
     commit_guard, eligibility, install, transport, Entry, OfficialArchive, OfficialTarget,
 };
+#[cfg(target_os = "macos")]
+use crate::public_plugins::management_macos::OfficialPlugins as PublicPluginService;
+#[cfg(windows)]
 use crate::public_plugins::PublicPluginService;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -175,6 +178,20 @@ struct Offer {
     size: u64,
     hash: String,
 }
+fn validate_app_asset(repo: &str, v: &str, url: &str) -> Result<()> {
+    #[cfg(windows)]
+    let (tag, name) = (format!("v{v}"), format!("UiPilot_tools_{v}_x64-setup.exe"));
+    #[cfg(target_os = "macos")]
+    let (tag, name) = (
+        format!("macos-v{v}"),
+        format!("UiPilot_{v}_aarch64.app.tar.gz"),
+    );
+    asset(url, repo, &name)?;
+    if url != format!("https://github.com/{repo}/releases/download/{tag}/{name}") {
+        return Err(INVALID);
+    }
+    Ok(())
+}
 impl Offer {
     fn key(&self) -> &str {
         self.target.as_ref().map_or(APP, |t| t.id.as_str())
@@ -188,15 +205,12 @@ impl Offer {
         if version(v)? <= version(CURRENT)? {
             return Ok(None);
         }
-        let entry = &json["platforms"]["windows-x86_64"];
+        let entry = &json["platforms"][super::PLATFORM];
         let url = entry["url"].as_str().ok_or(INVALID)?;
-        asset(url, APP_REPO, "-setup.exe")?;
+        validate_app_asset(APP_REPO, v, url)?;
         let hash = entry["sha256"].as_str().ok_or(INVALID)?;
         let size = entry["size"].as_u64().ok_or(INVALID)?;
-        if url
-            != format!(
-            "https://github.com/{APP_REPO}/releases/download/v{v}/UiPilot_tools_{v}_x64-setup.exe"
-        ) || hash.len() != 64
+        if hash.len() != 64
             || !hash.bytes().all(|b| b.is_ascii_hexdigit())
             || !(1..=MAX_SETUP).contains(&size)
             || entry["signature"].as_str().is_none()
@@ -273,35 +287,13 @@ impl UpdateService {
             return;
         };
         let cache = Cache(path.join("updates"));
-        let automatic = match std::fs::read(cache.0.join("automatic")) {
-            Ok(b) => b == b"1",
-            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
-        };
-        let enabled = !tauri::is_dev()
-            && cfg!(target_arch = "x86_64")
-            && catalog::valid_repo(APP_REPO)
-            && catalog::valid_repo(PLUGIN_REPO)
-            && !APP_KEY.is_empty()
-            && !PLUGIN_KEY.is_empty()
-            && eligibility::eligible(app);
-        let service = Arc::new(Self {
-            app: app.clone(),
-            plugins: plugins.clone(),
-            cache,
-            enabled,
-            status: Mutex::new(Status {
-                automatic,
-                current_version: CURRENT.into(),
-                ..Default::default()
-            }),
-            offers: Default::default(),
-            work: Default::default(),
-            policy: tokio::sync::watch::channel(()).0,
-            interrupt: tokio::sync::watch::channel(()).0,
-            installing: Default::default(),
-        });
+        // Each offline rehearsal has its own ephemeral trust roots. Never reuse
+        // another rehearsal's anti-rollback history or verified installers.
+        #[cfg(all(target_os = "macos", feature = "macos-update-fixture"))]
+        let cache = Cache(cache.0.join(digest(PLUGIN_KEY.as_bytes())));
+        let service = Self::create(app, plugins, cache);
         app.manage(service.clone());
-        if !enabled {
+        if !service.enabled {
             return;
         }
         tauri::async_runtime::spawn(async move {
@@ -317,6 +309,37 @@ impl UpdateService {
                 tokio::time::sleep(Duration::from_secs(if failed { 1800 } else { 21600 })).await;
             }
         });
+    }
+    fn create(app: &AppHandle, plugins: &Arc<PublicPluginService>, cache: Cache) -> Arc<Self> {
+        let automatic =
+            match crate::atomic_file::read_optional_bounded(&cache.0.join("automatic"), 1) {
+                Ok(Some(b)) => b == b"1",
+                Ok(None) => true,
+                Err(_) => false,
+            };
+        let enabled = !tauri::is_dev()
+            && super::SUPPORTED
+            && catalog::valid_repo(APP_REPO)
+            && catalog::valid_repo(PLUGIN_REPO)
+            && !APP_KEY.is_empty()
+            && !PLUGIN_KEY.is_empty()
+            && eligibility::eligible(app);
+        Arc::new(Self {
+            app: app.clone(),
+            plugins: plugins.clone(),
+            cache,
+            enabled,
+            status: Mutex::new(Status {
+                automatic,
+                current_version: CURRENT.into(),
+                ..Default::default()
+            }),
+            offers: Default::default(),
+            work: Default::default(),
+            policy: tokio::sync::watch::channel(()).0,
+            interrupt: tokio::sync::watch::channel(()).0,
+            installing: Default::default(),
+        })
     }
     pub(crate) fn enabled(&self) -> bool {
         self.enabled
@@ -346,6 +369,12 @@ impl UpdateService {
         cache::write(&path, bytes)?;
         *DIRECTORY.write().unwrap() = next.plugins.clone();
         Ok(next.plugins)
+    }
+    fn targets(&self) -> Result<Vec<OfficialTarget>> {
+        #[cfg(windows)]
+        return Ok(self.plugins.official_targets());
+        #[cfg(target_os = "macos")]
+        self.plugins.checked_official_targets()
     }
     fn read_plugin(&self, t: &OfficialTarget) -> Result<(Offer, OfficialArchive)> {
         let (record, bytes) = self.cache.read(&t.id, MAX_PLUGIN)?;
@@ -388,8 +417,7 @@ impl UpdateService {
             return Err(STALE);
         }
         let target = self
-            .plugins
-            .official_targets()
+            .targets()?
             .into_iter()
             .find(|t| t.id == plugin_id && t.bound != switch_source)
             .ok_or(STALE)?;
@@ -424,10 +452,18 @@ impl UpdateService {
             }
         }
         match self.read_app() {
-            Ok((offer, _, _, _)) => self.remember(offer),
+            Ok((offer, _, _bytes, _)) => {
+                #[cfg(target_os = "macos")]
+                // Keep the package on disk if staging fails temporarily (e.g. low space).
+                if super::macos::preflight(&self.app, &offer.view.version, &_bytes).is_ok() {
+                    self.remember(offer);
+                }
+                #[cfg(windows)]
+                self.remember(offer);
+            }
             Err(_) => self.cache.remove(APP),
         }
-        for target in self.plugins.official_targets() {
+        for target in self.targets().unwrap_or_default() {
             if let Ok((offer, _)) = self.read_plugin(&target) {
                 self.remember(offer);
             } else {
@@ -449,7 +485,7 @@ impl UpdateService {
         if !self.enabled {
             return;
         }
-        let targets = self.plugins.official_targets();
+        let Ok(targets) = self.targets() else { return };
         let mut offers = self.offers.lock().unwrap();
         offers.retain(|_, o| {
             if let Some(target) = &o.target {
@@ -469,8 +505,8 @@ impl UpdateService {
     }
     async fn check(&self) -> Vec<Offer> {
         let (app_feed, plugin_feed) = tokio::join!(
-            transport::manifest(APP_REPO, "latest.json"),
-            transport::manifest(PLUGIN_REPO, "plugins.json")
+            transport::manifest(APP_REPO, super::APP_FEED),
+            transport::manifest(PLUGIN_REPO, super::PLUGIN_FEED)
         );
         let app_published = matches!(app_feed, Ok(Some(_)));
         let mut offers = vec![];
@@ -488,7 +524,7 @@ impl UpdateService {
                 let Some(bytes) = raw else { return Ok(()) };
                 let entries = self.accept_catalog(&bytes)?;
                 let manifest = Arc::new(bytes);
-                for target in self.plugins.official_targets() {
+                for target in self.targets()? {
                     if let Some(entry) = entries.iter().find(|e| e.plugin_id == target.id) {
                         offers.extend(Offer::plugin(manifest.clone(), entry, target)?);
                     }
@@ -547,6 +583,14 @@ impl UpdateService {
         if digest(&payload) != offer.hash {
             return Err("更新包校验失败");
         }
+        #[cfg(target_os = "macos")]
+        if offer.target.is_none() {
+            // Don't evict an earlier verified installer for a wrong-team or broken bundle.
+            let raw = serde_json::from_slice(&offer.manifest).map_err(|_| INVALID)?;
+            app_signature::verify(&self.app, APP_KEY, &raw, &payload)
+                .map_err(|_| "更新签名无效")?;
+            super::macos::preflight(&self.app, &offer.view.version, &payload)?;
+        }
         let _lease = commit_guard().map_err(|_| BUSY)?;
         if let Some(t) = &offer.target {
             let directory = catalog::verify(&offer.manifest, PLUGIN_KEY, PLUGIN_REPO)?;
@@ -555,22 +599,25 @@ impl UpdateService {
                 .iter()
                 .find(|e| e.plugin_id == t.id)
                 .ok_or(STALE)?;
-            if !self.plugins.official_targets().contains(t)
+            if !self.targets()?.contains(t)
                 || !self.plugins.validate_official_archive(&payload, entry)
             {
                 return Err(STALE);
             }
         } else {
-            let raw = serde_json::from_slice(&offer.manifest).map_err(|_| INVALID)?;
-            app_signature::verify(&self.app, APP_KEY, &raw, &payload)
-                .map_err(|_| "更新签名无效")?;
+            #[cfg(windows)]
+            {
+                let raw = serde_json::from_slice(&offer.manifest).map_err(|_| INVALID)?;
+                app_signature::verify(&self.app, APP_KEY, &raw, &payload)
+                    .map_err(|_| "更新签名无效")?;
+            }
         }
         if epoch.is_some_and(|e| self.status.lock().unwrap().epoch != e) {
             return Err("已停止自动下载");
         }
         let meta = Record {
             schema: 1,
-            platform: "windows-x86_64".into(),
+            platform: super::PLATFORM.into(),
             version: offer.view.version.clone(),
             completed_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -728,7 +775,11 @@ impl UpdateService {
         }
         meta.attempted = true;
         self.cache.save(APP, &meta, &bytes)?;
-        install::install(&self.app, APP_KEY, &json, &bytes).map_err(|_| "安装未完成，可稍后重试")
+        #[cfg(windows)]
+        return install::install(&self.app, APP_KEY, &json, &bytes)
+            .map_err(|_| "安装未完成，可稍后重试");
+        #[cfg(target_os = "macos")]
+        install::install(&self.app, APP_KEY, &json, &bytes)
     }
 }
 
@@ -795,6 +846,30 @@ pub(crate) async fn update_action(window: tauri::WebviewWindow, input: Action) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_platform_asset_at_the_exact_version_tag_can_be_downloaded() {
+        let repo = "org/releases";
+        let win="https://github.com/org/releases/releases/download/v2.3.1/UiPilot_tools_2.3.1_x64-setup.exe";
+        let mac="https://github.com/org/releases/releases/download/macos-v2.3.1/UiPilot_2.3.1_aarch64.app.tar.gz";
+        let (own, foreign) = if cfg!(windows) {
+            (win, mac)
+        } else {
+            (mac, win)
+        };
+        assert!(validate_app_asset(repo, "2.3.1", own).is_ok());
+        for bad in [
+            foreign.to_string(),
+            own.replace("org/", "other/"),
+            own.replace("2.3.1", "2.3.2"),
+            format!("{own}?token=unexpected"),
+        ] {
+            assert!(validate_app_asset(repo, "2.3.1", &bad).is_err());
+        }
+        let current = serde_json::json!({"version":CURRENT});
+        assert!(Offer::app(Arc::new(serde_json::to_vec(&current).unwrap()))
+            .unwrap()
+            .is_none());
+    }
     #[test]
     fn newer_download_preserves_ready_app_or_plugin_until_verified() {
         for plugin_id in ["", "plugin"] {
@@ -889,13 +964,17 @@ mod tests {
                     .iter()
                     .any(|p| p == permission)
                 {
-                    assert_eq!(path.file_name().unwrap(), "main.json");
+                    assert!(matches!(
+                        path.file_name().and_then(|n| n.to_str()),
+                        Some("main.json" | "macos-main.json")
+                    ));
+                    assert!(cap.get("remote").is_none());
                     assert_eq!(cap["webviews"], serde_json::json!(["main"]));
                     count += 1;
                 }
             }
         }
-        assert_eq!(count, 3);
+        assert_eq!(count, 6);
     }
     #[test]
     fn interrupt_preserves_ready_package_and_resets_partial_download() {
@@ -933,4 +1012,43 @@ mod tests {
         drop(lease);
         assert!(crate::updates::commit_guard().is_ok());
     }
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-update-fixture"))]
+#[path = "fixture_plugins.rs"]
+mod fixture_plugins;
+
+#[cfg(all(target_os = "macos", feature = "macos-update-fixture"))]
+pub(super) async fn verify_fixture(app: &AppHandle, root: std::path::PathBuf) -> Result<()> {
+    use crate::public_plugins::management_macos::ManagementState;
+    let state = Arc::new(ManagementState::default());
+    let plugins = Arc::new(PublicPluginService::new(state, root.clone()));
+    let fresh = || UpdateService::create(app, &plugins, Cache(root.join("isolated")));
+    let service = fresh();
+    if !service.enabled() {
+        return Err("隔离应用未通过签名、架构、安装位置或更新配置预检");
+    }
+    service.run(None).await?;
+    let state = service.snapshot().ok_or(INVALID)?;
+    if let Some(error) = state.app_error.or(state.plugin_error) {
+        return Err(error);
+    }
+    if CURRENT == "1.0.1" && state.app.is_none() && state.message == "当前已是最新版本" {
+        return Ok(());
+    }
+    let ready = state
+        .app
+        .filter(|c| c.status == "ready" && c.version == "1.0.1")
+        .ok_or("未找到已下载的测试更新")?;
+    fixture_plugins::verify(app).await?;
+    let recovered = fresh();
+    recovered.recover();
+    if !recovered
+        .snapshot()
+        .is_some_and(|s| s.ready(&ready.candidate_id))
+    {
+        return Err("离线恢复失败");
+    }
+    let (_, _, bytes, manifest) = recovered.read_app()?;
+    super::fixture::install_copy(app, APP_KEY, manifest, &bytes)
 }

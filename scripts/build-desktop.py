@@ -29,8 +29,14 @@ BUILD_OUTPUT = ContextVar("build_output", default=None)
 
 def run(*args, env=None, cwd=None, stage, capture=False):
     cwd = ROOT if cwd is None else cwd
-    env = without_secrets(env)
     output = BUILD_OUTPUT.get()
+    if sys.platform == "win32" and output is not None and env is None:
+        # The Windows job runner requires inherited stdio and environment.
+        # Strip release credentials for the lifetime of that child, too.
+        from release_batch import build_scope
+        with build_scope():
+            return (output.capture if capture else output.run)(args, cwd=cwd, stage=stage)
+    env = without_secrets(env)
     if capture:
         if output is None:
             return subprocess.check_output(args, cwd=cwd, env=env, text=True)
@@ -43,7 +49,11 @@ def run(*args, env=None, cwd=None, stage, capture=False):
 
 
 def mac_build_environment():
-    env = os.environ.copy()
+    env = without_secrets()
+    for key in ("UIPILOT_APP_RELEASE_REPO", "UIPILOT_PLUGIN_RELEASE_REPO",
+                "UIPILOT_APP_UPDATE_PUBKEY", "UIPILOT_PLUGIN_UPDATE_PUBKEY"):
+        if key in env:
+            env[key] = env[key].strip()
     cache = Path.home() / "Library/Caches/UiPilotBuild"
     original_path = env.setdefault("PATH", os.defpath)
     cargo_home = Path(env.get("CARGO_HOME") or Path.home() / ".cargo")
@@ -78,7 +88,7 @@ def build_mac(reviewed_app, version, component_mode=None, *, display_version=Non
     return build_mac_host(reviewed_app, version, component_mode, display_version=display_version)
 
 
-def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, *, display_version):
+def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, *, display_version, distribution_staging=None):
     cache = ROOT / "artifacts/provider-build/mac-acc"
     current = cache / "current.json"
     source_build = None
@@ -134,7 +144,7 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, 
             local_runtime = ["--cef-archive", (ROOT / Path(archive).expanduser()).resolve(strict=True),
                              "--cmake", (ROOT / Path(cmake).expanduser()).resolve(strict=True)]
     env = mac_build_environment()
-    parent = OUTPUT / "macos"
+    parent = distribution_staging or OUTPUT / "macos"
     parent.mkdir(parents=True, exist_ok=True)
     if inputs:
         # The existing builder verifies the upstream manifest, embedded helpers and signature.
@@ -158,8 +168,11 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, 
             print("可将此 App 拖入「应用程序」后使用。")
         return destination / "UiPilot_tools.app"
 
+    features = "macos-screenshot-preview,macos-find-preview"
+    if distribution_staging is not None:
+        features += ",macos-plugin-signed-presentation"
     run("node", "scripts/platform-launcher.mjs", "tauri", "build", "--bundles", "app",
-        "--features", "macos-screenshot-preview,macos-find-preview",
+        "--features", features,
         "--config", "src-tauri/tauri.macos-screenshot.conf.json",
         "--config", "src-tauri/tauri.macos-find-documents.conf.json",
         "--config", json.dumps({"version": version}), "--", "--locked", env=env, stage="构建并签名 Mac App")
@@ -194,10 +207,11 @@ def menu_targets(host):
     elif host == "darwin":
         targets.append(("macos", "打包 Mac 程序主体"))
     targets.append(("plugins", "打包插件"))
-    if host == "win32":
-        targets.extend([("prepare-app", "准备发布 Windows Setup"),
-                        ("prepare-plugins", "准备发布官方插件"),
-                        ("publish", "公开已准备的批次"), ("resume", "继续未完成的批次")])
+    if host in ("win32", "darwin"):
+        app = "准备发布 Windows Setup" if host == "win32" else "准备发布 Mac 正式版（签名和公证）"
+        targets.extend([("prepare-app", app), ("prepare-plugins", "准备发布官方插件"),
+                        ("inspect", "检查本地批次附件"), ("publish", "公开已准备的批次"),
+                        ("resume", "继续未完成的批次")])
     return targets
 
 
@@ -323,11 +337,11 @@ def main(argv=None):
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ("prepare", "publish", "resume"):
+    if argv and argv[0] in ("prepare", "inspect", "publish", "resume"):
         from release_batch import dispatch
         return dispatch(argv, ROOT, build_plugins, menu)
     parser = argparse.ArgumentParser(description="构建 UiPilot 主程序或双平台插件",
-                                     epilog="Windows 发布操作：prepare、publish、resume，使用各命令 --help 查看参数")
+                                     epilog="发布操作：prepare、inspect、publish、resume，使用各命令 --help 查看参数")
     parser.add_argument("target", nargs="?", choices=("windows", "macos", "plugins"))
     parser.add_argument("--source", type=Path, help="仅打包此插件目录（包含 plugin.json）")
     parser.add_argument("--reviewed-g0-app", type=Path, help="从已审核的 Mac App 嵌入截图元素探测组件")

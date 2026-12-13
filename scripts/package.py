@@ -20,7 +20,9 @@ OVERRIDES = {"CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "TAURI_CONFIG", "TAURI_CO
              "TAURI_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"}
 RELEASE_SECRETS = {"GH_TOKEN", "GITHUB_TOKEN", "TAURI_SIGNING_PRIVATE_KEY",
                    "TAURI_SIGNING_PRIVATE_KEY_PATH", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
-                   "UIPILOT_PLUGIN_SIGNING_KEY_FILE"}
+                   "UIPILOT_PLUGIN_SIGNING_KEY_FILE", "APPLE_PASSWORD", "APPLE_ID",
+                   "APPLE_API_KEY_PATH", "APPLE_API_KEY", "APPLE_API_ISSUER", "APPLE_TEAM_ID",
+                   "APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY"}
 VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?"
 
 
@@ -381,14 +383,14 @@ def main():
     if sys.version_info < (3, 10):
         print("请安装 Python 3.10 或更新版本。")
         return 1
-    if os.name != "nt":
-        print("当前 Setup 打包流程需要 Windows。")
-        return 1
-    if len(sys.argv) == 3 and sys.argv[1] == "--worker":
+    if os.name == "nt" and len(sys.argv) == 3 and sys.argv[1] == "--worker":
         return worker(Path(sys.argv[2]).absolute())
     parser = argparse.ArgumentParser(description='UiPilot 终端交互打包工具')
     parser.add_argument('--verbose', action='store_true', help='同时显示完整构建输出')
     args = parser.parse_args()
+    if os.name != "nt":
+        print("当前 Setup 打包流程需要 Windows。")
+        return 1
     try:
         selected = choose_package(ROOT)
         return execute(new_run(ROOT, *selected), verbose=args.verbose) if selected else 0

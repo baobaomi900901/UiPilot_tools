@@ -21,7 +21,7 @@ class DeliveryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()  # Darwin temporary directories often start at /var (a system symlink).
         self.app = LocalHub("test/app")
         self.plugins = LocalHub("test/plugins")
         self.store = self.root / "store"
@@ -100,9 +100,9 @@ class DeliveryTests(unittest.TestCase):
                 patch.object(release, "build_setup", self.setup_sample):
             directory = release.prepare(self.root, self.store, hub, args, self.pack)
         batch = github.load(directory)
-        self.assertEqual(github.advance(hub, directory, batch), "draft")
+        self.assertEqual(release.advance(hub, directory, batch), "draft")
         release.verify_batch(directory, github.load(directory))
-        self.assertEqual(github.advance(hub, directory, batch, True), "latest")
+        self.assertEqual(release.advance(hub, directory, batch, True), "latest")
         return directory
 
     def test_repository_archives_match_the_signed_catalog(self):

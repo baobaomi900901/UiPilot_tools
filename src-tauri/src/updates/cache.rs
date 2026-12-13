@@ -1,10 +1,7 @@
 use super::catalog::{digest, Result, MAX_MANIFEST};
 use crate::atomic_file;
 use serde::{Deserialize, Serialize};
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 const DAMAGED: &str = "更新缓存无效";
 const IO: &str = "无法保存或读取更新缓存";
@@ -45,7 +42,7 @@ fn decode(frame: &[u8], limit: u64) -> Result<(Record, &[u8])> {
     let bytes = &frame[4 + len..];
     if bytes.is_empty()
         || header.schema != 1
-        || header.platform != "windows-x86_64"
+        || header.platform != super::PLATFORM
         || header.size != bytes.len() as u64
         || header.completed_at == 0
         || bytes.len() as u64 > limit
@@ -63,8 +60,15 @@ impl Cache {
     // Atomic writes name their sibling files <target>.temp-<pid>-<sequence>.
     // Other installed copies may share the cache. Leave live or unknown owners alone.
     pub(super) fn clean_abandoned(&self, exited: impl Fn(u32) -> bool) {
+        #[cfg(windows)]
         use std::os::windows::fs::MetadataExt;
+        #[cfg(windows)]
         use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        #[cfg(target_os = "macos")]
+        if !self.0.symlink_metadata().is_ok_and(|dir| dir.is_dir()) {
+            return;
+        }
+        #[cfg(windows)]
         if !self.0.symlink_metadata().is_ok_and(|dir| {
             dir.is_dir() && dir.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
         }) {
@@ -115,13 +119,22 @@ impl Cache {
             .map_err(|_| IO)
     }
     pub fn read(&self, key: &str, limit: u64) -> Result<(Record, Vec<u8>)> {
-        let file = std::fs::File::open(self.file(key)).map_err(|_| IO)?;
-        let mut frame = Vec::new();
         let max = 4 + HEADER_LIMIT as u64 + limit;
-        if file.metadata().map_err(|_| IO)?.len() > max {
-            return Err(DAMAGED);
-        }
-        file.take(max + 1).read_to_end(&mut frame).map_err(|_| IO)?;
+        #[cfg(target_os = "macos")]
+        let mut frame = atomic_file::read_optional_bounded(&self.file(key), max as usize)
+            .map_err(|_| IO)?
+            .ok_or(IO)?;
+        #[cfg(windows)]
+        let mut frame = {
+            use std::io::Read;
+            let file = std::fs::File::open(self.file(key)).map_err(|_| IO)?;
+            let mut frame = Vec::new();
+            if file.metadata().map_err(|_| IO)?.len() > max {
+                return Err(DAMAGED);
+            }
+            file.take(max + 1).read_to_end(&mut frame).map_err(|_| IO)?;
+            frame
+        };
         let (record, bytes) = decode(&frame, limit)?;
         let offset = frame.len() - bytes.len();
         frame.drain(..offset);
@@ -131,6 +144,18 @@ impl Cache {
         let _ = std::fs::remove_file(self.file(key));
     }
 }
+#[cfg(target_os = "macos")]
+pub(super) fn owner_exited(pid: u32) -> bool {
+    // Signal 0 only checks existence. EPERM and unknown failures retain the file.
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    pid > 0
+        && unsafe { libc::kill(pid, 0) } == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(windows)]
 pub(super) fn owner_exited(pid: u32) -> bool {
     use windows::Win32::{
         Foundation::{CloseHandle, ERROR_INVALID_PARAMETER},
@@ -155,7 +180,10 @@ mod tests {
     use super::*;
     #[test]
     fn clean_only_abandoned_atomic_update_files() {
-        let path = std::env::temp_dir().join(format!("uipilot-orphans-{}", std::process::id()));
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("uipilot-orphans-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         let cache = Cache(path.clone());
         let interrupted = cache.file("app").with_extension("ready.temp-8102-1");
@@ -182,7 +210,7 @@ mod tests {
         let bytes = b"signed package";
         let meta = Record {
             schema: 1,
-            platform: "windows-x86_64".into(),
+            platform: super::super::PLATFORM.into(),
             version: "1.2.3".into(),
             completed_at: 1,
             size: bytes.len() as u64,
@@ -193,7 +221,10 @@ mod tests {
         };
         let mut frame = encode_header(&meta).unwrap();
         frame.extend_from_slice(bytes);
-        let path = std::env::temp_dir().join(format!("uipilot-cache-test-{}", std::process::id()));
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("uipilot-cache-test-{}", std::process::id()));
         let cache = Cache(path.clone());
         cache.save("item", &meta, bytes).unwrap();
         assert!(cache

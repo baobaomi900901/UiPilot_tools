@@ -4,16 +4,38 @@ use super::{delayed_messages::{DelayedMessageRegistration,DelayedMessageSchedule
 use crate::macos_messages::Messages;
 use serde_json::Value;
 use std::{collections::BTreeMap,sync::{Arc,Mutex},time::Instant};
+#[derive(Default)]
+struct NotificationState {
+    allowed: BTreeMap<String,(u64,String)>,
+    // Keep claimed tickets until delivery too. A worker may have already popped
+    // the last queued item without persisting its notification yet.
+    scheduled: BTreeMap<u64, String>,
+    update: Option<UpdateScope>,
+}
+enum UpdateScope { Application, Plugin(String) }
+impl UpdateScope {
+    fn covers(&self, id: &str) -> bool {
+        match self { Self::Application => true, Self::Plugin(plugin) => plugin == id }
+    }
+}
+
+pub(super) struct UpdateHold(Arc<Notifications>);
+impl Drop for UpdateHold {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.state.lock() { state.update = None; }
+    }
+}
+
 pub(crate) struct Notifications {
     pub(super) timer_retire:std::sync::OnceLock<Box<dyn Fn(&str,u64) + Send + Sync>>,
-    allowed:Mutex<BTreeMap<String,(u64,String)>>,
+    state:Mutex<NotificationState>,
     scheduler:Arc<DelayedMessageScheduler>,
     messages:Arc<Messages>,
     changed:Box<dyn Fn(Value,&str,&str) + Send + Sync>,
 }
 impl Notifications {
     pub(crate) fn new(messages:Arc<Messages>, changed:impl Fn(Value,&str,&str) + Send + Sync + 'static)->Arc<Self>{
-        Arc::new(Self {timer_retire:Default::default(),allowed:Default::default(),scheduler:Default::default(),messages,changed:Box::new(changed)})
+        Arc::new(Self {timer_retire:Default::default(),state:Default::default(),scheduler:Default::default(),messages,changed:Box::new(changed)})
     }
     pub(crate) fn start(self:&Arc<Self>)->bool {
         let weak=Arc::downgrade(self);
@@ -21,29 +43,44 @@ impl Notifications {
     }
     pub(crate) fn shutdown(&self){self.scheduler.shutdown();}
     pub(super) fn available(&self)->bool{self.messages.available()}
+    pub(super) fn hold_for_update(
+        self: &Arc<Self>, plugin: Option<&str>, timers: Option<&super::timer_macos::Timers>,
+    ) -> Option<UpdateHold> {
+        let scope = plugin.map_or(UpdateScope::Application, |id| UpdateScope::Plugin(id.into()));
+        let mut state = self.state.lock().ok()?;
+        if state.update.is_some() || state.scheduled.values().any(|id| scope.covers(id))
+            || timers.is_some_and(|t| t.blocks_update(self, plugin)) {
+            return None;
+        }
+        state.update = Some(scope);
+        Some(UpdateHold(self.clone()))
+    }
     pub(super) fn with_generation<T>(&self,id:&str,generation:u64,f:impl FnOnce(&str)->T)->Option<T>{
-        let allowed=self.allowed.lock().ok()?;
-        let (_,name)=allowed.get(id).filter(|(g,_)|*g==generation)?;
+        let state=self.state.lock().ok()?;
+        if state.update.as_ref().is_some_and(|s|s.covers(id)) { return None; }
+        let (_,name)=state.allowed.get(id).filter(|(g,_)|*g==generation)?;
         Some(f(name))
     }
     pub(super) fn persist(&self,id:&str,name:&str,text:&str)->Option<Value>{self.messages.publish(id,name,text).ok()}
     pub(super) fn dispatch(&self,event:Value,name:&str,text:&str){(self.changed)(event,name,text);}
     pub(super) fn authorize(&self,id:&str,generation:u64,name:&str) {
-        if let Ok(mut allowed)=self.allowed.lock() {
-            allowed.insert(id.into(),(generation,name.into()));
+        if let Ok(mut state)=self.state.lock() {
+            state.allowed.insert(id.into(),(generation,name.into()));
         }
     }
     pub(super) fn revoke(&self,id:&str) {
-        if let Ok(mut allowed)=self.allowed.lock(){
-            if let Some((generation,_))=allowed.remove(id){
+        if let Ok(mut state)=self.state.lock(){
+            if let Some((generation,_))=state.allowed.remove(id){
                 if let Some(retire)=self.timer_retire.get(){ retire(id,generation); }
             }
+            state.scheduled.retain(|_,plugin| plugin!=id);
             let _=self.scheduler.cancel_plugin(id);
         }
     }
     pub(super) fn submit(&self,context:&PluginRequestContext,delay:bool,input:&Value,used:&mut bool)->Result<(),&'static str>{
-        let allowed=self.allowed.lock().map_err(|_|"messageStoreUnavailable")?;
-        let (_, name)=allowed.get(&context.plugin_id).filter(|(g,_)|*g==context.plugin_generation).ok_or("permissionDenied")?;
+        let mut state=self.state.lock().map_err(|_|"messageStoreUnavailable")?;
+        if state.update.as_ref().is_some_and(|s|s.covers(&context.plugin_id)) { return Err("permissionDenied"); }
+        let (_, name)=state.allowed.get(&context.plugin_id).filter(|(g,_)|*g==context.plugin_generation).ok_or("permissionDenied")?;
         let input=input.as_object().filter(|v|v.keys().all(|k|k=="content" || delay && k=="delayMs")).ok_or("invalidNotification")?;
         let content=input.get("content").and_then(Value::as_str).filter(|s|!s.trim().is_empty() && s.chars().count()<=500 && !s.chars().any(char::is_control)).ok_or("invalidNotification")?;
         if delay {
@@ -53,9 +90,10 @@ impl Notifications {
             let start = Instant::now();
             #[cfg(feature="macos-plugin-local-qa")]
             let stamp = crate::local_window_timing::now();
-            self.scheduler.schedule(DelayedMessageRegistration{plugin_id:context.plugin_id.clone(),plugin_generation:context.plugin_generation,
+            let ticket = self.scheduler.schedule(DelayedMessageRegistration{plugin_id:context.plugin_id.clone(),plugin_generation:context.plugin_generation,
                 activation_id:context.plugin_generation,plugin_name_snapshot:name.clone(),request_id:context.request_id.clone(),content:content.into(),delay_ms:ms},start)
                 .map_err(|e|match e {DelayedMessageScheduleError::InvalidDelay=>"invalidDelay",DelayedMessageScheduleError::LimitExceeded=>"scheduleLimitExceeded",_=>"messageStoreUnavailable"})?;
+            state.scheduled.insert(ticket, context.plugin_id.clone());
             #[cfg(feature="macos-plugin-local-qa")]
             if crate::local_window_timing::scheduling(&context.request_id) {
                 crate::local_window_timing::at(stamp,"notificationScheduled",serde_json::json!({
@@ -66,17 +104,18 @@ impl Notifications {
             if *used {return Err("alreadyPublished");}
             let event=self.messages.publish(&context.plugin_id,name,content).map_err(|_|"messageStoreUnavailable")?;
             let name=name.clone();
-            drop(allowed);
+            drop(state);
             (self.changed)(event,&name,content);
         }
         *used=true;
         Ok(())
     }
     fn deliver(&self,message:ScheduledPluginMessage) {
-        let Ok(allowed)=self.allowed.lock() else{return};
-        if !self.scheduler.is_current(&message) || !allowed.get(&message.plugin_id).is_some_and(|(g,_)| *g==message.plugin_generation){return;}
+        let Ok(mut state)=self.state.lock() else{return};
+        state.scheduled.remove(&message.schedule_id);
+        if !self.scheduler.is_current(&message) || !state.allowed.get(&message.plugin_id).is_some_and(|(g,_)| *g==message.plugin_generation){return;}
         let event=self.messages.publish(&message.plugin_id,&message.plugin_name_snapshot,&message.content);
-        drop(allowed);
+        drop(state);
         if let Ok(event)=event {
             #[cfg(feature="macos-plugin-local-qa")]
             if let Some(start)=message.timing_start {
@@ -156,4 +195,30 @@ fn message_validation_limits_one_success_per_request_and_revocation_retires_clai
     notices.authorize(&ctx.plugin_id,2,"Example");
     notices.deliver(claimed);
     assert_eq!(notices.messages.publish("com.example.test","示例","next").unwrap()["revision"],"2");
+}
+
+#[test]
+fn official_macos_scheduled_message_blocks_updates_until_persisted_even_when_claimed() {
+    use std::time::Duration;
+    let temp = crate::public_plugins::PluginTestDirectory::new();
+    let host = Notifications::new(Arc::new(Messages::load(temp.root())), |_, _, _| {});
+    let ctx = PluginRequestContext {
+        plugin_id: "com.uipilot.pomodoro".into(),
+        plugin_generation: 1,
+        request_id: "public-request-0000000000000001".into(),
+    };
+    host.authorize(&ctx.plugin_id, 1, "Timer");
+    let schedule = || host.submit(&ctx, true, &serde_json::json!({"content":"Done","delayMs":1000}), &mut false);
+    schedule().unwrap();
+    assert!(host.hold_for_update(None, None).is_none());
+    let ticket = host.scheduler.claim_due(Instant::now()+Duration::from_secs(10)).unwrap().unwrap();
+    assert!(host.hold_for_update(Some(&ctx.plugin_id),None).is_none());
+    drop(host.hold_for_update(Some("com.uipilot.notes"), None).unwrap());
+    host.deliver(ticket);
+    let hold = host.hold_for_update(None,None).unwrap();
+    assert!(schedule().is_err());
+    drop(hold);
+    schedule().unwrap();
+    host.revoke(&ctx.plugin_id);
+    assert!(host.hold_for_update(None,None).is_some());
 }

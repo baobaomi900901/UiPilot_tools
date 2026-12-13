@@ -2,6 +2,7 @@
 //! One atomic inventory is authoritative for code, settings and consent.
 use super::{
     manifest::{PublicPermission, PublicPlatform, PublicPluginHost},
+    official_origin::InstallOrigin,
     package_macos::{restore_snapshot, VerifiedPackage},
     private_file_macos::{FileError, FileKind, PrivateFile, PrivateRoot},
     request_contract::PluginRequestContext,
@@ -76,6 +77,8 @@ impl CredentialGrant {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InstalledDocument {
+    #[serde(default, skip_serializing_if = "InstallOrigin::legacy")]
+    origin: InstallOrigin,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cleanup_pending: bool,
     package: Value,
@@ -115,6 +118,7 @@ impl Default for Inventory {
 }
 /// Host-issued, single-consumption consent token. Never deserialized from RPC.
 pub(crate) struct PreparedInstall {
+    pub(super) origin: InstallOrigin,
     owner: Arc<()>,
     revision: u64,
     expires: Instant,
@@ -447,6 +451,35 @@ impl MacPluginLifecycle {
                 .then(|| (id.clone(), (row.generation, granted(PublicPermission::ClipboardHistoryCopy))))
         }).collect()
     }
+    pub(super) fn official_targets(&mut self) -> Result<Vec<crate::updates::OfficialTarget>> {
+        self.current()?;
+        Ok(self.document.plugins.iter().filter_map(|(id, entry)| {
+            if entry.cleanup_pending { return None; }
+            let package = self.packages.get(id)?;
+            entry.origin.target(id, &package.manifest().version, entry.generation, package.digest())
+        }).collect())
+    }
+
+    pub(super) fn source_only(&self, prepared: &PreparedInstall) -> bool {
+        let id = &prepared.package.manifest().plugin_id;
+        matches!(prepared.origin, InstallOrigin::Official { .. })
+            && prepared.required.is_empty()
+            && self.document.plugins.get(id).is_some_and(|old| old.enabled
+                && !old.cleanup_pending && old.fault.is_none()
+                && self.packages.get(id).is_some_and(|package| {
+                    package.digest() == prepared.package.digest()
+                        && old.origin.target(id, &package.manifest().version, old.generation, package.digest())
+                            .is_some_and(|current| !current.bound)
+                }))
+    }
+
+    pub(super) fn active_for_update(&self, id: Option<&str>) -> bool {
+        // An inventory change would also retire any shared request or
+        // not-yet-confirmed window, regardless of the plugin being replaced.
+        self.retirement.is_some() || self.window_lanes.iter().any(|(plugin, (lane, _, _))|
+            id.is_none_or(|id| id == plugin) || matches!(lane, IndependentRequest::Inventory(_)))
+    }
+
     pub(crate) fn management_snapshot(&mut self) -> Result<(u64, Vec<InstalledView>)> {
         self.current()?;
         let rows = self
@@ -521,6 +554,7 @@ impl MacPluginLifecycle {
         self.document.revision += 1;
         self.authority_revision = self.document.revision;
         self.document.plugins.insert(id.clone(), InstalledDocument {
+            origin: InstallOrigin::Legacy,
             cleanup_pending:false, fault:None, package:serde_json::from_slice(package.encode_snapshot()).unwrap(),
             enabled:true, network_credentials_grant:CredentialGrant::approved(&package,&grants), grants, generation:self.document.next_generation,
             settings:Default::default(),commands:Default::default(),
@@ -551,6 +585,7 @@ impl MacPluginLifecycle {
             }
         }
         Ok(PreparedInstall {
+            origin: InstallOrigin::Legacy,
             owner: self.owner.clone(),
             revision: self.document.revision,
             expires: Instant::now() + Duration::from_secs(300),
@@ -577,6 +612,13 @@ impl MacPluginLifecycle {
             return Err(LifecycleError::ConsentRequired);
         }
         let id = prepared.package.manifest().plugin_id.clone();
+        // Binding changes inventory metadata only. Keep the generation, runtime
+        // leases and permissions alive, including a running Pomodoro timer.
+        if self.source_only(&prepared) {
+            let mut candidate = self.document.clone();
+            candidate.plugins.get_mut(&id).ok_or(LifecycleError::Stale)?.origin = prepared.origin;
+            return self.commit_document(candidate, None);
+        }
         let declared = declarations(&prepared.package);
         let old = self.document.plugins.get(&id);
         let grants = old
@@ -598,6 +640,7 @@ impl MacPluginLifecycle {
         candidate.plugins.insert(
             id.clone(),
             InstalledDocument {
+                origin: prepared.origin,
                 cleanup_pending: false,
                 package: serde_json::from_slice(prepared.package.encode_snapshot())
                     .map_err(|_| LifecycleError::InvalidPackage)?,

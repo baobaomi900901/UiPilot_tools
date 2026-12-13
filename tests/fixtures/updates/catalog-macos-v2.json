@@ -1,0 +1,9 @@
+{
+  "publicKey": "Mq27aJnK/hjId1IUZ9DsEr05yHuJVDNfa/aXm89IZds=",
+  "repo": "uipilot-test/plugins",
+  "envelope": {
+    "keyId": "official-v1",
+    "payload": "eyJzY2hlbWFWZXJzaW9uIjoyLCJwbGF0Zm9ybSI6ImRhcndpbi1hYXJjaDY0Iiwic2VxdWVuY2UiOjEsImJhdGNoSWQiOiJwbHVnaW5zLTIwMjYxMjEzLTAxIiwiZ2VuZXJhdGVkQXQiOiIyMDI2LTEyLTEyVDE4OjAwOjE4LjEwN1oiLCJwbHVnaW5zIjpbeyJwbHVnaW5JZCI6ImNvbS51aXBpbG90Lm5vdGVzIiwidmVyc2lvbiI6IjEuMi4xMyIsIm1pbmltdW1Ib3N0VmVyc2lvbiI6IjAuMTYuMCIsInN1cHBvcnRlZFBsYXRmb3JtcyI6WyJtYWNvcyJdLCJzaXplIjozLCJzaGEyNTYiOiJiYTc4MTZiZjhmMDFjZmVhNDE0MTQwZGU1ZGFlMjIyM2IwMDM2MWEzOTYxNzdhOWNiNDEwZmY2MWYyMDAxNWFkIiwibm90ZXMiOiJ0ZXN0IiwidXJsIjoiaHR0cHM6Ly9naXRodWIuY29tL3VpcGlsb3QtdGVzdC9wbHVnaW5zL3JlbGVhc2VzL2Rvd25sb2FkL3BsdWdpbnMtMjAyNjEyMTMtMDEvY29tLnVpcGlsb3Qubm90ZXMtMS4yLjEzLnVpcGlsb3QtcGx1Z2luIn1dfQ==",
+    "signature": "8nEBUmvG6lkLAiAXmTOucZphqz/WqZWJ0nW5YSsezC31s8OeXMMxizOoOZF/sq68vwOMZtP9Tkk2wariMyTNDA=="
+  }
+}

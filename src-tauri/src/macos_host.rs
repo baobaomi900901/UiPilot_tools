@@ -765,6 +765,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         crate::local_launcher_smoke::start(app.handle().clone());
         return Ok(());
     }
+    let official = std::sync::Arc::new(crate::public_plugins::management_macos::OfficialPlugins::new(
+        app.state::<std::sync::Arc<crate::public_plugins::management_macos::ManagementState>>().inner().clone(),
+        app.path().app_data_dir()?,
+    ));
+    crate::updates::UpdateService::start(app.handle(), &official);
     let menu = tray_menu(app.handle())?;
     if let Err(error) = app.handle().plugin(ShortcutBuilder::new().with_handler(|app, shortcut, event| {
         #[cfg(feature = "macos-screenshot-preview")]
@@ -781,10 +786,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     TrayIconBuilder::with_id("launcher")
         .icon(tray_icon)
         .icon_as_template(true)
-        .tooltip("UiPilot")
+        .tooltip(if cfg!(feature="macos-update-fixture") { "UiPilot 更新验收" } else { "UiPilot" })
         .menu(&menu)
         .on_menu_event(|app, event| tray_menu_action(app, event.id().as_ref()))
         .build(app)?;
+    if cfg!(feature="macos-update-fixture") {
+        show_target(app.handle(), ShowTarget::Settings);
+        return Ok(());
+    }
     show(app.handle());
     // Never block the launcher on a login Keychain prompt. The user can retry from settings.
     tauri::async_runtime::spawn_blocking(move || {
@@ -820,6 +829,10 @@ pub(crate) fn local_navigation_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry
 #[cfg(not(feature = "macos-g0-validator"))]
 pub fn run() {
     let context = tauri::generate_context!();
+    #[cfg(feature="macos-update-fixture")]
+    if std::env::args_os().skip(1).eq([std::ffi::OsString::from(crate::updates::fixture::FLAG)]) {
+        crate::updates::fixture::run(context);
+    }
     #[cfg(feature = "macos-plugin-local-qa")]
     let context = {
         let mut context = context;
@@ -850,6 +863,7 @@ pub fn run() {
         });
     builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(crate::webview_reload_guard::init())
         .plugin(local_navigation_plugin())
         .manage(command_hotkeys::Registry::default())
@@ -859,6 +873,9 @@ pub fn run() {
         .manage(crate::macos_launcher_image_session::Images::default())
         .manage(std::sync::Arc::new(crate::public_plugins::management_macos::ManagementState::native()))
         .invoke_handler(tauri::generate_handler![
+            crate::updates::service::update_status,
+            crate::updates::service::update_action,
+            crate::macos_plugin_management::prepare_official_plugin_update,
             selection_hotkey::mac_builtin_take_selection,
             #[cfg(not(feature = "macos-g0-validator"))] crate::macos_builtin_language_services::mac_builtin_language_copy,
             #[cfg(not(feature = "macos-g0-validator"))] crate::macos_builtin_language_services::mac_builtin_ocr,

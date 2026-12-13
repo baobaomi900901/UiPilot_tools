@@ -75,6 +75,15 @@ fn main() {
             println!("cargo:rustc-link-lib=framework=CoreGraphics");
             println!("cargo:rustc-link-lib=framework=AppKit");
         }
+        println!("cargo:rerun-if-changed=src/updates/macos.m");
+        println!("cargo:rustc-link-lib=framework=SystemConfiguration");
+        let mut update = cc::Build::new();
+        if std::env::var_os("CARGO_FEATURE_MACOS_UPDATE_FIXTURE").is_some() {
+            assert!(!local_qa && std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_SIGNED_PRESENTATION").is_none(),
+                "isolated update fixture must not use the product or QA plugin identity");
+            update.define("UIPILOT_UPDATE_FIXTURE", None);
+        }
+        update.file("src/updates/macos.m").flag("-fobjc-arc").compile("uipilot_update");
         let mut build = cc::Build::new();
         if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_LOCAL_QA").is_some() {
             build.define("UIPILOT_RUNTIME_LOCAL_QA", None);

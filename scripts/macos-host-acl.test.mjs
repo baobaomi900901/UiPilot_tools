@@ -11,6 +11,7 @@ test('Mac production enables only a local main capability and its core commands'
   assert.deepEqual(acl.webviews, ['main']);
   assert.equal(acl.remote, undefined);
   assert.deepEqual(acl.permissions.toSorted(), [
+    'allow-update-status', 'allow-update-action', 'allow-prepare-official-plugin-update',
     'allow-plugin-share-state', 'allow-plugin-share-select', 'allow-plugin-share-end',
     'allow-mac-builtin-share-begin', 'allow-mac-builtin-share-take-translation', 'allow-mac-builtin-take-selection', 'allow-mac-builtin-language-copy', 'allow-mac-builtin-ocr', 'allow-mac-builtin-translate',
     'allow-mac-home-list', 'allow-mac-home-artwork', 'allow-mac-home-open',

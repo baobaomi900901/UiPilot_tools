@@ -11,19 +11,22 @@ fn restore<R: Runtime>(
 ) -> Result<Option<Update>, String> {
     // UpdaterBuilder requires an endpoint even for offline restore. It never
     // fetches this URL here. Host transport owns all remote I/O.
-    let endpoint = format!("https://github.com/{repository}/releases/latest/download/latest.json");
+    let endpoint = format!(
+        "https://github.com/{repository}/releases/latest/download/{}",
+        super::APP_FEED
+    );
     let updater = app
         .updater_builder()
         .pubkey(public_key)
-        .target("windows-x86_64")
+        .target(super::PLATFORM)
         .clear_installer_args()
         .restart_after_install(true)
         .on_before_exit(before_exit)
         .endpoints(vec![endpoint.parse().map_err(|_| "无效的更新配置")?])
         .and_then(|builder| builder.build())
         .map_err(|_| "无法初始化更新校验")?;
-    if !cfg!(target_arch = "x86_64")
-        || !raw_json["platforms"]["windows-x86_64"].is_object()
+    if !super::SUPPORTED
+        || !raw_json["platforms"][super::PLATFORM].is_object()
         || raw_json.get("url").is_some()
         || raw_json.get("signature").is_some()
     {
@@ -73,7 +76,7 @@ mod tests {
     fn restores_cli_signatures_offline_in_a_separate_process() {
         let root = std::env::temp_dir().join(format!("uipilot-signing-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let status = Command::new("python")
+        let status = Command::new(if cfg!(windows) { "python" } else { "python3" })
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../scripts/test_update_signing.py"
@@ -92,6 +95,15 @@ mod tests {
         let public = read("test.key.pub");
         let other = read("other.key.pub");
         let mut manifest: Value = serde_json::from_str(&read("latest.json")).unwrap();
+        let platform = super::super::PLATFORM;
+        if cfg!(target_os = "macos") {
+            let entry = manifest["platforms"]
+                .as_object_mut()
+                .unwrap()
+                .remove("windows-x86_64")
+                .unwrap();
+            manifest["platforms"][platform] = entry;
+        }
         let legacy = read("legacy.bin.sig");
         let bytes = fs::read(root.join("sample.bin")).unwrap();
         fs::remove_dir_all(root).unwrap();
@@ -119,7 +131,7 @@ mod tests {
         manifest["version"] = "300.2.2".into();
         assert!(check(&public, &manifest, &bytes).is_err());
         manifest["version"] = "300.2.1".into();
-        manifest["platforms"]["windows-x86_64"]["signature"] = legacy.into();
+        manifest["platforms"][platform]["signature"] = legacy.into();
         assert!(check(&public, &manifest, &bytes).is_err());
         for version in ["0.0.0".to_owned(), app.package_info().version.to_string()] {
             manifest["version"] = version.into();

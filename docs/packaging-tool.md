@@ -1,5 +1,7 @@
 # 终端交互打包
 
+Mac 双击 `Pack.command`，Windows 运行 `Pack.cmd`。普通本地打包沿用已有菜单。使用双平台正式发布工具前请阅读 [Mac 签名与发布手册](releases/macos-update-publishing.md)、[Windows 手册](releases/windows-update-publishing.md)和[两端协同发版](releases/cross-platform-publishing.md)。同一仓库的新 Release 保留另一端的更新清单。应用正式发布仅限 Apple Silicon 和 Windows x64 Setup。
+
 ## 从同一提交构建双端候选
 
 宿主版本取自仓库根目录的 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json`。每个业务插件保留自己的 `package/plugin.json` 版本和最低宿主版本。同一宿主版本可以搭配不同版本的插件。
@@ -8,10 +10,11 @@
 | --- | --- | --- |
 | Windows x64 程序 ZIP / 安装包 | Windows 上运行 `.\Pack.cmd`，选择主程序，再选测试版、正式版或正式版 Setup 包 | 使用 MSVC 和该版本的 Provider 构建输入，核对产物清单与 SHA-256 |
 | Mac arm64 普通内部包 | Mac 上运行 `npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos-internal.conf.json -- --locked` | `node scripts/verify-macos-bundle.mjs` 核对签名、架构和包内容 |
+| Mac 离线更新验收 DMG | `python3 scripts/build-macos-update-fixture.py` | [验收说明](releases/macos-update-acceptance.md)。使用独立应用标识和临时签名，内含两版主程序及三份插件样例。 |
 | Mac 插件运行验收包 | 启用 `macos-plugin-local-qa`，使用固定路径组装宿主、XPC 和 CEF | 分别跑身份预检和启动器验收。[操作说明](testing/macos-local-plugin-qa.md) |
 | 五个业务插件 | `node scripts/desktop-business-archives.mjs pack <新目录>` 从业务源码打包，使用已构建的插件 CLI | 两端核对五份归档的 SHA-256，再按清单声明的平台运行 CLI 校验 |
 
-Windows 主程序编译时嵌入 OCR 与翻译的业务资源，ZIP 与 Setup 都包含这两项内置功能。Mac 继续使用对应的插件归档。
+Windows 主程序编译时嵌入 OCR 与翻译的业务资源，ZIP 与 Setup 都包含这两项内置功能。Mac 也已内置 OCR 和翻译。旧版语言插件归档保留用于兼容性和迁移测试，不纳入自动更新目录。
 
 五个业务插件直接从仓库中各自的 `package/` 目录生成，清单同时声明 Windows 和 macOS。[桌面验证工作流](../.github/workflows/desktop-port.yml) 发布对应宿主源码提交的候选归档及校验值。Windows 和 Mac 的原生任务下载同一份候选，Windows 使用 x64 runner，Mac 使用 Apple Silicon runner。
 
@@ -25,6 +28,8 @@ python3 scripts/package-macos-business-qa.py shared-plugins desktop-candidates -
 ```
 
 `desktop-candidates/` 包含五份以 `-desktop-candidate.uipilot-plugin` 结尾的归档和一份 SHA-256 清单。Windows 与 Mac 使用清单中的同一文件。两种命名使用相同的归档字节。脚本逐包运行 Windows CLI 校验和显式的 `--platform macos --profile macos-signed` 静态校验。工作流还用 Windows 原生安装准备流程、Mac 签名构建的归档读取器分别核对同一清单。工作流按根目录 `package.json` 的宿主版本选择校验清单，并在临时库存测试替换后保留用户配置。Apple 签名、渲染器身份和真实服务调用仍需使用对应构建实测。
+
+宿主 0.23.4 的两端候选归档使用[同一份 SHA-256 清单](releases/desktop-business-0.23.4.SHA256SUMS)，其中番茄钟为 1.2.3。
 
 宿主 0.22.1 的剪贴板历史候选为 1.3.1。主输入框与历史列表使用不同的焦点样式；回车在主输入框执行查询，在获得焦点的历史项上使用单独授权的粘贴操作。两端使用同一份归档。[0.22.1 候选校验和](releases/desktop-business-0.22.1.SHA256SUMS)
 
@@ -67,7 +72,7 @@ python3 scripts/package-macos-plugin-dmg.py UiPilot-Combined.app UiPilot-0.22.0-
 选择截图组件：复用固定组件 / 本机源码重编（有源码时）
 ```
 
-- 主程序默认选择测试版，使用 `<当前版本>_test_<yy.mm.dd>` 标识，例如 `0.22.1_test_26.12.10`，无需输入版本。内部版本使用 SemVer，例如 `0.22.1-test.26.12.10`；日期数字不保留前导零，避免无效 SemVer。日期在任务开始时取本地时间一次。
+- 主程序默认选择测试版，使用 `<当前版本>_test_<yy.mm.dd>` 标识，例如 `0.23.4_test_26.12.13`，无需输入版本。内部版本使用 SemVer，例如 `0.23.4-test.26.12.13`；日期数字不保留前导零，避免无效 SemVer。日期在任务开始时取本地时间一次。
 - 正式版和正式版 Setup 允许输入三段版本号，回车使用显示的当前版本。覆盖只用于本次产物，不修改仓库版本文件。三种类型均使用 Release 编译。测试版和正式版生成程序 ZIP，Setup 生成 NSIS 安装器。
 - 插件列表显示名称、版本和支持平台，回车勾选或取消，最后选择「打包所选插件」。按清单声明的平台校验；单平台插件不强制通过另一平台。Esc/Ctrl+C 取消菜单。
 - Windows 构建默认显示阶段和耗时；原始输出保存在 `run.log`，失败时显示末尾输出。`--verbose` 显示完整输出，例如 `.\Pack.cmd --verbose`。成功摘要包含类型、版本、产物路径、大小和 SHA256；取消不发布产物。

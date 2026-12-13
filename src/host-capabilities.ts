@@ -51,7 +51,7 @@ export function parseHostCapabilities(value: unknown): HostCapabilities | null {
       (snapshot.macScreenshotWindows && (snapshot.platform !== 'macos' || snapshot.screenshot !== true)))) return null
   if (snapshot.quicklinks !== undefined && typeof snapshot.quicklinks !== 'boolean') return null
   if (snapshot.officialUpdates !== undefined && (typeof snapshot.officialUpdates !== 'boolean' ||
-      (snapshot.officialUpdates && snapshot.platform !== 'windows'))) return null
+      (snapshot.officialUpdates && snapshot.platform === 'macos' && (snapshot.pluginManagement !== true || snapshot.plugins !== false)))) return null
   return Object.freeze({ ...snapshot }) as HostCapabilities
 }
 

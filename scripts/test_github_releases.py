@@ -22,6 +22,12 @@ class LocalHub:
         self.corrupt = False
         self.lost = False
 
+    def reserve(self, batch):
+        current = getattr(self, "owner", None)
+        if current not in (None, batch["releaseId"], (batch["baseline"] or {}).get("id")):
+            raise ValueError("基线已占用")
+        self.owner = batch["releaseId"]
+
     def latest(self):
         return self.current
 
@@ -60,6 +66,8 @@ class LocalHub:
     def read(self, record, name, size, *, public=False, latest=False):
         if latest:
             record = self.current
+        elif public:
+            record = next(r for r in self.releases() if r["tag_name"] == record["tag_name"])
         if public and self.corrupt:
             return b"tampered"
         return next(a["data"] for a in record["assets"] if a["name"] == name)
