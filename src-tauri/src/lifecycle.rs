@@ -241,13 +241,16 @@ impl Readiness {
         };
         self.request_or_queue(request, false)
     }
+    #[cfg(test)]
     fn request(&mut self, target: ShowTarget) -> Option<ShowTarget> {
         self.request_command(target, None).map(|r| r.target)
     }
+    #[cfg(test)]
     fn mark_setup_ready(&mut self) -> Option<ShowTarget> {
         self.setup_completed(Instant::now());
         self.take_request_if_ready().map(|r| r.target)
     }
+    #[cfg(test)]
     fn mark_frontend_ready(&mut self) -> Option<ShowTarget> {
         self.accept_frontend(None);
         self.take_request_if_ready().map(|r| r.target)
@@ -2079,6 +2082,7 @@ impl LifecycleCoordinator {
         });
     }
 
+    #[cfg(test)]
     fn mark_setup_ready_with<S>(&self, show: S) -> Result<(), LifecycleError>
     where
         S: FnOnce(ShowTarget) -> Result<ShowOutcome, LifecycleError>,
@@ -2094,6 +2098,7 @@ impl LifecycleCoordinator {
         Ok(())
     }
 
+    #[cfg(test)]
     fn mark_frontend_ready_with<S>(&self, show: S) -> Result<(), LifecycleError>
     where
         S: FnOnce(ShowTarget) -> Result<ShowOutcome, LifecycleError>,

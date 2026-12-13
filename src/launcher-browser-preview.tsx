@@ -523,6 +523,7 @@ const client: LauncherClient = {
       ] }, permissions: [{ permission: 'network.https', supported: true, granted: true }],
       settings: [{ definition: { type: 'secret', key: 'candidate-token', label: 'Candidate Token' }, secretConfigured: false }],
     }))
+    return previewPublicPlugins.revision
   },
   cancelPublicPlugin: async () => undefined,
   getPublicPluginDiagnostics: async ({ pluginId }) => ({ schemaVersion: 1, hostVersion: '0.8.0', platform: 'windows', pluginId, state: null, lastOperation: null }),

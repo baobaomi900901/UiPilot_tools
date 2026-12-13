@@ -20,6 +20,31 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.append(host); root=createRoot(host)
 })
 afterEach(async () => { await act(async () => root.unmount()); host.remove() })
+describe('plugin enable feedback', () => {
+  it('keeps a pending enable across visits, prevents duplicate requests and restores the host value on failure', async () => {
+    const client = { ...clientFixture(), listPublicPlugins: vi.fn(async () => ({
+      revision: '1', hotkeyRevision: '0', items: [{ ...plugin, enabled: false }],
+    })) }
+    const enable = deferred<void>()
+    client.setPublicPluginEnabled.mockReturnValueOnce(enable.promise)
+    const renderList = () => act(async () => root.render(<PublicPluginPanel client={client as unknown as LauncherClient} />))
+    const getSwitch = () => host.querySelector<HTMLButtonElement>('[aria-label="启用 Recovery"]')!
+    await renderList()
+    await act(async () => getSwitch().click())
+    await act(async () => root.render(null))
+    await renderList()
+    expect(getSwitch().getAttribute('aria-busy')).toBe('true')
+    expect(getSwitch().getAttribute('aria-checked')).toBe('true')
+    await act(async () => getSwitch().click())
+    expect(client.setPublicPluginEnabled).toHaveBeenCalledOnce()
+    await act(async () => enable.reject(new Error('runtime unavailable')))
+    expect(getSwitch().getAttribute('aria-busy')).toBe('false')
+    expect(getSwitch().getAttribute('aria-checked')).toBe('false')
+    expect(host.querySelector('.public-plugin-row-error')).not.toBeNull()
+    expect(client.listPublicPlugins).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('official plugin updates', () => {
   function fixture() {
     const items = ['notes', 'pomodoro', 'clipboard-history'].map(name => ({ ...plugin, name, pluginId: 'com.uipilot.' + name }))
@@ -219,6 +244,143 @@ describe('official plugin updates', () => {
 })
 
 describe('public plugin list commit feedback', () => {
+  function batchClient(paths: string[]) {
+    return {
+      ...clientFixture(),
+      listPublicPlugins: vi.fn(async () => ({ revision: '42', items: [] })),
+      selectPublicPluginArchive: vi.fn(async () => paths),
+      preparePublicPlugin: vi.fn(async ({ source }: { source: { path: string } }) => {
+        const file = source.path
+        if (file === 'broken') throw { code: 'invalidPackage' }
+        return { ...prepared, token: file, pluginId: file.split('.')[0], name: file, operation: 'install' as const,
+          isUpdate: false, previousVersion: null, permissions: ['ui.panel', 'credentials.baiduOcr'] as const }
+      }),
+      commitPublicPlugin: vi.fn(async (_request: unknown) => '43'),
+    }
+  }
+
+  async function chooseBatch(client: ReturnType<typeof batchClient>) {
+    await act(async () => root.render(<PublicPluginPanel client={client as unknown as LauncherClient} />))
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="选择插件包"]')!.click())
+  }
+
+  it('previews multiple archives once, skips duplicate IDs and damaged files, and carries forward the exact revision', async () => {
+    const client = batchClient(['one.zip', 'broken', 'one.v2', 'two.zip'])
+    client.commitPublicPlugin.mockResolvedValueOnce('9007199254740993').mockResolvedValueOnce('9007199254740994')
+    await chooseBatch(client)
+    const dialog = document.querySelector('[role=dialog]')!
+    expect(dialog.textContent).toContain('批量安装插件')
+    expect(dialog.textContent).toContain('将跳过')
+    expect(dialog.textContent).toContain('主程序密钥授权默认关闭')
+    expect(client.commitPublicPlugin).not.toHaveBeenCalled()
+    expect(client.cancelPublicPlugin).toHaveBeenCalledWith({ token: 'one.v2' })
+    await click('确认批量安装')
+    expect(client.commitPublicPlugin.mock.calls.map(([request]) => request)).toEqual([
+      { input: { token: 'one.zip', expectedInventoryRevision: '42', permissionGrants: ['ui.panel'] } },
+      { input: { token: 'two.zip', expectedInventoryRevision: '9007199254740993', permissionGrants: ['ui.panel'] } },
+    ])
+    expect(dialog.textContent).toContain('已安装 2 个，共选择 4 个')
+  })
+
+  it.each(['runtimeNotReady', 'installNotCommitted'])('continues after %s and stops on an inventory change', async (code) => {
+    const client = batchClient(['one', 'two', 'three'])
+    client.commitPublicPlugin.mockRejectedValueOnce({ code }).mockRejectedValueOnce({ code: 'staleInventory' })
+    await chooseBatch(client)
+    await click('确认批量安装')
+    expect(client.commitPublicPlugin).toHaveBeenCalledTimes(2)
+    expect(client.cancelPublicPlugin).toHaveBeenCalledWith({ token: 'three' })
+    expect(document.querySelector('[role=dialog]')?.textContent).toContain('未执行')
+  })
+
+  it('shows an all-rejected result without providing a commit action', async () => {
+    const client = batchClient(['a', 'b'])
+    client.preparePublicPlugin.mockRejectedValue({ code: 'invalidPackage' })
+    await chooseBatch(client)
+    const dialog = document.querySelector('[role=dialog]')!
+    expect(dialog.textContent).toContain('已安装 0 个，共选择 2 个')
+    expect(dialog.querySelectorAll('li')).toHaveLength(2)
+    expect(buttons('确认批量安装')).toHaveLength(0)
+    expect(client.commitPublicPlugin).not.toHaveBeenCalled()
+  })
+
+  it('opens the single-package confirmation for one selected archive and returns focus when the picker is cancelled', async () => {
+    const client = batchClient([])
+    await chooseBatch(client)
+    const origin = host.querySelector<HTMLButtonElement>('[aria-label="选择插件包"]')!
+    expect(document.querySelector('[role=dialog]')).toBeNull()
+    expect(document.activeElement).toBe(origin)
+    client.selectPublicPluginArchive.mockResolvedValueOnce(['one'])
+    await act(async () => origin.click())
+    expect(buttons('确认安装')).toHaveLength(1)
+    await click('确认安装')
+    expect(client.commitPublicPlugin).toHaveBeenCalledExactlyOnceWith({ input: { token: 'one', permissionGrants: ['ui.panel'] } })
+  })
+
+  it('reports an uncertain commit once and preserves that result if reloading fails', async () => {
+    const client = batchClient(['first', 'unknown', 'last'])
+    await chooseBatch(client)
+    client.listPublicPlugins.mockRejectedValueOnce(new Error('offline'))
+    client.commitPublicPlugin.mockResolvedValueOnce('43').mockRejectedValueOnce(new Error('connection lost'))
+    await click('确认批量安装')
+    const dialog = document.querySelector('[role=dialog]')!
+    expect(dialog.textContent).toContain('已安装 1 个，共选择 3 个')
+    expect(dialog.textContent).toContain('无法刷新')
+    expect(dialog.querySelectorAll('li')).toHaveLength(3)
+    expect(dialog.textContent).toContain('unknown：待核对')
+    expect(dialog.textContent).toContain('last：未执行')
+    expect(client.commitPublicPlugin).toHaveBeenCalledTimes(2)
+  })
+
+  it('lists every selected file as unexecuted if the initial batch revision cannot be read', async () => {
+    const client = batchClient(['one', 'two'])
+    await act(async () => root.render(<PublicPluginPanel client={client as unknown as LauncherClient} />))
+    client.listPublicPlugins.mockRejectedValueOnce(new Error('unavailable'))
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="选择插件包"]')!.click())
+    const dialog = document.querySelector('[role=dialog]')!
+    expect(dialog.textContent).toContain('已安装 0 个，共选择 2 个')
+    expect(dialog.textContent).toContain('one：未执行')
+    expect(dialog.textContent).toContain('two：未执行')
+    expect(client.preparePublicPlugin).not.toHaveBeenCalled()
+  })
+
+  it('cancels a late preview when the panel closes during preparation', async () => {
+    const client = batchClient(['ready', 'late', 'last'])
+    const prepare = client.preparePublicPlugin.getMockImplementation()!
+    const pending = deferred<Awaited<ReturnType<typeof prepare>>>()
+    client.preparePublicPlugin.mockImplementation(input => input.source.path === 'late' ? pending.promise : prepare(input))
+    await chooseBatch(client)
+    await act(async () => root.render(null))
+    expect(client.cancelPublicPlugin).toHaveBeenCalledWith({ token: 'ready' })
+    await act(async () => pending.resolve(await prepare({ source: { path: 'late' } })))
+    expect(client.cancelPublicPlugin).toHaveBeenCalledWith({ token: 'late' })
+    expect(client.preparePublicPlugin).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops dispatching when the panel closes during a commit', async () => {
+    const client = batchClient(['first', 'last'])
+    const commit = deferred<string>()
+    client.commitPublicPlugin.mockReturnValueOnce(commit.promise)
+    await chooseBatch(client)
+    const confirm = buttons('确认批量安装')[0]
+    await act(async () => { confirm.click(); confirm.click() })
+    await act(async () => root.render(null))
+    expect(client.cancelPublicPlugin.mock.calls).toEqual([[{ token: 'last' }]])
+    await act(async () => commit.resolve('43'))
+    expect(client.commitPublicPlugin).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases all 32 previews on cancellation and rejects 33 files before preparing any', async () => {
+    const paths = Array.from({ length: 32 }, (_, i) => String(i))
+    const client = batchClient(paths)
+    await chooseBatch(client)
+    await click('取消')
+    expect(client.cancelPublicPlugin).toHaveBeenCalledTimes(32)
+    paths.push('33')
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="选择插件包"]')!.click())
+    expect(document.querySelector('[role=dialog]')?.textContent).toContain('32')
+    expect(client.preparePublicPlugin).toHaveBeenCalledTimes(32)
+    expect(client.commitPublicPlugin).not.toHaveBeenCalled()
+  })
   it('holds the same dialog across commit, ignores repeated confirmation and restores focus on dismissal', async () => {
     const client = { ...clientFixture(), listPublicPlugins: vi.fn(async () => ({ revision: '2', hotkeyRevision: '0', items: [] })) }
     client.preparePublicPlugin.mockResolvedValue({ ...prepared, operation: 'replace' })

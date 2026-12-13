@@ -475,7 +475,7 @@ function fakeClient() {
     selectPublicPluginArchive: vi.fn(async () => null),
     selectPublicPluginDirectory: vi.fn(async () => null),
     preparePublicPlugin: vi.fn(async () => { throw new Error('not prepared') }),
-    commitPublicPlugin: vi.fn(async () => undefined),
+    commitPublicPlugin: vi.fn(async () => '1'),
     cancelPublicPlugin: vi.fn(async () => undefined),
     getPublicPluginDiagnostics: vi.fn(async ({ pluginId }) => ({ schemaVersion: 1, hostVersion: '0.7.0', platform: 'windows', pluginId, state: null, lastOperation: null })),
     copyPublicPluginDiagnostics: vi.fn(async () => undefined),
@@ -9307,7 +9307,7 @@ describe('React view and accessibility', () => {
     await act(async () => fake.emit(shown('public-filter', 'settings')))
     await activateSettingsTab(mounted.host, '插件')
     await vi.waitFor(() => expect(mounted.host.querySelectorAll('.public-plugin-item')).toHaveLength(3))
-    expect(mounted.host.querySelector('[data-builtin-feature="kill"] h3')?.textContent).toBe('/kill')
+    expect(mounted.host.querySelector('[data-builtin-feature="kill"] .public-plugin-command')?.textContent).toBe('/kill')
     vi.useFakeTimers()
     try {
       const filter = mounted.host.querySelector<HTMLInputElement>('input[aria-label="搜索插件名称或启动命令"]')
@@ -9338,7 +9338,7 @@ describe('React view and accessibility', () => {
       })
       await act(async () => { vi.advanceTimersByTime(150) })
       expect(mounted.host.querySelectorAll('.public-plugin-item')).toHaveLength(1)
-      expect(mounted.host.querySelector('[data-builtin-feature="kill"] .public-plugin-builtin-description')?.textContent).toBe('终止进程')
+      expect(mounted.host.querySelector('[data-builtin-feature="kill"] h3')?.textContent).toBe('终止进程')
     } finally {
       vi.useRealTimers()
       await mounted.unmount()
@@ -9370,6 +9370,33 @@ describe('React view and accessibility', () => {
       await mounted.unmount()
       core.destroy()
     }
+  })
+
+  it('shows the requested plugin switch immediately and returns to the launcher while enabling', async () => {
+    installMatchMedia(false)
+    const fake = fakeClient()
+    const item = { pluginId: 'com.example.slow', name: 'Slow', description: null, version: '1.0.0',
+      source: 'localPackage' as const, installationDirectory: null, commands: [], enabled: false,
+      fault: null, generation: 1, iconUrl: null, permissions: [], settings: [], network: null }
+    const start = deferred<void>()
+    vi.mocked(fake.client.setPublicPluginEnabled).mockReturnValueOnce(start.promise)
+    vi.mocked(fake.client.listPublicPlugins).mockResolvedValue({ revision: '1', hotkeyRevision: '0', items: [item] })
+    const core = createLauncherCore(fake.client)
+    await core.start()
+    const mounted = await mountLauncherView(core)
+    try {
+      await act(async () => fake.emit(shown('enable-return', 'settings')))
+      await activateSettingsTab(mounted.host, '插件')
+      const toggle = mounted.host.querySelector<HTMLButtonElement>('[aria-label="启用 Slow"]')!
+      await act(async () => toggle.click())
+      expect(toggle.getAttribute('aria-checked')).toBe('true')
+      expect(toggle.getAttribute('aria-busy')).toBe('true')
+      await act(async () => mounted.host.querySelector<HTMLButtonElement>('[aria-label="返回主界面"]')!.click())
+      expect(core.getSnapshot().view).toBe('launcher')
+      const reads = vi.mocked(fake.client.listPublicPlugins).mock.calls.length
+      await act(async () => start.resolve())
+      expect(fake.client.listPublicPlugins).toHaveBeenCalledTimes(reads)
+    } finally { await mounted.unmount(); core.destroy() }
   })
 
   it('keeps the compact public row toggle usable without exposing deletion', async () => {
@@ -10372,6 +10399,15 @@ describe('real adapter and startup', () => {
       ['hide_launcher', []],
     ] as const
     expect(tauriCapture.invoke.mock.calls.map(([command, ...args]) => [command, args])).toEqual(invokeRows)
+    const commit = { input: { token: 'second', permissionGrants: [], expectedInventoryRevision: '9007199254740993' } }
+    tauriCapture.invoke.mockResolvedValueOnce({ revision: '9007199254740994' })
+    expect(await main.client.commitPublicPlugin(commit)).toBe('9007199254740994')
+    expect(tauriCapture.invoke).toHaveBeenLastCalledWith('commit_public_plugin_install', commit)
+    tauriCapture.invoke.mockResolvedValueOnce({ inventoryRevision: 42 })
+    await expect(main.client.commitPublicPlugin(commit)).rejects.toMatchObject({ code: 'unknownInstallOutcome' })
+    tauriCapture.invoke.mockResolvedValueOnce({ token: 'bad-preview' }).mockResolvedValueOnce(undefined)
+    await expect(main.client.preparePublicPlugin({ source: { kind: 'archive', path: 'invalid.uipilot-plugin' } })).rejects.toMatchObject({ code: 'pluginInstallFailed' })
+    expect(tauriCapture.invoke).toHaveBeenLastCalledWith('cancel_public_plugin_install', { token: 'bad-preview' })
     await pagehide()
   })
 

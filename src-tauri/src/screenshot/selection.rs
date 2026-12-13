@@ -57,6 +57,7 @@ impl SelectionState {
             tolerance: (4, 4),
         }
     }
+    #[cfg(test)]
     pub fn refresh_windows(&mut self, candidates: Vec<WindowCandidate>) {
         let selected_id = self.selected_window().map(|w| w.id);
         self.candidates = candidates;

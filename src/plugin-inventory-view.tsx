@@ -10,13 +10,9 @@ export function BuiltinInventoryRow({ item, toggle, details }: {
   toggle: ReactNode
   details?: ReactNode
 }) {
-  return <article className="plugin-item public-plugin-item" data-builtin-feature={item.feature} aria-label={`内置功能：${item.name}`}>
-    <div className="public-plugin-icon-cell" aria-hidden="true"><BuiltInResultIcon kind={item.feature} /></div>
-    <div className="plugin-title-line public-plugin-name"><h3 title={item.command}>{item.command}</h3>{item.nameConflict && <span className="plugin-fault-label">命令名冲突</span>}</div>
-    <div className="public-plugin-builtin-description" title={item.name}>{item.name}</div>
-    <div className="plugin-actions public-plugin-actions">{toggle}</div>
-    {details}
-  </article>
+  return <InventoryRow feature={item.feature} icon={<BuiltInResultIcon kind={item.feature} />}
+    name={item.name} command={item.command} status={item.nameConflict ? '命令名冲突' : undefined}
+    toggle={toggle} details={details} />
 }
 
 export function PluginInventoryHeader({ disabled, refreshDisabled, choosePackage, chooseDirectory, refresh }: {
@@ -37,14 +33,25 @@ export function PluginInventoryRow({ name, iconUrl, commands, status, toggle, de
   name: string; iconUrl?: string | null; commands: readonly { id: string; name: string }[]
   status?: string; toggle: ReactNode; details: ReactNode; error?: string | null
 }) {
-  return <article className="plugin-item public-plugin-item">
-    <div className="public-plugin-icon-cell"><PluginIcon iconUrl={iconUrl} size={28} /></div>
+  return <InventoryRow icon={<PluginIcon iconUrl={iconUrl} size={28} />} name={name}
+    command={commands[0] && `/${commands[0].name}`} commandCount={commands.length}
+    commandTitle={commands.map(c => `${c.id}: /${c.name}`).join(' · ')}
+    status={status} toggle={toggle} details={details} error={error} />
+}
+
+function InventoryRow({ feature, icon, name, command, commandCount = 1, commandTitle = command, status, toggle, details, error }: {
+  feature?: SwitchableBuiltinFeature; icon: ReactNode; name: string
+  command?: string; commandCount?: number; commandTitle?: string
+  status?: string; toggle: ReactNode; details?: ReactNode; error?: string | null
+}) {
+  return <article className="plugin-item public-plugin-item" data-builtin-feature={feature} aria-label={feature && `内置功能：${name}`}>
+    <div className="public-plugin-icon-cell" aria-hidden="true">{icon}</div>
     <div className="plugin-title-line public-plugin-name"><h3 title={name}>{name}</h3>
       {status && <span className="plugin-fault-label">{status}</span>}
     </div>
-    <div className="public-plugin-command" title={commands.map(c => `${c.id}: /${c.name}`).join(' · ')}>
-      {commands[0] && <code>/{commands[0].name}</code>}
-      {commands.length > 1 && <span className="public-plugin-command-count">+{commands.length - 1}</span>}
+    <div className="public-plugin-command" title={commandTitle}>
+      {command && <code>{command}</code>}
+      {commandCount > 1 && <span className="public-plugin-command-count">+{commandCount - 1}</span>}
     </div>
     <div className="plugin-actions public-plugin-actions">{toggle}</div>
     {details}

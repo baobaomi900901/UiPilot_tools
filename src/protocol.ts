@@ -216,9 +216,25 @@ export interface QuicklinkDraftSnapshot {
   iconToken?: string
 }
 
+export type LauncherProcessCategory = 'application' | 'background' | 'windows'
+
 export interface LauncherProcessList {
   revision: string
-  rows: readonly { id: number; pid: number; name: string; displayName?: string; path: string | null }[]
+  rows: readonly {
+    id: number
+    pid: number
+    name: string
+    displayName?: string
+    path: string | null
+    groupId?: number
+    category?: LauncherProcessCategory
+  }[]
+}
+
+export interface LauncherProcessStopReport {
+  stopped: number
+  failed: number
+  remaining: number
 }
 
 export interface LauncherProcessIcons {
@@ -567,7 +583,7 @@ export interface LauncherClient {
   searchApps(input: SearchAppsInput): Promise<SearchResponse | null>
   listLauncherProcesses?(input: { requestId: string; resultId: string }): Promise<LauncherProcessList>
   listLauncherProcessIcons?(input: { revision: string }): Promise<LauncherProcessIcons>
-  stopLauncherProcess?(input: { revision: string; id: number; force: boolean }): Promise<void>
+  stopLauncherProcess?(input: { revision: string; id: number; force: boolean; group?: true }): Promise<LauncherProcessStopReport | null | void>
   listQuicklinks(): Promise<QuicklinkListResponse>
   saveQuicklink(input: { input: QuicklinkSaveInput }): Promise<QuicklinkView>
   deleteQuicklink(input: { id: string }): Promise<void>
@@ -600,10 +616,10 @@ export interface LauncherClient {
   setBuiltinFeatureHotkey(input: { feature: ManagedBuiltinFeature; hotkey: string | null }): Promise<void>
   getBuiltinFeatureAccess?(feature: 'ocr' | 'translate'): Promise<PublicPluginInventory>
   listPublicPlugins(): Promise<PublicPluginInventory>
-  selectPublicPluginArchive(): Promise<string | null>
+  selectPublicPluginArchive(): Promise<string[] | null>
   selectPublicPluginDirectory(): Promise<string | null>
   preparePublicPlugin(input: { source: { kind: 'archive' | 'developmentDirectory'; path: string }; refreshTarget?: { pluginId: string; expectedInventoryRevision: string } }): Promise<PublicPluginPrepareSummary>
-  commitPublicPlugin(input: { input: { token: string; permissionGrants: readonly PublicPermission[]; expectedInventoryRevision?: string } }): Promise<string | void>
+  commitPublicPlugin(input: { input: { token: string; permissionGrants: readonly PublicPermission[]; expectedInventoryRevision?: string } }): Promise<string>
   getPublicPluginDiagnostics(input: { pluginId: string }): Promise<PublicPluginDiagnosticReport>
   copyPublicPluginDiagnostics(input: { report: PublicPluginDiagnosticReport }): Promise<void>
   cancelPublicPlugin(input: { token: string }): Promise<void>

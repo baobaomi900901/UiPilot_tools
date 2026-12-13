@@ -12,6 +12,7 @@ macro_rules! languages {
             pub(crate) fn from_code(code: &str) -> Option<Self> {
                 match code { $($code => Some(Self::$variant),)+ _ => None }
             }
+            #[cfg(test)]
             pub(crate) fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $code),+ }
             }

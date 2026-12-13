@@ -227,6 +227,7 @@ impl TextInput {
         }
         Ok(input)
     }
+    #[cfg(test)]
     pub(super) fn host_hwnd(&self) -> HWND {
         self.host
     }
@@ -248,6 +249,7 @@ impl TextInput {
             let _ = SetFocus(Some(self.hwnd));
         }
     }
+    #[cfg(test)]
     pub(super) fn hwnd(&self) -> HWND {
         self.hwnd
     }

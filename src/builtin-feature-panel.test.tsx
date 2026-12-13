@@ -48,10 +48,12 @@ describe('managed builtin settings', () => {
     expect([...container.querySelectorAll('[data-builtin-feature]')].map((row) => row.getAttribute('data-builtin-feature'))).toEqual(['screenshot', 'quicklinks', 'webSearch', 'kill'])
     for (const item of features) {
       const entry = container.querySelector(`[data-builtin-feature="${item.feature}"]`)!
-      expect(entry.querySelector('h3')?.textContent).toBe(item.command)
-      expect(entry.querySelector('.public-plugin-builtin-description')?.textContent).toBe(item.name)
-      expect(entry.querySelector(`[data-result-icon-kind="${item.feature}"]`)).not.toBeNull()
-      expect(entry.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true')
+      const [icon, name, command, actions, detail] = entry.children
+      expect(icon.querySelector(`[data-result-icon-kind="${item.feature}"]`)).not.toBeNull()
+      expect(name.querySelector('h3')?.textContent).toBe(item.name)
+      expect(command.querySelector('code')?.textContent).toBe(item.command)
+      expect(actions.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true')
+      expect(detail?.textContent).toBe(item.feature === 'kill' ? undefined : '详情')
     }
     const killSwitch = container.querySelector('[data-builtin-feature="kill"] [role="switch"]')
     click(killSwitch)

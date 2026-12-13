@@ -31,6 +31,8 @@ pub(crate) mod macos_backend;
 mod shortcut;
 #[cfg(windows)]
 mod windows_backend;
+#[cfg(windows)]
+pub(crate) use windows_backend::visible_application_pids;
 
 #[cfg(windows)]
 pub(crate) use action::{execute_application, ApplicationActionOutcome};

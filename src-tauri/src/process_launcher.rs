@@ -75,6 +75,50 @@ struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     display_name: Option<String>,
     path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_id: Option<usize>,
+    #[cfg(windows)]
+    category: ProcessCategory,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ProcessCategory {
+    Application,
+    Background,
+    Windows,
+}
+
+#[cfg(windows)]
+fn windows_directory() -> Option<String> {
+    use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
+
+    let mut buffer = [0_u16; 260];
+    let len = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
+    if len == 0 || len >= buffer.len() {
+        return None;
+    }
+    String::from_utf16(&buffer[..len]).ok()
+}
+
+#[cfg(windows)]
+fn process_category(has_window: bool, path: Option<&str>, windows_root: Option<&Path>) -> ProcessCategory {
+    if has_window {
+        return ProcessCategory::Application;
+    }
+    if let (Some(path), Some(root)) = (path, windows_root) {
+        let path = path.to_ascii_lowercase();
+        if Path::new(&path).strip_prefix(root).is_ok_and(|relative| {
+            relative.parent().is_some_and(|parent| parent.as_os_str().is_empty())
+                || relative.starts_with("system32")
+                || relative.starts_with("syswow64")
+                || relative.starts_with("winsxs")
+        }) {
+            return ProcessCategory::Windows;
+        }
+    }
+    ProcessCategory::Background
 }
 
 #[derive(Serialize)]
@@ -95,6 +139,14 @@ struct Catalog {
     ticket: ExecutionTicket,
     targets: Vec<Option<native::Target>>,
     icon_sources: Arc<Vec<Vec<PathBuf>>>,
+    groups: HashMap<usize, Vec<usize>>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct GroupStopReport {
+    stopped: usize,
+    failed: usize,
+    remaining: usize,
 }
 
 #[derive(Default)]
@@ -148,22 +200,33 @@ pub(crate) async fn list_launcher_processes(
         slot.1 = None;
         slot.0
     };
-    let processes = tauri::async_runtime::spawn_blocking(list_with_display_names)
+    let (mut rows, targets, icon_sources) = tauri::async_runtime::spawn_blocking(|| {
+        let processes = list_with_display_names()?;
+        let icon_sources = Arc::new(process_icon_sources(&processes));
+        #[cfg(windows)]
+        let windows = crate::apps::visible_application_pids();
+        #[cfg(windows)]
+        let windows_root = windows_directory().map(|path| PathBuf::from(path.to_ascii_lowercase()));
+        let mut rows = Vec::with_capacity(processes.len());
+        let mut targets = Vec::with_capacity(processes.len());
+        for ((pid, name, path, target), display_name) in processes {
+            rows.push(Row {
+                id: targets.len(),
+                pid,
+                name,
+                display_name,
+                #[cfg(windows)]
+                category: process_category(windows.contains(&pid), path.as_deref(), windows_root.as_deref()),
+                path,
+                group_id: None,
+            });
+            targets.push(Some(target));
+        }
+        Ok::<_, &'static str>((rows, targets, icon_sources))
+    })
         .await
         .map_err(|_| "unavailable")??;
-    let icon_sources = Arc::new(process_icon_sources(&processes));
-    let mut rows = Vec::with_capacity(processes.len());
-    let mut targets = Vec::with_capacity(processes.len());
-    for ((pid, name, path, target), display_name) in processes {
-        rows.push(Row {
-            id: targets.len(),
-            pid,
-            name,
-            display_name,
-            path,
-        });
-        targets.push(Some(target));
-    }
+    let groups = assign_process_groups(&mut rows);
     let mut slot = state.state.lock().map_err(|_| "unavailable")?;
     if slot.0 != revision
         || !window
@@ -174,12 +237,45 @@ pub(crate) async fn list_launcher_processes(
         return Err("stale");
     }
     settings.with_enabled_builtin(BuiltinFeature::Kill, || {
-        slot.1 = Some(Catalog { revision, ticket, targets, icon_sources });
+        slot.1 = Some(Catalog { revision, ticket, targets, icon_sources, groups });
     }).map_err(|_| "disabled")?;
     Ok(ProcessList {
         revision: revision.to_string(),
         rows,
     })
+}
+
+#[cfg(windows)]
+fn assign_process_groups(rows: &mut [Row]) -> HashMap<usize, Vec<usize>> {
+    // Keep image identity tied to its full path. Executables with the same
+    // basename, or with no verified path, must not share a termination group.
+    let mut images = HashMap::<&str, Vec<usize>>::new();
+    for row in rows.iter() {
+        if let Some(path) = row.path.as_deref().filter(|p| !p.is_empty()) {
+            images.entry(path).or_default().push(row.id);
+        }
+    }
+    let groups: HashMap<_, _> = images
+        .into_values()
+        .filter(|members| members.len() > 1)
+        .map(|members| {
+            let representative = members.iter().copied()
+                .find(|&member| rows[member].category == ProcessCategory::Application)
+                .unwrap_or(members[0]);
+            (representative, members)
+        })
+        .collect();
+    for (&id, members) in &groups {
+        for &member in members {
+            rows[member].group_id = Some(id);
+        }
+    }
+    groups
+}
+
+#[cfg(target_os = "macos")]
+fn assign_process_groups(_: &mut [Row]) -> HashMap<usize, Vec<usize>> {
+    HashMap::new()
 }
 
 #[tauri::command]
@@ -260,12 +356,14 @@ pub(crate) async fn stop_launcher_process(
     revision: String,
     id: usize,
     force: bool,
-) -> Result<(), &'static str> {
+    group: Option<bool>,
+) -> Result<Option<GroupStopReport>, &'static str> {
     require_main(&window)?;
     window.state::<SettingsStore>()
         .with_enabled_builtin(BuiltinFeature::Kill, || ())
         .map_err(|_| "disabled")?;
-    let (ticket, target) = {
+    let group = group.unwrap_or(false);
+    let (ticket, targets) = {
         let state = window.state::<ProcessLauncher>();
         let mut slot = state.state.lock().map_err(|_| "unavailable")?;
         let catalog = slot
@@ -273,19 +371,45 @@ pub(crate) async fn stop_launcher_process(
             .as_mut()
             .filter(|c| c.revision.to_string() == revision)
             .ok_or("stale")?;
-        let target = catalog
-            .targets
-            .get_mut(id)
-            .and_then(Option::take)
-            .ok_or("stale")?;
-        (catalog.ticket.clone(), target)
+        let single = [id];
+        let members = if group {
+            catalog.groups.get(&id).ok_or("stale")?.as_slice()
+        } else {
+            &single
+        };
+        // Claim the full reviewed membership in one operation even when
+        // another request attempts to consume a member at the same time.
+        if members.iter().any(|&member| catalog.targets.get(member).is_none_or(Option::is_none)) {
+            return Err("stale");
+        }
+        let targets = members.iter().map(|&member| catalog.targets[member].take().unwrap()).collect::<Vec<_>>();
+        (catalog.ticket.clone(), targets)
     };
     tauri::async_runtime::spawn_blocking(move || {
         let current = || {
-            window.state::<SettingsStore>().with_enabled_builtin(BuiltinFeature::Kill, || ()).is_ok()
+            window.state::<ProcessLauncher>().state.lock().ok().is_some_and(|slot| {
+                slot.1.as_ref().is_some_and(|catalog| catalog.revision.to_string() == revision)
+            }) && window.state::<SettingsStore>().with_enabled_builtin(BuiltinFeature::Kill, || ()).is_ok()
                 && window.state::<RegisteredResults>().main().is_execution_ticket_current(&ticket)
         };
-        native::stop(target, force, current)
+        if !group {
+            return native::stop(targets.into_iter().next().ok_or("stale")?, force, current)
+                .map(|()| None);
+        }
+        let started = std::time::Instant::now();
+        let mut report = GroupStopReport { stopped: 0, failed: 0, remaining: targets.len() };
+        for target in targets {
+            if !current() || started.elapsed() >= std::time::Duration::from_secs(25) {
+                break;
+            }
+            match native::stop(target, force, current) {
+                Ok(()) => report.stopped += 1,
+                Err("stale") => break,
+                Err(_) => report.failed += 1,
+            }
+            report.remaining -= 1;
+        }
+        Ok(Some(report))
     })
     .await
     .map_err(|_| "unavailable")?
@@ -388,8 +512,7 @@ mod native {
                 (
                     row.pid(),
                     row.name().into(),
-                    row.executable_path()
-                        .map(|p| p.to_string_lossy().into_owned()),
+                    row.executable_path().and_then(|p| p.to_str()).map(str::to_owned),
                     Target(Arc::clone(authority), row.target().clone(), row.observed_parent_pid()),
                 )
             })
