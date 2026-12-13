@@ -828,6 +828,10 @@ pub(crate) fn local_navigation_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry
 
 #[cfg(not(feature = "macos-g0-validator"))]
 pub fn run() {
+    #[cfg(feature = "macos-update-adhoc")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--adhoc-update-preflight")) {
+        std::process::exit(if crate::updates::distribution_check() { 0 } else { 3 });
+    }
     let context = tauri::generate_context!();
     #[cfg(feature="macos-update-fixture")]
     if std::env::args_os().skip(1).eq([std::ffi::OsString::from(crate::updates::fixture::FLAG)]) {

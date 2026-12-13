@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 
+from mac_app_receipt import app_receipt
 import package
 
 UNPACKED_LIMIT = 2 * 1024**3
@@ -25,11 +26,14 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def external(*command, env=None, stderr=False):
+def external(*command, env=None, stderr=False, timeout=None):
     # Child errors may include credential metadata. Report the failed stage only.
     context = os.environ if env is None else env
     clean = {k: v for k, v in context.items() if k.upper() not in package.RELEASE_SECRETS}
-    result = subprocess.run(command, capture_output=True, env=clean)
+    try:
+        result = subprocess.run(command, capture_output=True, env=clean, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise ValueError("Mac 发布检查超时") from None
     require(not result.returncode, f"Mac 发布检查失败，请核对 {Path(command[0]).name} {command[1]}")
     return (result.stderr if stderr else result.stdout).decode("utf-8", errors="replace").strip()
 
@@ -51,7 +55,12 @@ def notarize(target, submission, profile):
     external("/usr/bin/xcrun", "stapler", "staple", target)
 
 
-def verify_app(root, app, version, team):
+def adhoc_marker(exe):
+    reader = runpy.run_path(str(Path(__file__).with_name("stage-macos-plugin-renderer.py")))["build_marker"]
+    return reader(exe, b"__uipupd", b"UIPILOT-UPD-AD01")
+
+
+def verify_app(root, app, version, team, *, adhoc=False):
     config = package.read_json(root / "src-tauri/tauri.conf.json")
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     require(info.get("CFBundleIdentifier") == config["identifier"]
@@ -64,16 +73,25 @@ def verify_app(root, app, version, team):
     signing = external("/usr/bin/codesign", "-dvvv", app, stderr=True).splitlines()
     flags = re.search(r"\bflags=0x([a-f0-9]+)\b", "\n".join(signing), re.IGNORECASE)
     require(flags and int(flags[1], 16) & 0x10000, "主程序未启用 Hardened Runtime")
-    require(f"TeamIdentifier={team}" in signing and any(line.startswith("Authority=Developer ID Application:")
-            for line in signing), "Developer ID Application 或 Team 不匹配")
+    if adhoc:
+        require(team is None and "Signature=adhoc" in signing and "TeamIdentifier=not set" in signing
+                and info.get("UiPilotUpdateProfile") == "adhoc-v1"
+                and info.get("CFBundleVersion") == version, "免证书版的签名、标识或版本不匹配")
+    else:
+        require("UiPilotUpdateProfile" not in info and f"TeamIdentifier={team}" in signing
+                and any(line.startswith("Authority=Developer ID Application:") for line in signing),
+                "Developer ID Application 或 Team 不匹配")
     # Guard against a stale incremental build compiled without a feed or with another trust root.
     with exe.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
         for key in ("UIPILOT_APP_RELEASE_REPO", "UIPILOT_PLUGIN_RELEASE_REPO",
                     "UIPILOT_APP_UPDATE_PUBKEY", "UIPILOT_PLUGIN_UPDATE_PUBKEY"):
             value = os.getenv(key, "").strip().encode()
             require(value and mapped.find(value) >= 0, f"正式宿主缺少预期的 {key}")
-    external("/usr/bin/xcrun", "stapler", "validate", app)
-    external("/usr/sbin/spctl", "--assess", "--type", "execute", app)
+    if adhoc:
+        require(adhoc_marker(exe), "宿主编译模式不匹配")
+    else:
+        external("/usr/bin/xcrun", "stapler", "validate", app)
+        external("/usr/sbin/spctl", "--assess", "--type", "execute", app)
 
 
 def inside_link(relative, target):
@@ -147,33 +165,70 @@ def extract_app(path, scratch):
     return app
 
 
-def verify_distribution(root, directory, version):
-    identity, team = signing_identity()
+def verify_distribution(root, directory, version, *, adhoc=False):
+    identity, team = (None, None) if adhoc else signing_identity()
     archive = directory / f"UiPilot_{version}_aarch64.app.tar.gz"
     image = directory / f"UiPilot_{version}_aarch64.dmg"
     external("/usr/bin/hdiutil", "verify", image)
-    external("/usr/bin/codesign", "--verify", "--strict", image)
-    with tempfile.TemporaryDirectory() as temp:
-        prefix = Path(temp) / "cert"
-        external("/usr/bin/codesign", "-d", f"--extract-certificates={prefix}", image)
-        require(hashlib.sha1((Path(temp) / "cert0").read_bytes()).hexdigest().upper() == identity,
-                "安装映像签名证书与指定身份不一致")
-    external("/usr/bin/xcrun", "stapler", "validate", image)
-    external("/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature", image)
+    if not adhoc:
+        external("/usr/bin/codesign", "--verify", "--strict", image)
+        with tempfile.TemporaryDirectory() as temp:
+            prefix = Path(temp) / "cert"
+            external("/usr/bin/codesign", "-d", f"--extract-certificates={prefix}", image)
+            require(hashlib.sha1((Path(temp) / "cert0").read_bytes()).hexdigest().upper() == identity,
+                    "安装映像签名证书与指定身份不一致")
+        external("/usr/bin/xcrun", "stapler", "validate", image)
+        external("/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature", image)
     with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
-        # Both copies must contain the exact same signed host and nested processes.
         work = Path(temp).resolve()
         app = extract_app(archive, work)
-        verify_app(root, app, version, team)
-        check = runpy.run_path(str(root / "scripts/package-macos-plugin-dmg.py"))["check"]
-        cdhash = check(app, identity)
+        verify_app(root, app, version, team, adhoc=adhoc)
+        if not adhoc:
+            check = runpy.run_path(str(root / "scripts/package-macos-plugin-dmg.py"))["check"]
+            cdhash = check(app, identity)
         mount = work / "mounted"
         mount.mkdir()
         external("/usr/bin/hdiutil", "attach", image, "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount)
         try:
-            require(check(mount / APP, identity) == cdhash, "安装映像与更新包的应用签名不一致")
+            if adhoc:
+                require((mount / "Applications").readlink() == Path("/Applications"), "安装映像应用目录无效")
+                verify_app(root, mount / APP, version, team, adhoc=True)
+                require(app_receipt(app, package.hash_file) == app_receipt(mount / APP, package.hash_file),
+                        "安装映像与免证书更新包内容不一致")
+            else:
+                require(check(mount / APP, identity) == cdhash, "安装映像与更新包的应用签名不一致")
         finally:
             external("/usr/bin/hdiutil", "detach", mount)
+
+
+def build_adhoc_update(root, directory, version):
+    """Build the opted-in host only. Same-team XPC/renderer remain unavailable."""
+    build = runpy.run_path(str(root / "scripts/build-desktop.py"))
+    with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
+        work = Path(temp).resolve()
+        source = build["build_mac_host"](None, version, None, display_version=version,
+                                         distribution_staging=work, adhoc=True)
+        files = work / "files"
+        files.mkdir()
+        app = files / APP
+        source.rename(app)
+        info = app / "Contents/Info.plist"
+        data = plistlib.loads(info.read_bytes())
+        data["UiPilotUpdateProfile"] = "adhoc-v1"
+        info.write_bytes(plistlib.dumps(data))
+        external("/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
+                 "--entitlements", root / "src-tauri/FindDocuments.entitlements", app)
+        verify_app(root, app, version, None, adhoc=True)
+        # Run only the freshly compiled local binary, never a recovered/downloaded artifact.
+        external(app / "Contents/MacOS" / data["CFBundleExecutable"], "--adhoc-update-preflight", timeout=30)
+        archive = directory / f"UiPilot_{version}_aarch64.app.tar.gz"
+        archive_app(app, archive)
+        (files / "Applications").symlink_to("/Applications")
+        image = directory / f"UiPilot_{version}_aarch64.dmg"
+        external("/usr/bin/hdiutil", "create", "-quiet", "-volname", "UiPilot", "-fs", "HFS+",
+                 "-format", "UDZO", "-srcfolder", files, image)
+        verify_distribution(root, directory, version, adhoc=True)
+        return archive
 
 
 def build_update(root, directory, version):

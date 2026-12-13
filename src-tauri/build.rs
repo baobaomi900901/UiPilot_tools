@@ -83,6 +83,14 @@ fn main() {
                 "isolated update fixture must not use the product or QA plugin identity");
             update.define("UIPILOT_UPDATE_FIXTURE", None);
         }
+        if std::env::var_os("CARGO_FEATURE_MACOS_UPDATE_ADHOC").is_some() {
+            for incompatible in ["MACOS_UPDATE_FIXTURE", "MACOS_PLUGIN_RUNTIME_ACCEPTANCE",
+                "MACOS_PLUGIN_RENDERER_ACCEPTANCE", "MACOS_G0_VALIDATOR", "TEST_INSTRUMENTATION"] {
+                assert!(std::env::var_os(format!("CARGO_FEATURE_{incompatible}")).is_none(),
+                    "ad-hoc distribution is incompatible with {incompatible}");
+            }
+            update.define("UIPILOT_UPDATE_ADHOC", None);
+        }
         update.file("src/updates/macos.m").flag("-fobjc-arc").compile("uipilot_update");
         let mut build = cc::Build::new();
         if std::env::var_os("CARGO_FEATURE_MACOS_PLUGIN_LOCAL_QA").is_some() {

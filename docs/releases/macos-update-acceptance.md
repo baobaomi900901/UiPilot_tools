@@ -84,3 +84,9 @@ Rust 命令在 `src-tauri` 下运行，其余命令在工作树根目录运行�
 此机没有可用的 Developer ID Application 签名身份。正式签名、公证和装订、同 Team 的 XPC 与 CEF、真实系统授权和业务数据迁移，以及 Windows 客户端安装与跨端联网升级尚未实测。上线前还需配置既有两套更新签名材料、Apple 公证 profile 和发布仓库令牌。不要重新生成正式密钥。两台发版机需同时换用新工具；获授权公开时会在各自发布仓库创建或快进 `uipilot-release-ledger`，旧工具和人工切换 Latest 不受其保护。本轮没有执行这些线上动作。
 
 本机原始日志在忽略目录 `artifacts/test-temp/`，包括 `front-final.log`、`default-complete.log`、`signed-complete.log`、`python-final.log`、`node-all.log`、`windows-final.log`、`fixture.log`、`verify-mounted.log`、`windows0234/probe.log` 和两份基线复现记录。
+
+## 免证书分发模式的独立检查
+
+在干净的 Apple Silicon 工作树安装依赖后运行 `python3 scripts/check-macos-adhoc-release.py`。该检查使用一次性测试密钥、内存发布仓库和临时目录。它构建真实的免证书主程序，执行只读身份自检，挂载临时 DMG，核对应用与更新包、版本签名和双清单。再次给错误模式标识的本地副本签名后，自检必须拒绝。测试退出后清理临时批次，不会发版或替换日常使用的 App。
+
+该检查不覆盖用户从互联网下载后的首次信任、两次线上发布间的原路径安装和权限保留。这些项目需使用实际分发包在目标机器上验证。

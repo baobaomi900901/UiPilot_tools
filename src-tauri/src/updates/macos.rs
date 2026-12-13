@@ -133,6 +133,29 @@ pub(super) fn checked_binary(root: &Path, id: &str, version: &str) -> Result<Pat
     Ok(exe)
 }
 
+#[cfg(feature = "macos-update-adhoc")]
+#[used]
+#[link_section = "__TEXT,__uipupd"]
+static ADHOC_BUILD: [u8; 16] = *b"UIPILOT-UPD-AD01";
+
+// Read-only packaging probe. Never starts the launcher or installs an update.
+#[cfg(feature = "macos-update-adhoc")]
+pub(crate) fn distribution_check() -> bool {
+    let Ok(exe) = tauri::utils::platform::current_exe() else {
+        return false;
+    };
+    let Some(root) = app_path(&exe) else {
+        return false;
+    };
+    !cfg!(debug_assertions)
+        && super::SUPPORTED
+        && real_local_install(root)
+        && checked_binary(root, "com.uipilot.launcher", env!("UIPILOT_HOST_RELEASE")).as_ref()
+            == Ok(&exe)
+        && apple_identity(root, true)
+        && apple_identity(root, false)
+}
+
 pub(super) fn installed(app: &AppHandle) -> Result<PathBuf> {
     let exe = tauri::utils::platform::current_exe().map_err(|_| BAD_PATH)?;
     let root = app_path(&exe).ok_or(BAD_PATH)?;

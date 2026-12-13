@@ -25,6 +25,20 @@ static NSDictionary *signingInfo(SecStaticCodeRef code) {
     return CFBridgingRelease(dict);
 }
 
+#ifdef UIPILOT_UPDATE_ADHOC
+// Integrity only. Publisher authentication comes from the version-bound
+// Tauri signature over the complete archive before this check runs.
+static bool adhocDistribution(NSDictionary *info) {
+    NSDictionary *plist = info[(__bridge NSString *)kSecCodeInfoPList];
+    unsigned flags = [info[(__bridge NSString *)kSecCodeInfoFlags] unsignedIntValue];
+    return (flags & kSecCodeSignatureAdhoc) && (flags & kSecCodeSignatureRuntime) &&
+        !info[(__bridge NSString *)kSecCodeInfoTeamIdentifier] &&
+        [plist[@"UiPilotUpdateProfile"] isEqual:@"adhoc-v1"] &&
+        [plist[@"CFBundleIdentifier"] isEqual:@"com.uipilot.launcher"] &&
+        [plist[@"CFBundleExecutable"] isEqual:@"UiPilot_tools"];
+}
+#endif
+
 // Match the *running* code, not merely another file found at its previous location.
 // The production code requirement is evaluated offline. Staple before archiving.
 bool uipilot_update_identity(const char *path, bool installed) {
@@ -39,6 +53,9 @@ bool uipilot_update_identity(const char *path, bool installed) {
         NSString *policy = nil;
 #ifdef UIPILOT_UPDATE_FIXTURE
         if ([identifier isEqual:@"com.uipilot.updates.fixture"]) policy = @"identifier \"com.uipilot.updates.fixture\"";
+#elif defined(UIPILOT_UPDATE_ADHOC)
+        if ([identifier isEqual:@"com.uipilot.launcher"])
+            policy = @"identifier \"com.uipilot.launcher\"";
 #else
         if (identifier.length && [identifier rangeOfCharacterFromSet:
             [[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"] invertedSet]].location == NSNotFound) {
@@ -55,12 +72,16 @@ bool uipilot_update_identity(const char *path, bool installed) {
             NSDictionary *running = signingInfo((SecStaticCodeRef)live);
             NSDictionary *file = signingInfo(disk);
             NSData *hash = file[(__bridge NSString *)kSecCodeInfoUnique];
+#ifndef UIPILOT_UPDATE_ADHOC
             NSString *teamKey = (__bridge NSString *)kSecCodeInfoTeamIdentifier;
             NSNumber *codeFlags = file[(__bridge NSString *)kSecCodeInfoFlags];
+#endif
             ok = hash.length && (!installed || [hash isEqual:running[(__bridge NSString *)kSecCodeInfoUnique]]);
 #ifdef UIPILOT_UPDATE_FIXTURE
             ok = ok && (codeFlags.unsignedIntValue & kSecCodeSignatureAdhoc) &&
                  !file[teamKey] && !running[teamKey];
+#elif defined(UIPILOT_UPDATE_ADHOC)
+            ok = ok && adhocDistribution(running) && adhocDistribution(file);
 #else
             ok = ok && (codeFlags.unsignedIntValue & kSecCodeSignatureRuntime) &&
                  [file[teamKey] length] && [file[teamKey] isEqual:running[teamKey]];

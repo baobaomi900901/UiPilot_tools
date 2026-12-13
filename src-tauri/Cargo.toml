@@ -29,6 +29,8 @@ macos-find-preview = [
 macos-login-item-preview = []
 # Local-only feed, separate bundle identity and disposable signing keys.
 macos-update-fixture = []
+# Explicit distribution profile. No test transport or same-team plugin processes.
+macos-update-adhoc = []
 # Requires an explicit process flag and a validated product/service signature pair.
 macos-plugin-renderer-acceptance = []
 macos-plugin-signed-installed-acceptance = ["macos-plugin-renderer-acceptance", "macos-plugin-runtime-acceptance"]

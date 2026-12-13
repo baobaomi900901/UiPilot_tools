@@ -8,6 +8,8 @@ mod install;
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as eligibility;
+#[cfg(all(target_os = "macos", feature = "macos-update-adhoc"))]
+pub(crate) use macos::distribution_check;
 #[cfg(target_os = "macos")]
 use macos as install;
 

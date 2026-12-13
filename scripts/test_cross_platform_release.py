@@ -21,10 +21,10 @@ class Delivery(TestCase):
         (directory / f"UiPilot_{version}_aarch64.dmg").write_bytes(b"first-install")
         return path
 
-    def prepare(self, version=None, ids=None, platform="windows"):
+    def prepare(self, version=None, ids=None, platform="windows", *, adhoc=False):
         hub = self.app if version else self.plugins
         args = Namespace(channel="app" if version else "plugins", version=version, plugin=ids,
-                         platform=platform, initialize=not hub.current,
+                         platform=platform, adhoc=adhoc, initialize=not hub.current,
                          notes="change" if version else {pid: pid for pid in ids})
         with patch.object(release, "clean_commit", return_value="b" * 40), \
                 patch.object(release, "build_mac", self.mac_sample), \
@@ -40,6 +40,28 @@ class Delivery(TestCase):
         hub = self.app if version else self.plugins
         self.assertEqual(release.advance(hub, directory, github.load(directory), True), "latest")
         return directory
+
+    def test_adhoc_is_explicit_retained_and_cannot_replace_developer_id(self):
+        first = self.publish("0.23.4")
+        with patch("macos_release.build_adhoc_update", side_effect=self.mac_sample) as build:
+            with self.assertRaisesRegex(ValueError, "仅用于 Mac"):
+                self.prepare("0.23.5", adhoc=True)
+            path = self.prepare("0.23.5", platform="macos", adhoc=True)
+            batch = github.load(path)
+            self.assertTrue(batch["adhoc"])
+            self.assertIn("未经 Apple 公证", batch["body"])
+            self.assertEqual((first / "latest.json").read_bytes(), (path / "latest.json").read_bytes())
+            feed = "latest-darwin-aarch64.json"
+            self.assertTrue(release.adhoc_feed((path / feed).read_bytes()))
+            with self.assertRaisesRegex(ValueError, "签名模式不一致"):
+                release.verify_batch(path, dict(batch, adhoc=False))
+            self.assertEqual(release.advance(self.app, path, batch, True), "latest")
+            win = self.publish("0.23.5")
+            self.assertEqual((win / feed).read_bytes(), (path / feed).read_bytes())
+            self.publish("0.23.6", platform="macos")
+            with self.assertRaisesRegex(ValueError, "禁止切回"):
+                self.prepare("0.23.7", platform="macos", adhoc=True)
+            build.assert_called_once()
 
     def test_equal_then_independent_versions_preserve_windows_0234_wire(self):
         win = self.publish("0.23.4")

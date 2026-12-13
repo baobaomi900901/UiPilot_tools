@@ -114,6 +114,47 @@ class MacRelease(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "UIPILOT_APP_RELEASE_REPO"):
                 mac.verify_app(self.root, self.app, "1.0.0", "TEST")
 
+    @patch.object(mac, "adhoc_marker", return_value=True)
+    def test_adhoc_requires_release_marker_hardened_runtime_and_explicit_mode(self, marker):
+        (self.root / "src-tauri").mkdir()
+        config = {"mainBinaryName": self.exe.name, "identifier": "com.uipilot.launcher"}
+        package.write_json(self.root / "src-tauri/tauri.conf.json", config)
+        attrs = dict(CFBundleExecutable=self.exe.name, CFBundleIdentifier=config["identifier"],
+                     CFBundleShortVersionString="1.0.0", CFBundleVersion="1.0.0", CFBundlePackageType="APPL",
+                     UiPilotUpdateProfile="adhoc-v1")
+        env = dict(UIPILOT_APP_UPDATE_PUBKEY="public-app", UIPILOT_PLUGIN_UPDATE_PUBKEY="public-plugin",
+                   UIPILOT_APP_RELEASE_REPO="example/app", UIPILOT_PLUGIN_RELEASE_REPO="example/plugins")
+        self.exe.write_bytes(" ".join(env.values()).encode())
+        info = self.contents / "Info.plist"
+        signature = "Signature=adhoc\nTeamIdentifier=not set\nflags=0x10002(adhoc,runtime)"
+        with patch.dict(os.environ, env):
+            info.write_bytes(plistlib.dumps(attrs))
+            with patch.object(mac, "external", side_effect=["arm64", "", signature]):
+                mac.verify_app(self.root, self.app, "1.0.0", None, adhoc=True)
+            marker.return_value = False
+            with patch.object(mac, "external", side_effect=["arm64", "", signature]), self.assertRaisesRegex(ValueError, "编译模式"):
+                mac.verify_app(self.root, self.app, "1.0.0", None, adhoc=True)
+            marker.return_value = True
+            for mode, profile, signed in [(False, "adhoc-v1", signature), (True, "test", signature),
+                    (True, "adhoc-v1", signature.replace("0x10002", "0x2")),
+                    (True, "adhoc-v1", signature.replace("not set", "TEAM"))]:
+                info.write_bytes(plistlib.dumps(dict(attrs, UiPilotUpdateProfile=profile)))
+                with patch.object(mac, "external", side_effect=["arm64", "", signed]), self.assertRaises(ValueError):
+                    mac.verify_app(self.root, self.app, "1.0.0", None, adhoc=mode)
+
+    def test_explicit_adhoc_flag_and_menu(self):
+        notes = self.root / "notes.md"
+        notes.write_text("test")
+        args = ["prepare", "app", "--version", "1.0.0", "--notes-file", str(notes)]
+        self.assertFalse(release.arguments(args).adhoc)
+        self.assertTrue(release.arguments([*args, "--adhoc"]).adhoc)
+        with patch.object(sys, "platform", "darwin"), patch("builtins.input", side_effect=["1.0.0", "test", "n"]):
+            request = release.interactive("prepare-adhoc", self.root, self.root, None)
+        self.assertEqual(request.channel, "app")
+        self.assertTrue(request.adhoc)
+        with self.assertRaisesRegex(ValueError, "无法识别"):
+            release.adhoc_feed(b'{"macosSigning":"unknown"}')
+
     def test_wrong_image_signer_is_rejected_before_mounting(self):
         def output(*cmd, **kwargs):
             for arg in cmd:

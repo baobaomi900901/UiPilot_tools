@@ -88,7 +88,7 @@ def build_mac(reviewed_app, version, component_mode=None, *, display_version=Non
     return build_mac_host(reviewed_app, version, component_mode, display_version=display_version)
 
 
-def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, *, display_version, distribution_staging=None):
+def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, *, display_version, distribution_staging=None, adhoc=False):
     cache = ROOT / "artifacts/provider-build/mac-acc"
     current = cache / "current.json"
     source_build = None
@@ -170,7 +170,7 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, 
 
     features = "macos-screenshot-preview,macos-find-preview"
     if distribution_staging is not None:
-        features += ",macos-plugin-signed-presentation"
+        features += ",macos-update-adhoc" if adhoc else ",macos-plugin-signed-presentation"
     run("node", "scripts/platform-launcher.mjs", "tauri", "build", "--bundles", "app",
         "--features", features,
         "--config", "src-tauri/tauri.macos-screenshot.conf.json",
@@ -209,7 +209,10 @@ def menu_targets(host):
     targets.append(("plugins", "打包插件"))
     if host in ("win32", "darwin"):
         app = "准备发布 Windows Setup" if host == "win32" else "准备发布 Mac 正式版（签名和公证）"
-        targets.extend([("prepare-app", app), ("prepare-plugins", "准备发布官方插件"),
+        targets.append(("prepare-app", app))
+        if host == "darwin":
+            targets.append(("prepare-adhoc", "准备发布 Mac 免证书版（Ad-hoc，未经 Apple 公证）"))
+        targets.extend([("prepare-plugins", "准备发布官方插件"),
                         ("inspect", "检查本地批次附件"), ("publish", "公开已准备的批次"),
                         ("resume", "继续未完成的批次")])
     return targets

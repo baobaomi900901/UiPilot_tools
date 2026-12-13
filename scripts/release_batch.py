@@ -209,6 +209,18 @@ def build_mac(root, directory, version):
     return build_update(root, directory, version)
 
 
+def adhoc_feed(raw):
+    profile = parse(raw).get("macosSigning", "developer-id")
+    if profile not in ("developer-id", "adhoc-v1"):
+        raise ValueError("无法识别 Mac 签名模式")
+    return profile == "adhoc-v1"
+
+
+def check_mac_profile(previous, adhoc):
+    if previous and adhoc and not adhoc_feed(previous):
+        raise ValueError("已有公证版，禁止切回免证书发布模式")
+
+
 def app_details(platform, version):
     if platform == "macos":
         return "darwin-aarch64", f"macos-v{version}", f"UiPilot_{version}_aarch64.app.tar.gz"
@@ -229,7 +241,15 @@ def app_assets(root, directory, hub, raw, mac_raw, args):
         raise ValueError("缺少主程序更新说明")
     check_version(old, version, platform)
     target, tag, filename = app_details(platform, version)
+    adhoc = getattr(args, "adhoc", False)
+    if adhoc and platform != "macos":
+        raise ValueError("免证书模式仅用于 Mac 主程序")
+    if platform == "macos":
+        check_mac_profile(mac_raw, adhoc)
     maker = build_mac if platform == "macos" else build_setup
+    if adhoc:
+        from macos_release import build_adhoc_update
+        maker = build_adhoc_update
     if platform == "macos" and not os.getenv("TAURI_SIGNING_PRIVATE_KEY"):
         if not Path(required("TAURI_SIGNING_PRIVATE_KEY_PATH")).is_file():
             raise ValueError("未找到主程序更新私钥，已停止构建和公证")
@@ -245,6 +265,7 @@ def app_assets(root, directory, hub, raw, mac_raw, args):
     package.write_json(directory / feed("app", platform), {
         "version": version, "notes": args.notes, "pub_date": datetime.now(timezone.utc).isoformat(),
         "platforms": {target: entry},
+        **({"macosSigning": "adhoc-v1"} if adhoc else {}),
     })
     return old, [{"version": version, "notes": args.notes}], {platform: [version]}
 
@@ -276,6 +297,8 @@ def verify_application(directory, batch, raw, platform, changed, hub):
             raise ValueError("主程序清单与发布批次不一致")
         files.update([name, sig])
         if platform == "macos":
+            if adhoc_feed(raw) != batch.get("adhoc", False):
+                raise ValueError("Mac 批次与清单签名模式不一致")
             files.add(f"UiPilot_{version}_aarch64.dmg")
         with build_scope():
             update_signing.verify(path, version, required(KEYS["app"]), entry["signature"])
@@ -366,6 +389,8 @@ def verify_transition(directory, batch, raw, mac_raw):
         if hashlib.sha256(new).hexdigest() != batch["assets"][name]["sha256"]:
             raise ValueError("发布校验期间清单内容已改变")
         if channel == "app":
+            if platform == "macos":
+                check_mac_profile(previous, adhoc_feed(new))
             old = app_metadata(previous, platform, repo)[0] if previous else None
             check_version(old, app_metadata(new, platform, repo)[0], platform)
         else:
@@ -419,6 +444,12 @@ def prepare(root, store, hub, args, build_plugins):
         batch = dict(phase="built", protocol=2, changes=changes, channel=args.channel, repo=hub.repo, source=source, target=target,
                      baseline=base, tag=tag, manifest=manifest, current=old, entries=entries,
                      body=body, assets={p.name: receipt(p) for p in directory.iterdir()})
+        if args.channel == "app" and getattr(args, "adhoc", False):
+            batch["adhoc"] = True
+            image = f"UiPilot_{args.version}_aarch64.dmg"
+            batch["body"] += ("\n\nMac 免证书版，未经 Apple 公证。请确认下载来源和摘要后再安装。"
+                              "依赖 Apple 团队身份的插件暂不能运行。"
+                              f"\n\n{image} SHA-256 `{batch['assets'][image]['sha256']}`")
         verify_batch(directory, batch, hub=hub)
         github.save(directory, batch)
         directory.rename(destination)
@@ -435,6 +466,7 @@ def arguments(argv):
         p.add_argument("--initialize", action="store_true")
         if channel == "app":
             p.add_argument("--version", required=True)
+            p.add_argument("--adhoc", action="store_true", help="仅 Mac，明确选择未经 Apple 公证的免证书版")
         else:
             p.add_argument("--plugin", action="append", required=True)
             p.add_argument("--platform", choices=("all", "windows", "macos"),
@@ -458,8 +490,9 @@ def interactive(choice, root, store, menu):
             raise ValueError("尚无发布批次")
         rows = menu("batch", names)
         return rows and argparse.Namespace(action=choice, batch=names[rows[0]], confirm=False)
-    channel = choice.removeprefix("prepare-")
-    args = argparse.Namespace(action="prepare", channel=channel)
+    adhoc = choice == "prepare-adhoc"
+    channel = "app" if adhoc else choice.removeprefix("prepare-")
+    args = argparse.Namespace(action="prepare", channel=channel, adhoc=adhoc)
     if channel == "app":
         args.version = input("Mac 正式版本：" if sys.platform == "darwin" else "Windows Setup 正式版本：").strip()
         args.notes = input("更新说明：").strip()
@@ -543,6 +576,8 @@ def dispatch(argv, root, build_plugins, menu):
         raise ValueError("请在 Windows 或 macOS 上发布")
     if args.action == "prepare" and not getattr(args, "platform", None):
         args.platform = "macos" if sys.platform == "darwin" else "windows"
+    if getattr(args, "adhoc", False) and sys.platform != "darwin":
+        raise ValueError("免证书模式仅用于 Mac 主程序")
     if (args.action == "prepare" and args.channel == "app" and args.platform == "macos"
             and platform.machine() != "arm64"):
         raise ValueError("请在 Apple Silicon Mac 上构建正式主程序")
@@ -586,7 +621,8 @@ def run_release(args, root, store, build_plugins):
             if args.channel == "app" and batch["changes"].get("macos"):
                 from macos_release import verify_distribution
                 with build_scope():
-                    verify_distribution(root, directory, batch["entries"][0]["version"])
+                    verify_distribution(root, directory, batch["entries"][0]["version"],
+                                        adhoc=batch.get("adhoc", False))
         print(f"批次 {directory.name}")
         print(json.dumps(batch, ensure_ascii=False, indent=2))
         confirm = args.action == "publish"
