@@ -4,7 +4,7 @@ use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use objc2::{AnyThread, MainThreadOnly};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSImage,
-    NSImageScaling, NSImageView, NSWindow, NSWindowCollectionBehavior as Behavior,
+    NSImageScaling, NSImageView, NSView, NSWindow, NSWindowCollectionBehavior as Behavior,
 };
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSPoint, NSRect, NSSize};
@@ -262,6 +262,16 @@ pub async fn capture(displays: Vec<Display>) -> Result<Vec<(u32, Vec<u8>)>, Stri
 // startup failure. No process-wide retained image or second window is needed.
 const FRAME_COVER_TAG: isize = 0x47304652;
 
+// Tauri owns this content view. Borrow it only for the synchronous AppKit
+// operation on the main thread. Round-tripping through NSWindow.contentView()
+// while removing the cover can over-release TaoView in optimized arm64 builds.
+fn overlay_content<'a>(window: &'a WebviewWindow, _main: objc2::MainThreadMarker) -> Result<&'a NSView, String> {
+    let raw = window.ns_view().map_err(|_| "overlay content missing")?;
+    // SAFETY: The caller is on the main thread with a live overlay. Neither
+    // caller closes the window or yields to the event loop during the borrow.
+    unsafe { raw.cast::<NSView>().as_ref() }.ok_or_else(|| "overlay content missing".into())
+}
+
 pub fn configure_overlay(window: &WebviewWindow, d: &Display, png: &[u8]) -> Result<(), String> {
     let main = objc2::MainThreadMarker::new().ok_or("overlay requires main thread")?;
     let raw = window
@@ -290,7 +300,7 @@ pub fn configure_overlay(window: &WebviewWindow, d: &Display, png: &[u8]) -> Res
         ),
         true,
     );
-    let content = native.contentView().ok_or("overlay content missing")?;
+    let content = overlay_content(window, main)?;
     let frame = content.bounds();
     if frame.size != NSSize::new(b.width, b.height) {
         return Err("overlay backing viewport mismatch".into());
@@ -321,10 +331,9 @@ pub fn focus_overlay(window: &WebviewWindow) -> Result<(), String> {
 }
 
 pub fn reveal_overlay_page(window: &WebviewWindow) -> Result<(), String> {
-    let _main = objc2::MainThreadMarker::new().ok_or("overlay requires main thread")?;
-    let raw = window.ns_window().map_err(|_| "overlay window missing")?.cast::<NSWindow>();
-    let native = unsafe { raw.as_ref() }.ok_or("overlay native pointer")?;
-    let cover = native.contentView().and_then(|view| view.viewWithTag(FRAME_COVER_TAG))
+    let main = objc2::MainThreadMarker::new().ok_or("overlay requires main thread")?;
+    let content = overlay_content(window, main)?;
+    let cover = content.viewWithTag(FRAME_COVER_TAG)
         .ok_or("frozen backing missing")?;
     cover.removeFromSuperview();
     Ok(())
