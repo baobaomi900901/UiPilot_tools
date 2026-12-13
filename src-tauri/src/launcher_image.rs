@@ -53,6 +53,7 @@ impl LauncherImageStore {
         state.pending = Some(sequence);
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn finish_import(
         &self,
         sequence: u64,
@@ -96,6 +97,7 @@ impl LauncherImageStore {
             .cloned()
             .ok_or("expiredImage")
     }
+    #[cfg(test)]
     pub(crate) fn clear(&self, sequence: u64) -> Result<(), &'static str> {
         self.clear_with(sequence, |_| {})
     }
@@ -136,6 +138,7 @@ impl LauncherImageStore {
         }
         state.bindings.drain().map(|(context, _)| context).collect()
     }
+    #[cfg(test)]
     pub(crate) fn bind(
         &self,
         id: &str,

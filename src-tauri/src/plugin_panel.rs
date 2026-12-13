@@ -1234,6 +1234,7 @@ impl PluginPanelController {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn open_session(&self, owner: PanelOwner) -> Option<PanelSessionIdentity> {
         self.replace_session(owner, None).map(|(identity, _)| identity)
     }

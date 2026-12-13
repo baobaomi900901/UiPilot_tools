@@ -222,6 +222,7 @@ fn centered_rect(point: PhysicalPoint, size: i32) -> PhysicalRect {
 fn point_in(rect: PhysicalRect, point: PhysicalPoint) -> bool {
     point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
 }
+#[cfg(test)]
 fn overlap(a: PhysicalRect, b: PhysicalRect) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
@@ -256,6 +257,7 @@ fn hit_with_dpi(
         .min_by_key(|(_, key)| *key)
         .map(|(handle, _)| handle)
 }
+#[cfg(test)]
 pub(crate) fn hit_handle(rect: PhysicalRect, point: PhysicalPoint, dpi: u32) -> Option<Handle> {
     hit_with_dpi(rect, point, |_| dpi)
 }
@@ -287,6 +289,7 @@ fn dpi_at(point: PhysicalPoint, monitors: &[(PhysicalRect, u32)]) -> u32 {
         .unwrap_or(96)
 }
 
+#[cfg(test)]
 fn button_monitor(rect: PhysicalRect, monitors: &[(PhysicalRect, u32)]) -> (PhysicalRect, u32) {
     let corner = PhysicalPoint {
         x: rect.right.saturating_sub(1),
@@ -323,6 +326,7 @@ fn button_monitor(rect: PhysicalRect, monitors: &[(PhysicalRect, u32)]) -> (Phys
         ))
 }
 
+#[cfg(test)]
 pub(crate) fn save_button_rect(
     rect: PhysicalRect,
     monitors: &[(PhysicalRect, u32)],

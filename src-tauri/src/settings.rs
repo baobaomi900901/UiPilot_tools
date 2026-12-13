@@ -465,6 +465,7 @@ impl SettingsStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn set_builtin_feature_name(
         &self,
         feature: ManagedBuiltinFeature,
