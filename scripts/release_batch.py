@@ -250,7 +250,13 @@ def app_assets(root, directory, hub, raw, mac_raw, args):
     if adhoc:
         from macos_release import build_adhoc_update
         maker = build_adhoc_update
-    if platform == "macos" and not os.getenv("TAURI_SIGNING_PRIVATE_KEY"):
+    cloud = getattr(args, "windows_cloud", False)
+    if cloud:
+        if platform != "windows":
+            raise ValueError("云端构建仅用于 Windows Setup")
+        from windows_cloud import build
+        maker = build
+    if (platform == "macos" or cloud) and not os.getenv("TAURI_SIGNING_PRIVATE_KEY"):
         if not Path(required("TAURI_SIGNING_PRIVATE_KEY_PATH")).is_file():
             raise ValueError("未找到主程序更新私钥，已停止构建和公证")
     with build_scope():
@@ -459,6 +465,12 @@ def prepare(root, store, hub, args, build_plugins):
 def arguments(argv):
     parser = argparse.ArgumentParser(description="准备、检查和发布 Windows 或 macOS 更新")
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("cloud-setup").add_argument("--version", required=True)
+    both = actions.add_parser("publish-both")
+    both.add_argument("--version", required=True)
+    both.add_argument("--windows-notes", required=True, type=Path)
+    both.add_argument("--macos-notes", required=True, type=Path)
+    both.add_argument("--confirm", action="store_true", help="明确授权公开两端及更新 Latest")
     channels = actions.add_parser("prepare").add_subparsers(dest="channel", required=True)
     for channel in REPOS:
         p = channels.add_parser(channel)
@@ -466,7 +478,9 @@ def arguments(argv):
         p.add_argument("--initialize", action="store_true")
         if channel == "app":
             p.add_argument("--version", required=True)
-            p.add_argument("--adhoc", action="store_true", help="仅 Mac，明确选择未经 Apple 公证的免证书版")
+            modes = p.add_mutually_exclusive_group()
+            modes.add_argument("--adhoc", action="store_true", help="仅 Mac，明确选择未经 Apple 公证的免证书版")
+            modes.add_argument("--windows-cloud", action="store_true", help="在 Mac 上请求 Windows 云端构建")
         else:
             p.add_argument("--plugin", action="append", required=True)
             p.add_argument("--platform", choices=("all", "windows", "macos"),
@@ -477,6 +491,10 @@ def arguments(argv):
         if action == "publish":
             p.add_argument("--confirm", action="store_true")
     args = parser.parse_args(argv)
+    if args.action == "publish-both":
+        args.channel = "app"
+        args.notes = {"windows": args.windows_notes.read_text(encoding="utf-8-sig"),
+                      "macos": args.macos_notes.read_text(encoding="utf-8-sig")}
     if args.action == "prepare":
         text = args.notes_file.read_text(encoding="utf-8-sig")
         args.notes = text if args.channel == "app" else parse(text)
@@ -490,11 +508,17 @@ def interactive(choice, root, store, menu):
             raise ValueError("尚无发布批次")
         rows = menu("batch", names)
         return rows and argparse.Namespace(action=choice, batch=names[rows[0]], confirm=False)
-    adhoc = choice == "prepare-adhoc"
-    channel = "app" if adhoc else choice.removeprefix("prepare-")
-    args = argparse.Namespace(action="prepare", channel=channel, adhoc=adhoc)
+    if choice in ("cloud-setup", "publish-both"):
+        version = input("发布版本：" if choice == "publish-both" else "Windows Setup 版本：").strip()
+        args = argparse.Namespace(action=choice, version=version, channel="app", confirm=False)
+        if choice == "publish-both":
+            args.notes = {"windows": input("Windows 更新说明：").strip(), "macos": input("Mac 更新说明：").strip()}
+        return args
+    adhoc, cloud = choice == "prepare-adhoc", choice == "prepare-cloud"
+    channel = "app" if adhoc or cloud else choice.removeprefix("prepare-")
+    args = argparse.Namespace(action="prepare", channel=channel, adhoc=adhoc, windows_cloud=cloud)
     if channel == "app":
-        args.version = input("Mac 正式版本：" if sys.platform == "darwin" else "Windows Setup 正式版本：").strip()
+        args.version = input("Mac 正式版本：" if sys.platform == "darwin" and not cloud else "Windows Setup 正式版本：").strip()
         args.notes = input("更新说明：").strip()
     else:
         ids = list(OFFICIAL)
@@ -574,6 +598,10 @@ def dispatch(argv, root, build_plugins, menu):
         return 0
     if sys.platform not in ("win32", "darwin"):
         raise ValueError("请在 Windows 或 macOS 上发布")
+    if getattr(args, "windows_cloud", False) or args.action in ("cloud-setup", "publish-both"):
+        if sys.platform != "darwin" or platform.machine() != "arm64":
+            raise ValueError("请在 Apple Silicon Mac 使用云端打包和双平台发布")
+        args.platform = "windows"
     if args.action == "prepare" and not getattr(args, "platform", None):
         args.platform = "macos" if sys.platform == "darwin" else "windows"
     if getattr(args, "adhoc", False) and sys.platform != "darwin":
@@ -582,11 +610,23 @@ def dispatch(argv, root, build_plugins, menu):
             and platform.machine() != "arm64"):
         raise ValueError("请在 Apple Silicon Mac 上构建正式主程序")
     with local_settings(root):
+        if args.action == "cloud-setup":
+            import windows_cloud
+            parent = package.ordinary_directory(root / "artifacts/packages/setup")
+            parent.mkdir(parents=True, exist_ok=True)
+            target = parent / app_details("windows", validate_official_version(args.version))[2]
+            if os.path.lexists(target):
+                raise ValueError("同名 Setup 已存在，请先移走原文件")
+            with tempfile.TemporaryDirectory(dir=parent) as tmp:
+                setup = windows_cloud.build(root, Path(tmp), args.version)
+                os.link(setup, target)
+                print(f"已下载 {target}，未签名或发布")
+            return 0
         return run_release(args, root, store, build_plugins)
 
 
 def run_release(args, root, store, build_plugins):
-    preparing = args.action == "prepare"
+    preparing = args.action in ("prepare", "publish-both")
     if not preparing:
         directory = batch_path(store, args.batch)
         args.channel = "app" if args.batch.startswith("app-") else "plugins"
@@ -610,6 +650,9 @@ def run_release(args, root, store, build_plugins):
     args.prompt_password = interactive_console and preparing and args.channel == "app"
     hub.require_public_repo()
     with provider_build.locked(store / (hub.repo.lower().replace("/", "+") + ".lock")):
+        if args.action == "publish-both":
+            import paired_release
+            return paired_release.publish(root, store, hub, args)
         if preparing:
             directory = prepare(root, store, hub, args, build_plugins)
         batch = github.load(directory)

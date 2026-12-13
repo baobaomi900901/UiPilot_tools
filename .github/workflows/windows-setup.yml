@@ -1,0 +1,58 @@
+name: UiPilot Windows Setup
+run-name: Setup ${{ inputs.version }} · ${{ inputs.request_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      version: {description: Setup version, required: true, type: string}
+      source: {description: Expected main commit SHA, required: true, type: string}
+      request_id: {description: Mac build request ID, required: true, type: string}
+      app_repo: {description: Application releases repository, required: true, type: string}
+      plugin_repo: {description: Plugin releases repository, required: true, type: string}
+      app_public: {description: Tauri updater public key only, required: true, type: string}
+      plugin_public: {description: Plugin catalog public key only, required: true, type: string}
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    if: github.ref == 'refs/heads/main' && github.sha == inputs.source && github.run_attempt == '1'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      UIPILOT_SCREENSHOT_COMPONENT_MODE: reuse
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install locked dependencies
+        run: |
+          npm ci --include=dev --replace-registry-host=always --registry=https://registry.npmjs.org
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      - name: Build and check native x64 host and NSIS installer
+        env:
+          UIPILOT_APP_RELEASE_REPO: ${{ inputs.app_repo }}
+          UIPILOT_PLUGIN_RELEASE_REPO: ${{ inputs.plugin_repo }}
+          UIPILOT_APP_UPDATE_PUBKEY: ${{ inputs.app_public }}
+          UIPILOT_PLUGIN_UPDATE_PUBKEY: ${{ inputs.plugin_public }}
+          SETUP_VERSION: ${{ inputs.version }}
+          SETUP_REQUEST: ${{ inputs.request_id }}
+        run: python scripts/windows_cloud.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-setup-${{ github.run_id }}
+          path: |
+            artifacts/packages/cloud-output/*.exe
+            artifacts/packages/cloud-output/receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1

@@ -211,7 +211,12 @@ def menu_targets(host):
         app = "准备发布 Windows Setup" if host == "win32" else "准备发布 Mac 正式版（签名和公证）"
         targets.append(("prepare-app", app))
         if host == "darwin":
-            targets.append(("prepare-adhoc", "准备发布 Mac 免证书版（Ad-hoc，未经 Apple 公证）"))
+            targets.extend([
+                ("prepare-adhoc", "准备发布 Mac 免证书版（Ad-hoc，未经 Apple 公证）"),
+                ("cloud-setup", "打包 Windows Setup（GitHub Actions，仅下载）"),
+                ("prepare-cloud", "准备发布 Windows Setup（云端构建，本机签名）"),
+                ("publish-both", "发布 Windows 和 Mac 免证书版（核对后公开）"),
+            ])
         targets.extend([("prepare-plugins", "准备发布官方插件"),
                         ("inspect", "检查本地批次附件"), ("publish", "公开已准备的批次"),
                         ("resume", "继续未完成的批次")])
@@ -340,11 +345,11 @@ def main(argv=None):
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ("prepare", "inspect", "publish", "resume"):
+    if argv and argv[0] in ("cloud-setup", "publish-both", "prepare", "inspect", "publish", "resume"):
         from release_batch import dispatch
         return dispatch(argv, ROOT, build_plugins, menu)
     parser = argparse.ArgumentParser(description="构建 UiPilot 主程序或双平台插件",
-                                     epilog="发布操作：prepare、inspect、publish、resume，使用各命令 --help 查看参数")
+                                     epilog="发布操作：cloud-setup、publish-both、prepare、inspect、publish、resume，使用各命令 --help 查看参数")
     parser.add_argument("target", nargs="?", choices=("windows", "macos", "plugins"))
     parser.add_argument("--source", type=Path, help="仅打包此插件目录（包含 plugin.json）")
     parser.add_argument("--reviewed-g0-app", type=Path, help="从已审核的 Mac App 嵌入截图元素探测组件")

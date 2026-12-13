@@ -18,7 +18,7 @@ with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
 class DesktopBuildTests(unittest.TestCase):
     def test_menu_maps_the_first_choice_to_the_local_host(self):
         for host, expected in (("win32", ["windows", "plugins", "prepare-app", "prepare-plugins", "inspect", "publish", "resume"]),
-                               ("darwin", ["macos", "plugins", "prepare-app", "prepare-adhoc", "prepare-plugins", "inspect", "publish", "resume"]), ("linux", ["plugins"])):
+                               ("darwin", ["macos", "plugins", "prepare-app", "prepare-adhoc", "cloud-setup", "prepare-cloud", "publish-both", "prepare-plugins", "inspect", "publish", "resume"]), ("linux", ["plugins"])):
             with self.subTest(host=host):
                 self.assertEqual([key for key, _ in build["menu_targets"](host)], expected)
 
