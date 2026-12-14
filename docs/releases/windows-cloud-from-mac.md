@@ -27,6 +27,8 @@ Apple Silicon Mac 的 `Pack.command` 可请求源码仓库的 Windows x64 构建
 
 菜单中的「发布 Windows 和 Mac 免证书版」可直接一次准备两端，无需先做单端准备。两端版本都必须高于各自的线上版本。使用与提交对应的更新说明，版本示例为 0.23.5。
 
+在交互菜单中选择「发布 Windows 和 Mac 免证书版（核对后公开）」，依次输入三段版本号、Windows 说明、Mac 说明。按提示输入主程序仓库发布令牌和签名密码。每端独立签名，终端输入密码时不回显。确认公开前检查终端已显示「已校验免证书版截图元素识别组件和悬停预览组件」。终端还会显示仓库名、提交、两个 tag 和各安装包的摘要。
+
 ```sh
 ./Pack.command publish-both --version 0.23.5 \
   --windows-notes docs/releases/windows-0.23.5.md \

@@ -3,6 +3,8 @@ from argparse import Namespace
 import os
 from pathlib import Path
 import plistlib
+import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -114,6 +116,61 @@ class MacRelease(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "UIPILOT_APP_RELEASE_REPO"):
                 mac.verify_app(self.root, self.app, "1.0.0", "TEST")
 
+    @unittest.skipIf(os.name == "nt", "Mac executable permissions")
+    def test_adhoc_helpers_must_match_locked_packages_and_compiled_host(self):
+        root = Path(__file__).resolve().parents[1]
+        with patch.object(mac, "external"):
+            staged = mac.stage_adhoc_helpers(root, self.root)
+        helpers = self.contents / "Helpers"
+        helpers.mkdir()
+        pins = []
+        for directory, name, resource, manifest in staged:
+            shutil.copy2(directory / "bin" / name, helpers / name)
+            shutil.copytree(directory, self.contents / "Resources" / resource,
+                            ignore=shutil.ignore_patterns("bin"))
+            pins.append(manifest["binary"]["sha256"].encode())
+        self.assertEqual({p.name for p in helpers.iterdir()}, {"mac-acc-provider", "mac-acc-hover-preview"})
+        host = b" ".join(pins)
+        mac.verify_adhoc_helpers(root, self.app, host)
+        for pin in pins:
+            with self.assertRaises(ValueError):
+                mac.verify_adhoc_helpers(root, self.app, host.replace(pin, b""))
+        for directory, name, resource, manifest in staged:
+            helper = helpers / name
+            notices = self.contents / "Resources" / resource / "THIRD_PARTY_NOTICES.txt"
+            for path in (helper, notices):
+                with self.subTest(file=path):
+                    original = path.read_bytes()
+                    path.write_bytes(b"changed")
+                    with self.assertRaises(ValueError):
+                        mac.verify_adhoc_helpers(root, self.app, host)
+                    path.write_bytes(original)
+            helper.chmod(0o644)
+            with self.assertRaises(ValueError):
+                mac.verify_adhoc_helpers(root, self.app, host)
+            helper.chmod(0o755)
+
+    def test_adhoc_host_compiles_with_both_locked_pins_and_no_qa_runtime(self):
+        root = Path(__file__).resolve().parents[1]
+        build = runpy.run_path(str(root / "scripts/build-desktop.py"))["build_mac_host"]
+        with patch.object(mac, "external"):
+            helpers = mac.stage_adhoc_helpers(root, self.root)
+        provider, preview = helpers
+        env = {"UIPILOT_G0_PROVIDER_PACKAGE": "stale", "UIPILOT_LOCAL_SCREENSHOT_PINS": "stale"}
+        with patch.dict(build.__globals__, mac_build_environment=lambda: env), \
+                patch.object(subprocess, "run", side_effect=RuntimeError("stop before compile")) as run:
+            with self.assertRaisesRegex(RuntimeError, "stop before compile"):
+                build(None, "1.0.0", None, display_version="1.0.0",
+                      distribution_staging=self.root, adhoc_helpers=helpers)
+            command = run.call_args.args[0]
+            self.assertEqual(set(command[command.index("--features")+1].split(",")),
+                             {"macos-screenshot-elements", "macos-find-preview", "macos-update-adhoc"})
+            actual = run.call_args.kwargs["env"]
+            self.assertEqual(actual["UIPILOT_G0_PROVIDER_PACKAGE"], str(provider.directory))
+            self.assertEqual(actual["UIPILOT_LOCAL_SCREENSHOT_PINS"].split(","),
+                             [package.hash_file(provider.directory / "manifest.json"),
+                              provider.binary_sha, preview.binary_sha])
+
     @patch.object(mac, "adhoc_marker", return_value=True)
     def test_adhoc_requires_release_marker_hardened_runtime_and_explicit_mode(self, marker):
         (self.root / "src-tauri").mkdir()
@@ -129,8 +186,10 @@ class MacRelease(unittest.TestCase):
         signature = "Signature=adhoc\nTeamIdentifier=not set\nflags=0x10002(adhoc,runtime)"
         with patch.dict(os.environ, env):
             info.write_bytes(plistlib.dumps(attrs))
-            with patch.object(mac, "external", side_effect=["arm64", "", signature]):
+            with patch.object(mac, "external", side_effect=["arm64", "", signature]), \
+                    patch.object(mac, "verify_adhoc_helpers") as check:
                 mac.verify_app(self.root, self.app, "1.0.0", None, adhoc=True)
+                check.assert_called_once()
             marker.return_value = False
             with patch.object(mac, "external", side_effect=["arm64", "", signature]), self.assertRaisesRegex(ValueError, "编译模式"):
                 mac.verify_app(self.root, self.app, "1.0.0", None, adhoc=True)

@@ -88,7 +88,8 @@ def build_mac(reviewed_app, version, component_mode=None, *, display_version=Non
     return build_mac_host(reviewed_app, version, component_mode, display_version=display_version)
 
 
-def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, *, display_version, distribution_staging=None, adhoc=False):
+def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, *,
+                   display_version, distribution_staging=None, adhoc_helpers=None):
     cache = ROOT / "artifacts/provider-build/mac-acc"
     current = cache / "current.json"
     source_build = None
@@ -169,8 +170,16 @@ def build_mac_host(reviewed_app, version, component_mode, bundled_package=None, 
         return destination / "UiPilot_tools.app"
 
     features = "macos-screenshot-preview,macos-find-preview"
-    if distribution_staging is not None:
-        features += ",macos-update-adhoc" if adhoc else ",macos-plugin-signed-presentation"
+    if adhoc_helpers is not None:
+        if distribution_staging is None or "UIPILOT_G0_CANDIDATE2_DIR" in env:
+            raise ValueError("免证书发布需要独立暂存目录，不能使用离线截图测试数据")
+        provider, preview = adhoc_helpers
+        env["UIPILOT_G0_PROVIDER_PACKAGE"] = str(provider.directory)
+        env["UIPILOT_LOCAL_SCREENSHOT_PINS"] = ",".join((
+            package.hash_file(provider.directory / "manifest.json"), provider.binary_sha, preview.binary_sha))
+        features = "macos-screenshot-elements,macos-find-preview,macos-update-adhoc"
+    elif distribution_staging is not None:
+        features += ",macos-plugin-signed-presentation"
     run("node", "scripts/platform-launcher.mjs", "tauri", "build", "--bundles", "app",
         "--features", features,
         "--config", "src-tauri/tauri.macos-screenshot.conf.json",

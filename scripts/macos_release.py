@@ -12,8 +12,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from typing import NamedTuple
 
 from mac_app_receipt import app_receipt
+from screenshot_artifacts import unpack_component
 import package
 
 UNPACKED_LIMIT = 2 * 1024**3
@@ -60,6 +62,48 @@ def adhoc_marker(exe):
     return reader(exe, b"__uipupd", b"UIPILOT-UPD-AD01")
 
 
+class ScreenshotHelper(NamedTuple):
+    directory: Path
+    name: str
+    resource: str
+    manifest: dict
+
+    @property
+    def binary_sha(self):
+        return self.manifest["binary"]["sha256"]
+
+
+def stage_adhoc_helpers(root, work, *, app=None):
+    """Use the same reviewed inventory for assembly and for inspecting either final artifact."""
+    stage = runpy.run_path(str(root / "scripts/build-macos-screenshot-elements.py"))["stage_package"]
+    helpers = []
+    with unpack_component(root, "mac_acc") as (source, spec):
+        components = package.read_json(source / "manifest.json")["components"]
+        for part, name, resource in (("provider", "mac-acc-provider", "mac-acc-provider"),
+                                     ("hover-preview", "mac-acc-hover-preview", "hover-preview")):
+            prefix = f"screenshot/{part}"
+            pin = spec["files"][f"{prefix}/bin/{name}"]
+            if app is not None:
+                binary = app / "Contents/Helpers" / name
+                require(binary.is_file() and not binary.is_symlink() and os.access(binary, os.X_OK),
+                        f"免证书版缺少可执行截图组件 {name}")
+            directory = work / part
+            manifest = stage(app if app is not None else source / prefix, app is not None,
+                             directory, name, resource, components[prefix]["manifest_sha256"], pin)
+            require("THIRD_PARTY_NOTICES.txt" in manifest["files"], f"截图组件未声明第三方许可 {name}")
+            if app is None:
+                external("/usr/bin/codesign", "--verify", "--strict", directory / "bin" / name)
+            helpers.append(ScreenshotHelper(directory, name, resource, manifest))
+    return helpers
+
+
+def verify_adhoc_helpers(root, app, host):
+    with tempfile.TemporaryDirectory() as temp:
+        for helper in stage_adhoc_helpers(root, Path(temp).resolve(), app=app):
+            require(host.find(helper.binary_sha.encode("ascii")) >= 0,
+                    f"免证书版主程序未绑定截图组件 {helper.name}")
+
+
 def verify_app(root, app, version, team, *, adhoc=False):
     config = package.read_json(root / "src-tauri/tauri.conf.json")
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
@@ -87,9 +131,10 @@ def verify_app(root, app, version, team, *, adhoc=False):
                     "UIPILOT_APP_UPDATE_PUBKEY", "UIPILOT_PLUGIN_UPDATE_PUBKEY"):
             value = os.getenv(key, "").strip().encode()
             require(value and mapped.find(value) >= 0, f"正式宿主缺少预期的 {key}")
-    if adhoc:
-        require(adhoc_marker(exe), "宿主编译模式不匹配")
-    else:
+        if adhoc:
+            require(adhoc_marker(exe), "宿主编译模式不匹配")
+            verify_adhoc_helpers(root, app, mapped)
+    if not adhoc:
         external("/usr/bin/xcrun", "stapler", "validate", app)
         external("/usr/sbin/spctl", "--assess", "--type", "execute", app)
 
@@ -206,8 +251,13 @@ def build_adhoc_update(root, directory, version):
     build = runpy.run_path(str(root / "scripts/build-desktop.py"))
     with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
         work = Path(temp).resolve()
+        helpers = stage_adhoc_helpers(root, work)
         source = build["build_mac_host"](None, version, None, display_version=version,
-                                         distribution_staging=work, adhoc=True)
+                                         distribution_staging=work, adhoc_helpers=helpers)
+        embed = runpy.run_path(str(root / "scripts/build-macos-screenshot-elements.py"))["embed"]
+        env = build["without_secrets"]()
+        for component in helpers:
+            embed(source, *component, env=env)
         files = work / "files"
         files.mkdir()
         app = files / APP
@@ -219,6 +269,8 @@ def build_adhoc_update(root, directory, version):
         external("/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
                  "--entitlements", root / "src-tauri/FindDocuments.entitlements", app)
         verify_app(root, app, version, None, adhoc=True)
+        external("node", root / "scripts/verify-macos-bundle.mjs", "--documents", "--app-version", version, app)
+        print("已校验免证书版截图元素识别组件和悬停预览组件", flush=True)
         # Run only the freshly compiled local binary, never a recovered/downloaded artifact.
         external(app / "Contents/MacOS" / data["CFBundleExecutable"], "--adhoc-update-preflight", timeout=30)
         archive = directory / f"UiPilot_{version}_aarch64.app.tar.gz"
