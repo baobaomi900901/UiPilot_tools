@@ -37,10 +37,11 @@ def archive(inputs, change=None, *, extra=False):
 class Actions:
     def __init__(self):
         self.calls = []
+        self.ranges = []
         self.run = {}
         self.asset = {}
 
-    def __call__(self, path, body=None, binary=False):
+    def __call__(self, path, body=None, byte_range=None):
         self.calls.append(path)
         if path == "commits/main":
             return {"sha": SHA}
@@ -49,6 +50,8 @@ class Actions:
             self.inputs = body["inputs"]
             self.data = archive(self.inputs)
             return {"workflow_run_id": 20}
+        if path.startswith("actions/workflows/windows-setup.yml/runs?"):
+            return {"workflow_runs":[self("actions/runs/20")]}
         if path == "actions/runs/20":
             owner = {"full_name": cloud.REPO}
             expected = dict(id=20, event="workflow_dispatch", head_sha=SHA, path=cloud.WORKFLOW,
@@ -60,8 +63,10 @@ class Actions:
             item = dict(id=30, name="windows-setup-20", expired=False, size_in_bytes=len(self.data),
                         digest="sha256:" + hashlib.sha256(self.data).hexdigest())
             return {"total_count": 1, "artifacts": [dict(item, **self.asset)]}
-        if path == "actions/artifacts/30/zip" and binary:
-            return self.data
+        if path == "actions/artifacts/30/zip" and byte_range is not None:
+            self.ranges.append(byte_range)
+            start, end = byte_range
+            return self.data[start:end+1]
         raise AssertionError(path)
 
 
@@ -147,6 +152,115 @@ class CloudTests(unittest.TestCase):
                 cloud.extract(archive(inputs, change, extra=not change), self.store, inputs, 20)
         self.assertFalse((self.store / NAME).exists())
         self.assertFalse((self.root / "extra").exists())
+
+    def test_interrupted_download_restores_original_run_and_only_missing_ranges(self):
+        def broken(path, **kw):
+            if kw.get("byte_range", (None,))[0] == 128:
+                raise OSError("connection lost")
+            return self.actions(path, **kw)
+
+        with patch.object(cloud, "api", side_effect=broken), patch("windows_download.BACKOFF", (0,)), \
+                patch("windows_download.CHUNK", 128), patch("windows_download.WORKERS", 1):
+            with self.assertRaises(OSError):
+                cloud.build(self.root, self.store, VERSION)
+        self.assertFalse((self.store / NAME).exists())
+        self.assertIn((0, 127), self.actions.ranges)
+        with patch("windows_download.CHUNK", 128):
+            setup = cloud.build(self.root, self.store, VERSION)
+        self.assertEqual(setup.read_bytes(), EXE)
+        self.assertEqual(self.actions.ranges.count((0, 127)), 1)
+        self.assertEqual(self.actions.calls.count("actions/workflows/windows-setup.yml/dispatches"), 1)
+        self.assertEqual(self.actions.calls.count("actions/runs/20"), 2)
+
+    def test_lost_dispatch_response_recovers_by_nonce_without_second_post(self):
+        def lost(path, **kw):
+            response = self.actions(path, **kw)
+            if kw.get("body"):
+                raise OSError("lost dispatch response")
+            return response
+        with patch.object(cloud, "api", side_effect=lost), self.assertRaises(OSError):
+            cloud.build(self.root, self.store, VERSION)
+        self.assertEqual(cloud.build(self.root, self.store, VERSION).read_bytes(), EXE)
+        self.assertEqual(self.actions.calls.count("actions/workflows/windows-setup.yml/dispatches"), 1)
+
+    def test_cached_zip_never_skips_validation_or_crosses_configurations(self):
+        setup = cloud.build(self.root, self.store, VERSION)
+        setup.unlink()
+        self.actions.run["head_sha"] = "d"*40
+        with self.assertRaisesRegex(ValueError, "head_sha"):
+            cloud.build(self.root, self.store, VERSION)
+        self.actions.run.clear()
+        self.actions.asset["expired"] = True
+        with self.assertRaisesRegex(ValueError, "过期"):
+            cloud.build(self.root, self.store, VERSION)
+        self.actions.asset.clear()
+        cloud.build(self.root, self.store, VERSION).unlink()
+        with patch.dict(os.environ, UIPILOT_PLUGIN_RELEASE_REPO="example/new"):
+            cloud.build(self.root, self.store, VERSION)
+        self.assertEqual(self.actions.calls.count("actions/workflows/windows-setup.yml/dispatches"), 3)
+
+    def test_range_request_uses_gh_login_and_never_exports_release_token(self):
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"abc")) as run:
+            self.assertEqual(real_api("actions/artifacts/42/zip", byte_range=(2, 4)), b"abc")
+        self.assertIn("Range: bytes=2-4", run.call_args.args[0])
+        self.assertFalse(set(run.call_args.kwargs["env"]) & cloud.package.RELEASE_SECRETS)
+
+    def test_transient_range_errors_and_short_reads_are_retried_without_another_build(self):
+        attempts = []
+        def unstable(path, **kw):
+            if "byte_range" in kw:
+                attempts.append(kw["byte_range"])
+                if len(attempts) == 1:
+                    raise OSError("network error")
+                if len(attempts) == 2:
+                    return b"short"
+            return self.actions(path, **kw)
+        with patch.object(cloud, "api", side_effect=unstable), patch("windows_download.BACKOFF", (0, 0)):
+            self.assertEqual(cloud.build(self.root, self.store, VERSION).read_bytes(), EXE)
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(set(attempts)), 1)
+        self.assertEqual(self.actions.calls.count("actions/workflows/windows-setup.yml/dispatches"), 1)
+
+    def test_cached_bytes_with_wrong_digest_never_reach_signing(self):
+        setup = cloud.build(self.root, self.store, VERSION)
+        setup.unlink()
+        cached = next((self.root / "artifacts/packages/.windows-cloud").rglob("*.part"))
+        cached.write_bytes(b"x" * cached.stat().st_size)
+        with self.assertRaisesRegex(ValueError, "摘要不匹配"):
+            cloud.build(self.root, self.store, VERSION)
+        self.assertFalse(cached.exists())
+        self.assertFalse(setup.exists())
+        self.assertEqual(cloud.build(self.root, self.store, VERSION).read_bytes(), EXE)
+        self.assertEqual(self.actions.calls.count("actions/workflows/windows-setup.yml/dispatches"), 1)
+
+    def test_lost_dispatch_never_adopts_an_unrelated_run(self):
+        def unknown(path, **kw):
+            if kw.get("body"):
+                raise OSError("POST timed out")
+            if path.startswith("actions/workflows/windows-setup.yml/runs?"):
+                return {"workflow_runs": [{"id": 22, "display_title": "Setup 0.23.5 · other"}]}
+            return self.actions(path, **kw)
+        with patch.object(cloud, "api", side_effect=unknown):
+            with self.assertRaises(OSError):
+                cloud.build(self.root, self.store, VERSION)
+            with self.assertRaisesRegex(ValueError, "无法唯一定位"):
+                cloud.build(self.root, self.store, VERSION)
+        self.assertFalse((self.store / NAME).exists())
+
+    def test_wait_interruption_resumes_same_run_and_prints_progress(self):
+        def waiting(path, **kw):
+            result = self.actions(path, **kw)
+            if path == "actions/runs/20":
+                result.update(status="in_progress", conclusion=None)
+            return result
+        with patch.object(cloud, "api", side_effect=waiting), \
+                patch.object(cloud.time, "sleep", side_effect=KeyboardInterrupt), \
+                patch("builtins.print") as emit, self.assertRaises(KeyboardInterrupt):
+            cloud.build(self.root, self.store, VERSION)
+        self.assertIn("云端构建中", str(emit.call_args_list))
+        self.assertIn("重新选择原菜单", str(emit.call_args_list))
+        self.assertEqual(cloud.build(self.root, self.store, VERSION).read_bytes(), EXE)
+        self.assertEqual(self.actions.calls.count("actions/workflows/windows-setup.yml/dispatches"), 1)
 
     def test_windows_draft_signed_locally(self):
         notes = self.root / "notes"

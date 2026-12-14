@@ -39,6 +39,7 @@ def publish(root, store, hub, request):
     version = release.validate_official_version(request.version)
     if not all(request.notes[p].strip() for p in ("windows", "macos")):
         raise ValueError("请分别填写两端更新说明")
+    print("正在核对 GitHub 上两个平台的最新版本及发布记录", flush=True)
     base, win_raw, mac_raw = github.paired_baseline(hub, "latest.json", False)
     release.check_mac_profile(mac_raw, True)
     used = {row["tag_name"] for row in hub.releases()}
@@ -54,6 +55,7 @@ def publish(root, store, hub, request):
     with tempfile.TemporaryDirectory(dir=store) as temp:
         staging = Path(temp)
         win_dir, win = prepare_step(root, staging, hub, request, "windows")
+        print("Windows 安装包与签名已校验，开始在本机构建 Mac 免证书版", flush=True)
         mac_dir, mac = prepare_step(root, staging, hub, request, "macos")
         if base != win["baseline"] or any(win[k] != mac[k] for k in ("repo", "target", "source", "baseline")):
             raise ValueError("两端源码或发布基线不同，请重新准备")

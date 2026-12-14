@@ -13,6 +13,7 @@ import zipfile
 
 import package
 import provider_build
+import windows_download
 import release_batch as release
 from desktop_editions import validate_official_version
 
@@ -35,10 +36,13 @@ def request_fields(version, sha, nonce):
                 plugin_public=release.required(release.KEYS["plugins"]))
 
 
+def inputs_digest(inputs):
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def evidence(inputs, run_id):
-    payload = json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()
     return dict(source=inputs["source"], version=inputs["version"], run=run_id,
-                request=inputs["request_id"], inputsSha256=hashlib.sha256(payload).hexdigest())
+                request=inputs["request_id"], inputsSha256=inputs_digest(inputs))
 
 
 def runner():
@@ -68,10 +72,13 @@ def runner():
         package.write_json(out / "receipt.json", dict(report, **release.receipt(exe)))
 
 
-def api(path, *, body=None, binary=False):
+def api(path, *, body=None, byte_range=None):
     # Only gh's existing GitHub.com login, independent of the release repository token.
     args = ["gh", "api", "--hostname", "github.com", "-H", "X-GitHub-Api-Version: 2026-03-10",
             f"repos/{REPO}/{path}"]
+    if byte_range is not None:
+        start, end = byte_range
+        args.extend(["-H", f"Range: bytes={start}-{end}"])
     if body is not None:
         args.extend(["--method", "POST", "--input", "-"])
     env = package.build_environment()
@@ -79,20 +86,25 @@ def api(path, *, body=None, binary=False):
     env["GH_PROMPT_DISABLED"] = "1"
     try:
         result = subprocess.run(args, input=json.dumps(body).encode() if body else b"",
-                                capture_output=True, timeout=300 if binary else 60, env=env)
+                                capture_output=True, timeout=120 if byte_range is not None else 60, env=env)
     except (OSError, subprocess.TimeoutExpired):
         raise OSError("无法完成 GitHub Actions 请求，请核对 gh 登录、网络与工作流运行记录") from None
     if result.returncode:
         raise OSError(f"GitHub Actions 请求失败，请核对 gh 登录、工作流权限及网络：{path}")
-    if binary:
+    if byte_range is not None:
         return result.stdout
     value = release.parse(result.stdout)
     require(isinstance(value, dict), "GitHub 响应格式异常")
     return value
 
 
+class FinishedRunError(ValueError):
+    """A failed or expired run cannot supply an installer on the next invocation."""
+
+
 def wait_for_run(run_id, inputs):
-    deadline = time.monotonic() + 70 * 60
+    started = time.monotonic()
+    deadline = started + 70 * 60
     failures = 0
     title_retries = 3
     while time.monotonic() < deadline:
@@ -103,6 +115,7 @@ def wait_for_run(run_id, inputs):
             failures += 1
             if failures >= 4:
                 raise
+            print(f"查询 Windows 构建失败，10 秒后重试（{failures}/3）", flush=True)
             time.sleep(10)
             continue
         expected = dict(id=run_id, path=WORKFLOW, head_branch="main", head_sha=inputs["source"],
@@ -120,8 +133,13 @@ def wait_for_run(run_id, inputs):
             continue
         require(not mismatches, "工作流来源、提交或运行身份不匹配：" + ", ".join(mismatches))
         if run["status"] == "completed":
-            require(run["conclusion"] == "success", "Windows 构建未成功，请检查 Actions 日志")
+            if run["conclusion"] != "success":
+                raise FinishedRunError("Windows 构建未成功，请检查 Actions 日志")
+            print("Windows 构建成功，正在核对 GitHub 附件", flush=True)
             return
+        elapsed = int(time.monotonic() - started)
+        status = {"in_progress": "构建中", "queued": "排队中"}.get(run["status"], "等待中")
+        print(f"Windows 云端{status}，已等待 {elapsed//60} 分 {elapsed%60} 秒，15 秒后再检查", flush=True)
         time.sleep(15)
     raise TimeoutError("等待 Windows 构建超时，请查看工作流运行记录")
 
@@ -143,20 +161,65 @@ def extract(data, directory, inputs, run_id):
     return path
 
 
-def download(directory, inputs, run_id):
-    result = api(f"actions/runs/{run_id}/artifacts")
+def download(directory, inputs, run_id, cache):
+    for attempt in range(4):
+        try:
+            result = api(f"actions/runs/{run_id}/artifacts")
+        except OSError:
+            if attempt == 3:
+                raise
+        else:
+            if result["total_count"] or result["artifacts"]:
+                break
+            if attempt == 3:
+                raise FinishedRunError("该构建没有可下载的 Windows 附件")
+        print("正在等待 GitHub 返回 Windows 附件信息，5 秒后重试", flush=True)
+        time.sleep(5)
     require(result["total_count"] == len(result["artifacts"]) == 1, "需要唯一的 Windows Setup 附件")
     asset = result["artifacts"][0]
+    if asset["expired"] is True:
+        raise FinishedRunError("Windows 构建附件已过期")
     require(asset["name"] == f"windows-setup-{run_id}" and asset["expired"] is False
             and type(asset["id"]) is int and asset["id"] > 0
-            and 0 < asset["size_in_bytes"] <= LIMIT + 65536, "云端附件过期、过大或身份异常")
-    raw = api(f"actions/artifacts/{asset['id']}/zip", binary=True)
-    require(len(raw) == asset["size_in_bytes"] and asset.get("digest") == "sha256:" + hashlib.sha256(raw).hexdigest(),
-            "GitHub 附件摘要不匹配")
+            and type(asset["size_in_bytes"]) is int and 0 < asset["size_in_bytes"] <= LIMIT + 65536
+            and isinstance(asset.get("digest"), str) and re.fullmatch(r"sha256:[a-f0-9]{64}", asset["digest"]),
+            "云端附件大小、摘要或身份异常")
+    raw = windows_download.fetch(api, cache, asset)
     try:
         return extract(raw, directory, inputs, run_id)
     except zipfile.BadZipFile:
         raise ValueError("GitHub 附件损坏") from None
+
+
+def get_run(state, inputs):
+    # Record the nonce before dispatch. A timeout can mean GitHub accepted the POST.
+    if state.exists():
+        require(not state.is_symlink() and state.is_file() and state.stat().st_size < 4096,
+                "Windows 构建记录异常")
+        saved = release.parse(state.read_bytes())
+        require(isinstance(saved, dict) and isinstance(saved.get("request"), str) and "run" in saved,
+                "Windows 构建记录格式异常")
+        inputs["request_id"] = saved["request"]
+        run_id = saved["run"]
+        require(re.fullmatch(r"[a-f0-9]{32}", inputs["request_id"])
+                and saved == evidence(inputs, run_id), "Windows 构建记录与请求不匹配")
+        if run_id is None:
+            result = api("actions/workflows/windows-setup.yml/runs?branch=main&event=workflow_dispatch"
+                         f"&head_sha={inputs['source']}&per_page=100")
+            title = f"Setup {inputs['version']} · {inputs['request_id']}"
+            matches = [run["id"] for run in result["workflow_runs"] if run["display_title"] == title]
+            require(len(matches) == 1, f"请在 Actions 核对 {title}，暂时无法唯一定位。"
+                    f"确认请求未创建构建后，可移走 {state} 再试")
+            run_id = matches[0]
+        print("继续原 Windows 构建，重新核对来源、版本和附件", flush=True)
+    else:
+        windows_download.atomic_write(state, json.dumps(evidence(inputs, None)).encode())
+        print(f"正在请求 Windows 云端构建，版本 {inputs['version']}，main {inputs['source'][:12]}", flush=True)
+        response = api("actions/workflows/windows-setup.yml/dispatches", body={"ref": "main", "inputs": inputs})
+        run_id = response.get("workflow_run_id")
+    require(type(run_id) is int and run_id > 0, "未取得工作流运行 ID，停止本次构建")
+    windows_download.atomic_write(state, json.dumps(evidence(inputs, run_id)).encode())
+    return run_id
 
 
 def build(root, directory, version):
@@ -164,14 +227,26 @@ def build(root, directory, version):
         sha = release.clean_commit(root)
         inputs = request_fields(version, sha, uuid.uuid4().hex)
         require(api("commits/main")["sha"] == sha, "请先将当前提交同步到源码仓库 main")
-        response = api("actions/workflows/windows-setup.yml/dispatches", body={"ref": "main", "inputs": inputs})
-        run_id = response.get("workflow_run_id")
-        require(type(run_id) is int and run_id > 0, "未取得工作流运行 ID，停止本次构建")
-        print(f"Windows 构建 https://github.com/{REPO}/actions/runs/{run_id}", flush=True)
-        wait_for_run(run_id, inputs)
-        setup = download(directory, inputs, run_id)
+        # One request per commit, version, repository pair and public-key pair.
+        key = inputs_digest(dict(inputs, request_id=""))
+        cache = package.ordinary_directory(root / "artifacts/packages/.windows-cloud" / f"{version}-{key}")
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        state = cache / "request.json"
+        with provider_build.locked(cache / "build.lock"):
+            try:
+                run_id = get_run(state, inputs)
+                print(f"Windows 构建 https://github.com/{REPO}/actions/runs/{run_id}", flush=True)
+                wait_for_run(run_id, inputs)
+                setup = download(directory, inputs, run_id, cache)
+            except FinishedRunError as error:
+                state.unlink(missing_ok=True)
+                raise ValueError(f"{error}。重新执行将创建新的构建。") from None
+            except (OSError, KeyboardInterrupt):
+                print(f"重新选择原菜单并输入版本 {version} 可继续 Windows 构建，无需另选发布批次。", flush=True)
+                raise
         require(release.clean_commit(root) == sha, "构建期间本地源码发生变化")
-        print(f"已核对 Windows Setup {sha} · SHA-256 {package.hash_file(setup)}")
+        require(api("commits/main")["sha"] == sha, "原 Windows 构建与远端 main 提交已不同，请先同步源码")
+        print(f"已核对 Windows Setup {sha} · SHA-256 {package.hash_file(setup)}", flush=True)
         return setup
 
 
